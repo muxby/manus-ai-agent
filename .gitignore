@@ -1,0 +1,27 @@
+# dependencies
+node_modules/
+
+# build outputs
+dist/
+src-tauri/target/
+
+# logs
+*.log
+.codeg-vite-err.log
+.codex-vite-out.log
+
+# test outputs
+playwright-report/
+test-results/
+coverage/
+
+# env files
+.env
+.env.*
+
+# editor/system
+.DS_Store
+Thumbs.db
+
+# optional
+.claude/

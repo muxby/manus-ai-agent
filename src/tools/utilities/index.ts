@@ -1,0 +1,650 @@
+import { Tool, ToolContext, ToolResult } from '../types';
+import { invoke, util } from '../../lib/tauri';
+
+export const RegexMatchTool: Tool = {
+  name: 'Utility.regexMatch',
+  description:
+    'Find all matches of a regular expression pattern within a text. ' +
+    'Supports regex flags like "i" for case-insensitive. Returns match positions and captured groups.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      pattern: { type: 'string', description: 'Regex pattern (ECMAScript syntax)' },
+      text: { type: 'string', description: 'Text to search within' },
+      flags: { type: 'string', description: 'Regex flags, e.g. "i" for case-insensitive' },
+    },
+    required: ['pattern', 'text'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.regexMatch(input.pattern, input.text, input.flags);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const GeneratePasswordTool: Tool = {
+  name: 'Utility.generatePassword',
+  description:
+    'Generate a cryptographically random password. Default length: 24 characters. ' +
+    'Uses a mix of lowercase, uppercase, digits, and special characters.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      length: { type: 'number', description: 'Password length (8–128, default: 24)' },
+      includeSpecial: { type: 'boolean', description: 'Include special characters (default: true)' },
+    },
+    required: [],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const password = await util.generatePassword(input.length, input.includeSpecial);
+      return { success: true, output: password, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const GenerateUuidTool: Tool = {
+  name: 'Utility.generateUuid',
+  description: 'Generate a random UUID v4 string. Useful for creating unique identifiers.',
+  category: 'System',
+  schema: { type: 'object', properties: {}, required: [] },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(_: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const uuid = await util.generateUuid();
+      return { success: true, output: uuid, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const PrettyJsonTool: Tool = {
+  name: 'Utility.prettyJson',
+  description:
+    'Format and pretty-print a JSON string with proper indentation. ' +
+    'Useful for formatting minified JSON or cleaning up programmatically generated JSON.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      input: { type: 'string', description: 'JSON string to format' },
+    },
+    required: ['input'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.prettyJson(input.input);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const ValidateJsonTool: Tool = {
+  name: 'Utility.validateJson',
+  description:
+    "Validate a JSON string and return structural information about it — " +
+    "whether it is valid, the number of keys and nesting depth.",
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      input: { type: 'string', description: 'JSON string to validate' },
+    },
+    required: ['input'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.validateJson(input.input);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const Base64EncodeTool: Tool = {
+  name: 'Utility.base64Encode',
+  description:
+    'Encode a string to base64. Supports standard and URL-safe encoding (no +, /, or =).',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      content: { type: 'string', description: 'Text to encode' },
+      urlSafe: { type: 'boolean', description: 'Use URL-safe base64 (default: false)' },
+    },
+    required: ['content'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.base64Encode(input.content);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const Base64DecodeTool: Tool = {
+  name: 'Utility.base64Decode',
+  description:
+    'Decode a base64-encoded string back to plain text. ' +
+    'Handles both standard and URL-safe base64 formats automatically.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      input: { type: 'string', description: 'Base64-encoded string to decode' },
+    },
+    required: ['input'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.base64Decode(input.input);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const TextHashTool: Tool = {
+  name: 'Utility.textHash',
+  description:
+    'Compute a cryptographic hash of a text string. ' +
+    'Supports MD5, SHA-1, and SHA-256. Use for integrity verification or deduplication.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      content: { type: 'string', description: 'Text content to hash' },
+      algorithm: { type: 'string', description: 'Hash algorithm: md5, sha1, or sha256 (default: sha256)' },
+    },
+    required: ['content'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const algo = input.algorithm || 'sha256';
+      const result = await util.textHash(input.content, algo as any);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const TextDiffTool: Tool = {
+  name: 'Utility.textDiff',
+  description:
+    'Compare two text strings and show their differences line-by-line. ' +
+    'Uses + for insertions, - for deletions, and space for unchanged lines. ' +
+    'Useful for code review, document comparison, and debugging text changes.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      textA: { type: 'string', description: 'Original / left text' },
+      textB: { type: 'string', description: 'Modified / right text' },
+    },
+    required: ['textA', 'textB'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.textDiff(input.textA, input.textB);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const WordCountTool: Tool = {
+  name: 'Utility.wordCount',
+  description:
+    'Count lines, words, and characters in a text string. ' +
+    'Distinguishes between total character count and non-whitespace character count.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      text: { type: 'string', description: 'Text to analyze' },
+    },
+    required: ['text'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.wordCount(input.text);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const SlugifyTool: Tool = {
+  name: 'Utility.slugify',
+  description:
+    'Convert any text into a URL-friendly slug. ' +
+    'Lowercases, removes non-alphanumeric characters (except spaces and hyphens), ' +
+    'collapses multiple spaces/hyphens, and trims leading/trailing separators.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      text: { type: 'string', description: 'Text to slugify' },
+    },
+    required: ['text'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.slugify(input.text);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const TextTruncateTool: Tool = {
+  name: 'Utility.textTruncate',
+  description:
+    'Truncate a text string to a maximum character length. ' +
+    'Appends a configurable suffix (default: "...") when truncation occurs.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      text: { type: 'string', description: 'Text to truncate' },
+      maxLength: { type: 'number', description: 'Maximum number of characters before truncation' },
+      suffix: { type: 'string', description: 'Suffix to append when truncated (default: "...")' },
+    },
+    required: ['text', 'maxLength'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.textTruncate(input.text, input.maxLength, input.suffix);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const DetectLanguageTool: Tool = {
+  name: 'Utility.detectLanguage',
+  description:
+    'Detect the language of a text string using n-gram pattern matching. ' +
+    'Supports English, Spanish, French, and German. Returns the detected language ' +
+    'and a confidence score based on the number of matched language patterns.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      text: { type: 'string', description: 'Text to analyze (minimum 50 characters for best accuracy)' },
+    },
+    required: ['text'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.detectLanguage(input.text);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const HtmlToTextTool: Tool = {
+  name: 'Utility.htmlToText',
+  description:
+    'Convert HTML markup to plain readable text. ' +
+    'Strips all tags, decodes common HTML entities (&amp;, &lt;, etc.), ' +
+    'and removes nav/header/footer/script/style blocks.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      html: { type: 'string', description: 'HTML markup to convert' },
+    },
+    required: ['html'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.htmlToText(input.html);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const NumberBaseConvertTool: Tool = {
+  name: 'Utility.numberBaseConvert',
+  description:
+    'Convert a number between different bases: binary (2), octal (8), decimal (10), hex (16). ' +
+    'Accepts input prefixes like 0x (hex), 0b (binary), 0o (octal).',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      input: { type: 'string', description: 'Number string (with optional prefix: 0x, 0b, 0o)' },
+      fromBase: { type: 'number', description: 'Source base (2, 8, 10, 16, default: 10)' },
+      toBase: { type: 'number', description: 'Target base (2, 8, 10, 16, default: 16)' },
+    },
+    required: ['input'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const from = input.fromBase || 10;
+      const to = input.toBase || 16;
+      const result = await util.numberBaseConvert(input.input, from, to);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const CronNextFireTool: Tool = {
+  name: 'Utility.cronNextFire',
+  description:
+    'Parse a 5-field cron expression and compute its next N firing times. ' +
+    'Cron format: minute hour day month weekday. Supports *, ranges (1-5), ' +
+    'steps (*/5), and lists (1,3,5). Defaults to next 5 fire times.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      expression: { type: 'string', description: 'Cron expression, e.g. "0 9 * * 1-5" (9am weekdays)' },
+      count: { type: 'number', description: 'Number of upcoming fire times to return (default: 5)' },
+    },
+    required: ['expression'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.cronNextFire(input.expression, input.count);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const ColorConvertTool: Tool = {
+  name: 'Utility.colorConvert',
+  description:
+    'Convert colors between formats: HEX (#RRGGBB), RGB(r,g,b), HSL(h,s%,l%), HSV(h,s%,v%). ' +
+    'Accepts any of these formats as input and converts to the target format.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      color: { type: 'string', description: 'Color in hex, rgb(), or hsl() format' },
+      targetFormat: { type: 'string', description: 'Target format: hex, rgb, hsl, or hsv' },
+    },
+    required: ['color', 'targetFormat'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.colorConvert(input.color, input.targetFormat as any);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const UrlParseTool: Tool = {
+  name: 'Utility.urlParse',
+  description:
+    'Parse a URL and extract its components: scheme, host, port, path, query parameters, and fragment.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'URL string to parse' },
+    },
+    required: ['url'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.urlParse(input.url);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const UrlShortenTool: Tool = {
+  name: 'Utility.urlShorten',
+  description:
+    'Shorten a long URL using the TinyURL free API (no authentication required). ' +
+    'Returns the shortened URL. Note: TinyURL may rate-limit requests.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      url: { type: 'string', description: 'Long URL to shorten' },
+    },
+    required: ['url'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    context.onProgress(`Shortening URL...`);
+    try {
+      // Use fetch directly since url_shorten is async and we need an HTTP call
+      const response = await fetch(`https://tinyurl.com/api-create.php?url=${encodeURIComponent(input.url)}`);
+      const shortened = await response.text();
+      return { success: true, output: shortened.trim(), duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const FileHashTool: Tool = {
+  name: 'FileSystem.fileHash',
+  description:
+    'Compute the cryptographic hash of a file. ' +
+    'Supports MD5 (128-bit), SHA-1 (160-bit), and SHA-256 (256-bit). ' +
+    'Returns hash in the format "<hash>  <filepath>" for easy verification.',
+  category: 'FileSystem',
+  schema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'Absolute path to the file to hash' },
+      algorithm: { type: 'string', description: 'Algorithm: md5, sha1, or sha256 (default: sha256)' },
+    },
+    required: ['path'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    context.onProgress(`Computing ${input.algorithm || 'sha256'} hash of ${input.path}...`);
+    try {
+      const result = await util.fileHash(input.path, (input.algorithm || 'sha256') as any);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const ReadFileLinesTool: Tool = {
+  name: 'FileSystem.readFileLines',
+  description:
+    'Read a file and return a specific range of lines with line numbers. ' +
+    'Much more efficient than reading the whole file for large logs or source code. ' +
+    'Lines are 1-indexed in the output.',
+  category: 'FileSystem',
+  schema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string', description: 'Absolute path to the file' },
+      startLine: { type: 'number', description: 'First line number to read (1-indexed)' },
+      endLine: { type: 'number', description: 'Last line number to read (inclusive)' },
+    },
+    required: ['path'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    context.onProgress(`Reading lines of ${input.path}...`);
+    try {
+      const result = await util.readFileLines(input.path, input.startLine, input.endLine);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const JsonSchemaValidateTool: Tool = {
+  name: 'Utility.jsonSchemaValidate',
+  description:
+    'Validate a JSON document against a JSON Schema. ' +
+    'Checks structural compatibility: object vs array types, required fields, and field presence. ' +
+    'Returns validation result with any missing fields listed.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      schemaStr: { type: 'string', description: 'JSON Schema as a string' },
+      dataStr: { type: 'string', description: 'JSON data to validate against the schema' },
+    },
+    required: ['schemaStr', 'dataStr'],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.jsonSchemaValidate(input.schemaStr, input.dataStr);
+      return { success: true, output: result, duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const GenerateRandomIntTool: Tool = {
+  name: 'Utility.generateRandomInt',
+  description:
+    'Generate a random integer within a specified inclusive range. ' +
+    'Uses system nanoseconds as entropy source.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      min: { type: 'number', description: 'Minimum value (default: 0)' },
+      max: { type: 'number', description: 'Maximum value (default: 2147483647)' },
+    },
+    required: [],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.generateRandomInt(input.min, input.max);
+      return { success: true, output: String(result), duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};
+
+export const GenerateRandomFloatTool: Tool = {
+  name: 'Utility.generateRandomFloat',
+  description:
+    'Generate a random floating-point number within a specified range. ' +
+    'Uses system nanoseconds as entropy source.',
+  category: 'System',
+  schema: {
+    type: 'object',
+    properties: {
+      min: { type: 'number', description: 'Minimum value (default: 0.0)' },
+      max: { type: 'number', description: 'Maximum value (default: 1.0)' },
+    },
+    required: [],
+  },
+  requiresConfirmation: false,
+  isDestructive: false,
+  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+    const startTime = Date.now();
+    try {
+      const result = await util.generateRandomFloat(input.min, input.max);
+      return { success: true, output: String(result), duration_ms: Date.now() - startTime };
+    } catch (e: any) {
+      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    }
+  },
+};

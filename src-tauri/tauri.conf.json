@@ -1,0 +1,13 @@
+
+{
+  "productName": "Manus",
+  "version": "0.1.0",
+  "identifier": "com.manus.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://127.0.0.1:5173",
+    "frontendDist": "../dist"
+  }
+}
+

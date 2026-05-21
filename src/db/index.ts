@@ -1,0 +1,16 @@
+export { database, SQLiteDatabase } from './sqlite';
+export { SQLiteDatabase as Database } from './sqlite';
+export { SessionRepository } from './repositories/SessionRepository';
+export type { Session } from './repositories/SessionRepository';
+export { MessageRepository } from './repositories/MessageRepository';
+export type { Message, CreateMessageData } from './repositories/MessageRepository';
+export { ToolCallRepository } from './repositories/ToolCallRepository';
+export type { ToolCall, CreateToolCallData } from './repositories/ToolCallRepository';
+export { SettingsRepository } from './repositories/SettingsRepository';
+export type { Setting } from './repositories/SettingsRepository';
+export { ArtifactRepository } from './repositories/ArtifactRepository';
+export type { Artifact } from './repositories/ArtifactRepository';
+export { VectorStore, EmbeddingService } from './vector';
+export type { MemoryRecord } from './vector';
+export { loadApiKeys, getApiKey, setApiKey, deleteApiKey, vaultService } from './vault';
+export * from './schema';

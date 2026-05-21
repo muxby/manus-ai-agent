@@ -1,0 +1,6 @@
+{
+  "_comment": "This file is deprecated. Feature flags are now managed by FeatureFlagService in src/features/FeatureFlagService.ts",
+  "_migration": "All flags have been migrated to the default configuration in src/config/defaults/index.ts",
+  "deprecated": true,
+  "redirectTo": "src/config/defaults/index.ts -> features section"
+}

@@ -1,0 +1,1093 @@
+
+
+
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  Send,
+  Paperclip,
+  Globe,
+  ClipboardPaste,
+  BarChart3,
+  BookOpen,
+  LayoutTemplate,
+  Bug,
+  FileText,
+  ListChecks,
+  Sparkles,
+  ShieldCheck,
+  Wand2,
+  MonitorCheck,
+  Terminal,
+  FolderOpen,
+  Workflow,
+  Cpu,
+  Network,
+  Braces,
+  Gauge,
+  ArrowRight,
+  CheckCircle2,
+  Layers3,
+  Eye,
+  Copy,
+  Check,
+  RotateCcw,
+  History,
+  X,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import { useAgentStore } from '../../store/useAgentStore';
+import { useFeatureFlags } from '../../store/useFeatureFlags';
+import { MessageFeed, TokenUsageDashboard, MessageSearch, PinnedMessages } from '../MessageFeed';
+import { BreakpointModal } from '../AgentCoordination';
+import { useAgentStream } from '../../hooks/useAgentStream';
+import { useSession } from '../../hooks/useDatabase';
+import { VoiceInputButton } from '../voice/VoiceInputButton';
+import { ClipboardMonitor } from '../../agent-core/os/ClipboardMonitor';
+import { NotificationService } from '../../agent-core/os/NotificationService';
+import { AnimatePresence, motion } from 'motion/react';
+
+interface WorkspaceCanvasProps {
+  composerDraft?: { id: number; text: string } | null;
+  onShowActivity?: () => void;
+  onShowPromptLibrary?: () => void;
+  onShowTemplates?: () => void;
+}
+
+const QUICK_ACTIONS: Array<{
+  label: string;
+  prompt: string;
+  icon: LucideIcon;
+  color: string;
+}> = [
+  {
+    label: 'Research',
+    prompt: 'Research this topic in detail. Summarize the key facts, risks, tradeoffs, and recommended next steps:',
+    icon: Globe,
+    color: 'text-cyan-400',
+  },
+  {
+    label: 'Code Review',
+    prompt: 'Review this codebase for correctness, UX gaps, maintainability, and missing tests. Prioritize concrete fixes:',
+    icon: ShieldCheck,
+    color: 'text-emerald-400',
+  },
+  {
+    label: 'Debug',
+    prompt: 'Debug this issue systematically. Identify the likely root cause, inspect the relevant files, and implement the fix:',
+    icon: Bug,
+    color: 'text-red-400',
+  },
+  {
+    label: 'Plan',
+    prompt: 'Create an implementation plan with milestones, impacted files, acceptance criteria, and verification steps for:',
+    icon: ListChecks,
+    color: 'text-amber-400',
+  },
+  {
+    label: 'Docs',
+    prompt: 'Improve the documentation for this project. Cover setup, architecture, workflows, and troubleshooting:',
+    icon: FileText,
+    color: 'text-blue-400',
+  },
+];
+
+const COMMAND_MODES: Array<{
+  id: 'auto' | 'research' | 'build' | 'debug' | 'review';
+  label: string;
+  instruction: string;
+  icon: LucideIcon;
+}> = [
+  {
+    id: 'auto',
+    label: 'Auto',
+    instruction: 'Choose the best execution strategy for the task.',
+    icon: Wand2,
+  },
+  {
+    id: 'research',
+    label: 'Research',
+    instruction: 'Prioritize evidence gathering, source comparison, and synthesis before recommendations.',
+    icon: Globe,
+  },
+  {
+    id: 'build',
+    label: 'Build',
+    instruction: 'Prioritize implementation, UI polish, working controls, and verification.',
+    icon: Braces,
+  },
+  {
+    id: 'debug',
+    label: 'Debug',
+    instruction: 'Prioritize reproduction, root-cause analysis, minimal fixes, and regression checks.',
+    icon: Bug,
+  },
+  {
+    id: 'review',
+    label: 'Review',
+    instruction: 'Prioritize correctness risks, UX issues, maintainability, and missing tests.',
+    icon: ShieldCheck,
+  },
+];
+
+const CONTEXT_OPTIONS: Array<{
+  id: 'workspace' | 'web' | 'code' | 'terminal' | 'visual';
+  label: string;
+  instruction: string;
+  icon: LucideIcon;
+}> = [
+  {
+    id: 'workspace',
+    label: 'Workspace',
+    instruction: 'Inspect the local workspace and respect existing project patterns.',
+    icon: FolderOpen,
+  },
+  {
+    id: 'web',
+    label: 'Web',
+    instruction: 'Browse only when current facts, citations, or external verification are needed.',
+    icon: Network,
+  },
+  {
+    id: 'code',
+    label: 'Code',
+    instruction: 'Read and modify source files as needed, keeping edits scoped and verifiable.',
+    icon: Braces,
+  },
+  {
+    id: 'terminal',
+    label: 'Terminal',
+    instruction: 'Run safe local commands for inspection, checks, and development servers.',
+    icon: Terminal,
+  },
+  {
+    id: 'visual',
+    label: 'Visual QA',
+    instruction: 'Validate UI behavior, responsiveness, layout, and console health in browser checks.',
+    icon: MonitorCheck,
+  },
+];
+
+const DECK_METRICS = [
+  { label: 'Modes', value: COMMAND_MODES.length.toString(), icon: Cpu },
+  { label: 'Context', value: CONTEXT_OPTIONS.length.toString(), icon: Layers3 },
+  { label: 'Checks', value: '3', icon: CheckCircle2 },
+];
+
+const COMPOSER_DRAFT_STORAGE_KEY = 'manus-composer-draft';
+const RECENT_OBJECTIVES_STORAGE_KEY = 'manus-recent-objectives';
+
+interface RecentObjective {
+  id: string;
+  text: string;
+  mode: string;
+  createdAt: number;
+}
+
+async function writeTextToClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    document.execCommand('copy');
+    document.body.removeChild(textarea);
+  }
+}
+
+export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+  composerDraft,
+  onShowActivity,
+  onShowPromptLibrary,
+  onShowTemplates,
+}) => {
+  const { currentSessionId, status, updateStatus } = useAgentStore();
+  const { flags } = useFeatureFlags();
+  const [inputValue, setInputValue] = useState(() => {
+    try {
+      return window.localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [activeMode, setActiveMode] = useState<(typeof COMMAND_MODES)[number]['id']>('auto');
+  const [enabledContext, setEnabledContext] = useState<string[]>(['workspace', 'code', 'visual']);
+  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const [showBriefPreview, setShowBriefPreview] = useState(false);
+  const [copiedBrief, setCopiedBrief] = useState(false);
+  const [recentObjectives, setRecentObjectives] = useState<RecentObjective[]>(() => {
+    try {
+      const stored = window.localStorage.getItem(RECENT_OBJECTIVES_STORAGE_KEY);
+      const parsed = stored ? JSON.parse(stored) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [clipboardToast, setClipboardToast] = useState<{text: string, visible: boolean} | null>(null);
+  const [pinnedMessages] = useState([
+    {
+      id: 'pin-1',
+      messageId: 'msg-1',
+      content: 'Key insight: The React component should use useMemo for expensive calculations and implement proper cleanup in useEffect.',
+      author: 'Assistant',
+      pinnedAt: Date.now() - 3600000,
+      pinnedBy: 'User',
+    },
+  ]);
+  const { session, messages: persistedMessages } = useSession(currentSessionId || '');
+  const { events, tokensUsed, currentThought, status: agentStatus, isRunning, executeTask, abort } = useAgentStream();
+  const wordCount = inputValue.trim() ? inputValue.trim().split(/\s+/).length : 0;
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (agentStatus !== 'idle') {
+      updateStatus(agentStatus as any);
+    }
+  }, [agentStatus, updateStatus]);
+
+  useEffect(() => {
+     // Request notification permission initially
+     NotificationService.requestPermission();
+  }, []);
+
+  useEffect(() => {
+    try {
+      if (inputValue.trim()) {
+        window.localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, inputValue);
+      } else {
+        window.localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
+      }
+    } catch {
+      // localStorage may be unavailable in restricted browser contexts.
+    }
+  }, [inputValue]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(RECENT_OBJECTIVES_STORAGE_KEY, JSON.stringify(recentObjectives));
+    } catch {
+      // localStorage may be unavailable in restricted browser contexts.
+    }
+  }, [recentObjectives]);
+
+  useEffect(() => {
+     // Check last event for completion/error
+     if (events.length > 0 && currentSessionId) {
+        const lastEvent = events[events.length - 1];
+        if (lastEvent.type === 'final_answer') {
+           NotificationService.agentTaskComplete(currentSessionId, 'Task execution finished');
+        } else if (lastEvent.type === 'error') {
+           NotificationService.agentError(currentSessionId, lastEvent.message);
+        } else if (lastEvent.type === 'breakpoint_hit') {
+           NotificationService.agentNeedsApproval(currentSessionId, lastEvent.actionDescription || 'Approval needed');
+        }
+     }
+  }, [events, currentSessionId]);
+
+  useEffect(() => {
+     // Handle File Drops
+     const onFiles = (e: any) => {
+        const files: File[] = e.detail.files;
+        setAttachedFiles(prev => [...prev, ...files]);
+        if (files.length === 1) {
+           setInputValue(prev => prev + `\n[Attached File: ${files[0].name}]`);
+        } else {
+           setInputValue(prev => prev + `\n[Attached ${files.length} Files]`);
+        }
+     };
+     const onUrl = (e: any) => {
+        setInputValue(prev => prev + `\nAnalyze this page: ${e.detail.url}`);
+     };
+     const onClipboard = (e: any) => {
+        setClipboardToast({ text: e.detail.text, visible: true });
+        setTimeout(() => setClipboardToast(prev => prev ? { ...prev, visible: false } : null), 4000);
+     };
+
+     window.addEventListener('files-dropped', onFiles);
+     window.addEventListener('url-dropped', onUrl);
+     window.addEventListener('clipboard-captured', onClipboard);
+
+     return () => {
+        window.removeEventListener('files-dropped', onFiles);
+        window.removeEventListener('url-dropped', onUrl);
+        window.removeEventListener('clipboard-captured', onClipboard);
+     };
+  }, []);
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!composerDraft?.text) return;
+
+    setInputValue((prev) => {
+      if (!prev.trim()) return composerDraft.text;
+      return `${prev.trimEnd()}\n\n${composerDraft.text}`;
+    });
+
+    requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.style.height = 'auto';
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 200)}px`;
+    });
+  }, [composerDraft?.id, composerDraft?.text]);
+
+  const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    let val = e.target.value;
+
+    // Parse @paste
+    if (val.includes('@paste')) {
+       const hist = ClipboardMonitor.getHistory();
+       if (hist.length > 0) {
+          val = val.replace('@paste', `\n\`\`\`\n${hist[0]}\n\`\`\`\n`);
+       }
+    }
+
+    setInputValue(val);
+    e.target.style.height = 'auto';
+    e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
+  };
+
+  const handleSend = () => {
+     if (!inputValue.trim()) return;
+     rememberObjective(inputValue.trim());
+     executeTask(buildTaskPayload(), currentSessionId || undefined);
+     setInputValue('');
+     setAttachedFiles([]);
+     setShowBriefPreview(false);
+  };
+
+  const insertComposerText = useCallback((text: string) => {
+    setInputValue(prev => prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+
+  const selectedMode = COMMAND_MODES.find(mode => mode.id === activeMode) || COMMAND_MODES[0];
+  const selectedContext = CONTEXT_OPTIONS.filter(option => enabledContext.includes(option.id));
+
+  const toggleContext = (id: string) => {
+    setEnabledContext(prev => {
+      if (prev.includes(id)) {
+        return prev.length === 1 ? prev : prev.filter(item => item !== id);
+      }
+      return [...prev, id];
+    });
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setAttachedFiles(prev => [...prev, ...files]);
+    setInputValue(prev => {
+      const label = files.length === 1
+        ? `[Attached File: ${files[0].name}]`
+        : `[Attached ${files.length} Files: ${files.map(file => file.name).join(', ')}]`;
+      return prev.trim() ? `${prev.trimEnd()}\n${label}` : label;
+    });
+    e.target.value = '';
+  };
+
+  const buildTaskPayload = () => {
+    const modeLine = `Mode: ${selectedMode.label} - ${selectedMode.instruction}`;
+    const contextLines = selectedContext.map(option => `- ${option.label}: ${option.instruction}`);
+    const fileLines = attachedFiles.map(file => `- ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`);
+
+    return [
+      'Manus command brief',
+      modeLine,
+      'Enabled context:',
+      ...contextLines,
+      attachedFiles.length > 0 ? 'Attached references:' : '',
+      ...fileLines,
+      '',
+      'User objective:',
+      inputValue.trim(),
+    ].filter(Boolean).join('\n');
+  };
+
+  const currentBrief = inputValue.trim() ? buildTaskPayload() : '';
+
+  const rememberObjective = (text: string) => {
+    const item: RecentObjective = {
+      id: `objective_${Date.now()}`,
+      text,
+      mode: selectedMode.label,
+      createdAt: Date.now(),
+    };
+    setRecentObjectives(prev => [
+      item,
+      ...prev.filter(existing => existing.text !== text),
+    ].slice(0, 6));
+  };
+
+  const copyBrief = async () => {
+    if (!currentBrief) return;
+    await writeTextToClipboard(currentBrief);
+    setCopiedBrief(true);
+    setTimeout(() => setCopiedBrief(false), 1600);
+  };
+
+  const refineObjective = () => {
+    const base = inputValue.trim();
+    const contextSummary = selectedContext.map(option => option.label).join(', ');
+    const objective = base || 'Describe the task here.';
+    const refined = [
+      objective,
+      '',
+      'Success criteria:',
+      '- Deliver a working implementation, not only a proposal.',
+      '- Keep changes scoped to the relevant files and existing patterns.',
+      '- Verify with the strongest available local checks.',
+      '',
+      `Execution mode: ${selectedMode.label}`,
+      `Use context: ${contextSummary}`,
+    ].join('\n');
+    setInputValue(refined);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const clearComposer = () => {
+    setInputValue('');
+    setAttachedFiles([]);
+    setShowBriefPreview(false);
+  };
+
+  // Merge persisted messages with events... wait, we only need persisted
+  // because useAgentStream handles active events natively on top of the persisted messages
+  const mappedMessages = persistedMessages.map((m, i) => ({
+    id: m.id ?? `persist-${i}`,
+    role: (m.role === 'system' ? 'user' : m.role) as 'user' | 'assistant',
+    content: m.content,
+    timestamp: m.timestamp ?? Date.now(),
+  }));
+
+  return (
+    <div className="workspace-stage h-full flex flex-col bg-bg-primary relative overflow-hidden">
+      {/* Session Header */}
+      <div className="h-14 border-b border-border-subtle flex items-center justify-between px-6 bg-bg-primary/50 backdrop-blur-xl z-20">
+        <div className="flex items-center gap-4">
+          <div className="group relative">
+            <h2 className="text-sm font-semibold text-text-primary cursor-text select-none">
+              {session?.title || 'New Session'}
+            </h2>
+            <div className="absolute -bottom-1 left-0 w-0 h-[1px] bg-accent-purple transition-all group-hover:w-full" />
+          </div>
+          <div className="flex items-center gap-1">
+            {flags.enableActivityDashboard && (
+              <button
+                onClick={onShowActivity}
+                className="p-1.5 text-text-tertiary hover:text-text-secondary hover:bg-white/5 rounded-lg transition-all"
+                title="Activity Dashboard"
+              >
+                <BarChart3 size={14} />
+              </button>
+            )}
+            {flags.enablePromptLibrary && (
+              <button
+                onClick={onShowPromptLibrary}
+                className="p-1.5 text-text-tertiary hover:text-text-secondary hover:bg-white/5 rounded-lg transition-all"
+                title="Prompt Library"
+              >
+                <BookOpen size={14} />
+              </button>
+            )}
+            {flags.enableSessionTemplates && (
+              <button
+                onClick={onShowTemplates}
+                className="p-1.5 text-text-tertiary hover:text-text-secondary hover:bg-white/5 rounded-lg transition-all"
+                title="Session Templates"
+              >
+                <LayoutTemplate size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <div className="w-64">
+            <TokenUsageDashboard tokensUsed={tokensUsed} maxContextTokens={128000} />
+          </div>
+          <div className={`flex items-center gap-2 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest border transition-all ${
+            status === 'thinking' ? 'bg-accent-purple/10 border-accent-purple/30 text-accent-purple animate-pulse' :
+            status === 'acting' ? 'bg-accent-teal/10 border-accent-teal/30 text-accent-teal' :
+            'bg-bg-tertiary border-border-subtle text-text-tertiary'
+          }`}>
+            {status}
+          </div>
+          {(status === 'thinking' || status === 'acting') && (
+            <button onClick={abort} className="px-3 py-1 bg-red-100 text-red-600 rounded text-xs font-bold uppercase tracking-widest hover:bg-red-200">
+               Abort
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Pinned Messages */}
+      {flags.enablePinnedMessages && pinnedMessages.length > 0 && (
+        <PinnedMessages
+          pinnedMessages={pinnedMessages}
+          onUnpin={(id) => console.log('Unpin:', id)}
+        />
+      )}
+
+      {/* Message Search */}
+      {flags.enableMessageSearch && (
+        <MessageSearch
+          onSearch={(query) => {
+            return mappedMessages
+              .filter(m => m.content.toLowerCase().includes(query.toLowerCase()))
+              .map((m, i) => ({ messageId: m.id, content: m.content, index: i }));
+          }}
+        />
+      )}
+
+      {/* Message Feed */}
+      {mappedMessages.length === 0 && !isRunning ? (
+        <WorkspaceStartPanel
+          onUsePrompt={insertComposerText}
+          onShowPromptLibrary={onShowPromptLibrary}
+          onShowTemplates={onShowTemplates}
+          activeMode={activeMode}
+          onModeChange={setActiveMode}
+          enabledContext={enabledContext}
+          onToggleContext={toggleContext}
+          recentObjectives={recentObjectives}
+        />
+      ) : (
+        <>
+          {(currentThought || isRunning) && (
+            <div className="border-b border-border-subtle bg-bg-secondary/40 px-6 py-3">
+              <div className="mx-auto flex max-w-4xl items-center gap-3 text-xs text-text-secondary">
+                <Sparkles size={14} className="text-accent-purple shrink-0" />
+                <span className="font-medium text-text-primary">
+                  {agentStatus === 'acting' ? 'Acting' : agentStatus === 'thinking' ? 'Thinking' : 'Working'}
+                </span>
+                <span className="min-w-0 truncate text-text-tertiary">
+                  {currentThought || 'Preparing the next agent step'}
+                </span>
+              </div>
+            </div>
+          )}
+          <MessageFeed
+            messages={mappedMessages}
+            isLoading={status === 'thinking' || status === 'acting'}
+          />
+        </>
+      )}
+
+      <BreakpointModal events={events} />
+
+      {/* Task Input Area */}
+      <div className="p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">
+         <AnimatePresence>
+            {clipboardToast?.visible && (
+               <motion.div
+                  initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                  className="absolute -top-12 left-1/2 -translate-x-1/2 bg-bg-secondary border border-border-subtle rounded-full px-4 py-2 shadow-lg flex items-center gap-2 pointer-events-none"
+               >
+                  <ClipboardPaste size={14} className="text-accent-purple" />
+                  <span className="text-xs font-medium text-text-secondary whitespace-nowrap">
+                     Clipboard captured - use <span className="text-accent-teal font-mono">@paste</span> to include
+                  </span>
+               </motion.div>
+            )}
+         </AnimatePresence>
+        <div className="glass rounded-2xl p-4 shadow-2xl relative overflow-hidden group/input border-border-subtle focus-within:border-accent-purple/40 transition-all duration-300">
+          <div className="absolute inset-0 bg-[linear-gradient(135deg,rgba(124,58,237,0.14),rgba(13,148,136,0.09),rgba(245,158,11,0.08))] opacity-0 group-focus-within/input:opacity-100 transition-opacity" />
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            onChange={handleFileSelect}
+            className="hidden"
+          />
+
+          <div className="relative mb-3 flex flex-col gap-3 border-b border-border-subtle/70 pb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/50 p-1">
+                {COMMAND_MODES.map((mode) => (
+                  <button
+                    key={mode.id}
+                    onClick={() => setActiveMode(mode.id)}
+                    className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-semibold transition-all ${
+                      activeMode === mode.id
+                        ? 'bg-text-primary text-bg-primary shadow-sm'
+                        : 'text-text-tertiary hover:bg-white/5 hover:text-text-secondary'
+                    }`}
+                    title={mode.instruction}
+                    type="button"
+                  >
+                    <mode.icon size={13} />
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
+                <span>{wordCount} words</span>
+                <span className="h-1 w-1 rounded-full bg-text-tertiary/40" />
+                <span>{inputValue.length} chars</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  onClick={refineObjective}
+                  className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary"
+                  type="button"
+                >
+                  <Wand2 size={13} className="text-accent-purple" />
+                  Refine
+                </button>
+                <button
+                  onClick={() => setShowBriefPreview(true)}
+                  disabled={!inputValue.trim()}
+                  className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
+                  type="button"
+                >
+                  <Eye size={13} className="text-cyan-400" />
+                  Preview Brief
+                </button>
+                <button
+                  onClick={copyBrief}
+                  disabled={!inputValue.trim()}
+                  className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
+                  type="button"
+                >
+                  {copiedBrief ? <Check size={13} className="text-accent-teal" /> : <Copy size={13} className="text-amber-300" />}
+                  {copiedBrief ? 'Copied' : 'Copy Brief'}
+                </button>
+              </div>
+              <button
+                onClick={clearComposer}
+                disabled={!inputValue.trim() && attachedFiles.length === 0}
+                className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-red-400/30 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
+                type="button"
+              >
+                <RotateCcw size={13} />
+                Clear
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {CONTEXT_OPTIONS.map((option) => {
+                  const isEnabled = enabledContext.includes(option.id);
+                  return (
+                    <button
+                      key={option.id}
+                      onClick={() => toggleContext(option.id)}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                        isEnabled
+                          ? 'border-accent-teal/40 bg-accent-teal/10 text-text-secondary'
+                          : 'border-border-subtle bg-bg-secondary/60 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
+                      }`}
+                      title={option.instruction}
+                      type="button"
+                    >
+                      <option.icon size={13} className={isEnabled ? 'text-accent-teal' : undefined} />
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="hidden items-center gap-1.5 lg:flex">
+                {QUICK_ACTIONS.slice(0, 3).map((action) => (
+                  <button
+                    key={action.label}
+                    onClick={() => insertComposerText(action.prompt)}
+                    className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary"
+                    title={action.label}
+                    type="button"
+                  >
+                    <action.icon size={13} className={action.color} />
+                    {action.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {attachedFiles.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {attachedFiles.map((file, index) => (
+                  <button
+                    key={`${file.name}-${index}`}
+                    onClick={() => setAttachedFiles(prev => prev.filter((_, fileIndex) => fileIndex !== index))}
+                    className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-primary/70 px-2.5 py-1 text-[11px] text-text-tertiary transition-colors hover:text-red-300"
+                    title="Remove attachment"
+                    type="button"
+                  >
+                    <Paperclip size={12} />
+                    {file.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-end gap-3 min-h-[44px]">
+             <button
+               id="tip-drag-files"
+               onClick={() => fileInputRef.current?.click()}
+               className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-white/5 rounded-xl"
+               title="Attach file"
+               type="button"
+             >
+                <Paperclip size={18} />
+             </button>
+             <textarea
+                id="tip-cmd-k"
+                ref={textareaRef}
+                value={inputValue}
+                onChange={handleInput}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSend();
+                  }
+                }}
+                rows={1}
+                placeholder="Describe your next objective..."
+                className="flex-1 bg-transparent border-none focus:ring-0 text-[15px] py-2.5 placeholder:text-text-tertiary outline-none resize-none min-h-[44px] max-h-[200px]"
+             />
+             <div className="flex items-center gap-1">
+                <button
+                  id="tip-agents"
+                  onClick={() => insertComposerText('@planner ')}
+                  className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-white/5 rounded-xl font-mono font-bold"
+                  title="Mention agent"
+                  type="button"
+                >
+                   @
+                </button>
+                <VoiceInputButton
+                  onTranscription={(text) => {
+                    setInputValue(prev => prev + (prev.trim() ? " " : "") + text);
+                  }}
+                />
+                <button
+                  onClick={handleSend}
+                  type="button"
+                  className={`p-2.5 rounded-xl transition-all ${
+                    inputValue.trim()
+                      ? 'bg-accent-purple text-white shadow-lg shadow-accent-purple/20'
+                      : 'text-text-tertiary hover:bg-white/5'
+                  }`}
+                >
+                   <Send size={18} />
+                </button>
+             </div>
+          </div>
+        </div>
+      </div>
+
+      <AnimatePresence>
+        {showBriefPreview && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+            onClick={() => setShowBriefPreview(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, y: 18, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 18, scale: 0.98 }}
+              className="flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-border-subtle bg-bg-secondary shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-border-subtle px-5 py-4">
+                <div>
+                  <div className="text-sm font-semibold text-text-primary">Command Brief Preview</div>
+                  <div className="text-xs text-text-tertiary">This is the exact structured payload that will be sent to the agent.</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={copyBrief}
+                    className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-1.5 text-xs font-medium text-text-secondary hover:border-accent-purple/30"
+                    type="button"
+                  >
+                    {copiedBrief ? <Check size={14} className="text-accent-teal" /> : <Copy size={14} />}
+                    {copiedBrief ? 'Copied' : 'Copy'}
+                  </button>
+                  <button
+                    onClick={() => setShowBriefPreview(false)}
+                    className="rounded-lg p-2 text-text-tertiary hover:bg-bg-tertiary hover:text-text-primary"
+                    type="button"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+              <pre className="flex-1 overflow-auto whitespace-pre-wrap p-5 font-mono text-xs leading-6 text-text-secondary">
+                {currentBrief || 'No objective has been drafted yet.'}
+              </pre>
+              <div className="flex items-center justify-end gap-2 border-t border-border-subtle px-5 py-4">
+                <button
+                  onClick={() => setShowBriefPreview(false)}
+                  className="rounded-lg border border-border-subtle px-4 py-2 text-sm font-medium text-text-secondary hover:bg-bg-tertiary"
+                  type="button"
+                >
+                  Continue Editing
+                </button>
+                <button
+                  onClick={handleSend}
+                  disabled={!inputValue.trim()}
+                  className="flex items-center gap-2 rounded-lg bg-accent-purple px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent-purple/20 disabled:cursor-not-allowed disabled:opacity-50"
+                  type="button"
+                >
+                  <Send size={15} />
+                  Run Brief
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};
+
+const WorkspaceStartPanel: React.FC<{
+  onUsePrompt: (prompt: string) => void;
+  onShowPromptLibrary?: () => void;
+  onShowTemplates?: () => void;
+  activeMode: (typeof COMMAND_MODES)[number]['id'];
+  onModeChange: (mode: (typeof COMMAND_MODES)[number]['id']) => void;
+  enabledContext: string[];
+  onToggleContext: (id: string) => void;
+  recentObjectives: RecentObjective[];
+}> = ({
+  onUsePrompt,
+  onShowPromptLibrary,
+  onShowTemplates,
+  activeMode,
+  onModeChange,
+  enabledContext,
+  onToggleContext,
+  recentObjectives,
+}) => {
+  const featuredActions = QUICK_ACTIONS.slice(0, 4);
+
+  return (
+    <div className="relative flex-1 overflow-y-auto px-6 py-8">
+      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(120deg,rgba(124,58,237,0.14),transparent_32%,rgba(13,148,136,0.12)_62%,rgba(245,158,11,0.10))]" />
+      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.035)_1px,transparent_1px)] bg-[size:48px_48px] opacity-35" />
+
+      <div className="relative mx-auto flex max-w-6xl flex-col gap-6">
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="overflow-hidden rounded-lg border border-border-subtle bg-bg-secondary/75 shadow-2xl shadow-black/30 backdrop-blur-xl"
+        >
+          <div className="grid min-h-[280px] gap-0 lg:grid-cols-[1.25fr_0.75fr]">
+            <div className="flex flex-col justify-between gap-8 p-6 md:p-8">
+              <div className="flex flex-col gap-5">
+                <div className="inline-flex w-fit items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+                  <Sparkles size={13} className="text-accent-purple" />
+                  Manus Command Deck
+                </div>
+                <div className="max-w-3xl">
+                  <h1 className="max-w-3xl text-4xl font-semibold leading-tight text-text-primary">
+                    Build, research, debug, and ship from one adaptive workspace.
+                  </h1>
+                  <p className="mt-3 max-w-2xl text-sm leading-6 text-text-tertiary">
+                    Select the mode, choose the context the agent can use, then launch a task from a reusable prompt, template, or custom objective.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                {DECK_METRICS.map((metric) => (
+                  <div key={metric.label} className="rounded-lg border border-border-subtle bg-bg-primary/60 p-4">
+                    <div className="flex items-center justify-between">
+                      <metric.icon size={16} className="text-accent-teal" />
+                      <span className="font-mono text-lg text-text-primary">{metric.value}</span>
+                    </div>
+                    <div className="mt-3 text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+                      {metric.label}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="border-t border-border-subtle bg-[linear-gradient(155deg,rgba(124,58,237,0.20),rgba(13,148,136,0.11),rgba(10,10,11,0.65))] p-5 lg:border-l lg:border-t-0">
+              <div className="flex h-full flex-col justify-between gap-5 rounded-lg border border-white/10 bg-black/20 p-4">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">Launch Profile</div>
+                    <Gauge size={16} className="text-amber-300" />
+                  </div>
+                  <div className="mt-4 grid gap-2">
+                    {COMMAND_MODES.map((mode) => (
+                      <button
+                        key={mode.id}
+                        onClick={() => onModeChange(mode.id)}
+                        className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left transition-all ${
+                          activeMode === mode.id
+                            ? 'border-white/20 bg-white/[0.12] text-text-primary'
+                            : 'border-white/5 bg-bg-primary/40 text-text-tertiary hover:bg-white/5 hover:text-text-secondary'
+                        }`}
+                        type="button"
+                      >
+                        <span className="flex items-center gap-2 text-sm font-semibold">
+                          <mode.icon size={15} />
+                          {mode.label}
+                        </span>
+                        {activeMode === mode.id && <CheckCircle2 size={14} className="text-accent-teal" />}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => onUsePrompt('Create a concise plan, then execute the first high-impact improvement. Verify the result with lint, build, and browser smoke checks.')}
+                  className="flex items-center justify-between rounded-lg bg-text-primary px-4 py-3 text-sm font-semibold text-bg-primary transition-transform hover:translate-y-[-1px]"
+                  type="button"
+                >
+                  Prime a Launch Brief
+                  <ArrowRight size={16} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </motion.div>
+
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {featuredActions.map((action) => (
+            <motion.button
+              key={action.label}
+              onClick={() => onUsePrompt(action.prompt)}
+              whileHover={{ y: -3 }}
+              className="group flex min-h-40 flex-col items-start justify-between rounded-lg border border-border-subtle bg-bg-secondary/80 p-4 text-left shadow-lg shadow-black/20 transition-colors hover:border-accent-purple/30 hover:bg-bg-tertiary/80"
+              type="button"
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border-subtle bg-[linear-gradient(135deg,rgba(255,255,255,0.08),rgba(255,255,255,0.02))]">
+                <action.icon size={18} className={action.color} />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-text-primary group-hover:text-accent-purple">
+                  {action.label}
+                </h3>
+                <p className="mt-1 line-clamp-3 text-xs leading-5 text-text-tertiary">
+                  {action.prompt}
+                </p>
+              </div>
+            </motion.button>
+          ))}
+        </div>
+
+        <div className="rounded-lg border border-border-subtle bg-bg-secondary/70 p-4 backdrop-blur-xl">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-semibold text-text-primary">Context Channels</div>
+              <div className="text-xs text-text-tertiary">Every selected channel is included in the command brief.</div>
+            </div>
+            <Workflow size={18} className="text-accent-teal" />
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+            {CONTEXT_OPTIONS.map((option) => {
+              const isEnabled = enabledContext.includes(option.id);
+              return (
+                <button
+                  key={option.id}
+                  onClick={() => onToggleContext(option.id)}
+                  className={`flex min-h-24 flex-col justify-between rounded-lg border p-3 text-left transition-colors ${
+                    isEnabled
+                      ? 'border-accent-teal/40 bg-accent-teal/10 text-text-primary'
+                      : 'border-border-subtle bg-bg-primary/50 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
+                  }`}
+                  type="button"
+                >
+                  <div className="flex items-center justify-between">
+                    <option.icon size={16} className={isEnabled ? 'text-accent-teal' : undefined} />
+                    {isEnabled && <CheckCircle2 size={14} className="text-accent-teal" />}
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold">{option.label}</div>
+                    <div className="mt-1 line-clamp-2 text-[11px] leading-4 opacity-70">{option.instruction}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {recentObjectives.length > 0 && (
+          <div className="rounded-lg border border-border-subtle bg-bg-secondary/70 p-4 backdrop-blur-xl">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-semibold text-text-primary">Recent Objectives</div>
+                <div className="text-xs text-text-tertiary">Restart a previous brief without leaving the workspace.</div>
+              </div>
+              <History size={18} className="text-amber-300" />
+            </div>
+            <div className="grid gap-2 md:grid-cols-2">
+              {recentObjectives.map((objective) => (
+                <button
+                  key={objective.id}
+                  onClick={() => onUsePrompt(objective.text)}
+                  className="group rounded-lg border border-border-subtle bg-bg-primary/50 p-3 text-left transition-colors hover:border-accent-purple/30 hover:bg-bg-tertiary/70"
+                  type="button"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-accent-teal">
+                      {objective.mode}
+                    </span>
+                    <span className="text-[10px] text-text-tertiary">
+                      {new Date(objective.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </span>
+                  </div>
+                  <p className="mt-2 line-clamp-2 text-xs leading-5 text-text-secondary group-hover:text-text-primary">
+                    {objective.text}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="grid gap-3 md:grid-cols-2">
+          <button
+            onClick={onShowPromptLibrary}
+            className="flex items-center justify-between rounded-lg border border-border-subtle bg-bg-secondary/70 px-4 py-3 text-left transition-colors hover:border-accent-purple/30 hover:bg-bg-tertiary/80 disabled:cursor-not-allowed disabled:opacity-50"
+            type="button"
+            disabled={!onShowPromptLibrary}
+          >
+            <div className="flex items-center gap-3">
+              <BookOpen size={18} className="text-accent-purple" />
+              <div>
+                <div className="text-sm font-semibold text-text-primary">Prompt Library</div>
+                <div className="text-xs text-text-tertiary">Saved prompts, favorites, tags, and reusable task starters.</div>
+              </div>
+            </div>
+          </button>
+          <button
+            onClick={onShowTemplates}
+            className="flex items-center justify-between rounded-lg border border-border-subtle bg-bg-secondary/70 px-4 py-3 text-left transition-colors hover:border-accent-purple/30 hover:bg-bg-tertiary/80 disabled:cursor-not-allowed disabled:opacity-50"
+            type="button"
+            disabled={!onShowTemplates}
+          >
+            <div className="flex items-center gap-3">
+              <LayoutTemplate size={18} className="text-accent-teal" />
+              <div>
+                <div className="text-sm font-semibold text-text-primary">Session Templates</div>
+                <div className="text-xs text-text-tertiary">Create a categorized session with a prepared first objective.</div>
+              </div>
+            </div>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

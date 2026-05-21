@@ -1,0 +1,81 @@
+
+
+
+import React from 'react';
+import { Handle, Position } from '@xyflow/react';
+import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow } from 'lucide-react';
+
+const BaseNode: React.FC<{
+  title: string;
+  icon: React.ElementType;
+  colorClass: string;
+  isDiamond?: boolean;
+  isCircular?: boolean;
+}> = ({ title, icon: Icon, colorClass, isDiamond, isCircular }) => {
+  if (isDiamond) {
+    return (
+      <div className={`relative w-24 h-24 flex items-center justify-center rotate-45 border-2 ${colorClass} bg-bg-secondary shadow-lg rounded-sm`}>
+        <Handle type="target" position={Position.Top} className="-rotate-45" />
+        <div className="-rotate-45 flex flex-col items-center gap-1">
+          <Icon size={16} />
+        </div>
+        <Handle type="source" position={Position.Bottom} className="-rotate-45" />
+      </div>
+    );
+  }
+
+  if (isCircular) {
+    return (
+      <div className={`w-20 h-20 rounded-full border-2 ${colorClass} bg-bg-secondary flex items-center justify-center shadow-lg relative`}>
+        <Handle type="target" position={Position.Top} />
+        <Icon size={20} />
+        <Handle type="source" position={Position.Bottom} />
+      </div>
+    );
+  }
+
+  return (
+    <div className={`min-w-[150px] px-4 py-3 rounded-xl border-l-4 ${colorClass} bg-bg-secondary shadow-lg border border-y-border-subtle border-r-border-subtle relative`}>
+      <Handle type="target" position={Position.Top} className="opacity-0 group-hover:opacity-100" />
+      <div className="flex items-center gap-2 font-semibold text-xs text-text-primary">
+        <Icon size={14} className="opacity-70" />
+        {title}
+      </div>
+      <Handle type="source" position={Position.Bottom} className="opacity-0 group-hover:opacity-100" />
+    </div>
+  );
+};
+
+export const UserMessageNode: React.FC<any> = ({ data }) => (
+  <BaseNode title={data?.label || 'User Message'} icon={MessageSquare} colorClass="border-l-blue-500" />
+);
+
+export const ToolCallNode: React.FC<any> = ({ data }) => (
+  <BaseNode title={data?.label || 'Tool Call'} icon={Terminal} colorClass="border-l-purple-500" />
+);
+
+export const ConditionNode: React.FC<any> = ({ data }) => (
+  <BaseNode title={data?.label || 'If/Else'} icon={GitBranch} colorClass="border-amber-500" isDiamond />
+);
+
+export const LoopNode: React.FC<any> = ({ data }) => (
+  <BaseNode title={data?.label || 'Loop'} icon={Repeat} colorClass="border-accent-teal" isCircular />
+);
+
+export const ParallelNode: React.FC<any> = ({ data }) => (
+  <BaseNode title={data?.label || 'Parallel'} icon={SplitSquareHorizontal} colorClass="border-l-pink-500" />
+);
+
+export const SubWorkflowNode: React.FC<any> = ({ data }) => (
+  <BaseNode title={data?.label || 'Sub Workflow'} icon={Workflow} colorClass="border-l-slate-500" />
+);
+
+export const nodeTypes = {
+  UserMessage: UserMessageNode,
+  ToolCall: ToolCallNode,
+  Condition: ConditionNode,
+  Loop: LoopNode,
+  Parallel: ParallelNode,
+  SubWorkflow: SubWorkflowNode,
+};
+

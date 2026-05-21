@@ -1,0 +1,83 @@
+
+
+
+import React, { useEffect, useState } from 'react';
+import { permissionManager, PermissionRequest, PermissionResponse, PermissionScope } from '../../agent-core/security/permissions';
+import { ShieldAlert } from 'lucide-react';
+
+interface PendingRequest {
+   id: string;
+   req: PermissionRequest;
+   callback: (res: PermissionResponse) => void;
+}
+
+export const PermissionPromptOverlay: React.FC = () => {
+  const [requests, setRequests] = useState<PendingRequest[]>([]);
+
+  useEffect(() => {
+    const handleRequest = (req: PermissionRequest, callback: (res: PermissionResponse) => void) => {
+       setRequests(prev => [...prev, { id: crypto.randomUUID(), req, callback }]);
+    };
+
+    permissionManager.on('request', handleRequest);
+    return () => {
+       permissionManager.off('request', handleRequest);
+    }
+  }, []);
+
+  if (requests.length === 0) return null;
+
+  const currentRequest = requests[0];
+
+  const handleRespond = (granted: boolean, scope: PermissionScope) => {
+     currentRequest.callback({ granted, scope });
+     setRequests(prev => prev.slice(1));
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div className="bg-bg-secondary border border-border-subtle w-full max-w-md rounded-2xl overflow-hidden shadow-2xl flex flex-col p-6 animate-in slide-in-from-bottom-4">
+        <div className="flex items-center gap-3 text-amber-500 mb-4">
+           <ShieldAlert size={28} />
+           <h2 className="text-xl font-bold">Permission Required</h2>
+        </div>
+
+        <p className="text-text-secondary text-sm mb-6">
+           Manus wants to <strong className="text-text-primary">{currentRequest.req.actionDescription}</strong> using the <span className="font-mono text-accent-purple">{currentRequest.req.toolName}</span> tool.
+        </p>
+
+        <div className="grid grid-cols-1 gap-3">
+           <button
+             onClick={() => handleRespond(true, 'always')}
+             className="w-full text-left p-3 rounded-lg border border-border-subtle bg-bg-primary hover:border-accent-purple hover:bg-accent-purple/10 flex flex-col transition-colors"
+           >
+              <span className="font-bold text-sm">Allow always</span>
+              <span className="text-xs text-text-tertiary">Grant permission permanently</span>
+           </button>
+           <button
+             onClick={() => handleRespond(true, 'session')}
+             className="w-full text-left p-3 rounded-lg border border-border-subtle bg-bg-primary hover:border-accent-purple hover:bg-accent-purple/10 flex flex-col transition-colors"
+           >
+              <span className="font-bold text-sm">Allow this session</span>
+              <span className="text-xs text-text-tertiary">Grant until you close the app</span>
+           </button>
+           <button
+             onClick={() => handleRespond(true, 'once')}
+             className="w-full text-left p-3 rounded-lg border border-border-subtle bg-bg-primary hover:border-accent-purple hover:bg-accent-purple/10 flex flex-col transition-colors"
+           >
+              <span className="font-bold text-sm">Allow once</span>
+              <span className="text-xs text-text-tertiary">Ask again next time</span>
+           </button>
+           <button
+             onClick={() => handleRespond(false, 'once')}
+             className="w-full text-left p-3 rounded-lg border border-red-500/50 bg-red-500/10 hover:border-red-500 hover:bg-red-500/20 flex flex-col transition-colors mt-2"
+           >
+              <span className="font-bold text-red-500 text-sm">Deny</span>
+              <span className="text-xs text-red-500/70">Block this action</span>
+           </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+

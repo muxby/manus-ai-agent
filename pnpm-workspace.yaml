@@ -1,0 +1,8 @@
+allowBuilds:
+  '@google/genai': true
+  better-sqlite3: true
+  core-js: true
+  esbuild: true
+  keytar: true
+  protobufjs: true
+  sharp: true
