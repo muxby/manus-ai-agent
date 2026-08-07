@@ -92,7 +92,7 @@ export const GlobalVoiceCommandOverlay: React.FC = () => {
 
         <button
           onClick={() => setActive(false)}
-          className="relative z-10 p-2 text-text-tertiary hover:bg-white/10 rounded-full hover:text-white transition-colors"
+          className="relative z-10 p-2 text-text-tertiary hover:bg-hover-strong rounded-full hover:text-white transition-colors"
         >
           <X size={16} />
         </button>

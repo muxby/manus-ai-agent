@@ -1,0 +1,140 @@
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+
+export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
+
+export interface TaskQueueItem {
+  id: string;
+  sessionId: string;
+  title: string;
+  payload: string;
+  status: TaskQueueStatus;
+  createdAt: number;
+  updatedAt: number;
+  startedAt?: number;
+  completedAt?: number;
+  error?: string;
+  profileId?: string;
+  attempts: number;
+}
+
+interface EnqueueTaskInput {
+  id?: string;
+  sessionId: string;
+  title: string;
+  payload: string;
+  profileId?: string;
+}
+
+interface TaskQueueState {
+  tasks: TaskQueueItem[];
+  runnerEnabled: boolean;
+  enqueueTask: (task: EnqueueTaskInput) => string;
+  startTask: (id: string) => void;
+  pauseTask: (id: string) => void;
+  resumeTask: (id: string) => void;
+  requeueTask: (id: string) => void;
+  cancelTask: (id: string) => void;
+  completeTask: (id: string) => void;
+  failTask: (id: string, error?: string) => void;
+  setRunnerEnabled: (enabled: boolean) => void;
+  clearFinished: () => void;
+}
+
+function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQueueItem>): TaskQueueItem[] {
+  return tasks.map((task) =>
+    task.id === id
+      ? {
+          ...task,
+          ...updates,
+          updatedAt: Date.now(),
+        }
+      : task
+  );
+}
+
+export const useTaskQueueStore = create<TaskQueueState>()(
+  persist(
+    (set) => ({
+      tasks: [],
+      runnerEnabled: true,
+      enqueueTask: (input) => {
+        const id = input.id || `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const task: TaskQueueItem = {
+          id,
+          sessionId: input.sessionId,
+          title: input.title,
+          payload: input.payload,
+          profileId: input.profileId,
+          status: 'queued',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          attempts: 0,
+        };
+        set((state) => ({
+          tasks: [
+            task,
+            ...state.tasks.filter((task) => task.id !== id),
+          ].slice(0, 100),
+        }));
+        return id;
+      },
+      startTask: (id) =>
+        set((state) => ({
+          tasks: updateTask(state.tasks, id, {
+            status: 'running',
+            startedAt: Date.now(),
+            attempts: (state.tasks.find(task => task.id === id)?.attempts || 0) + 1,
+            error: undefined,
+          }),
+        })),
+      pauseTask: (id) =>
+        set((state) => ({
+          tasks: updateTask(state.tasks, id, { status: 'paused' }),
+        })),
+      resumeTask: (id) =>
+        set((state) => ({
+          tasks: updateTask(state.tasks, id, { status: 'queued', error: undefined }),
+        })),
+      requeueTask: (id) =>
+        set((state) => ({
+          tasks: updateTask(state.tasks, id, {
+            status: 'queued',
+            completedAt: undefined,
+            error: undefined,
+          }),
+        })),
+      cancelTask: (id) =>
+        set((state) => ({
+          tasks: updateTask(state.tasks, id, {
+            status: 'cancelled',
+            completedAt: Date.now(),
+          }),
+        })),
+      completeTask: (id) =>
+        set((state) => ({
+          tasks: updateTask(state.tasks, id, {
+            status: 'completed',
+            completedAt: Date.now(),
+          }),
+        })),
+      failTask: (id, error) =>
+        set((state) => ({
+          tasks: updateTask(state.tasks, id, {
+            status: 'failed',
+            completedAt: Date.now(),
+            error,
+          }),
+        })),
+      setRunnerEnabled: (enabled) => set({ runnerEnabled: enabled }),
+      clearFinished: () =>
+        set((state) => ({
+          tasks: state.tasks.filter((task) => task.status === 'queued' || task.status === 'running' || task.status === 'paused'),
+        })),
+    }),
+    {
+      name: 'manus-task-queue-store',
+      storage: createJSONStorage(() => localStorage),
+    }
+  )
+);

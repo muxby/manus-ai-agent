@@ -10,9 +10,50 @@ import { invoke } from "./ipc";
 // Re-export invoke for backward compatibility
 export { invoke } from "./ipc";
 
-// Mock listen for event subscriptions
-export function listen(event: string, handler: (event: any) => void): Promise<() => void> {
-  return Promise.resolve(() => {});
+type EventHandler = (event: any) => void;
+
+const localListeners = new Map<string, Set<EventHandler>>();
+let localAgentRunning = false;
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && (
+    "__TAURI_INTERNALS__" in window ||
+    "__TAURI__" in window
+  );
+}
+
+function emitLocalEvent(event: string, payload: any): void {
+  const listeners = localListeners.get(event);
+  if (!listeners?.size) return;
+
+  queueMicrotask(() => {
+    for (const handler of Array.from(listeners)) {
+      handler({ event, payload });
+    }
+  });
+}
+
+// Event subscription wrapper with a local browser fallback for Vite dev mode.
+export async function listen(event: string, handler: EventHandler): Promise<() => void> {
+  if (isTauriRuntime()) {
+    try {
+      const tauriEvents = await import("@tauri-apps/api/event" as any);
+      return tauriEvents.listen(event, handler);
+    } catch {
+      // Fall through to the local event bus when Tauri events are unavailable.
+    }
+  }
+
+  const listeners = localListeners.get(event) ?? new Set<EventHandler>();
+  listeners.add(handler);
+  localListeners.set(event, listeners);
+
+  return () => {
+    listeners.delete(handler);
+    if (listeners.size === 0) {
+      localListeners.delete(event);
+    }
+  };
 }
 
 export async function read_file(args: { path: string }): Promise<string> {
@@ -493,16 +534,51 @@ export const vault = {
 
 // Agent IPC helpers for frontend-to-backend agent control
 export const agentIPC = {
-  start: (_text: string, _sessionId?: string) => invoke('agent_start', { text: _text, session_id: _sessionId }),
-  abort: () => invoke('agent_abort'),
-  isRunning: () => invoke<boolean>('is_agent_running'),
-  emitEvent: (_event: any) => invoke('emit_agent_event', _event),
+  start: async (_text: string, _sessionId?: string) => {
+    if (isTauriRuntime()) {
+      return invoke('agent_start', { text: _text, session_id: _sessionId });
+    }
+
+    const sessionId = _sessionId || `session_${Date.now()}`;
+    localAgentRunning = true;
+    emitLocalEvent('agent:start', { text: _text, sessionId });
+  },
+  abort: async () => {
+    if (isTauriRuntime()) {
+      return invoke('agent_abort');
+    }
+
+    localAgentRunning = false;
+    emitLocalEvent('agent:event', {
+      type: 'error',
+      message: 'Agent was aborted by user.',
+      recoverable: true,
+      timestamp: Date.now(),
+    });
+  },
+  isRunning: async () => {
+    if (isTauriRuntime()) {
+      return invoke<boolean>('is_agent_running');
+    }
+
+    return localAgentRunning;
+  },
+  emitEvent: async (_event: any) => {
+    if (isTauriRuntime()) {
+      return invoke('emit_agent_event', _event);
+    }
+
+    if (_event?.type === 'final_answer' || _event?.type === 'error') {
+      localAgentRunning = false;
+    }
+    emitLocalEvent('agent:event', _event);
+  },
 };
 
 // Mock backend emit for local dev without Tauri
 export const mockBackend = {
   emit: (_channel: string, _payload: any) => {
-    // Stub for local development
+    emitLocalEvent(_channel, _payload);
   },
 };
 

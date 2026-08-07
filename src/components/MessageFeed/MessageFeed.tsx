@@ -38,7 +38,7 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
   return (
     <div
       ref={parentRef}
-      className="flex-1 overflow-y-auto bg-[#0A0A0B] flex flex-col"
+      className="flex-1 overflow-y-auto bg-bg-primary flex flex-col"
       onScroll={(e) => {
         const el = e.currentTarget;
         shouldAutoScroll.current =
@@ -74,9 +74,9 @@ const LoadingMessage = () => (
   <div className="p-4 border-l-4 border-purple-500">
     <div className="flex items-center gap-2">
       <div className="animate-pulse h-4 w-4 bg-purple-500 rounded-full" />
-      <div className="animate-pulse h-4 w-32 bg-gray-700 rounded" />
+      <div className="animate-pulse h-4 w-32 bg-bg-tertiary rounded" />
     </div>
-    <p className="text-xs text-gray-500 mt-1">Thinking...</p>
+    <p className="text-xs text-text-tertiary mt-1">Thinking...</p>
   </div>
 );
 

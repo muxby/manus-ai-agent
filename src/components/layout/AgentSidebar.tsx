@@ -13,13 +13,18 @@ import {
   BarChart3,
   BookOpen,
   Sparkles,
+  Star,
 } from 'lucide-react';
 import { useAgentStore, AgentSession } from '../../store/useAgentStore';
+import { useCostStore } from '../../store/useCostStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { providerRegistry } from '../../providers/ProviderRegistry';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { MemoryMonitor, MemoryUsage } from '../../agent-core/os/MemoryMonitor';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
-import { useSessionSearch, GroupedSessions } from '../../hooks/useSessionSearch';
+import { useSessionSearch } from '../../hooks/useSessionSearch';
 import { SessionContextMenu } from './SessionContextMenu';
+import { ConfirmDialog, PromptDialog } from '../ui/SessionDialogs';
 import { ExportDialog, ExportFormat } from '../Export/ExportDialog';
 import { ExportService } from '../../agent-core/export';
 import { SessionFolders } from './SessionFolders';
@@ -27,16 +32,35 @@ import { SessionFolder } from './SessionFolders';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 
+/** 2481 -> "2.5K", 1_250_000 -> "1.3M". Keeps the footer readout to a fixed width. */
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
+  return String(tokens);
+}
+
+/** Sub-cent costs still need to read as non-zero, hence the 4-decimal branch. */
+function formatCostUsd(costUsd: number): string {
+  if (costUsd <= 0) return '$0.00';
+  if (costUsd < 0.01) return `$${costUsd.toFixed(4)}`;
+  return `$${costUsd.toFixed(2)}`;
+}
+
 const SessionItem = React.memo(({
-  session, isActive, onClick, onContextMenu
+  session, isActive, onClick, onContextMenu, onToggleFavorite
 }: {
   session: AgentSession;
   isActive: boolean;
   onClick: (id: string) => void;
   onContextMenu: (e: React.MouseEvent, session: AgentSession) => void;
+  onToggleFavorite: (id: string) => void;
 }) => {
   const handleClick = useCallback(() => onClick(session.id), [onClick, session.id]);
   const handleContext = useCallback((e: React.MouseEvent) => onContextMenu(e, session), [onContextMenu, session]);
+  const handleFavorite = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    onToggleFavorite(session.id);
+  }, [onToggleFavorite, session.id]);
 
   return (
     <div
@@ -54,8 +78,11 @@ const SessionItem = React.memo(({
         session.status === 'failed' ? 'bg-red-500' : 'bg-text-tertiary'
       }`} />
       <div className="flex-1 min-w-0">
-        <div className="text-[13px] font-medium text-text-secondary truncate group-hover:text-text-primary transition-colors">
-          {session.title}
+        <div className="flex items-center gap-1.5">
+          <div className="text-[13px] font-medium text-text-secondary truncate group-hover:text-text-primary transition-colors">
+            {session.title}
+          </div>
+          {session.favorite && <Star size={10} className="shrink-0 fill-amber-300 text-amber-300" />}
         </div>
         <div className="text-[10px] text-text-tertiary flex items-center gap-1">
           <Clock size={10} />
@@ -63,8 +90,19 @@ const SessionItem = React.memo(({
         </div>
       </div>
       <button
+        onClick={handleFavorite}
+        className={`p-1 rounded transition-all ${
+          session.favorite
+            ? 'text-amber-300 hover:bg-amber-300/10'
+            : 'text-text-tertiary opacity-0 hover:bg-hover-overlay hover:text-amber-300 group-hover:opacity-100'
+        }`}
+        title={session.favorite ? 'Remove from favorites' : 'Add to favorites'}
+      >
+        <Star size={14} className={session.favorite ? 'fill-current' : undefined} />
+      </button>
+      <button
         onClick={(e) => { e.stopPropagation(); onContextMenu(e, session); }}
-        className="opacity-0 group-hover:opacity-100 p-1 hover:bg-white/5 rounded transition-all text-text-tertiary hover:text-text-secondary"
+        className="opacity-0 group-hover:opacity-100 p-1 hover:bg-hover-overlay rounded transition-all text-text-tertiary hover:text-text-secondary"
         title="Session options"
       >
         <MoreVertical size={14} />
@@ -84,9 +122,13 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   onShowPromptLibrary,
   onShowTemplates,
 }) => {
-  const { sessions, currentSessionId, setCurrentSession, addSession, status } = useAgentStore();
+  const { sessions, currentSessionId, setCurrentSession, addSession, updateSession, toggleSessionFavorite, status } = useAgentStore();
   const { flags } = useFeatureFlags();
+  const costRecords = useCostStore((state) => state.records);
+  const modelConfig = useSettingsStore((state) => state.modelConfig);
   const [searchQuery, setSearchQuery] = useState('');
+  const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<AgentSession['status'] | 'all'>('all');
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [isPending, startTransition] = useTransition();
   const [memUsage, setMemUsage] = useState<MemoryUsage | null>(null);
@@ -95,11 +137,43 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   // Context menu state
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; session: AgentSession } | null>(null);
 
+  // Rename/delete run through in-app dialogs — `prompt()` is a no-op in WebView2.
+  const [renameTarget, setRenameTarget] = useState<AgentSession | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AgentSession | null>(null);
+
   // Export state
   const [exportSession, setExportSession] = useState<AgentSession | null>(null);
   const [exportPreview, setExportPreview] = useState<Record<ExportFormat, string> | undefined>(undefined);
 
-  const { grouped, filteredCount } = useSessionSearch(deferredSearchQuery);
+  const { grouped, filteredCount, totalCount } = useSessionSearch(deferredSearchQuery, {
+    favoriteOnly,
+    status: statusFilter,
+  });
+  const favoriteCount = useMemo(() => sessions.filter(session => session.favorite).length, [sessions]);
+
+  // Real token/cost usage: scoped to the active session when there is one, otherwise all-time.
+  const usage = useMemo(() => {
+    const scoped = currentSessionId
+      ? costRecords.filter(record => record.sessionId === currentSessionId)
+      : costRecords;
+
+    const tokens = scoped.reduce((sum, r) => sum + r.promptTokens + r.completionTokens, 0);
+    const costUsd = scoped.reduce((sum, r) => sum + r.estimatedCostUsd, 0);
+
+    // Prefer the configured model's real context window; fall back to its max output tokens.
+    const contextWindow = providerRegistry
+      .getModelsForProvider(modelConfig.provider)
+      .find(entry => entry.id === modelConfig.model)?.contextWindow
+      ?? modelConfig.maxTokens;
+
+    return {
+      tokens,
+      costUsd,
+      contextWindow,
+      scope: currentSessionId ? 'session' : 'all time',
+      percent: contextWindow > 0 ? Math.min(100, (tokens / contextWindow) * 100) : 0,
+    };
+  }, [costRecords, currentSessionId, modelConfig.provider, modelConfig.model, modelConfig.maxTokens]);
 
   // Build flat list for virtualizer (group headers + session items)
   const flatItems = useMemo(() => {
@@ -139,11 +213,12 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
     const session = contextMenu.session;
 
     switch (actionId) {
+      case 'favorite': {
+        toggleSessionFavorite(session.id);
+        break;
+      }
       case 'rename': {
-        const newTitle = prompt('Rename session:', session.title);
-        if (newTitle && newTitle.trim()) {
-          useAgentStore.getState().updateSession(session.id, { title: newTitle.trim() });
-        }
+        setRenameTarget(session);
         break;
       }
       case 'duplicate': {
@@ -154,6 +229,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           status: 'idle',
           timestamp: Date.now(),
           tags: session.tags,
+          favorite: false,
         });
         break;
       }
@@ -162,14 +238,12 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         break;
       }
       case 'delete': {
-        if (confirm(`Delete "${session.title}"?`)) {
-          useAgentStore.getState().deleteSession(session.id);
-        }
+        setDeleteTarget(session);
         break;
       }
     }
     setContextMenu(null);
-  }, [contextMenu, addSession]);
+  }, [contextMenu, addSession, toggleSessionFavorite]);
 
   const handleExport = useCallback((session: AgentSession) => {
     const mockSessionObj = { id: session.id, title: session.title, status: session.status, created_at: session.timestamp, updated_at: Date.now(), model_id: 'claude-3.5-sonnet', total_tokens: 15320, metadata: { tags: session.tags || [] } };
@@ -234,6 +308,22 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
     return () => window.removeEventListener('system:memory_usage', handleMem);
   }, []);
 
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isTyping = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
+      if (isTyping) return;
+
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        handleNewSession();
+      }
+    };
+
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [handleNewSession]);
+
   const parentRef = useRef<HTMLDivElement>(null);
 
   const rowVirtualizer = useVirtualizer({
@@ -249,25 +339,15 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
 
   return (
     <div className="h-full flex flex-col bg-bg-secondary select-none">
-      {/* Header */}
-      <div className="p-4 flex flex-col gap-4">
-        <div className="flex items-center gap-2">
-          <div className="w-6 h-6 flex items-center justify-center">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <path d="M4 20L12 4L20 20" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-accent-purple"/>
-              <path d="M8 20L12 12L16 20" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-accent-purple opacity-60"/>
-            </svg>
-          </div>
-          <span className="font-bold tracking-tighter text-text-primary text-lg">Manus</span>
-        </div>
-
+      {/* Header — branding lives in the titlebar, so this starts at the primary action */}
+      <div className="p-3 flex flex-col gap-3">
         <button
           onClick={handleNewSession}
           className="flex items-center justify-center gap-2 bg-accent-purple hover:bg-accent-purple/90 text-white font-medium py-2 px-4 rounded-lg transition-all active:scale-[0.98] shadow-lg shadow-accent-purple/20"
         >
           <Plus size={16} />
           <span className="text-sm">New Session</span>
-          <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded opacity-60 ml-1">⌘N</span>
+          <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded opacity-60 ml-1">Ctrl+N</span>
         </button>
 
         <div className="relative group">
@@ -281,6 +361,57 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           />
         </div>
 
+        <div className="flex items-center justify-between gap-2 text-[10px] text-text-tertiary">
+          <span>{filteredCount} of {totalCount} sessions</span>
+          {(favoriteOnly || statusFilter !== 'all' || searchQuery.trim()) && (
+            <button
+              onClick={() => {
+                setFavoriteOnly(false);
+                setStatusFilter('all');
+                setSearchQuery('');
+              }}
+              className="font-medium text-accent-purple hover:text-accent-purple/80"
+              type="button"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            onClick={() => setFavoriteOnly(prev => !prev)}
+            className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+              favoriteOnly
+                ? 'border-amber-300/50 bg-amber-300/10 text-amber-300'
+                : 'border-border-subtle bg-bg-tertiary text-text-tertiary hover:text-text-secondary'
+            }`}
+            type="button"
+          >
+            <Star size={10} className={favoriteOnly ? 'fill-current' : undefined} />
+            Favorites {favoriteCount > 0 ? favoriteCount : ''}
+          </button>
+          {[
+            { id: 'all', label: 'All' },
+            { id: 'running', label: 'Active' },
+            { id: 'completed', label: 'Done' },
+            { id: 'failed', label: 'Failed' },
+          ].map(filter => (
+            <button
+              key={filter.id}
+              onClick={() => setStatusFilter(filter.id as AgentSession['status'] | 'all')}
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                statusFilter === filter.id
+                  ? 'border-accent-purple/50 bg-accent-purple/20 text-accent-purple'
+                  : 'border-border-subtle bg-bg-tertiary text-text-tertiary hover:text-text-secondary'
+              }`}
+              type="button"
+            >
+              {filter.label}
+            </button>
+          ))}
+        </div>
+
         {/* Tags */}
         <div className="flex flex-wrap gap-1.5 mt-2">
           {['Research', 'Coding', 'Writing', 'Analysis', 'Automation'].map(tag => (
@@ -290,7 +421,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
               className={`px-2 py-0.5 text-[10px] font-medium rounded-full border transition-colors ${
                 searchQuery.includes(tag)
                   ? 'bg-accent-purple/20 text-accent-purple border-accent-purple/50'
-                  : 'bg-bg-tertiary text-text-tertiary border-border-subtle hover:text-text-secondary hover:border-gray-500'
+                  : 'bg-bg-tertiary text-text-tertiary border-border-subtle hover:text-text-secondary hover:border-accent-purple/30'
               }`}
             >
               {tag}
@@ -362,6 +493,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
                   isActive={isActive}
                   onClick={handleSessionClick}
                   onContextMenu={handleContextMenu}
+                  onToggleFavorite={toggleSessionFavorite}
                 />
               </div>
             );
@@ -383,7 +515,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         <div className="flex flex-col gap-1">
           <button
             onClick={() => useAgentStore.getState().setView('history')}
-            className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-white/5"
+            className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-hover-overlay"
           >
             <div className="flex items-center gap-2"><Clock size={14} /> History</div>
           </button>
@@ -391,7 +523,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           {flags.enableActivityDashboard && (
             <button
               onClick={onShowActivity}
-              className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-white/5"
+              className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-hover-overlay"
             >
               <div className="flex items-center gap-2"><BarChart3 size={14} /> Activity</div>
             </button>
@@ -400,7 +532,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           {flags.enablePromptLibrary && (
             <button
               onClick={onShowPromptLibrary}
-              className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-white/5"
+              className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-hover-overlay"
             >
               <div className="flex items-center gap-2"><BookOpen size={14} /> Prompts</div>
             </button>
@@ -409,7 +541,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           {flags.enableWorkflows && (
             <button
               onClick={() => useAgentStore.getState().setView('workflows')}
-              className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-white/5"
+              className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-hover-overlay"
             >
               <div className="flex items-center gap-2"><Zap size={14} /> Workflows</div>
             </button>
@@ -418,7 +550,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           {flags.enablePlugins && (
             <button
               onClick={() => useAgentStore.getState().setView('plugins')}
-              className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-white/5"
+              className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-hover-overlay"
             >
               <div className="flex items-center gap-2">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>
@@ -429,22 +561,36 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
 
           <button
             onClick={() => useAgentStore.getState().setView('settings')}
-            className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-white/5"
+            className="flex items-center justify-between text-text-tertiary hover:text-text-secondary transition-colors text-xs font-medium w-full group px-2 py-1.5 rounded-lg hover:bg-hover-overlay"
           >
             <div className="flex items-center gap-2"><Settings size={14} /> Settings</div>
-            <div className="text-[10px] font-mono text-accent-purple bg-accent-purple/10 px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity">
-              Claude 3.5
+            <div
+              className="max-w-[46%] truncate text-[10px] font-mono text-accent-purple bg-accent-purple/10 px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity"
+              title={`${modelConfig.provider} / ${modelConfig.model}`}
+            >
+              {modelConfig.model}
             </div>
           </button>
         </div>
 
         <div className="flex flex-col gap-1.5 pt-2 border-t border-border-subtle/50">
           <div className="flex justify-between items-center text-[10px] text-text-tertiary font-medium uppercase tracking-tighter">
-            <span>Token Usage</span>
-            <span className="text-text-secondary uppercase">2,481 / 100K</span>
+            <span>Tokens ({usage.scope})</span>
+            <span className="text-text-secondary uppercase" title={`${usage.tokens.toLocaleString()} of ${usage.contextWindow.toLocaleString()} tokens`}>
+              {formatTokenCount(usage.tokens)} / {formatTokenCount(usage.contextWindow)}
+            </span>
           </div>
-          <div className="w-full h-1 bg-bg-tertiary rounded-full overflow-hidden mb-2">
-            <motion.div className="h-full bg-accent-purple" initial={{ width: 0 }} animate={{ width: '24%' }} transition={{ duration: 1 }} />
+          <div className="w-full h-1 bg-bg-tertiary rounded-full overflow-hidden">
+            <motion.div
+              className={`h-full ${usage.percent >= 90 ? 'bg-red-500' : usage.percent >= 70 ? 'bg-amber-400' : 'bg-accent-purple'}`}
+              initial={{ width: 0 }}
+              animate={{ width: `${usage.percent}%` }}
+              transition={{ duration: 0.4 }}
+            />
+          </div>
+          <div className="flex justify-between items-center text-[10px] text-text-tertiary font-medium mb-2">
+            <span>Est. cost</span>
+            <span className="text-text-secondary font-mono">{formatCostUsd(usage.costUsd)}</span>
           </div>
           {memUsage && (
             <div className="flex justify-between items-center text-[10px] text-text-tertiary font-medium">
@@ -469,6 +615,32 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         onAction={handleContextAction}
       />
 
+      <PromptDialog
+        open={!!renameTarget}
+        title="Rename session"
+        label="Give this session a name you'll recognize later."
+        initialValue={renameTarget?.title ?? ''}
+        confirmLabel="Rename"
+        onConfirm={(title) => {
+          if (renameTarget) updateSession(renameTarget.id, { title });
+          setRenameTarget(null);
+        }}
+        onCancel={() => setRenameTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title={`Delete "${deleteTarget?.title ?? ''}"?`}
+        description="This removes the session and its transcript. This cannot be undone."
+        confirmLabel="Delete"
+        destructive
+        onConfirm={() => {
+          if (deleteTarget) useAgentStore.getState().deleteSession(deleteTarget.id);
+          setDeleteTarget(null);
+        }}
+        onCancel={() => setDeleteTarget(null)}
+      />
+
       {/* Export Dialog */}
       <ExportDialog
         isOpen={!!exportSession}
@@ -479,4 +651,3 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
     </div>
   );
 };
-

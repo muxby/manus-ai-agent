@@ -13,9 +13,13 @@ import {
   Zap,
   Globe,
   Code2,
-  ClipboardList
+  ClipboardList,
+  Wrench,
 } from 'lucide-react';
 import { useUIStore } from '../../store/useUIStore';
+import { useAgentStore } from '../../store/useAgentStore';
+import { useThemeStore } from '../../store/useThemeStore';
+import { exportTranscriptMarkdown, useTranscriptStore } from '../../store/useTranscriptStore';
 import { ClipboardMonitor } from '../../agent-core/os/ClipboardMonitor';
 
 interface CommandGroup {
@@ -33,6 +37,7 @@ const BASE_COMMANDS: CommandGroup[] = [
   { group: 'Actions', items: [
     { id: 'new-session', label: 'New Session', icon: Zap, shortcut: '⌘N', description: 'Start a fresh agent conversation' },
     { id: 'settings', label: 'Open Settings', icon: Settings, shortcut: '⌘,', description: 'Configure API keys and preferences' },
+    { id: 'history', label: 'Open History', icon: History, description: 'Review previous sessions and usage' },
     { id: 'toggle-theme', label: 'Toggle Theme', icon: Moon, shortcut: '⌘T', description: 'Switch between light and dark mode' },
     { id: 'export', label: 'Export Current Session', icon: Download, shortcut: '⌘E', description: 'Download thread as Markdown' },
   ]},
@@ -40,13 +45,115 @@ const BASE_COMMANDS: CommandGroup[] = [
     { id: 'browser', label: 'Run Browser', icon: Globe, description: 'Open autonomous browsing tool' },
     { id: 'code', label: 'Execute Code', icon: Code2, description: 'Run Python/JavaScript locally' },
     { id: 'search', label: 'Search Web', icon: Search, description: 'Query Google/Bing for latest info' },
+    { id: 'diagnostics', label: 'Run Diagnostics', icon: Wrench, description: 'Open health checks and integrity tools' },
   ]}
 ];
 
+async function writeTextToClipboard(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    document.execCommand('copy');
+    document.body.removeChild(textarea);
+  }
+}
+
 export const CommandPalette: React.FC = () => {
   const { commandPaletteOpen, setCommandPaletteOpen } = useUIStore();
+  const { currentSessionId, sessions, addSession, setCurrentSession, setView } = useAgentStore();
+  const { mode, setMode } = useThemeStore();
+  const { messagesBySession, eventsBySession, summariesBySession } = useTranscriptStore();
   const [search, setSearch] = useState('');
   const [clipboardHistory, setClipboardHistory] = useState<string[]>([]);
+
+  const close = () => {
+    setCommandPaletteOpen(false);
+    window.setTimeout(() => setCommandPaletteOpen(false), 0);
+  };
+
+  const insertComposerText = (text: string) => {
+    window.dispatchEvent(new CustomEvent('manus:insert-composer-text', { detail: { text } }));
+    setView('workspace');
+    close();
+  };
+
+  const createNewSession = () => {
+    const id = `session_${Date.now()}`;
+    addSession({
+      id,
+      title: 'New Session',
+      status: 'idle',
+      timestamp: Date.now(),
+    });
+    setCurrentSession(id);
+    setView('workspace');
+    close();
+  };
+
+  const exportCurrentSession = async () => {
+    if (!currentSessionId) return;
+    const session = sessions.find((item) => item.id === currentSessionId);
+    const markdown = exportTranscriptMarkdown(
+      session?.title || 'New Session',
+      messagesBySession[currentSessionId] || [],
+      eventsBySession[currentSessionId] || [],
+      summariesBySession[currentSessionId]
+    );
+    await writeTextToClipboard(markdown);
+    close();
+  };
+
+  const runCommand = (id: string) => {
+    close();
+
+    switch (id) {
+      case 'new-session':
+        createNewSession();
+        break;
+      case 'settings':
+        setView('settings');
+        close();
+        break;
+      case 'history':
+        setView('history');
+        close();
+        break;
+      case 'toggle-theme':
+        setMode(mode === 'dark' ? 'light' : 'dark');
+        close();
+        break;
+      case 'export':
+        void exportCurrentSession();
+        break;
+      case 'browser':
+        insertComposerText('Use the browser tool to inspect this page and summarize findings: ');
+        break;
+      case 'code':
+        insertComposerText('Execute and explain this code safely, including inputs, outputs, and any errors:\n\n```');
+        break;
+      case 'search':
+        insertComposerText('Search the web for current information about: ');
+        break;
+      case 'diagnostics':
+        setView('settings');
+        try {
+          window.localStorage.setItem('manus-settings-category', 'health');
+        } catch {
+          // ignore
+        }
+        window.dispatchEvent(new CustomEvent('manus:open-settings-category', { detail: { category: 'health' } }));
+        close();
+        break;
+      default:
+        close();
+    }
+  };
 
   useEffect(() => {
     if (commandPaletteOpen) {
@@ -66,12 +173,24 @@ export const CommandPalette: React.FC = () => {
         e.preventDefault();
         setCommandPaletteOpen(!commandPaletteOpen);
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        createNewSession();
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        setView('settings');
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        setMode(mode === 'dark' ? 'light' : 'dark');
+      }
       if (e.key === 'Escape') setCommandPaletteOpen(false);
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [commandPaletteOpen, setCommandPaletteOpen]);
+  }, [commandPaletteOpen, mode, setCommandPaletteOpen, setMode, setView]);
 
   const filteredCommands = BASE_COMMANDS.map(g => ({
      ...g,
@@ -120,10 +239,12 @@ export const CommandPalette: React.FC = () => {
                     <h3 className="px-3 py-2 text-[10px] font-bold text-text-tertiary uppercase tracking-widest">{group.group}</h3>
                     <div className="space-y-1">
                        {group.items.map((item) => (
-                         <button
-                           key={item.id}
-                           className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-white/5 transition-all text-left group focus:bg-white/5"
-                         >
+                          <button
+                            key={item.id}
+                            onClick={() => runCommand(item.id)}
+                            className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-hover-overlay transition-all text-left group focus:bg-white/5"
+                            type="button"
+                          >
                            <div className="w-9 h-9 bg-bg-tertiary rounded-lg flex items-center justify-center text-text-tertiary group-hover:text-accent-purple transition-colors">
                               <item.icon size={18} />
                            </div>
@@ -153,7 +274,7 @@ export const CommandPalette: React.FC = () => {
                              navigator.clipboard.writeText(text);
                              setCommandPaletteOpen(false);
                            }}
-                           className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-white/5 transition-all text-left group focus:bg-white/5"
+                           className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-hover-overlay transition-all text-left group focus:bg-white/5"
                          >
                            <div className="w-9 h-9 bg-bg-tertiary rounded-lg flex items-center justify-center text-text-tertiary group-hover:text-accent-teal transition-colors">
                               <ClipboardList size={18} />
@@ -191,4 +312,3 @@ export const CommandPalette: React.FC = () => {
     </AnimatePresence>
   );
 };
-

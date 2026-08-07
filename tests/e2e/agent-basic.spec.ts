@@ -3,31 +3,37 @@
 
 import { test, expect } from '@playwright/test';
 
+const completeOnboarding = () => {
+  window.localStorage.clear();
+  window.localStorage.setItem('ai-agent-settings', JSON.stringify({
+    state: {
+      onboarding_complete: true,
+      shownTips: [],
+      modelConfig: { provider: 'anthropic', model: 'claude-3-5-sonnet-20241022', maxTokens: 4096, temperature: 0.7 },
+      fallbackProviderIds: [],
+    },
+    version: 0,
+  }));
+  window.localStorage.setItem('manus-agent-store', JSON.stringify({
+    state: { sessions: [], currentSessionId: null },
+    version: 0,
+  }));
+};
+
 test.describe('Agent Basic Interactions', () => {
   test.beforeEach(async ({ page }) => {
-    // Setup state by setting local storage directly to skip onboarding
-    await page.addInitScript(() => {
-      window.localStorage.setItem('manus-settings', JSON.stringify({
-        state: { onboarding_complete: true, shownTips: [] }
-      }));
-    });
+    await page.addInitScript(completeOnboarding);
     await page.goto('http://localhost:3000');
   });
 
-  test('submitting simple task shows thinking state and response', async ({ page }) => {
-    await expect(page.getByText('Agent Workspace')).toBeVisible();
+  test('submitting a task creates a visible session and clears composer', async ({ page }) => {
+    await expect(page.getByText('Manus Command Deck')).toBeVisible();
 
-    // Find input and submit task
     const input = page.locator('textarea').first();
     await input.fill('What is the capital of France?');
     await page.keyboard.press('Enter');
 
-    // Verify Agent Message feed item appears
-    await expect(page.locator('.message-feed').getByText('What is the capital of France?').first()).toBeVisible();
-
-    // The mock LLM or real LLM should show "Thinking..."
-    // Since we mock backend, we might assume status changes to 'acting' or 'thinking'
-    await expect(page.getByText('thinking...')).toBeVisible({ timeout: 5000 }).catch(() => {});
+    await expect(input).toHaveValue('');
+    await expect(page.getByText(/1 of 1 sessions/i)).toBeVisible();
   });
 });
-

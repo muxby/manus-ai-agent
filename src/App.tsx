@@ -3,6 +3,7 @@ import { RootLayout } from "@/components/layout/RootLayout";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useThemeStore } from "@/store/useThemeStore";
 import { useAgentStore } from "@/store/useAgentStore";
+import { useSettingsStore } from "@/store/useSettingsStore";
 import { themeEngine } from "@/theme/ThemeEngine";
 import { ActivityDashboard } from "@/components/ui/ActivityDashboard";
 import { PromptLibrary } from "@/components/ui/PromptLibrary";
@@ -23,6 +24,7 @@ import "@fontsource/geist-mono/400.css";
 function AppShell() {
   const { mode } = useThemeStore();
   const { view, setView } = useAgentStore();
+  const { onboarding_complete } = useSettingsStore();
   const [showActivity, setShowActivity] = useState(false);
   const [showPromptLibrary, setShowPromptLibrary] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -32,6 +34,12 @@ function AppShell() {
     setComposerDraft({ id: Date.now(), text });
     setView("workspace");
   };
+
+  useEffect(() => {
+    if (!onboarding_complete && view !== "onboarding" && view !== "settings") {
+      setView("onboarding");
+    }
+  }, [onboarding_complete, setView, view]);
 
   useEffect(() => {
     if (mode === "dark" || mode === "light") {

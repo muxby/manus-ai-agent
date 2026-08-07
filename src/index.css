@@ -3,6 +3,13 @@
 
 @import "tailwindcss";
 
+/*
+ * The app drives light/dark via a `data-theme` attribute on <html> (see ThemeEngine),
+ * not the OS `prefers-color-scheme` media query. Re-point Tailwind's `dark:` variant at
+ * that attribute so every `dark:` utility stays in sync with the in-app theme toggle.
+ */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 @theme {
   --font-sans: "Geist", "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
@@ -20,6 +27,16 @@
 
   --color-border-subtle: rgba(255, 255, 255, 0.05);
   --color-border-focused: rgba(124, 58, 237, 0.3);
+
+  /*
+   * Interaction surfaces. Previously every hover state was hardcoded as
+   * `bg-white/5`, which is invisible on the light theme's white background.
+   * These tokens flip with `data-theme` (see the override block below) so a
+   * single `hover:bg-hover-overlay` reads correctly in both themes.
+   */
+  --color-hover-overlay: rgba(255, 255, 255, 0.05);
+  --color-hover-strong: rgba(255, 255, 255, 0.1);
+  --color-grid-line: rgba(255, 255, 255, 0.025);
 }
 
 @layer base {
@@ -41,19 +58,38 @@
     overflow: hidden;
   }
 
+  input,
+  textarea,
+  [contenteditable="true"] {
+    user-select: text;
+    -webkit-user-select: text;
+    pointer-events: auto;
+  }
+
+  button,
+  select,
+  [role="button"] {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
   /* Light theme adjustments */
   [data-theme="light"] {
     color-scheme: light;
+    /* Dark-on-light instead of light-on-dark, so hovers/grid lines stay visible. */
+    --color-hover-overlay: rgba(0, 0, 0, 0.04);
+    --color-hover-strong: rgba(0, 0, 0, 0.08);
+    --color-grid-line: rgba(0, 0, 0, 0.03);
   }
-  [data-theme="light"] .glass {
-    background: rgba(255, 255, 255, 0.7);
-    border-color: rgba(0, 0, 0, 0.08);
-  }
-  [data-theme="light"] ::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.15);
-  }
-  [data-theme="light"] ::-webkit-scrollbar-thumb:hover {
-    background: rgba(0, 0, 0, 0.25);
+
+  /*
+   * Keyboard focus was previously invisible on most controls — several had
+   * `outline-none` with no replacement. One ring for every focusable element.
+   */
+  :focus-visible {
+    outline: 2px solid var(--color-accent-purple);
+    outline-offset: 2px;
+    border-radius: 0.375rem;
   }
 }
 
@@ -61,6 +97,16 @@
   background: rgba(24, 24, 27, 0.4);
   backdrop-filter: blur(12px);
   border: 1px solid var(--color-border-subtle);
+}
+
+/*
+ * These light-theme overrides must stay UNLAYERED: their base rules (`.glass`,
+ * `::-webkit-scrollbar-thumb`) are unlayered too, and unlayered styles always win over
+ * `@layer base`. Keeping them here (after the base rules) lets specificity decide.
+ */
+[data-theme="light"] .glass {
+  background: rgba(255, 255, 255, 0.7);
+  border-color: rgba(0, 0, 0, 0.08);
 }
 
 .workspace-stage::before {
@@ -81,8 +127,8 @@
   inset: 0;
   pointer-events: none;
   background-image:
-    linear-gradient(rgba(255,255,255,0.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255,255,255,0.025) 1px, transparent 1px);
+    linear-gradient(var(--color-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-grid-line) 1px, transparent 1px);
   background-size: 56px 56px;
   mask-image: linear-gradient(to bottom, black, transparent 78%);
 }
@@ -137,6 +183,13 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.2);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.15);
+}
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.25);
 }
 
 .confetti-piece {

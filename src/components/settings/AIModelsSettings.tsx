@@ -8,7 +8,7 @@ import { useSettingsStore, getApiKey } from '../../store/useSettingsStore';
 export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
   searchQuery,
 }) => {
-  const { modelConfig, setModelConfig } = useSettingsStore();
+  const { modelConfig, fallbackProviderIds, setModelConfig, setFallbackProviderIds } = useSettingsStore();
 
   const [primaryModel, setPrimaryModel] = useState(
     modelConfig?.model ?? 'claude-3-5-sonnet-20241022'
@@ -24,7 +24,10 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
   const [isTesting, setIsTesting] = useState(false);
 
   useEffect(() => {
-    setPrimaryModel(modelConfig?.model ?? 'claude-3-5-sonnet-20241022');
+    const model = modelConfig?.provider === 'ollama'
+      ? `local:${modelConfig?.model ?? 'llama3.2'}`
+      : modelConfig?.model ?? 'claude-3-5-sonnet-20241022';
+    setPrimaryModel(model);
   }, [modelConfig]);
 
   const scanLocalModels = async () => {
@@ -55,7 +58,24 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
       ? model.startsWith('claude') ? 'anthropic' : 'openai'
       : model.startsWith('gemini') ? 'google'
       : model.startsWith('local:') ? 'ollama' : 'anthropic';
-    setModelConfig({ ...modelConfig!, provider: provider as any, model });
+    setModelConfig({ ...modelConfig!, provider: provider as any, model: model.replace(/^local:/, '') });
+  };
+
+  const fallbackProviders = ['anthropic', 'openai', 'google', 'ollama'];
+  const toggleFallbackProvider = (provider: string) => {
+    setFallbackProviderIds(
+      fallbackProviderIds.includes(provider)
+        ? fallbackProviderIds.filter((item) => item !== provider)
+        : [...fallbackProviderIds, provider]
+    );
+  };
+  const moveFallbackProvider = (provider: string, direction: -1 | 1) => {
+    const index = fallbackProviderIds.indexOf(provider);
+    const nextIndex = index + direction;
+    if (index < 0 || nextIndex < 0 || nextIndex >= fallbackProviderIds.length) return;
+    const next = [...fallbackProviderIds];
+    [next[index], next[nextIndex]] = [next[nextIndex], next[index]];
+    setFallbackProviderIds(next);
   };
 
   const items = [
@@ -70,6 +90,10 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
     {
       id: 'test',
       text: 'Test Connection ping latency say hello api test',
+    },
+    {
+      id: 'fallback',
+      text: 'Model fallback provider order failover openai google ollama anthropic',
     },
     {
       id: 'custom',
@@ -204,6 +228,61 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
                 ctx:{' '}
                 {models.find((m) => m.id === primaryModel)!.context}
               </span>
+            </div>
+          )}
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Model Fallback Order"
+        description="If the primary provider has no key or fails during execution, the runner tries these providers in order."
+        isMatch={matches.has('fallback')}
+        searchQuery={searchQuery}
+      >
+        <div className="flex w-full flex-col gap-2">
+          <div className="grid grid-cols-2 gap-2">
+            {fallbackProviders.map((provider) => {
+              const enabled = fallbackProviderIds.includes(provider);
+              const order = fallbackProviderIds.indexOf(provider);
+              return (
+                <button
+                  key={provider}
+                  onClick={() => toggleFallbackProvider(provider)}
+                  className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold capitalize transition-colors ${
+                    enabled
+                      ? 'border-accent-teal/40 bg-accent-teal/10 text-text-secondary'
+                      : 'border-border-subtle bg-bg-tertiary text-text-tertiary hover:text-text-secondary'
+                  }`}
+                  type="button"
+                >
+                  {enabled ? `${order + 1}. ${provider}` : provider}
+                </button>
+              );
+            })}
+          </div>
+          {fallbackProviderIds.length > 0 && (
+            <div className="space-y-1">
+              {fallbackProviderIds.map((provider) => (
+                <div key={provider} className="flex items-center justify-between rounded-lg bg-bg-tertiary px-2 py-1.5">
+                  <span className="text-xs font-medium capitalize text-text-secondary">{provider}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => moveFallbackProvider(provider, -1)}
+                      className="rounded border border-border-subtle px-2 py-0.5 text-[10px] text-text-tertiary hover:text-text-secondary"
+                      type="button"
+                    >
+                      Up
+                    </button>
+                    <button
+                      onClick={() => moveFallbackProvider(provider, 1)}
+                      className="rounded border border-border-subtle px-2 py-0.5 text-[10px] text-text-tertiary hover:text-text-secondary"
+                      type="button"
+                    >
+                      Down
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>

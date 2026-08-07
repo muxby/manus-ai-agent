@@ -4,6 +4,23 @@ function generateId(): string {
   return Math.random().toString(36).substring(2, 15) + Date.now().toString(36);
 }
 
+function isPromiseLike(value: unknown): value is Promise<unknown> {
+  return !!value && typeof (value as { then?: unknown }).then === 'function';
+}
+
+function parseMetadata(value: unknown): Record<string, any> {
+  if (typeof value !== 'string' || !value.trim()) return {};
+  try {
+    return JSON.parse(value);
+  } catch {
+    return {};
+  }
+}
+
+function mapSessionRow(row: any): Session {
+  return { ...row, metadata: parseMetadata(row.metadata) };
+}
+
 export interface Session {
   id: string;
   title: string;
@@ -59,8 +76,8 @@ export class SessionRepository {
   findById(id: string): Session | null {
     const stmt = database.prepare('SELECT * FROM sessions WHERE id = ?');
     const row = stmt.get(id) as any;
-    if (!row) return null;
-    return { ...row, metadata: JSON.parse(row.metadata) };
+    if (!row || isPromiseLike(row)) return null;
+    return mapSessionRow(row);
   }
 
   findAll(limit = 100, offset = 0): Session[] {
@@ -70,7 +87,8 @@ export class SessionRepository {
       LIMIT ? OFFSET ?
     `);
     const rows = stmt.all(limit, offset) as unknown as any[];
-    return rows.map(row => ({ ...row, metadata: JSON.parse(row.metadata) }));
+    if (!Array.isArray(rows)) return [];
+    return rows.map(mapSessionRow);
   }
 
   findActive(limit = 50): Session[] {
@@ -81,7 +99,8 @@ export class SessionRepository {
       LIMIT ?
     `);
     const rows = stmt.all(limit) as unknown as any[];
-    return rows.map(row => ({ ...row, metadata: JSON.parse(row.metadata) }));
+    if (!Array.isArray(rows)) return [];
+    return rows.map(mapSessionRow);
   }
 
   update(id: string, data: Partial<Pick<Session, 'title' | 'status' | 'model_id' | 'total_tokens' | 'metadata'>>): void {
@@ -124,7 +143,8 @@ export class SessionRepository {
       SELECT * FROM sessions WHERE title LIKE ? ORDER BY updated_at DESC LIMIT 50
     `);
     const rows = stmt.all(`%${query}%`) as unknown as any[];
-    return rows.map(row => ({ ...row, metadata: JSON.parse(row.metadata) }));
+    if (!Array.isArray(rows)) return [];
+    return rows.map(mapSessionRow);
   }
 }
 

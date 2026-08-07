@@ -63,7 +63,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
     <div className="relative">
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="relative p-2 rounded-xl text-text-tertiary hover:text-text-secondary hover:bg-white/5 transition-all"
+        className="relative p-2 rounded-xl text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay transition-all"
       >
         <Bell size={16} />
         {unreadCount > 0 && (
@@ -190,7 +190,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                           </div>
                           <button
                             onClick={(e) => { e.stopPropagation(); onDismiss(notification.id); }}
-                            className="opacity-0 group-hover:opacity-100 p-1 hover:bg-white/5 rounded transition-all text-text-tertiary"
+                            className="opacity-0 group-hover:opacity-100 p-1 hover:bg-hover-overlay rounded transition-all text-text-tertiary"
                           >
                             <X size={12} />
                           </button>

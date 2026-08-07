@@ -6,10 +6,12 @@ import { motion, AnimatePresence } from 'motion/react';
 import { AlertTriangle, Clock, CheckCircle2, XCircle } from 'lucide-react';
 import { AgentEvent } from '../../agent-core/types';
 import { invoke } from '../../lib/tauri';
+import { useApprovalStore } from '../../store/useApprovalStore';
 
 export const BreakpointModal: React.FC<{ events: AgentEvent[] }> = ({ events }) => {
   const [activeRequest, setActiveRequest] = useState<any | null>(null);
   const [timeLeft, setTimeLeft] = useState(30);
+  const { resolveRequest } = useApprovalStore();
 
   useEffect(() => {
     // Look for the latest pending breakpoint
@@ -39,6 +41,7 @@ export const BreakpointModal: React.FC<{ events: AgentEvent[] }> = ({ events }) 
     if (activeRequest) {
       // Sending resolve to backend (simulated)
       invoke('agent_resolve_breakpoint', { id: activeRequest.id, approved: true });
+      if (activeRequest.id) resolveRequest(activeRequest.id, 'approved');
       setActiveRequest(null);
     }
   };
@@ -46,6 +49,7 @@ export const BreakpointModal: React.FC<{ events: AgentEvent[] }> = ({ events }) 
   const handleDeny = () => {
     if (activeRequest) {
        invoke('agent_resolve_breakpoint', { id: activeRequest.id, approved: false });
+       if (activeRequest.id) resolveRequest(activeRequest.id, 'denied');
        setActiveRequest(null);
     }
   };
@@ -115,4 +119,3 @@ export const BreakpointModal: React.FC<{ events: AgentEvent[] }> = ({ events }) 
     </AnimatePresence>
   );
 };
-

@@ -6,8 +6,15 @@ import { test, expect } from '@playwright/test';
 test.describe('File Operations', () => {
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
-      window.localStorage.setItem('manus-settings', JSON.stringify({
-        state: { onboarding_complete: true, shownTips: [] }
+      window.localStorage.clear();
+      window.localStorage.setItem('ai-agent-settings', JSON.stringify({
+        state: {
+          onboarding_complete: true,
+          shownTips: [],
+          modelConfig: { provider: 'anthropic', model: 'claude-3-5-sonnet-20241022', maxTokens: 4096, temperature: 0.7 },
+          fallbackProviderIds: [],
+        },
+        version: 0,
       }));
     });
     await page.goto('http://localhost:3000');
@@ -30,4 +37,3 @@ test.describe('File Operations', () => {
      await expect(page.getByText('test.txt')).toBeVisible({ timeout: 5000 }).catch(() => {});
   });
 });
-
