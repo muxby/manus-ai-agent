@@ -75,7 +75,7 @@ export const PinnedMessages: React.FC<PinnedMessagesProps> = ({
                   </div>
                   <button
                     onClick={(e) => { e.stopPropagation(); onUnpin?.(pinned.id); }}
-                    className="opacity-0 group-hover:opacity-100 p-1 hover:bg-white/5 rounded transition-all text-text-tertiary hover:text-red-400"
+                    className="opacity-0 group-hover:opacity-100 p-1 hover:bg-hover-overlay rounded transition-all text-text-tertiary hover:text-red-400"
                   >
                     <PinOff size={12} />
                   </button>
@@ -100,7 +100,7 @@ export const PinMessageButton: React.FC<{
       p-1.5 rounded-lg transition-all
       ${isPinned
         ? 'text-accent-purple bg-accent-purple/10 hover:bg-accent-purple/20'
-        : 'text-text-tertiary hover:text-text-secondary hover:bg-white/5 opacity-0 group-hover:opacity-100'
+        : 'text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay opacity-0 group-hover:opacity-100'
       }
     `}
     title={isPinned ? 'Unpin message' : 'Pin message'}

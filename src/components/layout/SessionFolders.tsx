@@ -99,7 +99,7 @@ export const SessionFolders: React.FC<SessionFoldersProps> = ({
         <span className="text-[10px] font-bold uppercase tracking-widest text-text-tertiary">Folders</span>
         <button
           onClick={() => setShowAddForm(!showAddForm)}
-          className="p-1 hover:bg-white/5 rounded transition-colors text-text-tertiary hover:text-text-secondary"
+          className="p-1 hover:bg-hover-overlay rounded transition-colors text-text-tertiary hover:text-text-secondary"
         >
           <Plus size={12} />
         </button>
@@ -162,7 +162,7 @@ export const SessionFolders: React.FC<SessionFoldersProps> = ({
           return (
             <div key={folder.id}>
               <div
-                className={`group flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-all hover:bg-white/5 ${colorStyle.bg}`}
+                className={`group flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-all hover:bg-hover-overlay ${colorStyle.bg}`}
                 onClick={() => toggleFolder(folder.id)}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -195,7 +195,7 @@ export const SessionFolders: React.FC<SessionFoldersProps> = ({
 
                 <button
                   onClick={(e) => { e.stopPropagation(); setContextMenu({ x: e.clientX, y: e.clientY, folderId: folder.id }); }}
-                  className="opacity-0 group-hover:opacity-100 p-1 hover:bg-white/5 rounded transition-all"
+                  className="opacity-0 group-hover:opacity-100 p-1 hover:bg-hover-overlay rounded transition-all"
                 >
                   <MoreVertical size={10} className="text-text-tertiary" />
                 </button>
@@ -217,7 +217,7 @@ export const SessionFolders: React.FC<SessionFoldersProps> = ({
                         className={`flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer transition-all text-xs ${
                           currentSessionId === session.id
                             ? 'bg-accent-purple/10 text-accent-purple'
-                            : 'text-text-tertiary hover:text-text-secondary hover:bg-white/5'
+                            : 'text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay'
                         }`}
                       >
                         <div className={`w-1.5 h-1.5 rounded-full ${
@@ -250,7 +250,7 @@ export const SessionFolders: React.FC<SessionFoldersProps> = ({
                 className={`flex items-center gap-2 px-2 py-1 ml-4 rounded-lg cursor-pointer transition-all text-xs ${
                   currentSessionId === session.id
                     ? 'bg-accent-purple/10 text-accent-purple'
-                    : 'text-text-tertiary hover:text-text-secondary hover:bg-white/5'
+                    : 'text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay'
                 }`}
               >
                 <div className={`w-1.5 h-1.5 rounded-full ${

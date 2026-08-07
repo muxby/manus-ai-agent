@@ -187,7 +187,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
                Cancel
              </button>
              {step < 3 ? (
-               <button onClick={handleNext} className="px-4 py-2 text-sm font-medium bg-white text-black hover:bg-gray-200 rounded-lg transition-colors shadow-sm">
+               <button onClick={handleNext} className="px-4 py-2 text-sm font-medium bg-text-primary text-bg-primary hover:opacity-90 rounded-lg transition-colors shadow-sm">
                  Next
                </button>
              ) : (

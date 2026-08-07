@@ -123,7 +123,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({ onTranscript
           className={`p-2.5 rounded-xl transition-all relative overflow-hidden ${
              state === 'recording' ? 'bg-red-500/10 text-red-500 border border-red-500/20 shadow-inner' :
              state === 'processing' ? 'bg-accent-purple/10 text-accent-purple border border-accent-purple/20 cursor-wait' :
-             'text-text-tertiary hover:text-text-secondary hover:bg-white/5 border border-transparent'
+             'text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay border border-transparent'
           }`}
           title={state === 'idle' ? "Click to record or hold Ctrl+Space" : ""}
        >

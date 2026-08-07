@@ -33,12 +33,32 @@ import {
   RotateCcw,
   History,
   X,
+  FileDown,
+  SlidersHorizontal,
+  ChevronDown,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
+import {
+  createTranscriptMessage,
+  exportTranscriptMarkdown,
+  normalizeAgentEvent,
+  summarizeTranscript,
+  useTranscriptStore,
+} from '../../store/useTranscriptStore';
+import { TaskQueueItem, useTaskQueueStore } from '../../store/useTaskQueueStore';
+import { AgentProfile, useAgentProfileStore } from '../../store/useAgentProfileStore';
+import { estimateTokens, useCostStore } from '../../store/useCostStore';
+import { useApprovalStore } from '../../store/useApprovalStore';
+import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { MessageFeed, TokenUsageDashboard, MessageSearch, PinnedMessages } from '../MessageFeed';
 import { BreakpointModal } from '../AgentCoordination';
+import { RunTimeline } from '../agent/RunTimeline';
+import { TaskQueuePanel } from '../agent/TaskQueuePanel';
+import { AgentProfileSelector } from '../agent/AgentProfileSelector';
+import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
 import { VoiceInputButton } from '../voice/VoiceInputButton';
@@ -174,6 +194,7 @@ const DECK_METRICS = [
 ];
 
 const COMPOSER_DRAFT_STORAGE_KEY = 'manus-composer-draft';
+const COMPOSER_OPTIONS_STORAGE_KEY = 'manus-composer-options-open';
 const RECENT_OBJECTIVES_STORAGE_KEY = 'manus-recent-objectives';
 
 interface RecentObjective {
@@ -181,6 +202,16 @@ interface RecentObjective {
   text: string;
   mode: string;
   createdAt: number;
+}
+
+function createSessionTitle(text: string): string {
+  const firstLine = text
+    .split('\n')
+    .map(line => line.trim())
+    .find(Boolean);
+
+  if (!firstLine) return 'New Session';
+  return firstLine.length > 64 ? `${firstLine.slice(0, 61)}...` : firstLine;
 }
 
 async function writeTextToClipboard(text: string) {
@@ -204,7 +235,29 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   onShowPromptLibrary,
   onShowTemplates,
 }) => {
-  const { currentSessionId, status, updateStatus } = useAgentStore();
+  const { sessions, currentSessionId, status, addSession, setCurrentSession, updateSession, updateStatus } = useAgentStore();
+  const {
+    messagesBySession,
+    eventsBySession,
+    summariesBySession,
+    addMessage,
+    addEvent,
+    setSummary,
+  } = useTranscriptStore();
+  const {
+    tasks,
+    runnerEnabled,
+    enqueueTask,
+    startTask,
+    completeTask,
+    failTask,
+    cancelTask,
+  } = useTaskQueueStore();
+  const { profiles, activeProfileId } = useAgentProfileStore();
+  const { modelConfig } = useSettingsStore();
+  const { addRecord: addCostRecord } = useCostStore();
+  const { addRequest: addApprovalRequest } = useApprovalStore();
+  const upsertIndexDocument = useWorkspaceIndexStore((state) => state.upsertDocument);
   const { flags } = useFeatureFlags();
   const [inputValue, setInputValue] = useState(() => {
     try {
@@ -217,6 +270,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [enabledContext, setEnabledContext] = useState<string[]>(['workspace', 'code', 'visual']);
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const [showBriefPreview, setShowBriefPreview] = useState(false);
+  // Collapsed by default; remembered so users who live in the options keep them open.
+  const [showComposerOptions, setShowComposerOptions] = useState(() => {
+    try {
+      return window.localStorage.getItem(COMPOSER_OPTIONS_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [showOperations, setShowOperations] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const [recentObjectives, setRecentObjectives] = useState<RecentObjective[]>(() => {
     try {
@@ -228,25 +290,34 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
   });
   const [clipboardToast, setClipboardToast] = useState<{text: string, visible: boolean} | null>(null);
-  const [pinnedMessages] = useState([
-    {
-      id: 'pin-1',
-      messageId: 'msg-1',
-      content: 'Key insight: The React component should use useMemo for expensive calculations and implement proper cleanup in useEffect.',
-      author: 'Assistant',
-      pinnedAt: Date.now() - 3600000,
-      pinnedBy: 'User',
-    },
-  ]);
+  const [activeRunSessionId, setActiveRunSessionId] = useState<string | null>(null);
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  // Starts empty: this used to be seeded with a hardcoded sample pin, which
+  // showed every user a fabricated "key insight" they never pinned.
+  const [pinnedMessages, setPinnedMessages] = useState<Array<{
+    id: string;
+    messageId: string;
+    content: string;
+    author: string;
+    pinnedAt: number;
+    pinnedBy: string;
+  }>>([]);
   const { session, messages: persistedMessages } = useSession(currentSessionId || '');
   const { events, tokensUsed, currentThought, status: agentStatus, isRunning, executeTask, abort } = useAgentStream();
   const wordCount = inputValue.trim() ? inputValue.trim().split(/\s+/).length : 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const processedEventCountRef = useRef(0);
+  const activeTaskPayloadRef = useRef('');
+  const activeSessionId = activeRunSessionId || currentSessionId;
+  const transcriptMessages = activeSessionId ? messagesBySession[activeSessionId] || [] : [];
+  const transcriptEvents = activeSessionId ? eventsBySession[activeSessionId] || [] : [];
+  const currentSummary = activeSessionId ? summariesBySession[activeSessionId] : undefined;
+  const storeSession = sessions.find(item => item.id === currentSessionId);
+  const displayTitle = session?.title || storeSession?.title || 'New Session';
+  const activeProfile = profiles.find((profile) => profile.id === activeProfileId) || profiles[0];
 
   useEffect(() => {
-    if (agentStatus !== 'idle') {
-      updateStatus(agentStatus as any);
-    }
+    updateStatus(agentStatus);
   }, [agentStatus, updateStatus]);
 
   useEffect(() => {
@@ -268,6 +339,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   useEffect(() => {
     try {
+      window.localStorage.setItem(COMPOSER_OPTIONS_STORAGE_KEY, showComposerOptions ? '1' : '0');
+    } catch {
+      // localStorage may be unavailable in restricted browser contexts.
+    }
+  }, [showComposerOptions]);
+
+  useEffect(() => {
+    try {
       window.localStorage.setItem(RECENT_OBJECTIVES_STORAGE_KEY, JSON.stringify(recentObjectives));
     } catch {
       // localStorage may be unavailable in restricted browser contexts.
@@ -276,17 +355,117 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   useEffect(() => {
      // Check last event for completion/error
-     if (events.length > 0 && currentSessionId) {
+     if (events.length === 0) {
+        processedEventCountRef.current = 0;
+        return;
+     }
+
+     if (events.length === processedEventCountRef.current) {
+        return;
+     }
+
+     const eventSessionId = activeRunSessionId || currentSessionId;
+     if (eventSessionId) {
+        const newEvents = events.slice(processedEventCountRef.current);
+        newEvents.forEach((event) => {
+          const normalizedEvent = normalizeAgentEvent(event, eventSessionId);
+          addEvent(eventSessionId, normalizedEvent);
+
+          if (event.type === 'final_answer') {
+            addMessage(
+              eventSessionId,
+              createTranscriptMessage('assistant', event.content, 'agent')
+            );
+          } else if (event.type === 'token_usage') {
+            const providerEvent = [...events].reverse().find((candidate) => (
+              candidate.type === 'orchestrator_event' &&
+              candidate.eventType === 'task_delegated' &&
+              typeof (candidate.data as { provider?: unknown })?.provider === 'string'
+            ));
+            const providerData = providerEvent?.type === 'orchestrator_event'
+              ? providerEvent.data as { provider?: string; model?: string }
+              : undefined;
+
+            addCostRecord({
+              sessionId: eventSessionId,
+              provider: providerData?.provider || modelConfig.provider,
+              model: providerData?.model || modelConfig.model,
+              promptTokens: event.prompt || 0,
+              completionTokens: event.completion || 0,
+            });
+          } else if (event.type === 'breakpoint_hit') {
+            const requestId = event.id || `approval_${eventSessionId}_${event.timestamp || Date.now()}`;
+            addApprovalRequest({
+              id: requestId,
+              sessionId: eventSessionId,
+              actionDescription: event.actionDescription || 'Agent paused for approval.',
+              breakpointType: event.breakpointType,
+              context: event.context,
+            });
+          }
+        });
+
+        processedEventCountRef.current = events.length;
         const lastEvent = events[events.length - 1];
         if (lastEvent.type === 'final_answer') {
-           NotificationService.agentTaskComplete(currentSessionId, 'Task execution finished');
+           updateSession(eventSessionId, { status: 'completed', timestamp: Date.now() });
+           const updatedEvents = [...(eventsBySession[eventSessionId] || []), normalizeAgentEvent(lastEvent, eventSessionId)];
+           setSummary(eventSessionId, summarizeTranscript(updatedEvents));
+           if (!events.some((event) => event.type === 'token_usage')) {
+             const providerEvent = [...events].reverse().find((candidate) => (
+               candidate.type === 'orchestrator_event' &&
+               candidate.eventType === 'task_delegated' &&
+               typeof (candidate.data as { provider?: unknown })?.provider === 'string'
+             ));
+             const providerData = providerEvent?.type === 'orchestrator_event'
+               ? providerEvent.data as { provider?: string; model?: string }
+               : undefined;
+
+             addCostRecord({
+               sessionId: eventSessionId,
+               provider: providerData?.provider || modelConfig.provider,
+               model: providerData?.model || modelConfig.model,
+               promptTokens: estimateTokens(activeTaskPayloadRef.current),
+               completionTokens: estimateTokens(lastEvent.content),
+             });
+           }
+           if (activeTaskId) completeTask(activeTaskId);
+           NotificationService.agentTaskComplete(eventSessionId, 'Task execution finished');
+           activeTaskPayloadRef.current = '';
+           setActiveRunSessionId(null);
+           setActiveTaskId(null);
         } else if (lastEvent.type === 'error') {
-           NotificationService.agentError(currentSessionId, lastEvent.message);
+           updateSession(eventSessionId, { status: 'failed', timestamp: Date.now() });
+           const updatedEvents = [...(eventsBySession[eventSessionId] || []), normalizeAgentEvent(lastEvent, eventSessionId)];
+           setSummary(eventSessionId, summarizeTranscript(updatedEvents));
+           if (activeTaskId) failTask(activeTaskId, lastEvent.message);
+           NotificationService.agentError(eventSessionId, lastEvent.message);
+           activeTaskPayloadRef.current = '';
+           setActiveRunSessionId(null);
+           setActiveTaskId(null);
         } else if (lastEvent.type === 'breakpoint_hit') {
-           NotificationService.agentNeedsApproval(currentSessionId, lastEvent.actionDescription || 'Approval needed');
+           NotificationService.agentNeedsApproval(eventSessionId, lastEvent.actionDescription || 'Approval needed');
+        } else if (lastEvent.type === 'status_change' && (lastEvent.status === 'thinking' || lastEvent.status === 'acting')) {
+           updateSession(eventSessionId, { status: 'running', timestamp: Date.now() });
         }
      }
-  }, [events, currentSessionId]);
+  }, [
+    events,
+    activeRunSessionId,
+    activeTaskId,
+    addEvent,
+    addMessage,
+    addApprovalRequest,
+    addCostRecord,
+    completeTask,
+    currentSessionId,
+    eventsBySession,
+    failTask,
+    modelConfig.model,
+    modelConfig.provider,
+    setSummary,
+    updateSession,
+  ]);
 
   useEffect(() => {
      // Handle File Drops
@@ -353,10 +532,129 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
   };
 
+  const runQueuedTask = useCallback((task: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload'>) => {
+     if (isRunning || activeTaskId) return;
+
+     activeTaskPayloadRef.current = task.payload;
+     setCurrentSession(task.sessionId);
+     updateSession(task.sessionId, { status: 'running', timestamp: Date.now() });
+     setActiveRunSessionId(task.sessionId);
+     setActiveTaskId(task.id);
+     startTask(task.id);
+     addEvent(task.sessionId, {
+       id: `event_${Date.now()}_queue_runner_${task.id}`,
+       sessionId: task.sessionId,
+       type: 'orchestrator_event',
+       label: 'Queue Runner',
+       detail: `Started queued task: ${task.title}`,
+       timestamp: Date.now(),
+       success: true,
+     });
+     executeTask(task.payload, task.sessionId);
+  }, [
+    activeTaskId,
+    addEvent,
+    executeTask,
+    isRunning,
+    setCurrentSession,
+    startTask,
+    updateSession,
+  ]);
+
+  useEffect(() => {
+    if (!runnerEnabled || isRunning || activeTaskId) return;
+
+    const nextTask = tasks
+      .filter((task) => task.status === 'queued')
+      .sort((a, b) => a.createdAt - b.createdAt)[0];
+
+    if (nextTask) {
+      runQueuedTask(nextTask);
+    }
+  }, [activeTaskId, isRunning, runQueuedTask, runnerEnabled, tasks]);
+
+  useEffect(() => {
+    const sessionIds = new Set([
+      ...Object.keys(messagesBySession),
+      ...Object.keys(eventsBySession),
+      ...Object.keys(summariesBySession),
+    ]);
+
+    sessionIds.forEach((sessionId) => {
+      const messages = messagesBySession[sessionId] || [];
+      const timelineEvents = eventsBySession[sessionId] || [];
+      const summary = summariesBySession[sessionId];
+
+      if (messages.length === 0 && timelineEvents.length === 0 && !summary) return;
+
+      const title = sessions.find((item) => item.id === sessionId)?.title || sessionId;
+      const content = [
+        summary ? `Summary: ${summary}` : '',
+        ...messages.map((message) => `${message.role}: ${message.content}`),
+        ...timelineEvents.map((event) => `${event.label}: ${event.detail}`),
+      ].filter(Boolean).join('\n');
+
+      upsertIndexDocument({
+        id: `session:${sessionId}`,
+        source: 'session',
+        title,
+        content,
+        sessionId,
+      });
+    });
+  }, [eventsBySession, messagesBySession, sessions, summariesBySession, upsertIndexDocument]);
+
   const handleSend = () => {
      if (!inputValue.trim()) return;
-     rememberObjective(inputValue.trim());
-     executeTask(buildTaskPayload(), currentSessionId || undefined);
+     const objective = inputValue.trim();
+     const sessionId = currentSessionId || `session_${Date.now()}`;
+     const taskPayload = buildTaskPayload();
+     const taskTitle = createSessionTitle(objective);
+     const shouldRunImmediately = runnerEnabled && !isRunning && !activeTaskId;
+
+     if (!currentSessionId) {
+       addSession({
+         id: sessionId,
+         title: taskTitle,
+         status: shouldRunImmediately ? 'running' : 'idle',
+         timestamp: Date.now(),
+         tags: [selectedMode.label, activeProfile?.name || 'Auto Pilot'],
+       });
+       setCurrentSession(sessionId);
+     } else {
+       updateSession(sessionId, {
+         ...(shouldRunImmediately ? { status: 'running' as const } : {}),
+         timestamp: Date.now(),
+       });
+     }
+
+     const taskId = enqueueTask({
+       sessionId,
+       title: taskTitle,
+       payload: taskPayload,
+       profileId: activeProfile?.id,
+     });
+     addMessage(sessionId, createTranscriptMessage('user', objective, 'composer'));
+     rememberObjective(objective);
+
+     if (shouldRunImmediately) {
+       runQueuedTask({
+         id: taskId,
+         sessionId,
+         title: taskTitle,
+         payload: taskPayload,
+       });
+     } else {
+       addEvent(sessionId, {
+         id: `event_${Date.now()}_queue_pending_${taskId}`,
+         sessionId,
+         type: 'orchestrator_event',
+         label: 'Queue Runner',
+         detail: runnerEnabled ? `Queued behind the active run: ${taskTitle}` : `Queued while auto-run is off: ${taskTitle}`,
+         timestamp: Date.now(),
+       });
+     }
+
      setInputValue('');
      setAttachedFiles([]);
      setShowBriefPreview(false);
@@ -367,8 +665,23 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, []);
 
+  useEffect(() => {
+    const onComposerInsert = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: string }>).detail?.text;
+      if (text) insertComposerText(text);
+    };
+
+    window.addEventListener('manus:insert-composer-text', onComposerInsert);
+    return () => window.removeEventListener('manus:insert-composer-text', onComposerInsert);
+  }, [insertComposerText]);
+
   const selectedMode = COMMAND_MODES.find(mode => mode.id === activeMode) || COMMAND_MODES[0];
   const selectedContext = CONTEXT_OPTIONS.filter(option => enabledContext.includes(option.id));
+
+  const applyAgentProfile = (profile: AgentProfile) => {
+    setActiveMode(profile.defaultMode);
+    setEnabledContext(profile.defaultContext.length > 0 ? profile.defaultContext : ['workspace']);
+  };
 
   const toggleContext = (id: string) => {
     setEnabledContext(prev => {
@@ -394,11 +707,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const buildTaskPayload = () => {
     const modeLine = `Mode: ${selectedMode.label} - ${selectedMode.instruction}`;
+    const profileLine = activeProfile
+      ? `Agent profile: ${activeProfile.name} - ${activeProfile.instructions}`
+      : '';
     const contextLines = selectedContext.map(option => `- ${option.label}: ${option.instruction}`);
     const fileLines = attachedFiles.map(file => `- ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`);
 
     return [
       'Manus command brief',
+      profileLine,
       modeLine,
       'Enabled context:',
       ...contextLines,
@@ -457,14 +774,43 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     setShowBriefPreview(false);
   };
 
-  // Merge persisted messages with events... wait, we only need persisted
-  // because useAgentStream handles active events natively on top of the persisted messages
-  const mappedMessages = persistedMessages.map((m, i) => ({
+  const handleAbort = () => {
+    if (activeTaskId) {
+      cancelTask(activeTaskId);
+      setActiveTaskId(null);
+    }
+    if (activeRunSessionId) {
+      updateSession(activeRunSessionId, { status: 'failed', timestamp: Date.now() });
+      setActiveRunSessionId(null);
+    }
+    activeTaskPayloadRef.current = '';
+    abort();
+  };
+
+  const exportCurrentTranscript = async () => {
+    if (!activeSessionId) return;
+    const markdown = exportTranscriptMarkdown(displayTitle, transcriptMessages, transcriptEvents, currentSummary);
+    await writeTextToClipboard(markdown);
+    setCopiedBrief(true);
+    setTimeout(() => setCopiedBrief(false), 1600);
+  };
+
+  const persistedMappedMessages = persistedMessages.map((m, i) => ({
     id: m.id ?? `persist-${i}`,
-    role: (m.role === 'system' ? 'user' : m.role) as 'user' | 'assistant',
+    role: (m.role === 'system' || m.role === 'tool' ? 'assistant' : m.role) as 'user' | 'assistant',
     content: m.content,
-    timestamp: m.timestamp ?? Date.now(),
+    timestamp: m.timestamp ?? m.created_at ?? Date.now(),
   }));
+  const mappedMessages = Array.from(
+    new Map(
+      [...persistedMappedMessages, ...transcriptMessages.map((m) => ({
+        id: m.id,
+        role: (m.role === 'system' ? 'assistant' : m.role) as 'user' | 'assistant',
+        content: m.content,
+        timestamp: m.timestamp,
+      }))].map((message) => [message.id, message])
+    ).values()
+  ).sort((a, b) => a.timestamp - b.timestamp);
 
   return (
     <div className="workspace-stage h-full flex flex-col bg-bg-primary relative overflow-hidden">
@@ -473,7 +819,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         <div className="flex items-center gap-4">
           <div className="group relative">
             <h2 className="text-sm font-semibold text-text-primary cursor-text select-none">
-              {session?.title || 'New Session'}
+              {displayTitle}
             </h2>
             <div className="absolute -bottom-1 left-0 w-0 h-[1px] bg-accent-purple transition-all group-hover:w-full" />
           </div>
@@ -481,7 +827,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             {flags.enableActivityDashboard && (
               <button
                 onClick={onShowActivity}
-                className="p-1.5 text-text-tertiary hover:text-text-secondary hover:bg-white/5 rounded-lg transition-all"
+                className="p-1.5 text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay rounded-lg transition-all"
                 title="Activity Dashboard"
               >
                 <BarChart3 size={14} />
@@ -490,7 +836,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             {flags.enablePromptLibrary && (
               <button
                 onClick={onShowPromptLibrary}
-                className="p-1.5 text-text-tertiary hover:text-text-secondary hover:bg-white/5 rounded-lg transition-all"
+                className="p-1.5 text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay rounded-lg transition-all"
                 title="Prompt Library"
               >
                 <BookOpen size={14} />
@@ -499,7 +845,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             {flags.enableSessionTemplates && (
               <button
                 onClick={onShowTemplates}
-                className="p-1.5 text-text-tertiary hover:text-text-secondary hover:bg-white/5 rounded-lg transition-all"
+                className="p-1.5 text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay rounded-lg transition-all"
                 title="Session Templates"
               >
                 <LayoutTemplate size={14} />
@@ -512,6 +858,29 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           <div className="w-64">
             <TokenUsageDashboard tokensUsed={tokensUsed} maxContextTokens={128000} />
           </div>
+          <button
+            onClick={() => setShowOperations((value) => !value)}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+              showOperations
+                ? 'border-accent-purple/30 bg-accent-purple/10 text-accent-purple'
+                : 'border-border-subtle bg-bg-secondary/60 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
+            }`}
+            title="Operations Center"
+            type="button"
+          >
+            <BarChart3 size={13} />
+            Ops
+          </button>
+          <button
+            onClick={exportCurrentTranscript}
+            disabled={!activeSessionId || (mappedMessages.length === 0 && transcriptEvents.length === 0)}
+            className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
+            title="Copy transcript as Markdown"
+            type="button"
+          >
+            <FileDown size={13} />
+            {copiedBrief ? 'Copied' : 'Export'}
+          </button>
           <div className={`flex items-center gap-2 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest border transition-all ${
             status === 'thinking' ? 'bg-accent-purple/10 border-accent-purple/30 text-accent-purple animate-pulse' :
             status === 'acting' ? 'bg-accent-teal/10 border-accent-teal/30 text-accent-teal' :
@@ -520,7 +889,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             {status}
           </div>
           {(status === 'thinking' || status === 'acting') && (
-            <button onClick={abort} className="px-3 py-1 bg-red-100 text-red-600 rounded text-xs font-bold uppercase tracking-widest hover:bg-red-200">
+            <button
+              onClick={handleAbort}
+              className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1 text-xs font-bold uppercase tracking-widest text-red-400 transition-colors hover:bg-red-500/20 hover:text-red-300"
+              type="button"
+            >
                Abort
             </button>
           )}
@@ -531,7 +904,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       {flags.enablePinnedMessages && pinnedMessages.length > 0 && (
         <PinnedMessages
           pinnedMessages={pinnedMessages}
-          onUnpin={(id) => console.log('Unpin:', id)}
+          onUnpin={(id) => setPinnedMessages(prev => prev.filter(pin => pin.id !== id))}
         />
       )}
 
@@ -544,6 +917,23 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
               .map((m, i) => ({ messageId: m.id, content: m.content, index: i }));
           }}
         />
+      )}
+
+      {showOperations && (
+        <AgentOperationsPanel
+          activeSessionId={activeSessionId}
+          displayTitle={displayTitle}
+          onClose={() => setShowOperations(false)}
+        />
+      )}
+
+      <TaskQueuePanel
+        currentSessionId={activeSessionId}
+        onCancelRunningTask={handleAbort}
+      />
+
+      {activeSessionId && (transcriptEvents.length > 0 || currentSummary) && (
+        <RunTimeline events={transcriptEvents} summary={currentSummary} />
       )}
 
       {/* Message Feed */}
@@ -610,7 +1000,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             className="hidden"
           />
 
-          <div className="relative mb-3 flex flex-col gap-3 border-b border-border-subtle/70 pb-3">
+          {/*
+            The composer used to stack five chip rows (profile, modes, actions,
+            context + quick actions, attachments) above a one-line textarea,
+            costing ~38% of a 900px viewport. Behaviour-affecting state — mode
+            and context — stays visible; one-off actions and the profile picker
+            move behind an "Options" disclosure that remembers its state.
+          */}
+          <div className="relative mb-3 flex flex-col gap-2 border-b border-border-subtle/70 pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/50 p-1">
                 {COMMAND_MODES.map((mode) => (
@@ -620,7 +1017,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-semibold transition-all ${
                       activeMode === mode.id
                         ? 'bg-text-primary text-bg-primary shadow-sm'
-                        : 'text-text-tertiary hover:bg-white/5 hover:text-text-secondary'
+                        : 'text-text-tertiary hover:bg-hover-overlay hover:text-text-secondary'
                     }`}
                     title={mode.instruction}
                     type="button"
@@ -630,90 +1027,122 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
-                <span>{wordCount} words</span>
-                <span className="h-1 w-1 rounded-full bg-text-tertiary/40" />
-                <span>{inputValue.length} chars</span>
+
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-wider text-text-tertiary">
+                  <span>{wordCount} words</span>
+                  <span className="h-1 w-1 rounded-full bg-text-tertiary/40" />
+                  <span>{inputValue.length} chars</span>
+                </div>
+                <button
+                  onClick={() => setShowComposerOptions(value => !value)}
+                  aria-expanded={showComposerOptions}
+                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                    showComposerOptions
+                      ? 'border-accent-purple/40 bg-accent-purple/10 text-accent-purple'
+                      : 'border-border-subtle bg-bg-secondary/60 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
+                  }`}
+                  type="button"
+                >
+                  <SlidersHorizontal size={13} />
+                  Options
+                  <ChevronDown
+                    size={12}
+                    className={`transition-transform ${showComposerOptions ? 'rotate-180' : ''}`}
+                  />
+                </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  onClick={refineObjective}
-                  className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary"
-                  type="button"
-                >
-                  <Wand2 size={13} className="text-accent-purple" />
-                  Refine
-                </button>
-                <button
-                  onClick={() => setShowBriefPreview(true)}
-                  disabled={!inputValue.trim()}
-                  className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
-                  type="button"
-                >
-                  <Eye size={13} className="text-cyan-400" />
-                  Preview Brief
-                </button>
-                <button
-                  onClick={copyBrief}
-                  disabled={!inputValue.trim()}
-                  className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
-                  type="button"
-                >
-                  {copiedBrief ? <Check size={13} className="text-accent-teal" /> : <Copy size={13} className="text-amber-300" />}
-                  {copiedBrief ? 'Copied' : 'Copy Brief'}
-                </button>
-              </div>
-              <button
-                onClick={clearComposer}
-                disabled={!inputValue.trim() && attachedFiles.length === 0}
-                className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-red-400/30 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
-                type="button"
-              >
-                <RotateCcw size={13} />
-                Clear
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {CONTEXT_OPTIONS.map((option) => {
-                  const isEnabled = enabledContext.includes(option.id);
-                  return (
-                    <button
-                      key={option.id}
-                      onClick={() => toggleContext(option.id)}
-                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
-                        isEnabled
-                          ? 'border-accent-teal/40 bg-accent-teal/10 text-text-secondary'
-                          : 'border-border-subtle bg-bg-secondary/60 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
-                      }`}
-                      title={option.instruction}
-                      type="button"
-                    >
-                      <option.icon size={13} className={isEnabled ? 'text-accent-teal' : undefined} />
-                      {option.label}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="hidden items-center gap-1.5 lg:flex">
-                {QUICK_ACTIONS.slice(0, 3).map((action) => (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {CONTEXT_OPTIONS.map((option) => {
+                const isEnabled = enabledContext.includes(option.id);
+                return (
                   <button
-                    key={action.label}
-                    onClick={() => insertComposerText(action.prompt)}
-                    className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary"
-                    title={action.label}
+                    key={option.id}
+                    onClick={() => toggleContext(option.id)}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                      isEnabled
+                        ? 'border-accent-teal/40 bg-accent-teal/10 text-text-secondary'
+                        : 'border-border-subtle bg-bg-secondary/60 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
+                    }`}
+                    title={option.instruction}
                     type="button"
                   >
-                    <action.icon size={13} className={action.color} />
-                    {action.label}
+                    <option.icon size={13} className={isEnabled ? 'text-accent-teal' : undefined} />
+                    {option.label}
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </div>
+
+            <AnimatePresence initial={false}>
+              {showComposerOptions && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  transition={{ duration: 0.18 }}
+                  className="overflow-hidden"
+                >
+                  <div className="flex flex-col gap-2 pt-1">
+                    <AgentProfileSelector onProfileApplied={applyAgentProfile} />
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          onClick={refineObjective}
+                          className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary"
+                          type="button"
+                        >
+                          <Wand2 size={13} className="text-accent-purple" />
+                          Refine
+                        </button>
+                        <button
+                          onClick={() => setShowBriefPreview(true)}
+                          disabled={!inputValue.trim()}
+                          className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
+                          type="button"
+                        >
+                          <Eye size={13} className="text-cyan-400" />
+                          Preview Brief
+                        </button>
+                        <button
+                          onClick={copyBrief}
+                          disabled={!inputValue.trim()}
+                          className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
+                          type="button"
+                        >
+                          {copiedBrief ? <Check size={13} className="text-accent-teal" /> : <Copy size={13} className="text-amber-300" />}
+                          {copiedBrief ? 'Copied' : 'Copy Brief'}
+                        </button>
+                        {QUICK_ACTIONS.slice(0, 3).map((action) => (
+                          <button
+                            key={action.label}
+                            onClick={() => insertComposerText(action.prompt)}
+                            className="hidden items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary lg:flex"
+                            title={action.label}
+                            type="button"
+                          >
+                            <action.icon size={13} className={action.color} />
+                            {action.label}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        onClick={clearComposer}
+                        disabled={!inputValue.trim() && attachedFiles.length === 0}
+                        className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-red-400/30 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
+                        type="button"
+                      >
+                        <RotateCcw size={13} />
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {attachedFiles.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
@@ -737,7 +1166,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
              <button
                id="tip-drag-files"
                onClick={() => fileInputRef.current?.click()}
-               className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-white/5 rounded-xl"
+               className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-hover-overlay rounded-xl"
                title="Attach file"
                type="button"
              >
@@ -762,7 +1191,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 <button
                   id="tip-agents"
                   onClick={() => insertComposerText('@planner ')}
-                  className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-white/5 rounded-xl font-mono font-bold"
+                  className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-hover-overlay rounded-xl font-mono font-bold"
                   title="Mention agent"
                   type="button"
                 >
@@ -779,7 +1208,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                   className={`p-2.5 rounded-xl transition-all ${
                     inputValue.trim()
                       ? 'bg-accent-purple text-white shadow-lg shadow-accent-purple/20'
-                      : 'text-text-tertiary hover:bg-white/5'
+                      : 'text-text-tertiary hover:bg-hover-overlay'
                   }`}
                 >
                    <Send size={18} />
@@ -892,7 +1321,7 @@ const WorkspaceStartPanel: React.FC<{
           <div className="grid min-h-[280px] gap-0 lg:grid-cols-[1.25fr_0.75fr]">
             <div className="flex flex-col justify-between gap-8 p-6 md:p-8">
               <div className="flex flex-col gap-5">
-                <div className="inline-flex w-fit items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+                <div className="inline-flex w-fit items-center gap-2 rounded-full border border-border-subtle bg-hover-overlay px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-text-secondary">
                   <Sparkles size={13} className="text-accent-purple" />
                   Manus Command Deck
                 </div>
@@ -921,8 +1350,13 @@ const WorkspaceStartPanel: React.FC<{
               </div>
             </div>
 
-            <div className="border-t border-border-subtle bg-[linear-gradient(155deg,rgba(124,58,237,0.20),rgba(13,148,136,0.11),rgba(10,10,11,0.65))] p-5 lg:border-l lg:border-t-0">
-              <div className="flex h-full flex-col justify-between gap-5 rounded-lg border border-white/10 bg-black/20 p-4">
+            {/*
+              Accent tint only — the panel's own surface comes from theme tokens.
+              It previously ended on an opaque near-black stop over a `bg-black/20`
+              inner card, which left the mode labels grey-on-grey in light mode.
+            */}
+            <div className="border-t border-border-subtle bg-[linear-gradient(155deg,rgba(124,58,237,0.16),rgba(13,148,136,0.09),transparent)] p-5 lg:border-l lg:border-t-0">
+              <div className="flex h-full flex-col justify-between gap-5 rounded-lg border border-border-subtle bg-bg-primary/70 p-4">
                 <div>
                   <div className="flex items-center justify-between">
                     <div className="text-xs font-semibold uppercase tracking-wider text-text-tertiary">Launch Profile</div>
@@ -935,8 +1369,8 @@ const WorkspaceStartPanel: React.FC<{
                         onClick={() => onModeChange(mode.id)}
                         className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left transition-all ${
                           activeMode === mode.id
-                            ? 'border-white/20 bg-white/[0.12] text-text-primary'
-                            : 'border-white/5 bg-bg-primary/40 text-text-tertiary hover:bg-white/5 hover:text-text-secondary'
+                            ? 'border-accent-purple/40 bg-accent-purple/10 text-text-primary'
+                            : 'border-border-subtle bg-bg-secondary/60 text-text-secondary hover:bg-hover-overlay hover:text-text-primary'
                         }`}
                         type="button"
                       >

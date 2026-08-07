@@ -6,11 +6,11 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { useSettingsStore } from '@/store/useSettingsStore';
+import { useAgentStore } from '@/store/useAgentStore';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useThemeStore } from '@/store/useThemeStore';
 import { providerRegistry } from '@/providers/ProviderRegistry';
 import { userJourneyService } from '@/journeys/UserJourneyService';
-import { secretManager } from '@/secrets/SecretManager';
 import {
   Brain, Server, Shield, Rocket, Check,
   ChevronRight, ChevronLeft, Sparkles, Terminal
@@ -39,6 +39,22 @@ interface StepProps {
   isLast: boolean;
   data: Record<string, unknown>;
   setData: (key: string, value: unknown) => void;
+}
+
+function getDefaultAccessPoint(providerId: string): string {
+  const provider = providerRegistry.getProvider(providerId);
+  if (provider?.baseUrl) return provider.baseUrl;
+
+  switch (providerId) {
+    case 'anthropic':
+      return 'https://api.anthropic.com';
+    case 'openai':
+      return 'https://api.openai.com/v1';
+    case 'google':
+      return 'https://generativelanguage.googleapis.com';
+    default:
+      return '';
+  }
 }
 
 function WelcomeStep({ onNext, isFirst }: StepProps) {
@@ -70,19 +86,33 @@ function WelcomeStep({ onNext, isFirst }: StepProps) {
 function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
   const [selectedProvider, setSelectedProvider] = useState((data.provider as string) || 'anthropic');
   const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
+  const [baseUrl, setBaseUrl] = useState(
+    (data.baseUrl as string) || getDefaultAccessPoint((data.provider as string) || 'anthropic')
+  );
+  const { setApiKey: saveApiKey, setModelConfig, setProviderAccessPoint } = useSettingsStore();
 
   const providers = providerRegistry.getAllProviders();
   const provider = providerRegistry.getProvider(selectedProvider);
 
+  const handleProviderChange = (providerId: string) => {
+    setSelectedProvider(providerId);
+    setBaseUrl(getDefaultAccessPoint(providerId));
+  };
+
   const handleSave = async () => {
     if (apiKey) {
-      await secretManager.setSecret(selectedProvider, apiKey);
+      await saveApiKey(selectedProvider, apiKey.trim());
     }
-    if (baseUrl && provider?.requiresBaseUrl) {
-      // Could store baseUrl in provider config
-    }
+    setProviderAccessPoint(selectedProvider, baseUrl);
+    setModelConfig({
+      provider: selectedProvider,
+      model: provider?.defaultModel,
+      baseUrl: baseUrl.trim() || undefined,
+      maxTokens: 4096,
+      temperature: 0.7,
+    });
     setData('provider', selectedProvider);
+    setData('baseUrl', baseUrl);
     onNext();
   };
 
@@ -104,7 +134,7 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
           {providers.map((p) => (
             <button
               key={p.id}
-              onClick={() => setSelectedProvider(p.id)}
+              onClick={() => handleProviderChange(p.id)}
               className={cn(
                 "p-3 rounded-lg border text-left transition-all",
                 selectedProvider === p.id
@@ -120,31 +150,32 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
       </div>
 
       <div className="space-y-3">
+        <label className="text-sm font-medium">API Access Point</label>
+        <input
+          type="text"
+          value={baseUrl}
+          onChange={(e) => setBaseUrl(e.target.value)}
+          placeholder={getDefaultAccessPoint(selectedProvider) || 'https://api.example.com/v1'}
+          className="w-full px-3 py-2 rounded-lg border border-[var(--color-border-subtle)] bg-transparent text-sm focus:outline-none focus:border-purple-500/50"
+        />
+        <p className="text-xs opacity-50">
+          Use the provider endpoint, proxy URL, or local server URL the app should call.
+        </p>
+      </div>
+
+      <div className="space-y-3">
         <label className="text-sm font-medium">API Key</label>
         <input
           type="password"
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          placeholder="Enter your API key"
+          placeholder={selectedProvider === 'ollama' ? 'Optional for local Ollama' : 'Enter your API key'}
           className="w-full px-3 py-2 rounded-lg border border-[var(--color-border-subtle)] bg-transparent text-sm focus:outline-none focus:border-purple-500/50"
         />
         <p className="text-xs opacity-50">
           Stored securely in your system's keychain via the SecretManager.
         </p>
       </div>
-
-      {provider?.requiresBaseUrl && (
-        <div className="space-y-3">
-          <label className="text-sm font-medium">Base URL</label>
-          <input
-            type="text"
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder={provider.baseUrl || 'http://localhost:11434'}
-            className="w-full px-3 py-2 rounded-lg border border-[var(--color-border-subtle)] bg-transparent text-sm focus:outline-none focus:border-purple-500/50"
-          />
-        </div>
-      )}
 
       <div className="flex justify-between">
         <Button variant="ghost" onClick={onBack} disabled={isFirst}>
@@ -281,6 +312,7 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
   const [stepIndex, setStepIndex] = useState(0);
   const [data, setDataState] = useState<Record<string, unknown>>({});
   const { setOnboardingComplete } = useSettingsStore();
+  const { setView } = useAgentStore();
 
   // Use dynamic journey configuration instead of hardcoded steps
   const journey = userJourneyService.getOnboardingJourney();
@@ -315,6 +347,20 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
     }
   };
 
+  const handleSkip = () => {
+    setOnboardingComplete(true);
+    onComplete();
+  };
+
+  const handleOpenSettings = () => {
+    try {
+      window.localStorage.setItem('manus-settings-category', 'setup');
+    } catch {
+      // ignore storage failures
+    }
+    setView('settings');
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="bg-[var(--color-bg-secondary)] rounded-xl border border-[var(--color-border-subtle)] shadow-xl max-w-lg w-full p-6 space-y-6">
@@ -333,6 +379,17 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
           <span className="text-xs opacity-50 ml-2 shrink-0">
             {stepIndex + 1}/{totalSteps}
           </span>
+          <Button variant="ghost" size="sm" onClick={handleSkip} className="ml-2">
+            Skip Setup
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleOpenSettings}
+            className="ml-1"
+          >
+            Settings
+          </Button>
         </div>
 
         <CurrentComponent

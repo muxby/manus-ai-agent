@@ -1,6 +1,4 @@
-
-
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import {
   KeyRound,
@@ -16,10 +14,12 @@ import {
 import { useSettingsStore } from '../../store/useSettingsStore';
 
 interface KeyConfig {
-  provider: 'anthropic' | 'openai' | 'google';
+  provider: string;
   label: string;
   vaultKey: string;
   url: string;
+  defaultAccessPoint: string;
+  keyOptional?: boolean;
 }
 
 const KEY_CONFIGS: KeyConfig[] = [
@@ -28,50 +28,61 @@ const KEY_CONFIGS: KeyConfig[] = [
     label: 'Anthropic',
     vaultKey: 'ANTHROPIC_API_KEY',
     url: 'https://console.anthropic.com/settings/keys',
+    defaultAccessPoint: 'https://api.anthropic.com',
   },
   {
     provider: 'openai',
     label: 'OpenAI',
     vaultKey: 'OPENAI_API_KEY',
     url: 'https://platform.openai.com/api-keys',
+    defaultAccessPoint: 'https://api.openai.com/v1',
   },
   {
     provider: 'google',
     label: 'Google GenAI',
     vaultKey: 'GEMINI_API_KEY',
     url: 'https://aistudio.google.com/app/apikey',
+    defaultAccessPoint: 'https://generativelanguage.googleapis.com',
+  },
+  {
+    provider: 'ollama',
+    label: 'Ollama Local',
+    vaultKey: 'OLLAMA_API_KEY',
+    url: 'http://localhost:11434',
+    defaultAccessPoint: 'http://localhost:11434',
+    keyOptional: true,
   },
 ];
 
 export const APIKeysSettings: React.FC<{ searchQuery: string }> = ({
   searchQuery,
 }) => {
-  const items = KEY_CONFIGS.map((k) => ({
-    id: k.provider,
-    text: `${k.label} API Key secret token vault`,
+  const items = KEY_CONFIGS.map((config) => ({
+    id: config.provider,
+    text: `${config.label} API Key access point endpoint secret token vault base url`,
   }));
 
   const matches = useSettingsFilter(items, searchQuery);
   const isVisible = matches.size > 0;
 
   return (
-    <SettingsSection title="API Keys" isVisible={isVisible}>
+    <SettingsSection title="API Keys & Access Points" isVisible={isVisible}>
       <div className="bg-accent-purple/10 border border-accent-purple/20 p-4 rounded-xl flex items-start gap-3 mb-4">
         <KeyRound className="text-accent-purple mt-0.5 shrink-0" size={18} />
         <div className="text-sm text-text-secondary leading-relaxed">
           <strong className="text-text-primary block mb-1">
-            Secure OS keychain storage
+            Provider access is controlled here
           </strong>
-          API keys are stored in your operating system&apos;s native keychain
-          (via Vault). They are never written to disk or exposed in logs.
+          Save the API access point the app should call plus the provider key.
+          Keys are stored in the OS keychain; access points are normal settings.
         </div>
       </div>
 
-      {KEY_CONFIGS.map((cfg) => (
+      {KEY_CONFIGS.map((config) => (
         <APIKeyRow
-          key={cfg.provider}
-          config={cfg}
-          isMatch={matches.has(cfg.provider)}
+          key={config.provider}
+          config={config}
+          isMatch={matches.has(config.provider)}
           searchQuery={searchQuery}
         />
       ))}
@@ -84,27 +95,43 @@ const APIKeyRow: React.FC<{
   isMatch: boolean;
   searchQuery: string;
 }> = ({ config, isMatch, searchQuery }) => {
-  const { apiKeys, setApiKey, deleteApiKey } = useSettingsStore();
+  const {
+    apiKeys,
+    providerAccessPoints,
+    setApiKey,
+    deleteApiKey,
+    setProviderAccessPoint,
+  } = useSettingsStore();
 
   const presence = apiKeys[config.provider];
   const isSaved = !!presence?.saved;
 
   const [inputVal, setInputVal] = useState('');
+  const [accessPointVal, setAccessPointVal] = useState(
+    providerAccessPoints[config.provider] || config.defaultAccessPoint
+  );
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    setAccessPointVal(providerAccessPoints[config.provider] || config.defaultAccessPoint);
+  }, [config.defaultAccessPoint, config.provider, providerAccessPoints]);
+
   const handleSave = async () => {
-    if (!inputVal.trim()) return;
+    if (!inputVal.trim() && !accessPointVal.trim()) return;
     setSaving(true);
     setStatusMsg(null);
     try {
-      await setApiKey(config.provider, inputVal.trim());
-      setStatusMsg('Saved to keychain.');
+      if (inputVal.trim()) {
+        await setApiKey(config.provider, inputVal.trim());
+      }
+      setProviderAccessPoint(config.provider, accessPointVal.trim());
+      setStatusMsg(inputVal.trim() ? 'Saved key and access point.' : 'Saved access point.');
       setInputVal('');
-    } catch (e: any) {
-      setStatusMsg(`Save failed: ${e.message}`);
+    } catch (error: any) {
+      setStatusMsg(`Save failed: ${error.message}`);
     } finally {
       setSaving(false);
     }
@@ -116,8 +143,8 @@ const APIKeyRow: React.FC<{
     try {
       await deleteApiKey(config.provider);
       setStatusMsg('Key deleted from keychain.');
-    } catch (e: any) {
-      setStatusMsg(`Delete failed: ${e.message}`);
+    } catch (error: any) {
+      setStatusMsg(`Delete failed: ${error.message}`);
     } finally {
       setDeleting(false);
     }
@@ -125,13 +152,12 @@ const APIKeyRow: React.FC<{
 
   return (
     <SettingRow
-      title={`${config.label} API Key`}
-      description={`Env: ${config.vaultKey}`}
+      title={`${config.label} Access`}
+      description={`Env: ${config.vaultKey} - Access point: ${providerAccessPoints[config.provider] || config.defaultAccessPoint}`}
       isMatch={isMatch}
       searchQuery={searchQuery}
     >
       <div className="flex flex-col gap-2 w-full">
-        {/* Status badge */}
         <div className="flex items-center gap-2 min-h-[20px]">
           {isSaved && (
             <span className="flex items-center gap-1 text-[11px] text-accent-teal font-medium">
@@ -141,41 +167,49 @@ const APIKeyRow: React.FC<{
           )}
           {!isSaved && (
             <span className="text-[11px] text-text-tertiary">
-              Not configured
+              {config.keyOptional ? 'Key optional' : 'Key not configured'}
             </span>
           )}
         </div>
 
-        {/* Input */}
+        <div className="space-y-1">
+          <label className="text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+            API Access Point
+          </label>
+          <input
+            type="text"
+            placeholder={config.defaultAccessPoint}
+            value={accessPointVal}
+            onChange={(event) => setAccessPointVal(event.target.value)}
+            className="w-full bg-bg-tertiary border border-border-subtle focus:border-accent-purple/40 outline-none rounded-lg py-1.5 px-3 text-sm text-text-primary transition-all font-mono placeholder:text-text-tertiary"
+          />
+        </div>
+
         <div className="relative group">
           <input
             type={show ? 'text' : 'password'}
-            placeholder={
-              isSaved
-                ? '••••••••••••••••••••••••••••••'
-                : 'sk-... (paste your key here)'
-            }
+            placeholder={isSaved ? 'Key already saved; paste a new key to replace it' : config.keyOptional ? 'Optional for this provider' : 'Paste your API key here'}
             value={inputVal}
-            onChange={(e) => setInputVal(e.target.value)}
+            onChange={(event) => setInputVal(event.target.value)}
             className="w-full bg-bg-tertiary border border-border-subtle focus:border-accent-purple/40 outline-none rounded-lg py-1.5 pl-3 pr-8 text-sm text-text-primary transition-all font-mono placeholder:text-text-tertiary"
           />
           <button
             tabIndex={-1}
             onClick={() => setShow(!show)}
             className="absolute right-2 top-1/2 -translate-y-1/2 text-text-tertiary hover:text-text-primary p-0.5"
+            type="button"
           >
             {show ? <EyeOff size={14} /> : <Eye size={14} />}
           </button>
         </div>
 
-        {/* Status message */}
         {statusMsg && (
           <div className={`text-xs flex items-center gap-1 ${
-            statusMsg.startsWith('Save') || statusMsg.startsWith('Key deleted')
+            statusMsg.startsWith('Saved') || statusMsg.startsWith('Key deleted')
               ? 'text-accent-teal'
               : 'text-red-400'
           }`}>
-            {statusMsg.startsWith('Save') || statusMsg.startsWith('Key deleted') ? (
+            {statusMsg.startsWith('Saved') || statusMsg.startsWith('Key deleted') ? (
               <CheckCircle2 size={12} />
             ) : (
               <AlertCircle size={12} />
@@ -184,12 +218,12 @@ const APIKeyRow: React.FC<{
           </div>
         )}
 
-        {/* Action buttons */}
         <div className="flex items-center gap-2">
           <button
             onClick={handleSave}
-            disabled={!inputVal.trim() || saving}
+            disabled={(!inputVal.trim() && !accessPointVal.trim()) || saving}
             className="flex-1 flex items-center justify-center gap-1.5 bg-text-primary hover:bg-text-secondary text-bg-primary font-semibold py-1.5 px-3 rounded text-xs transition-colors disabled:opacity-30"
+            type="button"
           >
             {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
             Save
@@ -201,6 +235,7 @@ const APIKeyRow: React.FC<{
               disabled={deleting}
               className="p-1.5 hover:bg-red-500/10 text-red-500 rounded transition-colors border border-transparent hover:border-red-500/20 disabled:opacity-30"
               title="Delete Key"
+              type="button"
             >
               {deleting ? (
                 <Loader2 size={14} className="animate-spin" />
@@ -215,7 +250,7 @@ const APIKeyRow: React.FC<{
             target="_blank"
             rel="noreferrer"
             className="p-1.5 hover:bg-bg-tertiary text-text-tertiary hover:text-text-primary rounded transition-colors"
-            title="Get API Key"
+            title="Open provider access page"
           >
             <ExternalLink size={14} />
           </a>

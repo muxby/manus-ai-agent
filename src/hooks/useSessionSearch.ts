@@ -7,6 +7,11 @@ export interface GroupedSessions {
   sessions: AgentSession[];
 }
 
+export interface SessionSearchFilters {
+  favoriteOnly?: boolean;
+  status?: AgentSession['status'] | 'all';
+}
+
 function getDateGroup(timestamp: number): string {
   const now = new Date();
   const date = new Date(timestamp);
@@ -27,18 +32,21 @@ function getDateGroup(timestamp: number): string {
 
 const GROUP_ORDER = ['Today', 'Yesterday', 'Last 7 Days', 'Older'];
 
-export function useSessionSearch(query: string) {
+export function useSessionSearch(query: string, filters: SessionSearchFilters = {}) {
   const { sessions } = useAgentStore();
 
   const filtered = useMemo(() => {
     const q = query.toLowerCase().trim();
-    if (!q) return sessions;
     return sessions.filter(s => {
+      if (filters.favoriteOnly && !s.favorite) return false;
+      if (filters.status && filters.status !== 'all' && s.status !== filters.status) return false;
+      if (!q) return true;
+
       const matchTitle = s.title.toLowerCase().includes(q);
       const matchTags = s.tags?.some(tag => tag.toLowerCase().includes(q)) || false;
       return matchTitle || matchTags;
     });
-  }, [sessions, query]);
+  }, [sessions, query, filters.favoriteOnly, filters.status]);
 
   const grouped = useMemo((): GroupedSessions[] => {
     const groups = new Map<string, AgentSession[]>();
@@ -65,4 +73,3 @@ export function useSessionSearch(query: string) {
 
   return { grouped, totalCount, filteredCount };
 }
-

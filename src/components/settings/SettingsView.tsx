@@ -1,14 +1,14 @@
 
 
 
-import React, { useState, useMemo, useRef } from 'react';
-import { motion } from 'motion/react';
+import React, { useEffect, useState } from 'react';
 import {
   Settings as SettingsIcon, Cpu, Key, Shield, Database, Keyboard,
-  Info, ArrowLeft, Search, Server
+  Info, ArrowLeft, Search, Server, Activity, Rocket, CheckCircle2,
+  RotateCcw
 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
-import Fuse from 'fuse.js';
+import { useSettingsStore } from '../../store/useSettingsStore';
 
 import { GeneralSettings } from './GeneralSettings';
 import { AIModelsSettings } from './AIModelsSettings';
@@ -19,29 +19,167 @@ import { KeyboardShortcutsSettings } from './KeyboardShortcutsSettings';
 import { MCPServersSettings } from './MCPServersSettings';
 import { AuditLogSettings } from './AuditLogSettings';
 import { HealthDashboardSettings } from './HealthDashboard';
+import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 
 const PrivacySettings: React.FC<{searchQuery: string}> = () => <div className="p-6 text-text-secondary">Privacy settings coming soon.</div>;
 const AboutSettings: React.FC<{searchQuery: string}> = () => <div className="p-6 text-text-secondary">About page coming soon.</div>;
 
-export type SettingsCategory = 'general' | 'models' | 'apikeys' | 'tools' | 'mcp' | 'storage' | 'shortcuts' | 'privacy' | 'audit' | 'about' | 'health';
+export type SettingsCategory = 'setup' | 'general' | 'models' | 'apikeys' | 'tools' | 'mcp' | 'storage' | 'shortcuts' | 'privacy' | 'audit' | 'about' | 'health';
+
+const SETTINGS_CATEGORIES: SettingsCategory[] = ['setup', 'general', 'models', 'apikeys', 'tools', 'mcp', 'storage', 'shortcuts', 'privacy', 'audit', 'about', 'health'];
+
+const SetupSettings: React.FC<{
+  searchQuery: string;
+  onOpenCategory: (category: SettingsCategory) => void;
+}> = ({ searchQuery, onOpenCategory }) => {
+  const { onboarding_complete, setOnboardingComplete, modelConfig } = useSettingsStore();
+  const { setView } = useAgentStore();
+  const items = [
+    {
+      id: 'status',
+      text: 'setup onboarding status first run wizard complete incomplete startup',
+    },
+    {
+      id: 'run',
+      text: 'run setup again restart onboarding model provider permissions first task',
+    },
+    {
+      id: 'credentials',
+      text: 'api key access point endpoint model provider credentials',
+    },
+  ];
+  const matches = useSettingsFilter(items, searchQuery);
+  const isVisible = matches.size > 0;
+
+  const runSetupAgain = () => {
+    setOnboardingComplete(false);
+    setView('onboarding');
+  };
+
+  const markSetupComplete = () => {
+    setOnboardingComplete(true);
+    setView('workspace');
+  };
+
+  return (
+    <SettingsSection title="Starting Setup" isVisible={isVisible}>
+      <SettingRow
+        title="Setup Status"
+        description={`Provider: ${modelConfig.provider} - Model: ${modelConfig.model ?? 'default model'}`}
+        isMatch={matches.has('status')}
+        searchQuery={searchQuery}
+      >
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+            onboarding_complete
+              ? 'border-accent-teal/30 bg-accent-teal/10 text-accent-teal'
+              : 'border-yellow-500/30 bg-yellow-500/10 text-yellow-300'
+          }`}
+        >
+          <CheckCircle2 size={13} />
+          {onboarding_complete ? 'Complete' : 'Incomplete'}
+        </span>
+      </SettingRow>
+
+      <SettingRow
+        title="Startup Wizard"
+        description="Reopen the first-run setup for provider, API access point, key, permissions, and first task."
+        isMatch={matches.has('run')}
+        searchQuery={searchQuery}
+      >
+        <div className="flex w-full gap-2">
+          <button
+            onClick={runSetupAgain}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-accent-purple px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-accent-purple/90"
+            type="button"
+          >
+            <RotateCcw size={13} />
+            Run Setup
+          </button>
+          <button
+            onClick={markSetupComplete}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-xs font-semibold text-text-secondary transition-colors hover:text-text-primary"
+            type="button"
+          >
+            Done
+          </button>
+        </div>
+      </SettingRow>
+
+      <SettingRow
+        title="Provider Credentials"
+        description="Manage API access points, API keys, primary model, and fallback order from settings."
+        isMatch={matches.has('credentials')}
+        searchQuery={searchQuery}
+      >
+        <div className="flex w-full gap-2">
+          <button
+            onClick={() => onOpenCategory('apikeys')}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-xs font-semibold text-text-secondary transition-colors hover:text-text-primary"
+            type="button"
+          >
+            <Key size={13} />
+            API
+          </button>
+          <button
+            onClick={() => onOpenCategory('models')}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-xs font-semibold text-text-secondary transition-colors hover:text-text-primary"
+            type="button"
+          >
+            <Cpu size={13} />
+            Models
+          </button>
+        </div>
+      </SettingRow>
+    </SettingsSection>
+  );
+};
+
+function getInitialCategory(): SettingsCategory {
+  try {
+    const stored = window.localStorage.getItem('manus-settings-category') as SettingsCategory | null;
+    if (stored && SETTINGS_CATEGORIES.includes(stored)) {
+      window.localStorage.removeItem('manus-settings-category');
+      return stored;
+    }
+  } catch {
+    // ignore
+  }
+  return 'setup';
+}
 
 export const SettingsView: React.FC = () => {
-  const [activeCategory, setActiveCategory] = useState<SettingsCategory>('general');
+  const [activeCategory, setActiveCategory] = useState<SettingsCategory>(getInitialCategory);
   const [searchQuery, setSearchQuery] = useState('');
   const { setView } = useAgentStore();
 
   const categories = [
+    { id: 'setup', label: 'Setup', icon: Rocket },
     { id: 'general', label: 'General', icon: SettingsIcon },
     { id: 'models', label: 'AI Models', icon: Cpu },
     { id: 'apikeys', label: 'API Keys', icon: Key },
     { id: 'tools', label: 'Tool Permissions', icon: Shield },
     { id: 'audit', label: 'Audit Log', icon: Shield },
     { id: 'mcp', label: 'MCP Servers', icon: Server },
+    { id: 'health', label: 'Health', icon: Activity },
     { id: 'storage', label: 'Memory & Storage', icon: Database },
     { id: 'shortcuts', label: 'Keyboard Shortcuts', icon: Keyboard },
     { id: 'privacy', label: 'Privacy & Security', icon: Shield },
     { id: 'about', label: 'About', icon: Info },
   ] as const;
+
+  useEffect(() => {
+    const onOpenCategory = (event: Event) => {
+      const category = (event as CustomEvent<{ category?: SettingsCategory }>).detail?.category;
+      if (category && SETTINGS_CATEGORIES.includes(category)) {
+        setActiveCategory(category);
+        setSearchQuery('');
+      }
+    };
+
+    window.addEventListener('manus:open-settings-category', onOpenCategory);
+    return () => window.removeEventListener('manus:open-settings-category', onOpenCategory);
+  }, []);
 
   return (
     <div className="flex flex-col h-full bg-bg-primary text-text-primary">
@@ -93,6 +231,15 @@ export const SettingsView: React.FC = () => {
             {/* If querying, we show all sections but filter inside them or dim non-matches. If not, just one. */}
             {(!searchQuery || searchQuery.length > 0) && (
               <>
+                {(activeCategory === 'setup' || searchQuery) && (
+                  <SetupSettings
+                    searchQuery={searchQuery}
+                    onOpenCategory={(category) => {
+                      setActiveCategory(category);
+                      setSearchQuery('');
+                    }}
+                  />
+                )}
                 {(activeCategory === 'general' || searchQuery) && <GeneralSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'models' || searchQuery) && <AIModelsSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'apikeys' || searchQuery) && <APIKeysSettings searchQuery={searchQuery} />}
@@ -114,4 +261,3 @@ export const SettingsView: React.FC = () => {
     </div>
   );
 };
-

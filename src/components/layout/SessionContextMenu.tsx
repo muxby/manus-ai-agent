@@ -1,7 +1,7 @@
 
 import React, { useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Pencil, Copy, Download, Trash2 } from 'lucide-react';
+import { Pencil, Copy, Download, Trash2, Star } from 'lucide-react';
 
 interface ContextMenuAction {
   id: string;
@@ -19,6 +19,7 @@ interface ContextMenuProps {
 }
 
 const ACTIONS: ContextMenuAction[] = [
+  { id: 'favorite', label: 'Toggle Favorite', icon: <Star size={14} /> },
   { id: 'rename', label: 'Rename', icon: <Pencil size={14} /> },
   { id: 'duplicate', label: 'Duplicate', icon: <Copy size={14} /> },
   { id: 'export', label: 'Export', icon: <Download size={14} /> },
@@ -67,7 +68,7 @@ export const SessionContextMenu: React.FC<ContextMenuProps> = ({ x, y, visible, 
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.95 }}
           transition={{ duration: 0.1 }}
-          className="fixed z-[100] bg-[#1A1A1E] border border-gray-700/50 rounded-lg shadow-xl py-1 min-w-[160px]"
+          className="fixed z-[100] bg-bg-tertiary border border-border-subtle rounded-lg shadow-xl py-1 min-w-[160px]"
           style={adjustedStyle}
         >
           {ACTIONS.map(action => (
@@ -77,7 +78,7 @@ export const SessionContextMenu: React.FC<ContextMenuProps> = ({ x, y, visible, 
               className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium transition-colors ${
                 action.danger
                   ? 'text-red-400 hover:bg-red-500/10'
-                  : 'text-gray-300 hover:bg-gray-700/50'
+                  : 'text-text-secondary hover:bg-hover-overlay'
               }`}
             >
               {action.icon}
@@ -93,4 +94,3 @@ export const SessionContextMenu: React.FC<ContextMenuProps> = ({ x, y, visible, 
 function useMemo<T>(fn: () => T, deps: any[]): T {
   return React.useMemo(fn, deps);
 }
-

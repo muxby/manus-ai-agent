@@ -5,36 +5,32 @@ import { test, expect } from '@playwright/test';
 
 test.describe('Onboarding Flow', () => {
   test('completes full onboarding gracefully', async ({ page }) => {
+    await page.addInitScript(() => window.localStorage.clear());
     await page.goto('http://localhost:3000');
 
-    // Step 1: Welcome
-    await expect(page.getByText('Your AI agent for everything')).toBeVisible();
+    await expect(page.getByText('Welcome to AI Agent')).toBeVisible();
     await page.getByRole('button', { name: /get started/i }).click();
 
-    // Step 2: Model
-    await expect(page.getByText('Choose Your AI Brain')).toBeVisible();
-    await page.getByRole('button', { name: /cloud models/i }).click();
-    await page.getByPlaceholder('sk-ant-api03-...').fill('sk-test-key-for-e2e-12345');
-    // Blur to test inline validation
-    await page.getByPlaceholder('sk-ant-api03-...').blur();
+    await expect(page.getByText('Choose Your Model')).toBeVisible();
+    await page.getByPlaceholder('Enter your API key').fill('sk-test-key-for-e2e-12345');
     await page.getByRole('button', { name: /continue/i }).click();
 
-    // Step 3: Permissions
-    await expect(page.getByText('Set Boundaries')).toBeVisible();
+    await expect(page.getByText('Permissions')).toBeVisible();
     await page.getByRole('button', { name: /continue/i }).click();
 
-    // Step 4: First Task
-    await expect(page.getByText('Your First Task')).toBeVisible();
-    await page.getByRole('button', { name: /summarize a document/i }).click();
+    await expect(page.getByText('First Task')).toBeVisible();
+    await page.getByPlaceholder('Describe a task...').fill('Create a short project summary');
+    await page.getByRole('button', { name: /launch agent/i }).click();
 
-    // Verify workspace active
-    await expect(page.getByText('Agent Workspace')).toBeVisible();
+    await expect(page.getByText("You're All Set!")).toBeVisible();
+    await page.getByRole('button', { name: /start using agent/i }).click();
+    await expect(page.getByText('Manus Command Deck')).toBeVisible();
   });
 
   test('can skip onboarding directly to workspace', async ({ page }) => {
+    await page.addInitScript(() => window.localStorage.clear());
     await page.goto('http://localhost:3000');
-    await page.locator('text=Skip Setup').click();
-    await expect(page.getByText('Agent Workspace')).toBeVisible();
+    await page.getByRole('button', { name: /skip setup/i }).click();
+    await expect(page.getByText('Manus Command Deck')).toBeVisible();
   });
 });
-

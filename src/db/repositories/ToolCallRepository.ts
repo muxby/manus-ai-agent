@@ -4,6 +4,27 @@ function generateId(): string {
   return Math.random().toString(36).substring(2, 15) + Date.now().toString(36);
 }
 
+function isPromiseLike(value: unknown): value is Promise<unknown> {
+  return !!value && typeof (value as { then?: unknown }).then === 'function';
+}
+
+function parseRecord(value: unknown): Record<string, any> | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function mapToolCallRow(row: any): ToolCall {
+  return {
+    ...row,
+    input: parseRecord(row.input) || {},
+    output: parseRecord(row.output),
+  };
+}
+
 export interface ToolCall {
   id: string;
   session_id: string;
@@ -56,8 +77,8 @@ export class ToolCallRepository {
   findById(id: string): ToolCall | null {
     const stmt = database.prepare('SELECT * FROM tool_calls WHERE id = ?');
     const row = stmt.get(id) as any;
-    if (!row) return null;
-    return { ...row, input: JSON.parse(row.input), output: row.output ? JSON.parse(row.output) : undefined };
+    if (!row || isPromiseLike(row)) return null;
+    return mapToolCallRow(row);
   }
 
   findBySession(sessionId: string): ToolCall[] {
@@ -65,7 +86,8 @@ export class ToolCallRepository {
       SELECT * FROM tool_calls WHERE session_id = ? ORDER BY created_at DESC
     `);
     const rows = stmt.all(sessionId) as unknown as any[];
-    return rows.map(row => ({ ...row, input: JSON.parse(row.input), output: row.output ? JSON.parse(row.output) : undefined }));
+    if (!Array.isArray(rows)) return [];
+    return rows.map(mapToolCallRow);
   }
 
   findByMessage(messageId: string): ToolCall[] {
@@ -73,7 +95,8 @@ export class ToolCallRepository {
       SELECT * FROM tool_calls WHERE message_id = ? ORDER BY created_at DESC
     `);
     const rows = stmt.all(messageId) as unknown as any[];
-    return rows.map(row => ({ ...row, input: JSON.parse(row.input), output: row.output ? JSON.parse(row.output) : undefined }));
+    if (!Array.isArray(rows)) return [];
+    return rows.map(mapToolCallRow);
   }
 
   update(id: string, data: Partial<Pick<ToolCall, 'output' | 'status' | 'duration_ms' | 'error'>>): void {
@@ -106,6 +129,7 @@ export class ToolCallRepository {
       SELECT status, COUNT(*) as count FROM tool_calls WHERE session_id = ? GROUP BY status
     `);
     const rows = stmt.all(sessionId) as unknown as any[];
+    if (!Array.isArray(rows)) return { pending: 0, running: 0, completed: 0, failed: 0 };
     const result: Record<string, number> = { pending: 0, running: 0, completed: 0, failed: 0 };
     for (const row of rows) { result[row.status] = row.count; }
     return result as Record<ToolCall['status'], number>;

@@ -4,6 +4,23 @@ function generateId(): string {
   return Math.random().toString(36).substring(2, 15) + Date.now().toString(36);
 }
 
+function isPromiseLike(value: unknown): value is Promise<unknown> {
+  return !!value && typeof (value as { then?: unknown }).then === 'function';
+}
+
+function parseMetadata(value: unknown): Record<string, any> {
+  if (typeof value !== 'string' || !value.trim()) return {};
+  try {
+    return JSON.parse(value);
+  } catch {
+    return {};
+  }
+}
+
+function mapMessageRow(row: any): Message {
+  return { ...row, metadata: parseMetadata(row.metadata) };
+}
+
 export interface Message {
   id: string;
   session_id: string;
@@ -42,8 +59,8 @@ export class MessageRepository {
   findById(id: string): Message | null {
     const stmt = database.prepare(`SELECT * FROM messages WHERE id = ?`);
     const row = stmt.get(id) as any;
-    if (!row) return null;
-    return { ...row, metadata: JSON.parse(row.metadata) };
+    if (!row || isPromiseLike(row)) return null;
+    return mapMessageRow(row);
   }
 
   findBySession(sessionId: string, limit = 100, offset = 0): Message[] {
@@ -54,7 +71,8 @@ export class MessageRepository {
       LIMIT ? OFFSET ?
     `);
     const rows = stmt.all(sessionId, limit, offset) as unknown as any[];
-    return rows.map(row => ({ ...row, metadata: JSON.parse(row.metadata) }));
+    if (!Array.isArray(rows)) return [];
+    return rows.map(mapMessageRow);
   }
 
   findRecentBySession(sessionId: string, count = 20): Message[] {
@@ -65,7 +83,8 @@ export class MessageRepository {
       LIMIT ?
     `);
     const rows = stmt.all(sessionId, count) as unknown as any[];
-    return rows.map(row => ({ ...row, metadata: JSON.parse(row.metadata) })).reverse();
+    if (!Array.isArray(rows)) return [];
+    return rows.map(mapMessageRow).reverse();
   }
 
   update(id: string, data: Partial<Pick<Message, 'content' | 'metadata'>>): void {
@@ -121,7 +140,8 @@ export class MessageRepository {
       LIMIT 100
     `);
     const rows = stmt.all(`%${query}%`) as unknown as any[];
-    return rows.map(row => ({ ...row, metadata: JSON.parse(row.metadata) }));
+    if (!Array.isArray(rows)) return [];
+    return rows.map(mapMessageRow);
   }
 }
 

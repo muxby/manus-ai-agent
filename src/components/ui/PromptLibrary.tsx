@@ -304,7 +304,7 @@ export const PromptLibrary: React.FC<PromptLibraryProps> = ({
               >
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="text-xs font-semibold">New Prompt</h3>
-                  <button onClick={() => setShowAddForm(false)} className="p-1 hover:bg-white/5 rounded">
+                  <button onClick={() => setShowAddForm(false)} className="p-1 hover:bg-hover-overlay rounded">
                     <X size={14} className="text-text-tertiary" />
                   </button>
                 </div>

@@ -3,7 +3,7 @@
 
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, Send } from 'lucide-react';
-import { useAgentStore } from '../../store/useAgentStore';
+import { useCrashReportStore } from '../../store/useCrashReportStore';
 
 interface Props {
   children: ReactNode;
@@ -43,17 +43,30 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   private handleSendReport = () => {
-    // Mock sending report with or without session data
-    console.log("Crash report sent", {
-       error: this.state.error,
-       description: this.state.userDescription,
+    const reportId = useCrashReportStore.getState().addReport({
+      error: this.state.error?.toString() || 'Unknown error',
+      stack: this.state.error?.stack,
+      componentStack: this.state.errorInfo?.componentStack || undefined,
+      description: this.state.userDescription,
+      includeSessionData: this.state.includeSessionData,
+      submitted: true,
+    });
+    console.log("Crash report saved", {
+       reportId,
        includedSessionData: this.state.includeSessionData ? "Full logs" : "None"
     });
-    // Restart app or reload
     window.location.reload();
   };
 
   private handleSkip = () => {
+    useCrashReportStore.getState().addReport({
+      error: this.state.error?.toString() || 'Unknown error',
+      stack: this.state.error?.stack,
+      componentStack: this.state.errorInfo?.componentStack || undefined,
+      description: this.state.userDescription,
+      includeSessionData: false,
+      submitted: false,
+    });
     window.location.reload();
   };
 
@@ -122,4 +135,3 @@ export class ErrorBoundary extends Component<Props, State> {
     return this.props.children;
   }
 }
-

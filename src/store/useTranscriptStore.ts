@@ -1,0 +1,269 @@
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import type { AgentEvent } from '../agent-core/types';
+
+export type TranscriptRole = 'user' | 'assistant' | 'system';
+
+export interface TranscriptMessage {
+  id: string;
+  role: TranscriptRole;
+  content: string;
+  timestamp: number;
+  source?: 'composer' | 'agent' | 'diagnostic';
+}
+
+export interface TranscriptEvent {
+  id: string;
+  sessionId: string;
+  type: AgentEvent['type'];
+  label: string;
+  detail: string;
+  timestamp: number;
+  status?: string;
+  success?: boolean;
+}
+
+interface TranscriptState {
+  messagesBySession: Record<string, TranscriptMessage[]>;
+  eventsBySession: Record<string, TranscriptEvent[]>;
+  summariesBySession: Record<string, string>;
+  addMessage: (sessionId: string, message: TranscriptMessage) => void;
+  addEvent: (sessionId: string, event: TranscriptEvent) => void;
+  setSummary: (sessionId: string, summary: string) => void;
+  clearSessionTranscript: (sessionId: string) => void;
+  clearAllTranscripts: () => void;
+}
+
+const MAX_MESSAGES_PER_SESSION = 200;
+const MAX_EVENTS_PER_SESSION = 300;
+
+function dedupeById<T extends { id: string }>(items: T[]): T[] {
+  return Array.from(new Map(items.map((item) => [item.id, item])).values());
+}
+
+export function createTranscriptMessage(
+  role: TranscriptRole,
+  content: string,
+  source: TranscriptMessage['source'] = 'agent'
+): TranscriptMessage {
+  return {
+    id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    role,
+    content,
+    source,
+    timestamp: Date.now(),
+  };
+}
+
+export function normalizeAgentEvent(event: AgentEvent, sessionId: string): TranscriptEvent {
+  const timestamp = event.timestamp || Date.now();
+
+  switch (event.type) {
+    case 'status_change':
+      return {
+        id: `event_${timestamp}_${event.type}_${event.status}`,
+        sessionId,
+        type: event.type,
+        label: 'Status',
+        detail: event.message || `Agent is ${event.status}`,
+        status: event.status,
+        timestamp,
+      };
+    case 'thought':
+      return {
+        id: `event_${timestamp}_${event.type}_${event.iteration || 0}`,
+        sessionId,
+        type: event.type,
+        label: 'Thought',
+        detail: event.content,
+        timestamp,
+      };
+    case 'tool_call':
+      return {
+        id: `event_${timestamp}_${event.type}_${event.toolName}`,
+        sessionId,
+        type: event.type,
+        label: `Tool: ${event.toolName}`,
+        detail: JSON.stringify(event.input, null, 2),
+        timestamp,
+      };
+    case 'tool_result':
+      return {
+        id: `event_${timestamp}_${event.type}_${event.toolName}`,
+        sessionId,
+        type: event.type,
+        label: `Result: ${event.toolName}`,
+        detail: event.output,
+        success: event.success,
+        timestamp,
+      };
+    case 'final_answer':
+      return {
+        id: `event_${timestamp}_${event.type}`,
+        sessionId,
+        type: event.type,
+        label: 'Final Answer',
+        detail: event.content,
+        timestamp,
+      };
+    case 'error':
+      return {
+        id: `event_${timestamp}_${event.type}`,
+        sessionId,
+        type: event.type,
+        label: event.recoverable ? 'Recoverable Error' : 'Error',
+        detail: event.message,
+        timestamp,
+      };
+    case 'stream_text':
+      return {
+        id: `event_${timestamp}_${event.type}_${event.iteration || 0}`,
+        sessionId,
+        type: event.type,
+        label: 'Stream',
+        detail: event.text,
+        timestamp,
+      };
+    case 'self_correction':
+      return {
+        id: `event_${timestamp}_${event.type}`,
+        sessionId,
+        type: event.type,
+        label: 'Self Correction',
+        detail: event.originalError,
+        timestamp,
+      };
+    case 'token_usage':
+      return {
+        id: `event_${timestamp}_${event.type}`,
+        sessionId,
+        type: event.type,
+        label: 'Token Usage',
+        detail: `${event.total || (event.prompt || 0) + (event.completion || 0)} tokens`,
+        timestamp,
+      };
+    case 'breakpoint_hit':
+      return {
+        id: `event_${timestamp}_${event.type}_${event.id || event.breakpointType || 'approval'}`,
+        sessionId,
+        type: event.type,
+        label: 'Approval Needed',
+        detail: event.actionDescription || 'Agent paused for approval.',
+        timestamp,
+      };
+    case 'orchestrator_event':
+      return {
+        id: `event_${timestamp}_${event.type}_${event.eventType}`,
+        sessionId,
+        type: event.type,
+        label: `Orchestrator: ${event.eventType}`,
+        detail: event.task || JSON.stringify(event.data || {}, null, 2),
+        timestamp,
+      };
+    case 'task_decomposed':
+      return {
+        id: `event_${timestamp}_${event.type}`,
+        sessionId,
+        type: event.type,
+        label: 'Task Plan',
+        detail: event.mermaid,
+        timestamp,
+      };
+  }
+}
+
+export function summarizeTranscript(events: TranscriptEvent[]): string {
+  const finalAnswer = [...events].reverse().find((event) => event.type === 'final_answer');
+  const errors = events.filter((event) => event.type === 'error').length;
+  const toolCalls = events.filter((event) => event.type === 'tool_call').length;
+
+  if (finalAnswer) {
+    return `Completed with ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}. ${finalAnswer.detail.slice(0, 220)}`;
+  }
+
+  if (errors > 0) {
+    return `Stopped with ${errors} error${errors === 1 ? '' : 's'} after ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}.`;
+  }
+
+  return `Captured ${events.length} event${events.length === 1 ? '' : 's'} with ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}.`;
+}
+
+export function exportTranscriptMarkdown(
+  sessionTitle: string,
+  messages: TranscriptMessage[],
+  events: TranscriptEvent[],
+  summary?: string
+): string {
+  const lines = [
+    `# ${sessionTitle}`,
+    '',
+    summary ? `## Summary\n\n${summary}\n` : '',
+    '## Conversation',
+    '',
+    ...messages.flatMap((message) => [
+      `### ${message.role[0].toUpperCase()}${message.role.slice(1)} — ${new Date(message.timestamp).toLocaleString()}`,
+      '',
+      message.content,
+      '',
+    ]),
+    '## Timeline',
+    '',
+    ...events.flatMap((event) => [
+      `- **${event.label}** (${new Date(event.timestamp).toLocaleTimeString()}): ${event.detail.replace(/\s+/g, ' ').slice(0, 240)}`,
+    ]),
+  ];
+
+  return lines.filter((line) => line !== undefined).join('\n');
+}
+
+export const useTranscriptStore = create<TranscriptState>()(
+  persist(
+    (set) => ({
+      messagesBySession: {},
+      eventsBySession: {},
+      summariesBySession: {},
+      addMessage: (sessionId, message) =>
+        set((state) => ({
+          messagesBySession: {
+            ...state.messagesBySession,
+            [sessionId]: dedupeById([...(state.messagesBySession[sessionId] || []), message])
+              .sort((a, b) => a.timestamp - b.timestamp)
+              .slice(-MAX_MESSAGES_PER_SESSION),
+          },
+        })),
+      addEvent: (sessionId, event) =>
+        set((state) => ({
+          eventsBySession: {
+            ...state.eventsBySession,
+            [sessionId]: dedupeById([...(state.eventsBySession[sessionId] || []), event])
+              .sort((a, b) => a.timestamp - b.timestamp)
+              .slice(-MAX_EVENTS_PER_SESSION),
+          },
+        })),
+      setSummary: (sessionId, summary) =>
+        set((state) => ({
+          summariesBySession: {
+            ...state.summariesBySession,
+            [sessionId]: summary,
+          },
+        })),
+      clearSessionTranscript: (sessionId) =>
+        set((state) => {
+          const { [sessionId]: _messages, ...messagesBySession } = state.messagesBySession;
+          const { [sessionId]: _events, ...eventsBySession } = state.eventsBySession;
+          const { [sessionId]: _summary, ...summariesBySession } = state.summariesBySession;
+          return { messagesBySession, eventsBySession, summariesBySession };
+        }),
+      clearAllTranscripts: () =>
+        set({
+          messagesBySession: {},
+          eventsBySession: {},
+          summariesBySession: {},
+        }),
+    }),
+    {
+      name: 'manus-transcript-store',
+      storage: createJSONStorage(() => localStorage),
+    }
+  )
+);

@@ -1,0 +1,146 @@
+import React from 'react';
+import { Pause, Play, RotateCcw, Square, Trash2 } from 'lucide-react';
+import { TaskQueueItem, useTaskQueueStore } from '../../store/useTaskQueueStore';
+
+interface TaskQueuePanelProps {
+  currentSessionId?: string | null;
+  onCancelRunningTask?: (task: TaskQueueItem) => void;
+}
+
+const STATUS_CLASS: Record<TaskQueueItem['status'], string> = {
+  queued: 'text-text-tertiary border-border-subtle bg-bg-tertiary',
+  running: 'text-accent-purple border-accent-purple/30 bg-accent-purple/10',
+  paused: 'text-amber-300 border-amber-300/30 bg-amber-300/10',
+  completed: 'text-accent-teal border-accent-teal/30 bg-accent-teal/10',
+  failed: 'text-red-400 border-red-400/30 bg-red-400/10',
+  cancelled: 'text-text-tertiary border-border-subtle bg-bg-secondary',
+};
+
+export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId, onCancelRunningTask }) => {
+  const {
+    tasks,
+    runnerEnabled,
+    pauseTask,
+    resumeTask,
+    requeueTask,
+    cancelTask,
+    setRunnerEnabled,
+    clearFinished,
+  } = useTaskQueueStore();
+  const sessionTasks = currentSessionId
+    ? tasks.filter((task) => task.sessionId === currentSessionId)
+    : tasks;
+  const visibleTasks = sessionTasks.slice(0, 5);
+
+  const handleCancel = (task: TaskQueueItem) => {
+    cancelTask(task.id);
+    if (task.status === 'running') {
+      onCancelRunningTask?.(task);
+    }
+  };
+
+  return (
+    <section className="border-b border-border-subtle bg-bg-secondary/20 px-6 py-3">
+      <div className="mx-auto max-w-4xl rounded-lg border border-border-subtle bg-bg-primary/50 p-3">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <h3 className="text-xs font-bold uppercase tracking-wider text-text-primary">Task Queue</h3>
+            <p className="text-[11px] text-text-tertiary">
+              Auto-run is {runnerEnabled ? 'on' : 'off'}; queued tasks run oldest-first when the agent is idle.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setRunnerEnabled(!runnerEnabled)}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                runnerEnabled
+                  ? 'border-accent-teal/30 bg-accent-teal/10 text-accent-teal'
+                  : 'border-border-subtle text-text-tertiary hover:text-text-secondary'
+              }`}
+              type="button"
+            >
+              {runnerEnabled ? <Pause size={12} /> : <Play size={12} />}
+              Auto-run {runnerEnabled ? 'On' : 'Off'}
+            </button>
+            <button
+              onClick={clearFinished}
+              className="flex items-center gap-1.5 rounded-lg border border-border-subtle px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary hover:text-text-secondary"
+              type="button"
+            >
+              <Trash2 size={12} />
+              Clear Finished
+            </button>
+          </div>
+        </div>
+
+        {visibleTasks.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-border-subtle bg-bg-secondary/40 p-3 text-xs text-text-tertiary">
+            No queued tasks yet.
+          </div>
+        ) : (
+          <div className="grid gap-2">
+            {visibleTasks.map((task) => (
+              <div key={task.id} className="flex items-center gap-3 rounded-lg bg-bg-secondary/50 p-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate text-xs font-semibold text-text-secondary">{task.title}</span>
+                    <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${STATUS_CLASS[task.status]}`}>
+                      {task.status}
+                    </span>
+                  </div>
+                  <p className="mt-1 truncate text-[11px] text-text-tertiary">
+                    Attempt {task.attempts} · Updated {new Date(task.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    {task.error ? ` · ${task.error}` : ''}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {task.status === 'running' && (
+                    <button
+                      onClick={() => pauseTask(task.id)}
+                      className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-amber-300"
+                      title="Pause task"
+                      type="button"
+                    >
+                      <Pause size={13} />
+                    </button>
+                  )}
+                  {task.status === 'paused' && (
+                    <button
+                      onClick={() => resumeTask(task.id)}
+                      className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-teal"
+                      title="Resume task"
+                      type="button"
+                    >
+                      <Play size={13} />
+                    </button>
+                  )}
+                  {(task.status === 'failed' || task.status === 'cancelled') && (
+                    <button
+                      onClick={() => requeueTask(task.id)}
+                      className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-purple"
+                      title="Mark ready to rerun"
+                      type="button"
+                    >
+                      <RotateCcw size={13} />
+                    </button>
+                  )}
+                  {(task.status === 'queued' || task.status === 'running' || task.status === 'paused') && (
+                    <button
+                      onClick={() => handleCancel(task)}
+                      className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-red-400"
+                      title="Cancel task"
+                      type="button"
+                    >
+                      <Square size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

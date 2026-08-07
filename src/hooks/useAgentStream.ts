@@ -4,6 +4,31 @@ import { useState, useCallback, useEffect } from 'react';
 import { AgentEvent } from '../agent-core/types';
 import { listen, agentIPC } from '../lib/tauri';
 
+type StreamStatus = 'idle' | 'thinking' | 'acting' | 'waiting';
+
+function deriveStatus(events: AgentEvent[]): StreamStatus {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+
+    if (event.type === 'final_answer' || event.type === 'error') {
+      return 'idle';
+    }
+
+    if (event.type === 'breakpoint_hit') {
+      return 'waiting';
+    }
+
+    if (event.type === 'status_change') {
+      if (event.status === 'thinking' || event.status === 'acting' || event.status === 'waiting') {
+        return event.status;
+      }
+      return 'idle';
+    }
+  }
+
+  return 'idle';
+}
+
 export function useAgentStream() {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [tokensUsed, setTokensUsed] = useState({ prompt: 0, completion: 0 });
@@ -48,8 +73,7 @@ export function useAgentStream() {
     .find((e) => e.type === 'tool_call');
 
   const status =
-    ([...events].reverse().find((e) => e.type === 'status_change')
-      ?.status as string) || 'idle';
+    deriveStatus(events);
 
   const lastAnswer = [...events]
     .reverse()
@@ -70,6 +94,12 @@ export function useAgentStream() {
         await agentIPC.start(message, sessionId);
       } catch (error) {
         console.error('Agent execution error:', error);
+        setEvents([{
+          type: 'error',
+          message: error instanceof Error ? error.message : 'Agent execution failed to start.',
+          recoverable: true,
+          timestamp: Date.now(),
+        }]);
         setIsRunning(false);
       }
     },

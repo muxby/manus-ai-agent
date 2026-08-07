@@ -4,6 +4,7 @@
 import { ModelConfig, Message, StreamChunk } from '../types';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
+import { GoogleGenAI } from '@google/genai';
 
 export interface ModelProvider {
   chat(messages: Message[], options?: { stop?: string[] }): AsyncGenerator<StreamChunk>;
@@ -82,7 +83,7 @@ export class OllamaProvider implements ModelProvider {
 
   constructor(config: ModelConfig) {
     this.baseUrl = config.baseUrl || 'http://localhost:11434';
-    this.model = config.model || 'llama3.2';
+    this.model = (config.model || 'llama3.2').replace(/^local:/, '');
   }
 
   async *chat(messages: Message[], options?: { stop?: string[] }): AsyncGenerator<StreamChunk> {
@@ -122,14 +123,47 @@ export class OllamaProvider implements ModelProvider {
   }
 }
 
+export class GoogleProvider implements ModelProvider {
+  private client: GoogleGenAI;
+  private model: string;
+
+  constructor(config: ModelConfig) {
+    this.client = new GoogleGenAI({
+      apiKey: config.apiKey || '',
+      httpOptions: config.baseUrl ? { baseUrl: config.baseUrl } : undefined,
+    } as any);
+    this.model = config.model || 'gemini-2.0-flash-exp';
+  }
+
+  async *chat(messages: Message[]): AsyncGenerator<StreamChunk> {
+    const systemInstruction = messages.find((message) => message.role === 'system')?.content;
+    const contents = messages
+      .filter((message) => message.role !== 'system')
+      .map((message) => `${message.role}: ${message.content}`)
+      .join('\n\n');
+
+    const stream = await this.client.models.generateContentStream({
+      model: this.model,
+      contents,
+      config: systemInstruction ? { systemInstruction } : undefined,
+    } as any);
+
+    for await (const chunk of stream as any) {
+      if (chunk.text) {
+        yield { type: 'text', text: chunk.text };
+      }
+    }
+  }
+}
+
 export class ProviderFactory {
   static create(config: ModelConfig): ModelProvider {
     switch (config.provider) {
       case 'openai': return new OpenAIProvider(config);
       case 'anthropic': return new AnthropicProvider(config);
+      case 'google': return new GoogleProvider(config);
       case 'ollama': return new OllamaProvider(config);
       default: throw new Error(`Unknown provider: ${config.provider}`);
     }
   }
 }
-

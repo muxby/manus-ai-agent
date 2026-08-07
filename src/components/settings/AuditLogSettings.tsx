@@ -214,7 +214,7 @@ Ensure to review blocked attempts for potential reconnaissance patterns from the
                                          <div className="flex-1 space-y-2 pl-6 border-l border-border-subtle max-h-48 overflow-y-auto custom-scrollbar">
                                             <div className="text-text-tertiary uppercase tracking-widest font-bold">Metadata / JSON</div>
                                             {log.details ? (
-                                               <pre className="text-[#A855F7] bg-[#111827] p-2 rounded border border-[#1F2937] whitespace-pre-wrap">
+                                               <pre className="text-accent-purple bg-bg-tertiary p-2 rounded border border-border-subtle whitespace-pre-wrap">
                                                   {JSON.stringify(log.details, null, 2)}
                                                </pre>
                                             ) : (

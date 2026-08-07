@@ -41,9 +41,9 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
       <PanelGroup orientation="horizontal">
         {/* Sidebar */}
         <Panel
-          defaultSize={15}
-          minSize={15}
-          maxSize={30}
+          defaultSize="20%"
+          minSize="18%"
+          maxSize="32%"
           onResize={handleSidebarResize}
           className="border-r border-border-subtle"
         >
@@ -60,7 +60,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
         </PanelResizeHandle>
 
         {/* Main Canvas */}
-        <Panel minSize={30}>
+        <Panel minSize="38%">
           <WorkspaceCanvas
             composerDraft={composerDraft}
             onShowActivity={onShowActivity}
@@ -76,9 +76,9 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
                <div className="absolute inset-y-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-1 h-8 rounded-full bg-text-tertiary/30 opacity-0 group-hover:opacity-100 transition-opacity" />
             </PanelResizeHandle>
             <Panel
-              defaultSize={25}
-              minSize={15}
-              maxSize={40}
+              defaultSize="30%"
+              minSize="22%"
+              maxSize="45%"
               onResize={handleToolsResize}
               className="border-l border-border-subtle"
             >

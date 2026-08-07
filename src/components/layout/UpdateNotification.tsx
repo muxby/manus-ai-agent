@@ -108,7 +108,7 @@ export const UpdateNotification: React.FC = () => {
               </button>
             )}
 
-            <button onClick={() => setShow(false)} className="p-1 hover:bg-white/10 rounded-full transition-colors ml-2">
+            <button onClick={() => setShow(false)} className="p-1 hover:bg-hover-strong rounded-full transition-colors ml-2">
               <X size={16} />
             </button>
           </div>

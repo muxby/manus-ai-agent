@@ -32,7 +32,11 @@ interface SettingsState {
 
   // ── Model config (non-secret preferences) ────────────────────────────
   modelConfig: ResolvedModelConfig;
+  providerAccessPoints: Record<string, string>;
+  fallbackProviderIds: string[];
   setModelConfig: (config: Partial<ResolvedModelConfig>) => void;
+  setProviderAccessPoint: (provider: string, accessPoint: string) => void;
+  setFallbackProviderIds: (providers: string[]) => void;
 }
 
 // Get default model config from provider registry instead of hardcoded constants
@@ -97,10 +101,27 @@ export const useSettingsStore = create<SettingsState>()(
 
       // ── Model Config ─────────────────────────────────────────────────
       modelConfig: getDefaultModelConfig(),
+      providerAccessPoints: {},
+      fallbackProviderIds: ['openai', 'google', 'ollama'],
       setModelConfig: (config) =>
         set((state) => ({
           modelConfig: { ...state.modelConfig, ...config },
         })),
+      setProviderAccessPoint: (provider, accessPoint) =>
+        set((state) => {
+          const normalizedAccessPoint = accessPoint.trim();
+          return {
+            providerAccessPoints: {
+              ...state.providerAccessPoints,
+              [provider]: normalizedAccessPoint,
+            },
+            modelConfig: state.modelConfig.provider === provider
+              ? { ...state.modelConfig, baseUrl: normalizedAccessPoint || undefined }
+              : state.modelConfig,
+          };
+        }),
+      setFallbackProviderIds: (providers) =>
+        set({ fallbackProviderIds: [...new Set(providers)].slice(0, 5) }),
     }),
     {
       name: 'ai-agent-settings',
@@ -111,6 +132,8 @@ export const useSettingsStore = create<SettingsState>()(
         dismissedUpdateVersion: state.dismissedUpdateVersion,
         dismissedUpdateDate: state.dismissedUpdateDate,
         modelConfig: state.modelConfig,
+        providerAccessPoints: state.providerAccessPoints,
+        fallbackProviderIds: state.fallbackProviderIds,
       }),
     }
   )

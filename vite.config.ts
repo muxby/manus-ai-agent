@@ -15,7 +15,8 @@ export default defineConfig({
   },
   server: {
     host: '127.0.0.1',
-    port: 5173,
+    port: 1420,
+    strictPort: true,
   },
   build: {
     target: 'ESNext',
@@ -40,4 +41,3 @@ export default defineConfig({
     exclude: ['better-sqlite3', 'keytar', '@lancedb/lancedb', 'tar', '@xenova/transformers'],
   },
 })
-

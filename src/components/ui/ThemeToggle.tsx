@@ -65,7 +65,7 @@ export const ThemeToggleSimple: React.FC = () => {
   return (
     <button
       onClick={toggle}
-      className="p-2 rounded-xl text-text-tertiary hover:text-text-secondary hover:bg-white/5 transition-all"
+      className="p-2 rounded-xl text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay transition-all"
       title={`Theme: ${mode}`}
     >
       <AnimatePresence mode="wait" initial={false}>

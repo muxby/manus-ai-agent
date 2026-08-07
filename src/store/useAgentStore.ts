@@ -2,6 +2,7 @@
 
 
 import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
 
 export interface AgentSession {
   id: string;
@@ -9,6 +10,7 @@ export interface AgentSession {
   status: 'idle' | 'running' | 'completed' | 'failed';
   timestamp: number;
   tags?: string[];
+  favorite?: boolean;
 }
 
 interface AgentState {
@@ -20,29 +22,44 @@ interface AgentState {
   addSession: (session: AgentSession) => void;
   updateSession: (id: string, updates: Partial<AgentSession>) => void;
   updateSessionTags: (id: string, tags: string[]) => void;
+  toggleSessionFavorite: (id: string) => void;
   deleteSession: (id: string) => void;
   setCurrentSession: (id: string) => void;
   updateStatus: (status: AgentState['status']) => void;
 }
 
-export const useAgentStore = create<AgentState>((set) => ({
-  view: 'workspace',
-  sessions: [],
-  currentSessionId: null,
-  status: 'idle',
-  setView: (view) => set({ view }),
-  addSession: (session) => set((state) => ({ sessions: [session, ...state.sessions] })),
-  updateSession: (id, updates) => set((state) => ({
-    sessions: state.sessions.map(s => s.id === id ? { ...s, ...updates } : s)
-  })),
-  updateSessionTags: (id, tags) => set((state) => ({
-    sessions: state.sessions.map(s => s.id === id ? { ...s, tags } : s)
-  })),
-  deleteSession: (id) => set((state) => ({
-    sessions: state.sessions.filter(s => s.id !== id),
-    currentSessionId: state.currentSessionId === id ? null : state.currentSessionId,
-  })),
-  setCurrentSession: (id) => set({ currentSessionId: id }),
-  updateStatus: (status) => set({ status: status }),
-}));
-
+export const useAgentStore = create<AgentState>()(
+  persist(
+    (set) => ({
+      view: 'workspace',
+      sessions: [],
+      currentSessionId: null,
+      status: 'idle',
+      setView: (view) => set({ view }),
+      addSession: (session) => set((state) => ({ sessions: [session, ...state.sessions] })),
+      updateSession: (id, updates) => set((state) => ({
+        sessions: state.sessions.map(s => s.id === id ? { ...s, ...updates } : s)
+      })),
+      updateSessionTags: (id, tags) => set((state) => ({
+        sessions: state.sessions.map(s => s.id === id ? { ...s, tags } : s)
+      })),
+      toggleSessionFavorite: (id) => set((state) => ({
+        sessions: state.sessions.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s)
+      })),
+      deleteSession: (id) => set((state) => ({
+        sessions: state.sessions.filter(s => s.id !== id),
+        currentSessionId: state.currentSessionId === id ? null : state.currentSessionId,
+      })),
+      setCurrentSession: (id) => set({ currentSessionId: id }),
+      updateStatus: (status) => set({ status: status }),
+    }),
+    {
+      name: 'manus-agent-store',
+      storage: createJSONStorage(() => localStorage),
+      partialize: (state) => ({
+        sessions: state.sessions,
+        currentSessionId: state.currentSessionId,
+      }),
+    }
+  )
+);
