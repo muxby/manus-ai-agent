@@ -25,27 +25,24 @@ export interface BackendAdapter {
 
 class TauriBackendAdapter implements BackendAdapter {
   private commandMap: Record<string, string>;
-  private tauriInvoke: any = null;
 
   constructor() {
     this.commandMap = configManager.getSection('backend').commandMappings;
   }
 
-  private async getInvoke(): Promise<any> {
-    if (!this.tauriInvoke) {
-      try {
-        const tauri = await import('@tauri-apps/api/core' as any);
-        this.tauriInvoke = tauri.invoke;
-      } catch {
-        this.tauriInvoke = async (_cmd: string, _args?: any) => undefined;
-      }
-    }
-    return this.tauriInvoke;
-  }
-
   async invoke<T = any>(command: string, args?: Record<string, unknown>): Promise<T> {
-    const invokeFn = await this.getInvoke();
-    return invokeFn(command, args) as T;
+    const desktop = typeof window !== 'undefined'
+      ? (window as Window & { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__
+      : undefined;
+    if (typeof desktop?.invoke !== 'function') {
+      throw new Error('This operation requires the Manus desktop app.');
+    }
+    // Dynamic imports are cached on success. Do not cache a fake function on
+    // failure: callers must never mistake an unavailable backend for success.
+    const { invoke } = await import('@tauri-apps/api/core').catch(() => {
+      throw new Error('The desktop bridge could not load. Reopen the desktop app.');
+    });
+    return invoke<T>(command, args);
   }
 
   async readFile(path: string): Promise<string> {
@@ -107,7 +104,7 @@ class TauriBackendAdapter implements BackendAdapter {
 
 class MockBackendAdapter implements BackendAdapter {
   async invoke<T = any>(_command: string, _args?: Record<string, unknown>): Promise<T> {
-    return undefined as T;
+    throw new Error(`Command ${_command} is not available in browser preview.`);
   }
 
   async readFile(path: string): Promise<string> {

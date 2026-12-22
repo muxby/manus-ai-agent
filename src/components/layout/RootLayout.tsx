@@ -77,6 +77,7 @@ export const RootLayout: React.FC<RootLayoutProps> = ({ children }) => {
         {children}
         <CommandPalette />
       </div>
+      <PermissionPromptOverlay />
     </div>
   );
 };

@@ -52,23 +52,63 @@ export class PermissionManager extends EventEmitter {
       return true;
     }
 
-    // 3. Otherwise emit an event and wait for user response
+    // 3. Ask the UI. Missing or broken prompt handlers must deny, not hang.
     return new Promise((resolve) => {
-      this.emit('request', { toolName, category, actionDescription }, (res: PermissionResponse) => {
-        if (res.scope === 'always' || res.scope === 'session') {
-          this.addPermission({
-             id: crypto.randomUUID(),
-             tool_category: category,
-             granted: res.granted,
-             granted_at: Date.now(),
-             scope: res.scope
-          });
-          if (res.scope === 'session' && res.granted) {
-             this.sessionGrantedCategories.add(category);
+      const denied: PermissionResponse = { granted: false, scope: 'once' };
+      let dispatching = true;
+      let settled = false;
+      let firstResponse: PermissionResponse | undefined;
+
+      const finish = ({ granted, scope }: PermissionResponse) => {
+        if (settled) return;
+        settled = true;
+        if (scope === 'always' || scope === 'session') {
+          const id = crypto.randomUUID();
+          try {
+            this.addPermission({
+              id,
+              tool_category: category,
+              granted,
+              granted_at: Date.now(),
+              scope,
+            });
+          } catch {
+            this.permissions.delete(id);
+            resolve(false);
+            return;
+          }
+          if (scope === 'session' && granted && this.permissions.has(id)) {
+            this.sessionGrantedCategories.add(category);
           }
         }
-        resolve(res.granted);
-      });
+        resolve(granted);
+      };
+
+      const respond = (res: PermissionResponse) => {
+        if (settled || firstResponse) return;
+        if (
+          res &&
+          typeof res.granted === 'boolean' &&
+          (res.scope === 'always' || res.scope === 'session' || res.scope === 'once')
+        ) {
+          firstResponse = { granted: res.granted, scope: res.scope };
+        } else {
+          firstResponse = denied;
+        }
+        // Defer synchronous replies until the prompt was dispatched successfully.
+        if (!dispatching) finish(firstResponse);
+      };
+
+      let presented = false;
+      try {
+        presented = this.emit('request', { toolName, category, actionDescription }, respond);
+      } catch {
+        // A broken handler cannot grant permission or keep the request pending.
+      }
+      dispatching = false;
+
+      if (!presented) finish(denied);
+      else if (firstResponse) finish(firstResponse);
     });
   }
 
