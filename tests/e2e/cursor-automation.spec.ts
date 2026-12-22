@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { MouseTool, KeyboardTool, FindAndClickTool } from '../../src/tools/computer_use/automation';
+import { OCRTool } from '../../src/tools/computer_use/ocr';
 import { archive, cursor } from '../../src/lib/tauri';
 
 function patchMethod<T extends Record<string, any>, K extends keyof T>(
@@ -125,30 +126,34 @@ test.describe('Cursor Automation Tools', () => {
     }
   });
 
-  test('FindAndClickTool returns false when no element matches description', async () => {
-    const result = await FindAndClickTool.execute('fake_base64', 'nonexistent', false);
-    expect(result).toBe(false);
+  test('OCRTool reports unavailable rather than returning sample detections', async () => {
+    await expect(OCRTool.identifyElements('sample-image')).rejects.toThrow('Screen recognition is not available.');
   });
 
-  test('FindAndClickTool moves to and clicks the matched element center', async () => {
-    const calls: { cmd: string; args: any }[] = [];
-    const restoreMove = patchMethod(cursor, 'moveTo', (async (x: number, y: number) => {
-      calls.push({ cmd: 'moveTo', args: { x, y } });
-    }) as typeof cursor.moveTo);
-    const restoreClick = patchMethod(cursor, 'click', (async (button?: string) => {
-      calls.push({ cmd: 'click', args: { button } });
-    }) as typeof cursor.click);
+  for (const safetyMode of [undefined, true, false]) {
+    test(`FindAndClickTool emits no cursor input (safetyMode: ${safetyMode})`, async () => {
+      const calls: string[] = [];
+      const restoreMove = patchMethod(cursor, 'moveTo', async () => {
+        calls.push('moveTo');
+      });
+      const restoreClick = patchMethod(cursor, 'click', async () => {
+        calls.push('click');
+      });
+      // Simulated detections must not reach the input layer even if returned by OCR.
+      const restoreOcr = patchMethod(OCRTool, 'identifyElements', async () => [
+        { type: 'button', x: 100, y: 50, width: 80, height: 30, label: 'Search' },
+      ]);
 
-    try {
-      const result = await FindAndClickTool.execute('fake_base64', 'Search', false);
-      expect(result).toBe(true);
-      expect(calls.find(call => call.cmd === 'moveTo')?.args).toMatchObject({ x: 140, y: 65 });
-      expect(calls.find(call => call.cmd === 'click')?.args).toMatchObject({ button: 'left' });
-    } finally {
-      restoreMove();
-      restoreClick();
-    }
-  });
+      try {
+        await expect(FindAndClickTool.execute('sample-image', 'Search', safetyMode)).resolves.toBe(false);
+        expect(calls).toEqual([]);
+      } finally {
+        restoreOcr();
+        restoreClick();
+        restoreMove();
+      }
+    });
+  }
 });
 
 test.describe('File Archive Tools', () => {

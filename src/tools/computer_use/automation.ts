@@ -1,5 +1,4 @@
 import { cursor } from '../../lib/tauri';
-import { OCRTool, UIElement } from './ocr';
 
 /**
  * Cross-platform cursor/mouse control backed by the Rust enigo backend via Tauri IPC.
@@ -41,25 +40,13 @@ export class KeyboardTool {
 }
 
 export class FindAndClickTool {
-  static async execute(screenshotBase64: string, targetDescription: string, safetyMode: boolean = true): Promise<boolean> {
-    if (safetyMode) {
-      console.log(`[FindAndClick] Safety hold — awaiting confirmation for: ${targetDescription}`);
-    }
-
-    const elements = await OCRTool.identifyElements(screenshotBase64);
-    const target = elements.find(el => el.label.toLowerCase().includes(targetDescription.toLowerCase()));
-
-    if (!target) {
-      console.warn(`[FindAndClick] No element matching "${targetDescription}" found.`);
-      return false;
-    }
-
-    const centerX = target.x + target.width / 2;
-    const centerY = target.y + target.height / 2;
-
-    await MouseTool.moveTo(Math.round(centerX), Math.round(centerY), 'human');
-    await MouseTool.click('left');
-
-    return true;
+  static async execute(
+    _screenshotBase64: string,
+    _targetDescription: string,
+    _safetyMode: boolean = true,
+  ): Promise<boolean> {
+    // Disable screen-driven clicks until real detections and user approval exist.
+    // Keep the previous arguments for callers, but don't let the old flag bypass this.
+    return false;
   }
 }

@@ -27,15 +27,6 @@ export class PermissionDeniedError extends Error {
   }
 }
 
-async function hashObject(obj: unknown): Promise<string> {
-  const str = JSON.stringify(obj) || '';
-  const encoder = new TextEncoder();
-  const data = encoder.encode(str);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
 export class ToolRegistry {
   private tools: Map<string, Tool> = new Map();
 
@@ -167,15 +158,12 @@ export class ToolRegistry {
     }
 
     const sessionId = context.sessionId || 'default';
-    const inputHash = await hashObject(input);
 
     await auditService.writeLog({
       session_id: sessionId,
       event_type: 'tool_execution_start',
       actor: 'agent',
       tool_name: tool.name,
-      input_hash: inputHash,
-      details: { input },
     });
 
     try {
@@ -189,9 +177,8 @@ export class ToolRegistry {
         event_type: 'tool_execution_end',
         actor: 'agent',
         tool_name: tool.name,
-        input_hash: inputHash,
         success: false,
-        details: { error: e.message },
+        details: { reason: 'permission_not_granted' },
       });
       return { success: false, output: null, error: e.message, duration_ms: 0 };
     }
@@ -200,17 +187,14 @@ export class ToolRegistry {
     try {
       const result = await tool.execute(input, context);
       const duration_ms = Date.now() - startTime;
-      const outputHash = await hashObject(result.output);
 
       await auditService.writeLog({
         session_id: sessionId,
         event_type: 'tool_execution_end',
         actor: 'agent',
         tool_name: tool.name,
-        input_hash: inputHash,
-        output_hash: outputHash,
         success: result.success,
-        details: { output: typeof result.output === 'string' ? result.output.slice(0, 500) : result.output, error: result.error, duration_ms },
+        details: { duration_ms },
       });
 
       return { ...result, duration_ms };
@@ -221,9 +205,8 @@ export class ToolRegistry {
         event_type: 'tool_execution_end',
         actor: 'agent',
         tool_name: tool.name,
-        input_hash: inputHash,
         success: false,
-        details: { error: e.message, duration_ms },
+        details: { duration_ms },
       });
       return { success: false, output: null, error: e.message, duration_ms };
     }
