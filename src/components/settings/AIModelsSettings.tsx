@@ -235,7 +235,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
 
       <SettingRow
         title="Model Fallback Order"
-        description="If the primary provider has no key or fails during execution, the runner tries these providers in order."
+        description="If the primary provider has no key or returns no text, try these providers in order. Once a reply starts, the task will not restart on another provider."
         isMatch={matches.has('fallback')}
         searchQuery={searchQuery}
       >

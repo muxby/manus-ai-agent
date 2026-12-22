@@ -1,0 +1,137 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ModelProvider } from '../../src/agent-core/os';
+import type { AgentEvent } from '../../src/agent-core/types';
+import { useAgentRunner } from '../../src/hooks/useAgentRunner';
+
+const mock = vi.hoisted(() => ({
+  listeners: new Map<string, (evt: { payload: any }) => any>(),
+  cleanup: undefined as undefined | (() => void),
+  events: [] as AgentEvent[],
+  provider: vi.fn(),
+  getKey: vi.fn(),
+  registry: { getAll: () => [], execute: vi.fn() },
+}));
+// Exercise the actual 'agent:start' listener, Agent, parser and working memory.
+// Replace the React lifecycle, tool execution and all IO with deterministic fakes.
+vi.mock('react', () => ({
+  useRef: (current: unknown) => ({ current }),
+  useCallback: (fn: unknown) => fn,
+  useEffect: (effect: () => () => void) => { mock.cleanup = effect(); },
+}));
+vi.mock('../../src/lib/tauri', () => ({
+  listen: async (key: string, handler: any) => {
+    mock.listeners.set(key, handler);
+    return () => { if (mock.listeners.get(key) === handler) mock.listeners.delete(key); };
+  },
+  agentIPC: { emitEvent: async (event: AgentEvent) => { mock.events.push(event); }, abort: vi.fn() },
+}));
+vi.mock('../../src/store/useSettingsStore', () => ({ getApiKey: mock.getKey }));
+vi.mock('../../src/tools/registry', () => ({ globalRegistry: mock.registry }));
+vi.mock('../../src/agent-core/os', () => ({ ProviderFactory: { create: mock.provider } }));
+vi.mock('../../src/agent-core/prompts/system', () => ({ buildSystemPrompt: () => 'test' }));
+vi.mock('../../src/agent-core/AgentConfigService', () => ({ agentConfigService: { getConfig: () => ({maxIterations: 3}) } }));
+vi.mock('../../src/sandbox/SandboxConfigService', () => ({ sandboxConfigService: { getWorkingDirectory: () => '/test' } }));
+vi.mock('../../src/providers/ProviderRegistry', () => ({
+  providerRegistry: { getDefaultModelConfig: () => ({provider: 'openai', model: 'test'}), getProvider: () => ({defaultModel: 'test'}) },
+}));
+
+function start() {
+  return mock.listeners.get('agent:start')!({payload: {text: 'hello', sessionId: 'test'}});
+}
+function settings(fallbackProviderIds?: string[]) {
+  vi.stubGlobal('localStorage', {getItem: () => JSON.stringify({state: {
+    modelConfig: {provider: 'openai', model: 'test'}, fallbackProviderIds,
+  }})});
+}
+const answer: ModelProvider = { async *chat() { yield {type: 'text', text: 'Final Answer: done'}; } };
+const failing: ModelProvider = { async *chat() { throw new Error('sensitive SDK detail'); } };
+const terminals = () => mock.events.filter(e => e.type === 'error' || e.type === 'final_answer');
+
+describe('agent:start provider selection', () => {
+  beforeEach(() => {
+    mock.events.length = 0;
+    mock.listeners.clear();
+    vi.resetAllMocks();
+    mock.getKey.mockResolvedValue('fake');
+    settings(['google']);
+    useAgentRunner();
+  });
+  afterEach(() => { mock.cleanup?.(); vi.unstubAllGlobals(); });
+
+  it('retries a failed first stream without emitting a terminal error', async () => {
+    mock.provider.mockReturnValueOnce(failing).mockReturnValueOnce(answer);
+    await start();
+    expect(mock.provider.mock.calls.map(([c]) => c.provider)).toEqual(['openai', 'google']);
+    expect(terminals()).toMatchObject([{type: 'final_answer', content: 'done'}]);
+    expect(JSON.stringify(mock.events)).not.toContain('sensitive SDK detail');
+  });
+  it('reports a single terminal event if all candidates fail or return an empty stream', async () => {
+    mock.provider.mockReturnValueOnce({async *chat() {}}).mockReturnValue(failing);
+    await start();
+    expect(terminals()).toMatchObject([{type: 'error', message: expect.stringContaining('No configured provider')}]);
+  });
+  it('does not replay an already-dispatched tool after provider loss', async () => {
+    const chat = vi.fn().mockImplementationOnce(async function* () {
+      yield {type: 'text', text: 'Action: test_counter\nAction Input: {}'};
+    }).mockImplementationOnce(failing.chat);
+    mock.registry.execute.mockResolvedValue({success: true, output: 'counted', duration_ms: 1});
+    mock.provider.mockReturnValueOnce({chat}).mockReturnValueOnce(answer);
+    await start();
+    expect(mock.registry.execute).toHaveBeenCalledTimes(1);
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(mock.provider).toHaveBeenCalledTimes(1);
+    expect(terminals()).toMatchObject([{type: 'error', message: expect.stringContaining('not restarted')}]);
+  });
+  it('does not combine a partial first response with another provider', async () => {
+    mock.provider.mockReturnValueOnce({async *chat() {
+      yield {type: 'text', text: 'partial'};
+      throw new Error('socket closed');
+    }}).mockReturnValueOnce(answer);
+    await start();
+    expect(mock.provider).toHaveBeenCalledTimes(1);
+    expect(terminals()).toMatchObject([{type: 'error', message: expect.stringContaining('not restarted')}]);
+  });
+  it('does not activate a fallback that was not configured', async () => {
+    settings(undefined);
+    mock.provider.mockReturnValue(failing);
+    await start();
+    expect(mock.provider.mock.calls.map(([c]) => c.provider)).toEqual(['openai']);
+  });
+  it('does not reinterpret an invalid fallback name as a new provider', async () => {
+    settings(['invalid', 'invalid']);
+    mock.provider.mockReturnValue(failing);
+    await start();
+    expect(mock.provider.mock.calls.map(([c]) => c.provider)).toEqual(['openai']);
+  });
+  it('a native cancellation does not start the next provider or emit a stale terminal event', async () => {
+    mock.provider.mockReturnValueOnce({async *chat() {
+      mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.'}});
+      throw new Error('stopped');
+    }});
+    await start();
+    expect(mock.provider).toHaveBeenCalledTimes(1);
+    expect(terminals()).toEqual([]);
+  });
+  it('passes the run abort signal to the in-flight request', async () => {
+    let abortSignal: AbortSignal | undefined;
+    let began!: () => void;
+    const started = new Promise<void>(resolve => { began = resolve; });
+    mock.provider.mockReturnValueOnce({async *chat(_messages: unknown, options: { signal: AbortSignal }) {
+      abortSignal = options.signal;
+      began();
+      await new Promise<void>(resolve => options.signal.addEventListener('abort', () => resolve(), {once: true}));
+    }});
+    const run = start();
+    await started;
+    mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.'}});
+    await run;
+    expect(abortSignal?.aborted).toBe(true);
+    expect(mock.provider).toHaveBeenCalledTimes(1);
+  });
+  it('a failure during configuration still releases the active run through an error event', async () => {
+    mock.getKey.mockRejectedValue(new Error('vault unavailable'));
+    await start();
+    expect(mock.provider).not.toHaveBeenCalled();
+    expect(terminals()).toMatchObject([{type: 'error'}]);
+  });
+});

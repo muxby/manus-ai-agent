@@ -536,7 +536,7 @@ export const vault = {
 export const agentIPC = {
   start: async (_text: string, _sessionId?: string) => {
     if (isTauriRuntime()) {
-      return invoke('agent_start', { text: _text, session_id: _sessionId });
+      return invoke('agent_start', { text: _text, sessionId: _sessionId });
     }
 
     const sessionId = _sessionId || `session_${Date.now()}`;
@@ -565,7 +565,7 @@ export const agentIPC = {
   },
   emitEvent: async (_event: any) => {
     if (isTauriRuntime()) {
-      return invoke('emit_agent_event', _event);
+      return invoke('emit_agent_event', { event: _event });
     }
 
     if (_event?.type === 'final_answer' || _event?.type === 'error') {

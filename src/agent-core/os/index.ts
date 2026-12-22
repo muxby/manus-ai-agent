@@ -5,9 +5,12 @@ import { ModelConfig, Message, StreamChunk } from '../types';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
+import { readOllamaResponse } from './ollamaStream';
+
+export interface ChatOptions { stop?: string[]; signal?: AbortSignal }
 
 export interface ModelProvider {
-  chat(messages: Message[], options?: { stop?: string[] }): AsyncGenerator<StreamChunk>;
+  chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk>;
 }
 
 export class OpenAIProvider implements ModelProvider {
@@ -23,13 +26,13 @@ export class OpenAIProvider implements ModelProvider {
     this.model = config.model || 'gpt-4o';
   }
 
-  async *chat(messages: Message[], options?: { stop?: string[] }): AsyncGenerator<StreamChunk> {
+  async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
     const stream = await this.client.chat.completions.create({
       model: this.model,
       messages: messages as any,
       stream: true,
       stop: options?.stop,
-    });
+    }, { signal: options?.signal });
 
     for await (const chunk of stream) {
       if (chunk.choices[0]?.delta?.content) {
@@ -52,7 +55,7 @@ export class AnthropicProvider implements ModelProvider {
     this.model = config.model || 'claude-3-5-sonnet-20241022';
   }
 
-  async *chat(messages: Message[], options?: { stop?: string[] }): AsyncGenerator<StreamChunk> {
+  async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
     const formattedMessages = messages.filter(m => m.role !== 'system').map(m => ({
       role: m.role === 'user' ? 'user' : 'assistant',
       content: m.content
@@ -67,7 +70,7 @@ export class AnthropicProvider implements ModelProvider {
       stream: true,
       stop_sequences: options?.stop,
       max_tokens: 4096,
-    });
+    }, { signal: options?.signal });
 
     for await (const chunk of stream) {
       if (chunk.type === 'content_block_delta' && chunk.delta.type === 'text_delta') {
@@ -86,9 +89,10 @@ export class OllamaProvider implements ModelProvider {
     this.model = (config.model || 'llama3.2').replace(/^local:/, '');
   }
 
-  async *chat(messages: Message[], options?: { stop?: string[] }): AsyncGenerator<StreamChunk> {
+  async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
     const response = await fetch(`${this.baseUrl}/api/chat`, {
       method: 'POST',
+      signal: options?.signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: this.model,
@@ -98,28 +102,7 @@ export class OllamaProvider implements ModelProvider {
       })
     });
 
-    if (!response.body) throw new Error('No body in response');
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const chunkStr = decoder.decode(value, { stream: true });
-      const lines = chunkStr.split('\
-');
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-          const parsed = JSON.parse(line);
-          if (parsed.message?.content) {
-            yield { type: 'text', text: parsed.message.content };
-          }
-        } catch (e) {
-           // ignore parse errors for partial chunks
-        }
-      }
-    }
+    yield* readOllamaResponse(response);
   }
 }
 
@@ -135,7 +118,7 @@ export class GoogleProvider implements ModelProvider {
     this.model = config.model || 'gemini-2.0-flash-exp';
   }
 
-  async *chat(messages: Message[]): AsyncGenerator<StreamChunk> {
+  async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
     const systemInstruction = messages.find((message) => message.role === 'system')?.content;
     const contents = messages
       .filter((message) => message.role !== 'system')
@@ -145,7 +128,7 @@ export class GoogleProvider implements ModelProvider {
     const stream = await this.client.models.generateContentStream({
       model: this.model,
       contents,
-      config: systemInstruction ? { systemInstruction } : undefined,
+      config: { systemInstruction, abortSignal: options?.signal, stopSequences: options?.stop },
     } as any);
 
     for await (const chunk of stream as any) {

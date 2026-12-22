@@ -102,7 +102,7 @@ export const useSettingsStore = create<SettingsState>()(
       // ── Model Config ─────────────────────────────────────────────────
       modelConfig: getDefaultModelConfig(),
       providerAccessPoints: {},
-      fallbackProviderIds: ['openai', 'google', 'ollama'],
+      fallbackProviderIds: [],
       setModelConfig: (config) =>
         set((state) => ({
           modelConfig: { ...state.modelConfig, ...config },

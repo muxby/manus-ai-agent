@@ -3,6 +3,7 @@ import { listen, agentIPC } from '../lib/tauri';
 import { getApiKey } from '../store/useSettingsStore';
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
+import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
 import { AgentEvent, ModelConfig } from '../agent-core/types';
 import { providerRegistry } from '../providers/ProviderRegistry';
@@ -15,7 +16,7 @@ interface PersistedSettingsState {
   fallbackProviderIds?: string[];
 }
 
-const FALLBACK_PROVIDERS: ProviderId[] = ['openai', 'google', 'ollama'];
+const FALLBACK_PROVIDERS: ProviderId[] = [];
 const VALID_PROVIDERS: ProviderId[] = ['openai', 'anthropic', 'google', 'ollama'];
 
 function readSettingsState(): PersistedSettingsState {
@@ -79,7 +80,7 @@ function loadFallbackProviderIds(primaryProvider: ProviderId): ProviderId[] {
     ? settingsFallbacks
     : FALLBACK_PROVIDERS;
 
-  return Array.from(new Set([primaryProvider, ...providerIds.map(normalizeProvider)]));
+  return Array.from(new Set([primaryProvider, ...providerIds.filter((id): id is ProviderId => VALID_PROVIDERS.includes(id as ProviderId))]));
 }
 
 async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: ModelConfig): Promise<ModelConfig | null> {
@@ -111,49 +112,56 @@ export function useAgentRunner() {
   const acRef = useRef<AbortController | null>(null);
 
   const cleanupRun = useCallback(() => {
+    acRef.current?.abort();
     agentRef.current?.abort();
     agentRef.current = null;
     acRef.current = null;
   }, []);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
 
     listen('agent:start', async (event: {
       payload: { text: string; sessionId: string };
     }) => {
       const { text, sessionId } = event.payload;
-      const primaryConfig = loadModelConfig();
-      const providerOrder = loadFallbackProviderIds(primaryConfig.provider);
-      const candidateConfigs = (
-        await Promise.all(providerOrder.map((providerId) => resolveCandidateConfig(providerId, primaryConfig)))
-      ).filter((config): config is ModelConfig => Boolean(config));
-
-      if (candidateConfigs.length === 0) {
-        await agentIPC.emitEvent({
-          type: 'error',
-          message: `No runnable model provider found. Add an API key for ${providerOrder.filter((provider) => provider !== 'ollama').join(', ')} or run Ollama locally.`,
-          recoverable: true,
-          timestamp: Date.now(),
-        });
-        return;
-      }
-
+      if (disposed) return;
+      // A native abort releases the run lock immediately. Superseded
+      // callbacks must never publish terminal events for a newer session.
+      cleanupRun();
+      const ac = new AbortController();
+      acRef.current = ac;
+      const isCurrent = () => !disposed && acRef.current === ac && !ac.signal.aborted;
       let rustAbortUnlisten: (() => void) | undefined;
-      const attemptedProviders: string[] = [];
 
       try {
-        const ac = new AbortController();
-        acRef.current = ac;
-
         rustAbortUnlisten = await listen('agent:event', (evt) => {
           if (
             evt.payload?.type === 'error' &&
-            evt.payload?.message?.includes('aborted')
+            evt.payload?.message === 'Agent was aborted by user.'
           ) {
             ac.abort();
           }
         });
+
+        if (!isCurrent()) return;
+        const primaryConfig = loadModelConfig();
+        const providerOrder = loadFallbackProviderIds(primaryConfig.provider);
+        const candidateConfigs = (
+          await Promise.all(providerOrder.map((providerId) => resolveCandidateConfig(providerId, primaryConfig)))
+        ).filter((config): config is ModelConfig => Boolean(config));
+
+        if (!isCurrent()) return;
+        if (candidateConfigs.length === 0) {
+          await agentIPC.emitEvent({
+            type: 'error',
+            message: `No runnable model provider found. Add an API key for ${providerOrder.filter((provider) => provider !== 'ollama').join(', ')} or run Ollama locally.`,
+            recoverable: true,
+            timestamp: Date.now(),
+          });
+          return;
+        }
 
         await agentIPC.emitEvent({
           type: 'status_change',
@@ -162,82 +170,52 @@ export function useAgentRunner() {
           timestamp: Date.now(),
         });
 
-        for (const config of candidateConfigs) {
-          attemptedProviders.push(`${config.provider}/${config.model}`);
-
+        const candidates = candidateConfigs.map(config => ({
+          label: `${config.provider}/${config.model}`,
+          create: () => ProviderFactory.create(config),
+        }));
+        const provider = createRunProvider(candidates, ac.signal, async (index) => {
+          const { provider, model } = candidateConfigs[index];
           await agentIPC.emitEvent({
             type: 'orchestrator_event',
             eventType: 'task_delegated',
             agentId: 'model-fallback',
-            task: `Using ${config.provider}/${config.model}`,
-            data: {
-              provider: config.provider,
-              model: config.model,
-              attempt: attemptedProviders.length,
-              totalCandidates: candidateConfigs.length,
-            },
+            task: `Using ${candidates[index].label}`,
+            data: { provider, model, attempt: index + 1, totalCandidates: candidates.length },
             timestamp: Date.now(),
           });
-
-          try {
-            const provider = ProviderFactory.create(config);
-            const agent = new Agent(
-              provider,
-              globalRegistry,
-              null,
-              async (agentEvent: AgentEvent) => {
-                await agentIPC.emitEvent(agentEvent);
-              }
-            );
-
-            agentRef.current = agent;
-            await agent.run(text, {
-              sessionId,
-              signal: ac.signal,
-            });
-
-            rustAbortUnlisten?.();
-            cleanupRun();
-            return;
-          } catch (err: any) {
-            const message = err?.message || String(err);
-
-            await agentIPC.emitEvent({
-              type: 'orchestrator_event',
-              eventType: 'sub_agent_failed',
-              agentId: 'model-fallback',
-              task: `${config.provider}/${config.model}`,
-              data: { message },
-              timestamp: Date.now(),
-            });
-
-            if (ac.signal.aborted || message.toLowerCase().includes('aborted')) {
-              throw new Error('Run aborted');
-            }
-          }
-        }
-
-        await agentIPC.emitEvent({
-          type: 'error',
-          message: `All model providers failed: ${attemptedProviders.join(', ')}`,
-          recoverable: true,
-          timestamp: Date.now(),
+        }, async (index) => {
+          await agentIPC.emitEvent({
+            type: 'orchestrator_event',
+            eventType: 'sub_agent_failed',
+            agentId: 'model-fallback',
+            task: candidates[index].label,
+            timestamp: Date.now(),
+          });
         });
+        const agent = new Agent(provider, globalRegistry, null, (event: AgentEvent) => {
+          if (isCurrent()) void agentIPC.emitEvent(event);
+        });
+        agentRef.current = agent;
+        await agent.run(text, { sessionId, signal: ac.signal });
       } catch (err: any) {
+        if (!isCurrent()) return;
         await agentIPC.emitEvent({
           type: 'error',
-          message: `Agent crashed: ${err?.message || String(err)}`,
+          message: err?.message || String(err),
           timestamp: Date.now(),
         });
       } finally {
         rustAbortUnlisten?.();
-        cleanupRun();
+        if (acRef.current === ac) cleanupRun();
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) fn();
+      else unlisten = fn;
     });
 
     return () => {
+      disposed = true;
       cleanupRun();
       if (unlisten) unlisten();
     };

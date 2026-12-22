@@ -115,10 +115,10 @@ export class Agent {
             this.emit({ type: 'stream_text', text: chunk.text, iteration });
           }
         }
-      } catch (e: any) {
-        this.emit({ type: 'error', message: `LLM error: ${e.message}` });
+      } catch (error) {
         this._abortCtrl = null;
-        return `Error: ${e.message}`;
+        // A provider failure is not an answer. The runner owns terminal events.
+        throw error;
       }
 
       if (activeSignal.aborted) {
