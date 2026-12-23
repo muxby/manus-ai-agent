@@ -1,221 +1,71 @@
-/**
- * SecretManager - Generic Secret Management Vault
- * Task 3: Environment-Driven API Key & Secret Management Vault
- */
-
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { configManager } from '../config/ConfigManager';
-import { SecretBackendConfig, SecretMapping } from '../config/types';
+import type { SecretBackendConfig, SecretMapping } from '../config/types';
 
-interface SecretBackend {
-  set(service: string, key: string, secret: string): Promise<void>;
-  get(service: string, key: string): Promise<string | null>;
-  delete(service: string, key: string): Promise<void>;
-  listKeys(service: string): Promise<string[]>;
-}
-
-class MemoryBackend implements SecretBackend {
-  private store = new Map<string, string>();
-
-  async set(service: string, key: string, secret: string): Promise<void> {
-    this.store.set(`${service}:${key}`, secret);
-  }
-
-  async get(service: string, key: string): Promise<string | null> {
-    return this.store.get(`${service}:${key}`) || null;
-  }
-
-  async delete(service: string, key: string): Promise<void> {
-    this.store.delete(`${service}:${key}`);
-  }
-
-  async listKeys(service: string): Promise<string[]> {
-    const keys: string[] = [];
-    for (const key of this.store.keys()) {
-      if (key.startsWith(`${service}:`)) {
-        keys.push(key.split(':')[1]);
-      }
-    }
-    return keys;
-  }
-}
-
-class OSKeychainBackend implements SecretBackend {
-  private async getKeytar(): Promise<any> {
-    try {
-      return await import('keytar' as any);
-    } catch {
-      console.warn('OS keychain not available');
-      return null;
-    }
-  }
-
-  async set(service: string, key: string, secret: string): Promise<void> {
-    const keytar = await this.getKeytar();
-    if (keytar) {
-      await keytar.setPassword(service, key, secret);
-    }
-  }
-
-  async get(service: string, key: string): Promise<string | null> {
-    const keytar = await this.getKeytar();
-    if (keytar) {
-      return await keytar.getPassword(service, key);
-    }
-    return null;
-  }
-
-  async delete(service: string, key: string): Promise<void> {
-    const keytar = await this.getKeytar();
-    if (keytar) {
-      await keytar.deletePassword(service, key);
-    }
-  }
-
-  async listKeys(service: string): Promise<string[]> {
-    const keytar = await this.getKeytar();
-    if (keytar) {
-      const creds = await keytar.findCredentials(service);
-      return creds.map((c: any) => c.account);
-    }
-    return [];
-  }
-}
-
-class EncryptedFileBackend implements SecretBackend {
-  private filePath: string;
-  private encryptionKey: string;
-
-  constructor(options?: Record<string, unknown>) {
-    this.filePath = (options?.filePath as string) || './secrets.enc.json';
-    this.encryptionKey = (options?.encryptionKey as string) || 'dev-key-change-in-production';
-  }
-
-  private async readStore(): Promise<Record<string, string>> {
-    try {
-      const fs = await import('fs' as any);
-      const data = fs.readFileSync(this.filePath, 'utf-8');
-      return JSON.parse(data);
-    } catch {
-      return {};
-    }
-  }
-
-  private async writeStore(store: Record<string, string>): Promise<void> {
-    try {
-      const fs = await import('fs' as any);
-      fs.writeFileSync(this.filePath, JSON.stringify(store, null, 2));
-    } catch {
-      // ignore
-    }
-  }
-
-  async set(service: string, key: string, secret: string): Promise<void> {
-    const store = await this.readStore();
-    store[`${service}:${key}`] = secret;
-    await this.writeStore(store);
-  }
-
-  async get(service: string, key: string): Promise<string | null> {
-    const store = await this.readStore();
-    return store[`${service}:${key}`] || null;
-  }
-
-  async delete(service: string, key: string): Promise<void> {
-    const store = await this.readStore();
-    delete store[`${service}:${key}`];
-    await this.writeStore(store);
-  }
-
-  async listKeys(service: string): Promise<string[]> {
-    const store = await this.readStore();
-    return Object.keys(store)
-      .filter((k) => k.startsWith(`${service}:`))
-      .map((k) => k.split(':')[1]);
-  }
+// Do not take a service, keychain account or storage destination from web content/config.
+const accounts = new Map([
+  ['anthropic', 'ANTHROPIC_API_KEY'], ['openai', 'OPENAI_API_KEY'],
+  ['google', 'GEMINI_API_KEY'], ['groq', 'GROQ_API_KEY'],
+  ['cohere', 'COHERE_API_KEY'], ['mistral', 'MISTRAL_API_KEY'],
+]);
+const service = 'ai-agent-platform';
+const unavailable = 'Secure key storage is unavailable. Use the installed Manus app with its OS keychain, or choose local Ollama without a key.';
+const locked = 'The OS keychain is locked or access was denied. Unlock it or grant access, then try again.';
+export function canUseDesktopVault(): boolean {
+  if (!isTauri() || typeof window === 'undefined' || configManager.getSection('secrets').backend.type !== 'os-keychain') return false;
+  const {protocol, hostname, port} = window.location;
+  return !port && ((protocol === 'tauri:' && hostname === 'localhost') ||
+    (['http:', 'https:'].includes(protocol) && hostname === 'tauri.localhost'));
 }
 
 export class SecretManager {
   private static instance: SecretManager;
-  private backend: SecretBackend;
-  private serviceName: string;
-  private mappings: Map<string, SecretMapping>;
-
-  private constructor() {
-    const config = configManager.getSection('secrets');
-    this.serviceName = config.serviceName;
-    this.backend = this.createBackend(config.backend);
-    this.mappings = new Map(config.mappings.map((m) => [m.provider, m]));
-  }
-
+  private constructor() {}
   static getInstance(): SecretManager {
-    if (!SecretManager.instance) {
-      SecretManager.instance = new SecretManager();
-    }
-    return SecretManager.instance;
+    return SecretManager.instance ??= new SecretManager();
   }
-
-  private createBackend(config: SecretBackendConfig): SecretBackend {
-    switch (config.type) {
-      case 'os-keychain':
-        return new OSKeychainBackend();
-      case 'encrypted-file':
-        return new EncryptedFileBackend(config.options);
-      case 'memory':
-      default:
-        return new MemoryBackend();
+  private async run<T>(command: 'vault_set'|'vault_get'|'vault_has'|'vault_delete', provider: string, value?: string): Promise<T> {
+    if (!accounts.has(provider)) throw new Error('No cloud credential slot exists for this provider.');
+    if (!canUseDesktopVault()) throw new Error(unavailable);
+    try {
+      return await invoke<T>(command, command === 'vault_set' ? { provider, value } : { provider });
+    } catch (error) {
+      // Platform errors must never put a submitted key, path or backend detail in the UI or logs.
+      throw new Error(error === 'vault_locked' ? locked : unavailable);
     }
   }
-
   async setSecret(provider: string, value: string): Promise<void> {
-    const mapping = this.mappings.get(provider);
-    const key = mapping?.secretKey || `${provider.toUpperCase()}_API_KEY`;
-    await this.backend.set(this.serviceName, key, value);
-  }
-
-  async getSecret(provider: string): Promise<string | null> {
-    const mapping = this.mappings.get(provider);
-    const key = mapping?.secretKey || `${provider.toUpperCase()}_API_KEY`;
-    return await this.backend.get(this.serviceName, key);
-  }
-
-  async deleteSecret(provider: string): Promise<void> {
-    const mapping = this.mappings.get(provider);
-    const key = mapping?.secretKey || `${provider.toUpperCase()}_API_KEY`;
-    await this.backend.delete(this.serviceName, key);
-  }
-
-  async hasSecret(provider: string): Promise<boolean> {
-    const value = await this.getSecret(provider);
-    return !!value;
-  }
-
-  async listProviders(): Promise<Array<{ provider: string; secretKey: string; hasSecret: boolean }>> {
-    const results: Array<{ provider: string; secretKey: string; hasSecret: boolean }> = [];
-    for (const [provider, mapping] of this.mappings) {
-      const hasSecret = await this.hasSecret(provider);
-      results.push({ provider, secretKey: mapping.secretKey, hasSecret });
+    if (!value.trim() || value.length > 8192 || /[\u0000-\u001f\u007f]/.test(value)) {
+      throw new Error('Enter a nonempty, single-line API key.');
     }
-    return results;
+    await this.run<void>('vault_set', provider, value);
   }
-
-  getMapping(provider: string): SecretMapping | undefined {
-    return this.mappings.get(provider);
+  async getSecret(provider: string): Promise<string|null> {
+    if (provider === 'ollama') return null;
+    return this.run<string|null>('vault_get', provider);
   }
-
+  async deleteSecret(provider: string): Promise<void> {
+    return this.run<void>('vault_delete', provider);
+  }
+  async hasSecret(provider: string): Promise<boolean> {
+    return provider === 'ollama' ? false : this.run<boolean>('vault_has', provider);
+  }
+  async listProviders(): Promise<Array<{ provider:string; secretKey:string; hasSecret:boolean }>> {
+    return Promise.all([...accounts].map(async ([provider,secretKey]) => ({ provider, secretKey, hasSecret: await this.hasSecret(provider) })));
+  }
+  getMapping(provider: string): SecretMapping|undefined {
+    const secretKey=accounts.get(provider);
+    return secretKey ? {provider,secretKey} : undefined;
+  }
   getAllMappings(): SecretMapping[] {
-    return Array.from(this.mappings.values());
+    return [...accounts].map(([provider,secretKey]) => ({provider,secretKey}));
   }
-
-  getServiceName(): string {
-    return this.serviceName;
-  }
-
-  // Reinitialize with new backend (for runtime backend switching)
-  async switchBackend(backendConfig: SecretBackendConfig): Promise<void> {
-    this.backend = this.createBackend(backendConfig);
-    const current = configManager.getSection('secrets');
-    configManager.updateSection('secrets', { ...current, backend: backendConfig });
+  getServiceName(): string { return service; }
+  // No code here ever reads, writes, migrates or deletes alternate-backend data.
+  async switchBackend(config: SecretBackendConfig): Promise<void> {
+    if (config.type !== 'os-keychain') throw new Error('Only the native OS keychain is supported.');
+    const current=configManager.getSection('secrets');
+    configManager.updateSection('secrets', {...current, backend:{type:'os-keychain'}});
   }
 }
-
 export const secretManager = SecretManager.getInstance();

@@ -1,0 +1,115 @@
+import { expect, test } from '@playwright/test';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+test('MCP Settings saves locally, discovers real metadata on explicit click, and never runs tools', async ({page}) => {
+  const app = new URL(process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000');
+  const posts: Array<{path:string; method:string; credential:boolean; session: unknown; protocol: unknown}> = [];
+  const fixture = createServer(async (req,res) => {
+    if (req.headers.origin !== app.origin) return res.writeHead(403).end();
+    res.setHeader('Access-Control-Allow-Origin', app.origin);
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, MCP-Session-Id, MCP-Protocol-Version');
+    res.setHeader('Access-Control-Expose-Headers', 'MCP-Session-Id');
+    if (req.method === 'OPTIONS') return res.writeHead(204).end();
+    if (req.method !== 'POST') return res.writeHead(405).end();
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const rpc = JSON.parse(raw);
+    posts.push({path:req.url!, method:rpc.method, credential:!!(req.headers.authorization || req.headers.cookie),
+      session:req.headers['mcp-session-id'], protocol:req.headers['mcp-protocol-version']});
+    if (req.url === '/denied') return res.writeHead(401).end();
+    if (req.url === '/redirect') return res.writeHead(307,{Location:'/must-not-reach'}).end();
+    if (req.url !== '/mcp') return res.writeHead(404).end();
+    if (rpc.method === 'initialize') {
+      return res.writeHead(200, {'Content-Type':'application/json','MCP-Session-Id':'fixture-local-only'})
+        .end(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result:{
+          protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Garden fixture',version:'1.0'},
+        }}));
+    }
+    if (req.headers['mcp-session-id'] !== 'fixture-local-only' || req.headers['mcp-protocol-version'] !== '2025-11-25') {
+      return res.writeHead(400).end();
+    }
+    if (rpc.method === 'notifications/initialized') return res.writeHead(202).end();
+    if (rpc.method === 'tools/list') {
+      res.setHeader('Content-Type','text/event-stream');
+      // Included solely as a standard, benign server notification. The client never sends a reply.
+      res.write('data: '+JSON.stringify({jsonrpc:'2.0',method:'notifications/message',params:{level:'info',data:'Started'}})+'\r\n\r');
+      await new Promise(resolve=>setTimeout(resolve,15));
+      res.end('\ndata: '+JSON.stringify({jsonrpc:'2.0',id:rpc.id,result:{tools:[
+        {name:'list_flowers',description:'Lists sample flower names.',
+          inputSchema:{type:'object',properties:{max:{$ref:'https://schema.invalid/max.json',description:'<b>Maximum</b>'}}},
+          outputSchema:{type:'object',properties:{count:{type:'integer'}}}},
+        {name:'list_large',inputSchema:{type:'object',description:'x'.repeat(8*1024)}},
+      ], nextCursor:'unused-preview-cursor'}})+'\r\n\r\n');
+      return;
+    }
+    return res.writeHead(405).end();
+  });
+  await new Promise<void>(resolve => fixture.listen(0,'127.0.0.1',resolve));
+  const endpoint = 'http://127.0.0.1:'+(fixture.address() as AddressInfo).port;
+  const external: string[] = [];
+  await page.route('**/*', route => {
+    const origin=new URL(route.request().url()).origin;
+    if (origin === app.origin || origin === endpoint) return route.continue();
+    external.push(origin);
+    return route.abort();
+  });
+  const settings = async () => {
+    await page.getByRole('button',{name:'Application settings'}).click();
+    await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+  };
+  const add = async (label: string, url: string) => {
+    await page.getByRole('button',{name:'Add MCP endpoint'}).click();
+    await page.getByLabel('Server label').fill(label);
+    await page.getByLabel('Local MCP endpoint').fill(url);
+    await page.getByRole('button',{name:'Save MCP endpoint'}).click();
+  };
+  try {
+    await page.goto(app.href);
+    await page.getByRole('button',{name:'Skip Setup'}).click();
+    await settings();
+    await expect(page.getByText('No MCP servers configured.')).toBeVisible();
+    await add('Blocked remote','https://other-service.invalid/mcp');
+    await expect(page.getByRole('alert')).toContainText('Only loopback HTTP');
+    await page.getByRole('button',{name:'Cancel',exact:true}).click();
+    await add('Garden',endpoint+'/mcp');
+    await expect(page.getByText('Not checked in this view.')).toBeVisible();
+    await page.reload();
+    await settings();
+    await expect(page.getByText(endpoint+'/mcp')).toBeVisible();
+    expect(posts).toEqual([]);
+    await page.getByRole('button',{name:'Test and discover Garden'}).click();
+    await expect(page.getByText('list_flowers',{exact:true})).toBeVisible();
+    await expect(page.getByText('No tools were run or added to the agent.')).toBeVisible();
+    const schemas = page.getByRole('listitem').filter({has:page.getByText('list_flowers',{exact:true})}).last();
+    await expect(schemas.locator('pre').first()).toBeHidden();
+    await schemas.getByText('Inspect schemas',{exact:true}).click();
+    await expect(schemas.getByText('Schema references are not loaded.',{exact:false})).toBeVisible();
+    await expect(schemas.locator('pre').nth(0)).toContainText('https://schema.invalid/max.json');
+    await expect(schemas.locator('pre').nth(0)).toContainText('<b>Maximum</b>');
+    await expect(schemas.locator('pre a, pre b')).toHaveCount(0);
+    await expect(schemas.locator('pre').nth(1)).toContainText('"type": "integer"');
+    const large = page.getByRole('listitem').filter({has:page.getByText('list_large',{exact:true})}).last();
+    await large.getByText('Inspect schemas',{exact:true}).click();
+    await expect(large.getByText('Schema is too large or deeply nested to preview.')).toBeVisible();
+    await expect(large.getByText('Not advertised by the server.')).toBeVisible();
+    expect(posts).toEqual([
+      {path:'/mcp',method:'initialize',credential:false,session:undefined,protocol:undefined},
+      {path:'/mcp',method:'notifications/initialized',credential:false,session:'fixture-local-only',protocol:'2025-11-25'},
+      {path:'/mcp',method:'tools/list',credential:false,session:'fixture-local-only',protocol:'2025-11-25'},
+    ]);
+    await add('Denied',endpoint+'/denied');
+    await page.getByRole('button',{name:'Test and discover Denied'}).click();
+    await expect(page.getByRole('status').filter({hasText:'The server denied discovery'})).toBeVisible();
+    await add('Redirect',endpoint+'/redirect');
+    await page.getByRole('button',{name:'Test and discover Redirect'}).click();
+    await expect(page.getByRole('status').filter({hasText:'Redirects are blocked.'})).toBeVisible();
+    expect(posts.map(p=>p.path)).toEqual(['/mcp','/mcp','/mcp','/denied','/redirect']);
+    await page.getByRole('button',{name:'Remove Garden'}).click();
+    await expect(page.getByText('Garden',{exact:true})).toHaveCount(0);
+    expect(external).toEqual([]);
+  } finally {
+    fixture.closeAllConnections();
+    await new Promise<void>(resolve => fixture.close(() => resolve()));
+  }
+});

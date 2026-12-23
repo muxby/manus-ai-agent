@@ -38,17 +38,22 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
+import { isTauri } from '@tauri-apps/api/core';
+import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder } from '../../tools/workspace/output';
+import { ATTACHMENT_EXTENSIONS, attachmentFiles, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
+import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import {
   createTranscriptMessage,
-  exportTranscriptMarkdown,
   normalizeAgentEvent,
   summarizeTranscript,
   useTranscriptStore,
 } from '../../store/useTranscriptStore';
 import { TaskQueueItem, useTaskQueueStore } from '../../store/useTaskQueueStore';
+import { useAgentRuntimeStore } from '../../store/useAgentRuntimeStore';
 import { AgentProfile, useAgentProfileStore } from '../../store/useAgentProfileStore';
 import { estimateTokens, useCostStore } from '../../store/useCostStore';
 import { useApprovalStore } from '../../store/useApprovalStore';
@@ -60,6 +65,8 @@ import { RunTimeline } from '../agent/RunTimeline';
 import { TaskQueuePanel } from '../agent/TaskQueuePanel';
 import { AgentProfileSelector } from '../agent/AgentProfileSelector';
 import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
+import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
+import { encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
 import { composerTextOnly } from '../../agent-core/textOnly';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
@@ -160,31 +167,31 @@ const CONTEXT_OPTIONS: Array<{
   {
     id: 'workspace',
     label: 'Workspace',
-    instruction: 'Inspect the local workspace and respect existing project patterns.',
+    instruction: 'Use only files selected for this session. Workspace reads follow their approval rules; a separate desktop output folder allows new text files only after both confirmations.',
     icon: FolderOpen,
   },
   {
     id: 'web',
-    label: 'Web',
-    instruction: 'Browse only when current facts, citations, or external verification are needed.',
+    label: 'Web guidance',
+    instruction: 'Reason from web material supplied with the task. This context does not search or browse the web.',
     icon: Network,
   },
   {
     id: 'code',
-    label: 'Code',
-    instruction: 'Read and modify source files as needed, keeping edits scoped and verifiable.',
+    label: 'Code review',
+    instruction: 'Review supplied code or text read from a selected workspace and suggest changes. This context does not edit source files.',
     icon: Braces,
   },
   {
     id: 'terminal',
-    label: 'Terminal',
-    instruction: 'Run safe local commands for inspection, checks, and development servers.',
+    label: 'Command guidance',
+    instruction: 'Explain or draft commands for the user without running them.',
     icon: Terminal,
   },
   {
     id: 'visual',
-    label: 'Visual QA',
-    instruction: 'Validate UI behavior, responsiveness, layout, and console health in browser checks.',
+    label: 'Visual review',
+    instruction: 'Reason from the visual details provided in the task. This context does not inspect the screen, browser, or console.',
     icon: MonitorCheck,
   },
 ];
@@ -237,7 +244,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   onShowPromptLibrary,
   onShowTemplates,
 }) => {
-  const { sessions, currentSessionId, status, addSession, setCurrentSession, updateSession, updateStatus } = useAgentStore();
+  const { sessions, currentSessionId, addSession, setCurrentSession, updateSession, updateStatus } = useAgentStore();
   const {
     messagesBySession,
     eventsBySession,
@@ -255,6 +262,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     failTask,
     cancelTask,
   } = useTaskQueueStore();
+  const runnerReady = useAgentRuntimeStore(state => state.ready);
   const { profiles, activeProfileId } = useAgentProfileStore();
   const { modelConfig } = useSettingsStore();
   const { addRecord: addCostRecord } = useCostStore();
@@ -270,7 +278,26 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   });
   const [activeMode, setActiveMode] = useState<(typeof COMMAND_MODES)[number]['id']>('auto');
   const [enabledContext, setEnabledContext] = useState<string[]>(['workspace', 'code', 'visual']);
-  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const [attachmentDraft, setAttachmentDraft] = useState<{ owner: string | null; files: File[]; notice: string }>({
+    owner: currentSessionId, files: [], notice: '',
+  });
+  const [, refreshAttachmentAccess] = useState(0);
+  const attachedFiles = attachmentDraft.owner === currentSessionId ? attachmentDraft.files : [];
+  const attachmentNotice = attachmentDraft.owner === currentSessionId ? attachmentDraft.notice : '';
+  const updateAttachmentSelection = useCallback((selection: File[]) => {
+    if (!selection.length) return;
+    if (currentSessionId) revokeMatchingAttachments(currentSessionId, selection);
+    setAttachmentDraft(previous => {
+      const current = previous.owner === currentSessionId ? previous.files : [];
+      const { files, refused } = mergeAttachmentSelection(current, selection);
+      return { owner: currentSessionId, files, notice: refused
+        ? `${refused} file${refused === 1 ? ' was' : 's were'} not attached. Choose up to four supported text files (4 KiB each). Hidden, credential, and unsupported files are excluded.` : '' };
+    });
+  }, [currentSessionId]);
+  useEffect(() => {
+    setAttachmentDraft(previous => previous.owner === currentSessionId
+      ? previous : { owner: currentSessionId, files: [], notice: '' });
+  }, [currentSessionId]);
   const [showBriefPreview, setShowBriefPreview] = useState(false);
   // Collapsed by default; remembered so users who live in the options keep them open.
   const [showComposerOptions, setShowComposerOptions] = useState(() => {
@@ -314,6 +341,41 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [folderFeedback, setFolderFeedback] = useState('');
   const [, refreshFolder] = useState(0);
   const folder = getWorkspace(currentSessionId);
+  const outputFolder = getOutputFolder(currentSessionId);
+  const desktopOutput = isTauri();
+  const [outputNotice, setOutputNotice] = useState('');
+  const [choosingOutput, setChoosingOutput] = useState(false);
+  const pickOutput = async () => {
+    const owner = currentSessionId;
+    const sessionId = owner || crypto.randomUUID();
+    setChoosingOutput(true);
+    setOutputNotice('');
+    try {
+      const selected = await chooseOutputFolder(sessionId);
+      if (!selected) return;
+      if (useAgentStore.getState().currentSessionId !== owner) {
+        await disconnectOutputFolder(sessionId);
+        return;
+      }
+      if (!owner) {
+        addSession({ id: sessionId, title: 'Workspace output', status: 'idle', timestamp: Date.now() });
+        setCurrentSession(sessionId);
+      }
+      setEnabledContext(previous => previous.includes('workspace') ? previous : [...previous, 'workspace']);
+    } catch (err) {
+      setOutputNotice(typeof err === 'string' ? err : err instanceof Error ? err.message : 'The desktop output folder is unavailable.');
+    } finally {
+      refreshFolder(n => n + 1);
+      setChoosingOutput(false);
+    }
+  };
+  const forgetOutput = async () => {
+    if (!currentSessionId) return;
+    setOutputNotice('');
+    try { await disconnectOutputFolder(currentSessionId); }
+    catch { setOutputNotice('Output access ended in this view. Reopen the app to clear the desktop selection.'); }
+    finally { refreshFolder(n => n + 1); }
+  };
   const chooseFolder = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
     if (!files?.length) return;
@@ -337,8 +399,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     refreshFolder(n => n + 1);
   };
   const processedEventCountRef = useRef(0);
+  const processedRunRef = useRef<string | null>(null);
   const activeTaskPayloadRef = useRef('');
-  const activeSessionId = activeRunSessionId || currentSessionId;
+  const activeSessionId = currentSessionId;
+  const viewingOwnRun = activeRunSessionId !== null && activeRunSessionId === currentSessionId;
+  const status = viewingOwnRun ? agentStatus : 'idle';
+  const displayRunning = viewingOwnRun && isRunning;
+  const taskAttachments = tasks.filter(task => task.sessionId === currentSessionId
+    && (task.status === 'running' || task.status === 'queued'))
+    .flatMap(task => attachmentFiles(task.sessionId, task.id).map(file => ({ task, file })));
   const transcriptMessages = activeSessionId ? messagesBySession[activeSessionId] || [] : [];
   const transcriptEvents = activeSessionId ? eventsBySession[activeSessionId] || [] : [];
   const currentSummary = activeSessionId ? summariesBySession[activeSessionId] : undefined;
@@ -390,22 +459,37 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         return;
      }
 
-     if (events.length === processedEventCountRef.current) {
-        return;
+     const lastEvent = events[events.length - 1];
+     if (processedRunRef.current !== lastEvent.runId) {
+       processedRunRef.current = lastEvent.runId;
+       processedEventCountRef.current = 0;
      }
+     if (events.length === processedEventCountRef.current) return;
 
-     const eventSessionId = activeRunSessionId || currentSessionId;
-     if (eventSessionId) {
+     const eventSessionId = activeRunSessionId;
+     if (eventSessionId && eventSessionId === lastEvent.sessionId) {
+        // The event effect can have been queued before an explicit deletion.
+        // Read the live registry, not the captured render's session list.
+        if (!useAgentStore.getState().sessions.some(session => session.id === eventSessionId)) {
+          processedEventCountRef.current = events.length;
+          return;
+        }
         const newEvents = events.slice(processedEventCountRef.current);
-        newEvents.forEach((event) => {
+        if (sessions.some(session => session.id === eventSessionId)) newEvents.forEach((event) => {
           const normalizedEvent = normalizeAgentEvent(event, eventSessionId);
           addEvent(eventSessionId, normalizedEvent);
 
           if (event.type === 'final_answer') {
             addMessage(
               eventSessionId,
-              createTranscriptMessage('assistant', event.content, 'agent')
+              {
+                ...createTranscriptMessage('assistant', event.content, 'agent'),
+                taskId: event.taskId,
+                conversationScope: event.conversationScope,
+              }
             );
+          } else if (event.type === 'error' && event.code === 'permission_denied') {
+            addMessage(eventSessionId, createTranscriptMessage('system', event.message, 'diagnostic'));
           } else if (event.type === 'token_usage') {
             const providerEvent = [...events].reverse().find((candidate) => (
               candidate.type === 'orchestrator_event' &&
@@ -436,11 +520,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         });
 
         processedEventCountRef.current = events.length;
-        const lastEvent = events[events.length - 1];
         if (lastEvent.type === 'final_answer') {
            updateSession(eventSessionId, { status: 'completed', timestamp: Date.now() });
            const updatedEvents = [...(eventsBySession[eventSessionId] || []), normalizeAgentEvent(lastEvent, eventSessionId)];
-           setSummary(eventSessionId, summarizeTranscript(updatedEvents));
+           if (sessions.some(session => session.id === eventSessionId)) setSummary(eventSessionId, summarizeTranscript(updatedEvents));
            if (!events.some((event) => event.type === 'token_usage')) {
              const providerEvent = [...events].reverse().find((candidate) => (
                candidate.type === 'orchestrator_event' &&
@@ -467,9 +550,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         } else if (lastEvent.type === 'error') {
            updateSession(eventSessionId, { status: 'failed', timestamp: Date.now() });
            const updatedEvents = [...(eventsBySession[eventSessionId] || []), normalizeAgentEvent(lastEvent, eventSessionId)];
-           setSummary(eventSessionId, summarizeTranscript(updatedEvents));
-           if (activeTaskId) failTask(activeTaskId, lastEvent.message);
-           NotificationService.agentError(eventSessionId, lastEvent.message);
+           if (sessions.some(session => session.id === eventSessionId)) setSummary(eventSessionId, summarizeTranscript(updatedEvents));
+           if (lastEvent.message === 'Agent was aborted by user.') {
+             if (activeTaskId) cancelTask(activeTaskId);
+           } else {
+             if (activeTaskId) failTask(activeTaskId, lastEvent.message);
+             NotificationService.agentError(eventSessionId, lastEvent.message);
+           }
            activeTaskPayloadRef.current = '';
            setActiveRunSessionId(null);
            setActiveTaskId(null);
@@ -487,9 +574,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     addMessage,
     addApprovalRequest,
     addCostRecord,
+    cancelTask,
     completeTask,
-    currentSessionId,
     eventsBySession,
+    sessions,
     failTask,
     modelConfig.model,
     modelConfig.provider,
@@ -499,14 +587,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   useEffect(() => {
      // Handle File Drops
-     const onFiles = (e: any) => {
-        const files: File[] = e.detail.files;
-        setAttachedFiles(prev => [...prev, ...files]);
-        if (files.length === 1) {
-           setInputValue(prev => prev + `\n[Attached File: ${files[0].name}]`);
-        } else {
-           setInputValue(prev => prev + `\n[Attached ${files.length} Files]`);
-        }
+     const onFiles = (event: Event) => {
+        const files = (event as CustomEvent<{ files?: File[] }>).detail?.files;
+        if (files) updateAttachmentSelection(Array.from(files));
      };
      const onUrl = (e: any) => {
         setInputValue(prev => prev + `\nAnalyze this page: ${e.detail.url}`);
@@ -525,25 +608,32 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         window.removeEventListener('url-dropped', onUrl);
         window.removeEventListener('clipboard-captured', onClipboard);
      };
-  }, []);
+  }, [updateAttachmentSelection]);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const appliedComposerDraft = useRef<number | null>(null);
 
   useEffect(() => {
     if (!composerDraft?.text) return;
 
-    setInputValue((prev) => {
-      if (!prev.trim()) return composerDraft.text;
-      return `${prev.trimEnd()}\n\n${composerDraft.text}`;
-    });
+    // StrictMode may set up this effect twice when onboarding first mounts
+    // the workspace. Insert each draft once without losing the focus retry.
+    if (appliedComposerDraft.current !== composerDraft.id) {
+      appliedComposerDraft.current = composerDraft.id;
+      setInputValue((prev) => {
+        if (!prev.trim()) return composerDraft.text;
+        return `${prev.trimEnd()}\n\n${composerDraft.text}`;
+      });
+    }
 
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       const textarea = textareaRef.current;
       if (!textarea) return;
       textarea.focus();
       textarea.style.height = 'auto';
       textarea.style.height = `${Math.min(textarea.scrollHeight, 200)}px`;
     });
+    return () => cancelAnimationFrame(frame);
   }, [composerDraft?.id, composerDraft?.text]);
 
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -563,7 +653,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   };
 
   const runQueuedTask = useCallback((task: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload'>) => {
-     if (isRunning || activeTaskId) return;
+     if (isRunning || activeTaskId || activeTaskPayloadRef.current) return;
+     if (!useAgentStore.getState().sessions.some(session => session.id === task.sessionId)) {
+       failTask(task.id, 'The task’s original session no longer exists.');
+       return;
+     }
 
      activeTaskPayloadRef.current = task.payload;
      setCurrentSession(task.sessionId);
@@ -580,11 +674,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        timestamp: Date.now(),
        success: true,
      });
-     executeTask(task.payload, task.sessionId);
+     executeTask(encodeQueuedRun(task.id, task.payload), task.sessionId);
   }, [
     activeTaskId,
     addEvent,
     executeTask,
+    failTask,
     isRunning,
     setCurrentSession,
     startTask,
@@ -601,23 +696,17 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     if (nextTask) {
       runQueuedTask(nextTask);
     }
-  }, [activeTaskId, isRunning, runQueuedTask, runnerEnabled, tasks]);
+  }, [activeTaskId, isRunning, runQueuedTask, runnerEnabled, runnerReady, tasks]);
 
   useEffect(() => {
-    const sessionIds = new Set([
-      ...Object.keys(messagesBySession),
-      ...Object.keys(eventsBySession),
-      ...Object.keys(summariesBySession),
-    ]);
-
-    sessionIds.forEach((sessionId) => {
+    const registered = useAgentStore.getState().sessions;
+    registered.forEach(({ id:sessionId, title }) => {
       const messages = messagesBySession[sessionId] || [];
       const timelineEvents = eventsBySession[sessionId] || [];
       const summary = summariesBySession[sessionId];
 
       if (messages.length === 0 && timelineEvents.length === 0 && !summary) return;
 
-      const title = sessions.find((item) => item.id === sessionId)?.title || sessionId;
       const content = [
         summary ? `Summary: ${summary}` : '',
         ...messages.map((message) => `${message.role}: ${message.content}`),
@@ -637,9 +726,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const handleSend = () => {
      if (!objective) return;
      const sessionId = currentSessionId || `session_${Date.now()}`;
-     const taskPayload = textOnlyTask ?? buildTaskPayload();
+     const taskPayload = textOnlyTask ?? encodeComposerBrief(buildTaskBrief());
      const taskTitle = createSessionTitle(objective);
-     const shouldRunImmediately = runnerEnabled && !isRunning && !activeTaskId;
+     const shouldRunImmediately = runnerReady && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current;
 
      if (!currentSessionId) {
        addSession({
@@ -663,7 +752,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        payload: taskPayload,
        profileId: activeProfile?.id,
      });
-     addMessage(sessionId, createTranscriptMessage('user', objective, 'composer'));
+     if (!textOnlyTask && attachedFiles.length) stageAttachmentFiles(sessionId, taskId, attachedFiles);
+     addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId });
      rememberObjective(objective);
 
      if (shouldRunImmediately) {
@@ -679,13 +769,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
          sessionId,
          type: 'orchestrator_event',
          label: 'Queue Runner',
-         detail: runnerEnabled ? `Queued behind the active run: ${taskTitle}` : `Queued while auto-run is off: ${taskTitle}`,
+         detail: !runnerEnabled ? `Queued while auto-run is off: ${taskTitle}` :
+           runnerReady ? `Queued behind the active run: ${taskTitle}` : `Queued while the agent starts: ${taskTitle}`,
          timestamp: Date.now(),
        });
      }
 
      setInputValue('');
-     setAttachedFiles([]);
+     setAttachmentDraft({ owner: sessionId, files: [], notice: '' });
      setShowBriefPreview(false);
   };
 
@@ -708,13 +799,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const selectedContext = CONTEXT_OPTIONS.filter(option => enabledContext.includes(option.id));
 
   const applyAgentProfile = (profile: AgentProfile) => {
-    if (profile.defaultContext.length && !profile.defaultContext.includes('workspace')) forgetFolder();
+    if (profile.defaultContext.length && !profile.defaultContext.includes('workspace')) {
+      forgetFolder();
+      void forgetOutput();
+    }
     setActiveMode(profile.defaultMode);
     setEnabledContext(profile.defaultContext.length > 0 ? profile.defaultContext : ['workspace']);
   };
 
   const toggleContext = (id: string) => {
-    if (id === 'workspace' && enabledContext.includes(id) && enabledContext.length > 1) forgetFolder();
+    if (id === 'workspace' && enabledContext.includes(id) && enabledContext.length > 1) {
+      forgetFolder();
+      void forgetOutput();
+    }
     setEnabledContext(prev => {
       if (prev.includes(id)) {
         return prev.length === 1 ? prev : prev.filter(item => item !== id);
@@ -725,12 +822,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
-    setAttachedFiles(prev => [...prev, ...files]);
+    updateAttachmentSelection(files);
     e.target.value = '';
   };
 
-  const buildTaskPayload = () => {
+  const buildTaskBrief = (): ComposerBrief => {
     const modeLine = `Mode: ${selectedMode.label} - ${selectedMode.instruction}`;
     const profileLine = activeProfile
       ? `Agent profile: ${activeProfile.name} - ${activeProfile.instructions}`
@@ -738,19 +834,20 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const contextLines = selectedContext.map(option => `- ${option.label}: ${option.instruction}`);
     const fileLines = attachedFiles.map(file => `- ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`);
 
-    return [
+    const context = [
       'Manus command brief',
       profileLine,
       modeLine,
       'Enabled context:',
       ...contextLines,
       folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files.' : '',
+      outputFolder ? 'A desktop output folder is selected. For a requested new .txt file only, propose Workspace.createText with its simple name and text. It requires explicit approvals and cannot overwrite an existing file.' : '',
       attachedFiles.length > 0 ? 'Attached references:' : '',
       ...fileLines,
-      '',
-      'User objective:',
-      objective,
+      attachedFiles.length > 0 ? 'Use Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.' : '',
     ].filter(Boolean).join('\n');
+    const reviewMode = selectedMode.id === 'review' ? 'Review' : selectedMode.id === 'research' ? 'Research' : undefined;
+    return { objective, context, reviewMode };
   };
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0);
@@ -759,7 +856,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 User objective:
 ${objective}` +
       (attachedFiles.length ? '\n\nAttachment contents will not be available in this request.' : '')
-    : buildTaskPayload();
+    : renderComposerBrief(buildTaskBrief());
 
   const rememberObjective = (text: string) => {
     const item: RecentObjective = {
@@ -802,26 +899,25 @@ ${objective}` +
 
   const clearComposer = () => {
     setInputValue('');
-    setAttachedFiles([]);
+    setAttachmentDraft({ owner: currentSessionId, files: [], notice: '' });
     setShowBriefPreview(false);
   };
 
   const handleAbort = () => {
-    if (activeTaskId) {
-      cancelTask(activeTaskId);
-      setActiveTaskId(null);
-    }
-    if (activeRunSessionId) {
-      updateSession(activeRunSessionId, { status: 'failed', timestamp: Date.now() });
-      setActiveRunSessionId(null);
-    }
-    activeTaskPayloadRef.current = '';
-    abort();
+    // Wait for the cancellation acknowledgement for this exact run before
+    // marking the task cancelled or opening the next queue slot.
+    if (activeTaskId) void abort();
   };
+
+  useEffect(() => {
+    if (activeRunSessionId && !sessions.some(session => session.id === activeRunSessionId)) void abort();
+  }, [activeRunSessionId, sessions, abort]);
 
   const exportCurrentTranscript = async () => {
     if (!activeSessionId) return;
-    const markdown = exportTranscriptMarkdown(displayTitle, transcriptMessages, transcriptEvents, currentSummary);
+    const selected = sessions.find(item => item.id === activeSessionId);
+    if (!selected) return;
+    const markdown = transcriptText(snapshotTranscript(selected, transcriptMessages), 'markdown');
     await writeTextToClipboard(markdown);
     setCopiedBrief(true);
     setTimeout(() => setCopiedBrief(false), 1600);
@@ -905,9 +1001,9 @@ ${objective}` +
           </button>
           <button
             onClick={exportCurrentTranscript}
-            disabled={!activeSessionId || (mappedMessages.length === 0 && transcriptEvents.length === 0)}
+            disabled={!activeSessionId || !transcriptMessages.some(message => message.role === 'user' || message.role === 'assistant')}
             className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
-            title="Copy transcript as Markdown"
+            title="Copy saved chat as Markdown"
             type="button"
           >
             <FileDown size={13} />
@@ -920,7 +1016,7 @@ ${objective}` +
           }`}>
             {status}
           </div>
-          {(status === 'thinking' || status === 'acting') && (
+          {displayRunning && (
             <button
               onClick={handleAbort}
               className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1 text-xs font-bold uppercase tracking-widest text-red-400 transition-colors hover:bg-red-500/20 hover:text-red-300"
@@ -951,25 +1047,29 @@ ${objective}` +
         />
       )}
 
+      {/* A busy queue/timeline must not push the next task field out of a clipped window. */}
+      <div role="region" aria-label="Run details" tabIndex={0}
+        className="min-h-0 max-h-[35%] shrink-0 overflow-y-auto overscroll-contain">
       {showOperations && (
         <AgentOperationsPanel
           activeSessionId={activeSessionId}
-          displayTitle={displayTitle}
           onClose={() => setShowOperations(false)}
         />
       )}
 
       <TaskQueuePanel
         currentSessionId={activeSessionId}
-        onCancelRunningTask={handleAbort}
+        onCancelRunningTask={task => { if (activeTaskId === task.id && activeRunSessionId === task.sessionId) handleAbort(); }}
       />
 
       {activeSessionId && (transcriptEvents.length > 0 || currentSummary) && (
         <RunTimeline events={transcriptEvents} summary={currentSummary} />
       )}
 
+      </div>
+
       {/* Message Feed */}
-      {mappedMessages.length === 0 && !isRunning ? (
+      {mappedMessages.length === 0 && !displayRunning ? (
         <WorkspaceStartPanel
           onUsePrompt={insertComposerText}
           onShowPromptLibrary={onShowPromptLibrary}
@@ -982,7 +1082,7 @@ ${objective}` +
         />
       ) : (
         <>
-          {(currentThought || isRunning) && (
+          {displayRunning && (
             <div className="border-b border-border-subtle bg-bg-secondary/40 px-6 py-3">
               <div className="mx-auto flex max-w-4xl items-center gap-3 text-xs text-text-secondary">
                 <Sparkles size={14} className="text-accent-purple shrink-0" />
@@ -1002,10 +1102,10 @@ ${objective}` +
         </>
       )}
 
-      <BreakpointModal events={events} />
+      <BreakpointModal events={viewingOwnRun ? events : []} />
 
       {/* Task Input Area */}
-      <div className="p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">
+      <div className="flex max-h-[45%] shrink-0 flex-col overflow-hidden p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">
          <AnimatePresence>
             {clipboardToast?.visible && (
                <motion.div
@@ -1021,13 +1121,22 @@ ${objective}` +
                </motion.div>
             )}
          </AnimatePresence>
-        <div className="glass rounded-2xl p-4 shadow-2xl relative overflow-hidden group/input border-border-subtle focus-within:border-accent-purple/40 transition-all duration-300">
+        <div className="glass flex min-h-0 flex-col rounded-2xl p-4 shadow-2xl relative overflow-hidden group/input border-border-subtle focus-within:border-accent-purple/40 transition-all duration-300"
+          onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+          onDrop={event => {
+            if (!event.dataTransfer.files.length) return;
+            event.preventDefault();
+            event.stopPropagation();
+            updateAttachmentSelection(Array.from(event.dataTransfer.files));
+          }}>
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[linear-gradient(135deg,rgba(124,58,237,0.14),rgba(13,148,136,0.09),rgba(245,158,11,0.08))] opacity-0 group-focus-within/input:opacity-100 transition-opacity" />
 
           <input
             ref={fileInputRef}
             type="file"
             multiple
+            accept={ATTACHMENT_EXTENSIONS}
+            aria-label="Attach text files"
             onChange={handleFileSelect}
             className="hidden"
           />
@@ -1039,7 +1148,8 @@ ${objective}` +
             and context — stays visible; one-off actions and the profile picker
             move behind an "Options" disclosure that remembers its state.
           */}
-          <div className="relative mb-3 flex flex-col gap-2 border-b border-border-subtle/70 pb-3">
+          {/* Scroll optional controls, not the text field and Send button. */}
+          <div className="relative mb-3 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain border-b border-border-subtle/70 pb-3 pr-1 [&>*]:shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/50 p-1">
                 {COMMAND_MODES.map((mode) => (
@@ -1086,19 +1196,23 @@ ${objective}` +
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div role="group" aria-label="Composer context guidance" aria-describedby="composer-context-hint"
+              className="flex flex-wrap items-center gap-1.5">
               {CONTEXT_OPTIONS.map((option) => {
                 const isEnabled = enabledContext.includes(option.id);
+                const isLocked = isEnabled && enabledContext.length === 1;
                 return (
                   <button
                     key={option.id}
                     onClick={() => toggleContext(option.id)}
-                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                    aria-pressed={isEnabled}
+                    disabled={isLocked}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed ${
                       isEnabled
                         ? 'border-accent-teal/40 bg-accent-teal/10 text-text-secondary'
                         : 'border-border-subtle bg-bg-secondary/60 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
                     }`}
-                    title={option.instruction}
+                    title={isLocked ? 'Choose another context before turning this one off.' : option.instruction}
                     type="button"
                   >
                     <option.icon size={13} className={isEnabled ? 'text-accent-teal' : undefined} />
@@ -1107,6 +1221,9 @@ ${objective}` +
                 );
               })}
             </div>
+            <p id="composer-context-hint" className="text-[10px] text-text-tertiary">
+              Context guides the brief without granting tools. Keep at least one selected.
+            </p>
 
             <AnimatePresence initial={false}>
               {showComposerOptions && (
@@ -1177,6 +1294,7 @@ ${objective}` +
             </AnimatePresence>
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+              <WindowPreview key={currentSessionId ?? "no-session"} />
               <input ref={folderInputRef} aria-label="Select workspace folder" type="file" multiple
                 {...{ webkitdirectory: '' }} className="hidden" onChange={chooseFolder} />
               <button type="button" className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary"
@@ -1190,12 +1308,31 @@ ${objective}` +
               </>}
               {folderFeedback && <span role="status">{folderFeedback}</span>}
             </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+              {desktopOutput ? <>
+                <button type="button" disabled={choosingOutput} onClick={() => void pickOutput()}
+                  className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50">
+                  <FolderOpen size={14} />{outputFolder ? 'Change output folder' : 'Choose output folder'}
+                </button>
+                {outputFolder && <>
+                  <span className="break-all">{outputFolder.target} · create new .txt only</span>
+                  <button type="button" className="underline" onClick={() => void forgetOutput()}>Disconnect output folder</button>
+                </>}
+              </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
+              {outputNotice && <span role="status">{outputNotice}</span>}
+            </div>
+            {attachmentNotice && <p role="status" className="text-xs text-text-tertiary">{attachmentNotice}</p>}
             {attachedFiles.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-text-tertiary">
+                  {textOnlyTask ? 'Text-only mode does not read attachments.' : 'Text is shared only with local Ollama and only after approval.'}
+                </span>
                 {attachedFiles.map((file, index) => (
                   <button
                     key={`${file.name}-${index}`}
-                    onClick={() => setAttachedFiles(prev => prev.filter((_, fileIndex) => fileIndex !== index))}
+                    onClick={() => setAttachmentDraft(prev => ({
+                      ...prev, files: prev.files.filter((_, fileIndex) => fileIndex !== index),
+                    }))}
                     className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-primary/70 px-2.5 py-1 text-[11px] text-text-tertiary transition-colors hover:text-red-300"
                     title="Remove attachment"
                     type="button"
@@ -1206,14 +1343,27 @@ ${objective}` +
                 ))}
               </div>
             )}
+            {taskAttachments.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+                <span>Files selected for queued or running tasks:</span>
+                {taskAttachments.map(({ task, file }) => (
+                  <button key={`${task.id}/${file.name}`} type="button" className="underline hover:text-red-300"
+                    title="Stop additional reads for this task; text already sent cannot be recalled"
+                    onClick={() => {
+                      revokeAttachmentFiles(task.sessionId, task.id, file.name);
+                      refreshAttachmentAccess(n => n + 1);
+                    }}>Revoke {file.name}</button>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div className="flex items-end gap-3 min-h-[44px]">
+          <div className="flex min-h-[44px] shrink-0 items-end gap-3">
              <button
                id="tip-drag-files"
                onClick={() => fileInputRef.current?.click()}
                className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-hover-overlay rounded-xl"
-               title="Attach file"
+               title="Attach file" aria-label="Attach text file"
                type="button"
              >
                 <Paperclip size={18} />
@@ -1231,7 +1381,7 @@ ${objective}` +
                 }}
                 rows={1}
                 placeholder="Describe your next objective..."
-                className="flex-1 bg-transparent border-none focus:ring-0 text-[15px] py-2.5 placeholder:text-text-tertiary outline-none resize-none min-h-[44px] max-h-[200px]"
+                className="min-w-0 flex-1 bg-transparent border-none focus:ring-0 text-[15px] py-2.5 placeholder:text-text-tertiary outline-none resize-none min-h-[44px] max-h-[min(200px,22vh)]"
              />
              <div className="flex items-center gap-1">
                 <button
@@ -1473,18 +1623,25 @@ const WorkspaceStartPanel: React.FC<{
           <div className="mb-3 flex items-center justify-between gap-3">
             <div>
               <div className="text-sm font-semibold text-text-primary">Context Channels</div>
-              <div className="text-xs text-text-tertiary">Every selected channel is included in the command brief.</div>
+              <div id="dashboard-context-hint" className="text-xs text-text-tertiary">Context guides the brief without granting tools. Keep at least one selected.</div>
             </div>
             <Workflow size={18} className="text-accent-teal" />
           </div>
-          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+          <div role="group" aria-label="Dashboard context guidance" aria-describedby="dashboard-context-hint"
+            className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
             {CONTEXT_OPTIONS.map((option) => {
               const isEnabled = enabledContext.includes(option.id);
+              const isLocked = isEnabled && enabledContext.length === 1;
               return (
                 <button
                   key={option.id}
                   onClick={() => onToggleContext(option.id)}
-                  className={`flex min-h-24 flex-col justify-between rounded-lg border p-3 text-left transition-colors ${
+                  aria-label={option.label}
+                  aria-describedby={`dashboard-context-${option.id}-instruction`}
+                  aria-pressed={isEnabled}
+                  disabled={isLocked}
+                  title={isLocked ? 'Choose another context before turning this one off.' : undefined}
+                  className={`flex min-h-24 flex-col justify-between rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed ${
                     isEnabled
                       ? 'border-accent-teal/40 bg-accent-teal/10 text-text-primary'
                       : 'border-border-subtle bg-bg-primary/50 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
@@ -1497,7 +1654,7 @@ const WorkspaceStartPanel: React.FC<{
                   </div>
                   <div>
                     <div className="text-xs font-semibold">{option.label}</div>
-                    <div className="mt-1 line-clamp-2 text-[11px] leading-4 opacity-70">{option.instruction}</div>
+                    <div id={`dashboard-context-${option.id}-instruction`} className="mt-1 line-clamp-2 text-[11px] leading-4 opacity-70">{option.instruction}</div>
                   </div>
                 </button>
               );

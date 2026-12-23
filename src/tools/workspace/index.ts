@@ -12,12 +12,21 @@ const validPart = (s: string) => s.length > 0 && s.length <= 255 && !s.startsWit
 
 interface Grant { readonly id: string; readonly sessionId: string; readonly label: string; readonly files: ReadonlyMap<string, File> }
 let grant: Grant | undefined;
+const workspaceChanges = new EventTarget();
+
+// UI notifications never carry the folder, files, or grant itself.
+export function subscribeWorkspace(listener: () => void) {
+  workspaceChanges.addEventListener('change', listener);
+  return () => workspaceChanges.removeEventListener('change', listener);
+}
 
 export function getWorkspace(sessionId: string | null) {
   return sessionId != null && grant?.sessionId === sessionId ? grant : undefined;
 }
 export function revokeWorkspace(sessionId: string) {
-  if (grant?.sessionId === sessionId) grant = undefined;
+  if (grant?.sessionId !== sessionId) return;
+  grant = undefined;
+  workspaceChanges.dispatchEvent(new Event('change'));
 }
 export function selectWorkspace(sessionId: string, selection: ArrayLike<File>) {
   if (!sessionId || !selection.length) throw Error('Select a folder containing a small text file.');
@@ -38,6 +47,7 @@ export function selectWorkspace(sessionId: string, selection: ArrayLike<File>) {
   }
   if (!files.size) throw Error('No eligible text files (up to 64 KiB each) in this folder.');
   grant = { id: crypto.randomUUID(), sessionId, label, files };
+  workspaceChanges.dispatchEvent(new Event('change'));
   return grant;
 }
 const boundedOffset = (n: unknown, ceiling: number) => {

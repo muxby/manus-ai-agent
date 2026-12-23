@@ -2,7 +2,7 @@
 
 
 import React, { useEffect, useState } from 'react';
-import { auditService } from '../../agent-core/security/audit';
+import { auditService, auditLimit, auditSummary } from '../../agent-core/security/audit';
 import { AuditLog } from '../../db/schema';
 import { ShieldAlert, Download, FileText, Globe, Code, FileLock, CheckCircle2, XCircle, Search } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -21,7 +21,7 @@ export const AuditLogSettings: React.FC<{ searchQuery: string }> = ({ searchQuer
     fetchLogs();
 
     const handleNewLog = (log: AuditLog) => {
-      setLogs(prev => [log, ...prev]);
+      setLogs(prev => [log, ...prev].slice(0, auditLimit));
     };
 
     auditService.on('new_log', handleNewLog);
@@ -37,60 +37,22 @@ export const AuditLogSettings: React.FC<{ searchQuery: string }> = ({ searchQuer
       result = result.filter(l =>
         (l.tool_name?.toLowerCase().includes(term)) ||
         (l.event_type.toLowerCase().includes(term)) ||
-        (l.file_path?.toLowerCase().includes(term)) ||
         (l.url?.toLowerCase().includes(term))
       );
     }
     setFilteredLogs(result);
   }, [logs, filterText, searchQuery]);
 
-  const handleExportCSV = () => {
-    const csv = auditService.exportToCSV();
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `manus_audit_log_${new Date().toISOString().split('T')[0]}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleGenerateReport = () => {
-    const totalCalls = logs.filter(l => l.event_type === 'tool_execution_start').length;
-    const callsByTool = logs.reduce((acc, l) => {
-        if (l.tool_name && l.event_type === 'tool_execution_start') acc[l.tool_name] = (acc[l.tool_name] || 0) + 1;
-        return acc;
-    }, {} as Record<string, number>);
-    const filesModified = new Set(logs.filter(l => l.file_path && l.event_type.includes('write')).map(l => l.file_path)).size;
-    const urlsVisited = new Set(logs.filter(l => l.url || (l.details as any)?.url).map(l => l.url || (l.details as any)?.url)).size;
-    const permissionDenials = logs.filter(l => l.success === false && l.event_type.includes('blocked')).length;
-
-    const report = `
-SECURITY RISK REPORT
-====================
-Generated: ${new Date().toLocaleString()}
-
-SUMMARY
-Total Tool Calls: ${totalCalls}
-Files Modified: ${filesModified}
-Unique URLs Visited: ${urlsVisited}
-Permission Denials Contextual & UI: ${permissionDenials}
-
-BREAKDOWN BY TOOL
-${Object.entries(callsByTool).map(([tool, count]) => `- ${tool}: ${count}`).join('\n')}
-
-Ensure to review blocked attempts for potential reconnaissance patterns from the LLM.
-`;
-
-    // Using an alert for demo purposes or a blob download
-    const blob = new Blob([report], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `security_report_${new Date().toISOString().split('T')[0]}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  function download(text:string, type:string, stem:string, extension:string) {
+    const url=URL.createObjectURL(new Blob([text],{type}));
+    const a=document.createElement('a');
+    a.href=url;
+    a.download=stem+'_'+new Date().toISOString().slice(0,10)+'.'+extension;
+    document.body.appendChild(a);
+    try { a.click(); } finally { a.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000); }
+  }
+  const handleExportCSV = () => download(auditService.exportToCSV(),'text/csv;charset=utf-8','manus_activity','csv');
+  const handleGenerateReport = () => download(auditSummary(logs),'text/plain;charset=utf-8','manus_activity_summary','txt');
 
   const getToolIcon = (toolName?: string, eventType?: string) => {
     if (!toolName) {
@@ -108,17 +70,19 @@ Ensure to review blocked attempts for potential reconnaissance patterns from the
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-           <h2 className="text-xl font-bold font-mono tracking-tight text-text-primary">Immutable Audit Log</h2>
-           <p className="text-sm text-text-tertiary mt-1">A cryptographically verified history of all agent actions, network requests, and file modifications.</p>
+           <h2 className="text-xl font-bold font-mono tracking-tight text-text-primary">Local Activity Log</h2>
+           <p className="text-sm text-text-tertiary mt-1">Up to {auditLimit} recorded events from this app run. This is not a complete or tamper-proof history. Network addresses show the origin only. Paths and payloads are omitted.</p>
         </div>
         <div className="flex items-center gap-2">
            <button
+              disabled={!logs.length}
               onClick={handleGenerateReport}
               className="flex items-center gap-2 px-3 py-1.5 bg-bg-tertiary border border-border-subtle rounded-lg text-sm font-medium hover:bg-bg-secondary transition-colors text-text-primary"
            >
-              <FileText size={16} /> Security Report
+              <FileText size={16} /> Activity summary
            </button>
            <button
+              disabled={!logs.length}
               onClick={handleExportCSV}
               className="flex items-center gap-2 px-3 py-1.5 bg-bg-tertiary border border-border-subtle rounded-lg text-sm font-medium hover:bg-bg-secondary transition-colors text-text-primary"
            >
@@ -178,8 +142,8 @@ Ensure to review blocked attempts for potential reconnaissance patterns from the
                                 )}
                              </div>
                           </td>
-                          <td className="px-4 py-2.5 text-text-tertiary overflow-hidden text-ellipsis max-w-xs" title={log.url || log.file_path || log.event_type}>
-                             {log.url ? log.url : log.file_path ? log.file_path : (log.details ? JSON.stringify(log.details).substring(0, 40) + '...' : log.event_type)}
+                          <td className="px-4 py-2.5 text-text-tertiary overflow-hidden text-ellipsis max-w-xs" title={log.url || log.event_type}>
+                             {log.url || log.event_type}
                           </td>
                           <td className="px-4 py-2.5">
                              <button
@@ -207,12 +171,10 @@ Ensure to review blocked attempts for potential reconnaissance patterns from the
                                                <span className="text-text-tertiary">ID:</span><span className="text-text-secondary select-all">{log.id}</span>
                                                <span className="text-text-tertiary">Session:</span><span className="text-text-secondary select-all">{log.session_id || 'N/A'}</span>
                                                <span className="text-text-tertiary">Actor:</span><span className="text-text-secondary">{log.actor}</span>
-                                               {log.input_hash && <><span className="text-text-tertiary">Input Hash:</span><span className="text-text-secondary select-all">{log.input_hash}</span></>}
-                                               {log.output_hash && <><span className="text-text-tertiary">Output Hash:</span><span className="text-text-secondary select-all">{log.output_hash}</span></>}
                                             </div>
                                          </div>
                                          <div className="flex-1 space-y-2 pl-6 border-l border-border-subtle max-h-48 overflow-y-auto custom-scrollbar">
-                                            <div className="text-text-tertiary uppercase tracking-widest font-bold">Metadata / JSON</div>
+                                            <div className="text-text-tertiary uppercase tracking-widest font-bold">Recorded details</div>
                                             {log.details ? (
                                                <pre className="text-accent-purple bg-bg-tertiary p-2 rounded border border-border-subtle whitespace-pre-wrap">
                                                   {JSON.stringify(log.details, null, 2)}
@@ -232,7 +194,7 @@ Ensure to review blocked attempts for potential reconnaissance patterns from the
                  {filteredLogs.length === 0 && (
                     <tr>
                        <td colSpan={5} className="px-4 py-8 text-center text-text-tertiary">
-                          No audit logs found matching criteria.
+                          {logs.length ? 'No recorded events match this filter.' : 'No events recorded in this app run.'}
                        </td>
                     </tr>
                  )}

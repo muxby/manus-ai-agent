@@ -16,10 +16,13 @@ import {
   ClipboardList,
   Wrench,
 } from 'lucide-react';
+import { actionForKey, shortcutLabel, useShortcutBindings, type ShortcutId } from '../../lib/appShortcuts';
+import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUIStore } from '../../store/useUIStore';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useThemeStore } from '../../store/useThemeStore';
-import { exportTranscriptMarkdown, useTranscriptStore } from '../../store/useTranscriptStore';
+import { useTranscriptStore } from '../../store/useTranscriptStore';
+import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
 import { ClipboardMonitor } from '../../agent-core/os/ClipboardMonitor';
 
 interface CommandGroup {
@@ -28,18 +31,18 @@ interface CommandGroup {
     id: string;
     label: string;
     icon: any;
-    shortcut?: string;
+    shortcut?: ShortcutId;
     description?: string;
   }[];
 }
 
 const BASE_COMMANDS: CommandGroup[] = [
   { group: 'Actions', items: [
-    { id: 'new-session', label: 'New Session', icon: Zap, shortcut: '⌘N', description: 'Start a fresh agent conversation' },
-    { id: 'settings', label: 'Open Settings', icon: Settings, shortcut: '⌘,', description: 'Configure API keys and preferences' },
+    { id: 'new-session', label: 'New Session', icon: Zap, shortcut: 'new-session', description: 'Start a fresh agent conversation' },
+    { id: 'settings', label: 'Open Settings', icon: Settings, shortcut: 'settings', description: 'Configure API keys and preferences' },
     { id: 'history', label: 'Open History', icon: History, description: 'Review previous sessions and usage' },
-    { id: 'toggle-theme', label: 'Toggle Theme', icon: Moon, shortcut: '⌘T', description: 'Switch between light and dark mode' },
-    { id: 'export', label: 'Export Current Session', icon: Download, shortcut: '⌘E', description: 'Download thread as Markdown' },
+    { id: 'toggle-theme', label: 'Toggle Theme', icon: Moon, shortcut: 'toggle-theme', description: 'Switch between light and dark mode' },
+    { id: 'export', label: 'Copy current session', icon: Download, description: 'Copy saved chat as Markdown, without tool logs' },
   ]},
   { group: 'Tools', items: [
     { id: 'browser', label: 'Run Browser', icon: Globe, description: 'Open autonomous browsing tool' },
@@ -65,10 +68,11 @@ async function writeTextToClipboard(text: string) {
 }
 
 export const CommandPalette: React.FC = () => {
+  const bindings = useShortcutBindings();
   const { commandPaletteOpen, setCommandPaletteOpen } = useUIStore();
   const { currentSessionId, sessions, addSession, setCurrentSession, setView } = useAgentStore();
   const { mode, setMode } = useThemeStore();
-  const { messagesBySession, eventsBySession, summariesBySession } = useTranscriptStore();
+  const messagesBySession = useTranscriptStore(state => state.messagesBySession);
   const [search, setSearch] = useState('');
   const [clipboardHistory, setClipboardHistory] = useState<string[]>([]);
 
@@ -99,12 +103,8 @@ export const CommandPalette: React.FC = () => {
   const exportCurrentSession = async () => {
     if (!currentSessionId) return;
     const session = sessions.find((item) => item.id === currentSessionId);
-    const markdown = exportTranscriptMarkdown(
-      session?.title || 'New Session',
-      messagesBySession[currentSessionId] || [],
-      eventsBySession[currentSessionId] || [],
-      summariesBySession[currentSessionId]
-    );
+    if (!session) return;
+    const markdown = transcriptText(snapshotTranscript(session, messagesBySession[session.id] || []), 'markdown');
     await writeTextToClipboard(markdown);
     close();
   };
@@ -169,28 +169,19 @@ export const CommandPalette: React.FC = () => {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-        e.preventDefault();
-        setCommandPaletteOpen(!commandPaletteOpen);
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        createNewSession();
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
-        e.preventDefault();
-        setView('settings');
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 't') {
-        e.preventDefault();
-        setMode(mode === 'dark' ? 'light' : 'dark');
-      }
-      if (e.key === 'Escape') setCommandPaletteOpen(false);
+      if (e.defaultPrevented || e.isComposing || e.repeat || document.querySelector('[aria-modal="true"]')) return;
+      if (e.key === 'Escape' && commandPaletteOpen) { e.preventDefault(); close(); return; }
+      if (!useSettingsStore.getState().onboarding_complete) return;
+      const action = actionForKey(e, bindings);
+      if (!action) return;
+      e.preventDefault();
+      if (action === 'command-palette') setCommandPaletteOpen(!commandPaletteOpen);
+      else runCommand(action);
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [commandPaletteOpen, mode, setCommandPaletteOpen, setMode, setView]);
+  });
 
   const filteredCommands = BASE_COMMANDS.map(g => ({
      ...g,
@@ -252,7 +243,7 @@ export const CommandPalette: React.FC = () => {
                               <div className="flex items-center justify-between">
                                  <span className="text-sm font-medium text-text-primary">{item.label}</span>
                                  {item.shortcut && (
-                                   <span className="text-[10px] text-text-tertiary bg-white/5 px-1.5 py-0.5 rounded font-mono">{item.shortcut}</span>
+                                   <span className="text-[10px] text-text-tertiary bg-white/5 px-1.5 py-0.5 rounded font-mono">{shortcutLabel(item.shortcut, bindings[item.shortcut])}</span>
                                  )}
                               </div>
                               <p className="text-[11px] text-text-tertiary truncate">{item.description}</p>
@@ -293,7 +284,7 @@ export const CommandPalette: React.FC = () => {
             <div className="p-3 border-t border-border-subtle bg-white/[0.02] flex items-center justify-between">
                <div className="flex items-center gap-4">
                   <div className="flex items-center gap-1 text-[10px] text-text-tertiary font-bold uppercase tracking-widest">
-                     <span className="bg-white/5 px-1 rounded">↑↓</span>
+                     <span className="bg-white/5 px-1 rounded">TAB</span>
                      Navigate
                   </div>
                   <div className="flex items-center gap-1 text-[10px] text-text-tertiary font-bold uppercase tracking-widest">

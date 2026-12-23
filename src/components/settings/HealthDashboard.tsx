@@ -1,34 +1,24 @@
 
 
 
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
+import { useNativeMemory } from '../../hooks/useNativeMemory';
+import { taskDurations, formatElapsed } from '../../lib/recordedActivity';
+import { useAgentStore } from '../../store/useAgentStore';
 import { SettingsSection } from './SharedUI';
-import { Activity, Server, Database, RefreshCw, CheckCircle2, XCircle, AlertTriangle, Trash2, Copy, Download, UploadCloud } from 'lucide-react';
+import { Activity, Info, Server, Database, RefreshCw, CheckCircle2, XCircle, AlertTriangle, Trash2, Copy, Download, UploadCloud } from 'lucide-react';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useTaskQueueStore } from '../../store/useTaskQueueStore';
 import { useTranscriptStore } from '../../store/useTranscriptStore';
 import { useCrashReportStore } from '../../store/useCrashReportStore';
 
-type DiagnosticStatus = 'idle' | 'pass' | 'fail';
+type DiagnosticStatus = 'idle' | 'info' | 'pass' | 'fail';
 
 interface DiagnosticResult {
   name: string;
   status: DiagnosticStatus;
   detail?: string;
 }
-
-const Sparkline: React.FC<{ data: number[], color: string }> = ({ data, color }) => {
-  const min = Math.min(...data);
-  const max = Math.max(...data);
-  const range = max - min || 1;
-  const points = data.map((d, i) => `${(i / (data.length - 1)) * 100},${100 - ((d - min) / range) * 100}`).join(' ');
-
-  return (
-    <svg className="w-full h-8" viewBox="0 0 100 100" preserveAspectRatio="none">
-      <polyline points={points} fill="none" stroke={color} strokeWidth="2" vectorEffect="non-scaling-stroke" />
-    </svg>
-  );
-};
 
 function redactCrashText(text?: string): string | undefined {
   return text
@@ -69,7 +59,6 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
   const { tasks } = useTaskQueueStore();
   const { messagesBySession, eventsBySession } = useTranscriptStore();
   const { reports, markSubmitted, clearReports } = useCrashReportStore();
-  const [running, setRunning] = useState(false);
   const [copiedReportId, setCopiedReportId] = useState<string | null>(null);
   const [results, setResults] = useState<DiagnosticResult[]>([
     { name: 'Provider Key Presence', status: 'idle' },
@@ -79,9 +68,11 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
     { name: 'Browser Permission Surface', status: 'idle' },
   ]);
 
-  const mockData1 = useMemo(() => Array.from({length: 20}, (_, index) => 215 + Math.sin(index / 2) * 22 + index), []);
-  const mockData2 = useMemo(() => Array.from({length: 20}, (_, index) => 850 + Math.cos(index / 2.5) * 120 + index * 7), []);
-  const mockData3 = useMemo(() => Array.from({length: 20}, (_, index) => 8 + Math.sin(index / 3) * 3 + index / 3), []);
+  const sessions = useAgentStore(s => s.sessions);
+  const durations = taskDurations(tasks, sessions).sort((a,b) => a-b);
+  const mid = Math.floor(durations.length / 2);
+  const median = durations.length === 0 ? null : durations.length % 2 ? durations[mid] : (durations[mid - 1] + durations[mid]) / 2;
+  const memory = useNativeMemory();
 
   const isVisible = !searchQuery || [
     'system health metrics',
@@ -112,8 +103,8 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
     return [
       {
         name: 'Provider Key Presence',
-        status: savedKeys > 0 ? 'pass' : 'fail',
-        detail: savedKeys > 0 ? `${savedKeys} provider key${savedKeys === 1 ? '' : 's'} configured` : 'No provider keys configured',
+        status: 'info',
+        detail: savedKeys > 0 ? `${savedKeys} provider key${savedKeys === 1 ? '' : 's'} configured` : 'No cloud keys configured; local models do not require one',
       },
       {
         name: 'Transcript Persistence',
@@ -132,27 +123,14 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
       },
       {
         name: 'Browser Permission Surface',
-        status: typeof Notification === 'undefined' || Notification.permission !== 'denied' ? 'pass' : 'fail',
+        status: 'info',
         detail: typeof Notification === 'undefined' ? 'Notifications unavailable in this runtime' : `Notifications: ${Notification.permission}`,
       },
     ];
   };
 
   const runDiagnostics = () => {
-    setRunning(true);
-    setResults(r => r.map(item => ({...item, status: 'idle'})));
-    const diagnostics = buildDiagnostics();
-
-    diagnostics.forEach((item, i) => {
-      setTimeout(() => {
-        setResults(prev => {
-          const next = [...prev];
-          next[i] = item;
-          return next;
-        });
-        if (i === diagnostics.length - 1) setRunning(false);
-      }, (i + 1) * 240);
-    });
+    setResults(buildDiagnostics());
   };
 
   const buildCrashPackage = (report: typeof reports[number]) => ({
@@ -188,33 +166,32 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
       <SettingsSection title="System Health Metrics" isVisible={isVisible}>
         <div className="grid grid-cols-3 gap-4">
           <div className="bg-bg-secondary border border-border-subtle rounded-xl p-4 space-y-2">
-            <h4 className="text-xs text-text-tertiary font-bold uppercase tracking-wider flex items-center justify-between">Agent Loop Latency <Activity size={12}/></h4>
-            <div className="text-xl font-mono text-text-primary">245ms <span className="text-xs text-text-tertiary">p50</span></div>
-            <Sparkline data={mockData1} color="#A855F7" />
+            <h4 className="text-xs text-text-tertiary font-bold uppercase tracking-wider flex items-center justify-between">Completed task duration <Activity size={12}/></h4>
+            <div className="text-xl font-mono text-text-primary">{median === null ? 'Not recorded' : formatElapsed(median)}</div>
+            <p className="text-xs text-text-tertiary">Median elapsed time across {durations.length} completed tasks with both timestamps.</p>
           </div>
           <div className="bg-bg-secondary border border-border-subtle rounded-xl p-4 space-y-2">
-            <h4 className="text-xs text-text-tertiary font-bold uppercase tracking-wider flex items-center justify-between">LLM API Latency <Server size={12}/></h4>
-            <div className="text-xl font-mono text-text-primary">940ms <span className="text-xs text-text-tertiary">p50</span></div>
-            <Sparkline data={mockData2} color="#3B82F6" />
+            <h4 className="text-xs text-text-tertiary font-bold uppercase tracking-wider flex items-center justify-between">Model API latency <Server size={12}/></h4>
+            <div className="text-xl font-mono text-text-primary">Not measured</div>
+            <p className="text-xs text-text-tertiary">No model request timing is recorded here.</p>
           </div>
           <div className="bg-bg-secondary border border-border-subtle rounded-xl p-4 space-y-2">
-            <h4 className="text-xs text-text-tertiary font-bold uppercase tracking-wider flex items-center justify-between">Memory Usage <Database size={12}/></h4>
-            <div className="text-xl font-mono text-text-primary">124MB</div>
-            <Sparkline data={mockData3} color="#10B981" />
+            <h4 className="text-xs text-text-tertiary font-bold uppercase tracking-wider flex items-center justify-between">App process RSS <Database size={12}/></h4>
+            <div className="text-xl font-mono text-text-primary">{memory ? memory.manus_rss_mb + ' MiB' : 'Unavailable'}</div>
+            <p className="text-xs text-text-tertiary">Native Manus process only; excludes separate webview and model processes.</p>
           </div>
         </div>
       </SettingsSection>
 
       <SettingsSection title="Diagnostics & Integrity" isVisible={isVisible}>
          <div className="flex items-center gap-4 mb-4">
-            <p className="text-sm text-text-tertiary flex-1">Run a full system diagnostic to ensure local databases, permissions, and external dependencies are operating correctly.</p>
+            <p className="text-sm text-text-tertiary flex-1">Check local app storage, recorded state and notification permission. This does not contact any model provider.</p>
             <button
               onClick={runDiagnostics}
-              disabled={running}
               className="flex items-center gap-2 px-4 py-2 bg-bg-tertiary border border-border-subtle hover:bg-bg-secondary transition-colors rounded-lg font-medium text-sm"
             >
-              <RefreshCw size={16} className={running ? 'animate-spin' : ''} />
-              {running ? 'Running...' : 'Run Diagnostics'}
+              <RefreshCw size={16} />
+              Run Diagnostics
             </button>
          </div>
 
@@ -222,12 +199,13 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
             {results.map((r, i) => (
               <div key={i} className="flex items-center justify-between p-4 bg-bg-primary/30">
                  <div className="flex items-center gap-3">
+                    {r.status === 'info' && <Info size={16} className="text-text-tertiary" />}
                     {r.status === 'idle' && <div className="w-4 h-4 rounded-full border-2 border-text-tertiary" />}
                     {r.status === 'pass' && <CheckCircle2 size={16} className="text-accent-teal" />}
                     {r.status === 'fail' && <XCircle size={16} className="text-red-500" />}
                     <span className="text-sm font-medium text-text-secondary">{r.name}</span>
                  </div>
-                 {r.detail && <span className={`text-xs font-mono ${r.status === 'pass' ? 'text-text-tertiary' : 'text-red-400'}`}>{r.detail}</span>}
+                 {r.detail && <span className={`text-xs font-mono ${r.status === 'fail' ? 'text-red-400' : 'text-text-tertiary'}`}>{r.detail}</span>}
               </div>
             ))}
          </div>

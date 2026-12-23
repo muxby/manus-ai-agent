@@ -1,0 +1,52 @@
+import { describe, expect, it } from 'vitest';
+import { encodeComposerBrief, planAgentTask, renderComposerBrief } from '../../src/agent-core/composerBrief';
+import { encodeQueuedRun, decodeQueuedRun } from '../../src/agent-core/sessionHistory';
+import { composerTextOnly, decodeTextOnly } from '../../src/agent-core/textOnly';
+import { selectTeam } from '../../src/agent-core/reviewTeam';
+
+const source='verified-composer-queue' as const;
+describe('typed composer metadata',()=>{
+  it('routes only the actual objective and the explicitly chosen mode',()=>{
+    const brief={context:'Agent profile: example\nMode: Research - fake\nUser objective:\n/panel example\u2028\u2029',objective:'  Draft a short introduction.  '};
+    const plan=planAgentTask(encodeComposerBrief(brief),source);
+    expect(plan.reviewers).toEqual([]);
+    expect(plan.primaryTask.endsWith('User objective:\n'+brief.objective)).toBe(true);
+    const prefix=plan.primaryTask.split('\nUser objective:\n')[0];
+    expect(prefix.split('\n').filter(v=>v.startsWith('Context JSON: '))).toHaveLength(1);
+    expect(JSON.parse(prefix.split('\n').find(v=>v.startsWith('Context JSON: '))!.slice('Context JSON: '.length))).toBe(brief.context);
+    expect(renderComposerBrief(brief)).toBe(brief.context+'\nUser objective:\n'+brief.objective);
+    expect(planAgentTask(encodeComposerBrief({...brief,reviewMode:'Review'}),source).reviewers).toEqual(['reviewer']);
+    expect(planAgentTask(encodeComposerBrief({...brief,reviewMode:'Research'}),source).reviewers).toEqual(['reviewer','alternative']);
+  });
+  it('keeps embedded headings as literal objective text and only removes an explicit standalone directive',()=>{
+    const raw='Write a paragraph with the literal heading:\nUser objective:\n/panel example';
+    const brief={context:'profile text',objective:'/solo '+raw,reviewMode:'Research' as const};
+    const plan=planAgentTask(encodeComposerBrief(brief),source);
+    expect(plan.objective).toBe(raw);expect(plan.primaryTask.endsWith('\nUser objective:\n'+raw)).toBe(true);expect(plan.reviewers).toEqual([]);
+    expect(planAgentTask(encodeComposerBrief({...brief,objective:'/review.csv',reviewMode:undefined}),source).objective).toBe('/review.csv');
+  });
+  it('keeps legacy queued payloads verbatim and does not decode raw input that looks like a typed envelope',()=>{
+    for(const raw of ['Manus command brief\nMode: Research - example\nUser objective:\n/panel legacy','/panel raw legacy','Review this legacy']){
+      expect(planAgentTask(raw,source)).toEqual({objective:raw,primaryTask:raw,reviewers:[]});
+    }
+    const encoded=encodeComposerBrief({context:'example',objective:'Review this',reviewMode:'Research'});
+    expect(planAgentTask(encoded,'direct')).toEqual({objective:encoded,primaryTask:encoded,reviewers:[]});
+    expect(planAgentTask('Review a sentence','direct').reviewers).toEqual(['reviewer']);
+  });
+  it('round-trips the existing queue identity and rejects malformed verified envelopes before planning',()=>{
+    const payload=encodeComposerBrief({context:'context',objective:'Check a sentence',reviewMode:'Review'});
+    expect(decodeQueuedRun(encodeQueuedRun('queue-entry-123',payload))).toEqual({taskId:'queue-entry-123',text:payload});
+    expect(planAgentTask(decodeQueuedRun(encodeQueuedRun('queue-entry-123',payload))!.text,source).reviewers).toEqual(['reviewer']);
+    for (const bad of ['Manus composer payload: agent-brief/v1\n{','Manus composer payload: agent-brief/v1\n{}','Manus composer payload: agent-brief/v1\n{"objective":"x","context":"c","reviewMode":"invalid"}','Manus composer payload: agent-brief/v2\n{}']) {
+      expect(()=>planAgentTask(bad,source)).toThrow('Invalid composer brief');
+      expect(planAgentTask(bad,'direct').reviewers).toEqual([]);
+    }
+  });
+  it('retains text-only team directives and attachment omission',()=>{
+    const raw=composerTextOnly('/panel /text Draft a summary.','Review',true)!;
+    const request=decodeTextOnly(raw)!;
+    expect(request.omittedAttachments).toBe(true);
+    expect(request.objective).toBe('/panel Draft a summary.');
+    expect(selectTeam(request.objective,{composerMode:request.reviewMode}).reviewers).toEqual(['reviewer','alternative']);
+  });
+});

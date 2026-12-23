@@ -52,8 +52,14 @@ test('removing an attachment never changes the draft or sends a stale file refer
   await expect(page.getByText('queued', { exact: true }).first()).toBeVisible();
   const queued = await page.evaluate(() =>
     JSON.parse(localStorage.getItem('manus-task-queue-store')!).state.tasks[0].payload as string);
-  expect(queued).toContain(draft);
-  expect(queued).toContain('submitted.txt');
-  expect(queued).not.toContain('dropped.txt');
-  expect(queued).not.toContain('SAMPLE-FILE-CONTENT');
+  // Inspect the versioned composer envelope, not JSON's escaped representation.
+  const header = 'Manus composer payload: agent-brief/v1\n';
+  expect(queued.startsWith(header)).toBe(true);
+  const { objective, context } = JSON.parse(queued.slice(header.length));
+  expect(objective).toBe(draft);
+  expect(context).toContain('Attached references:\n- submitted.txt');
+  for (const privateOrRemoved of ['dropped.txt', 'removed.txt', 'keep.txt', 'SAMPLE-FILE-CONTENT']) {
+    expect(context).not.toContain(privateOrRemoved);
+    expect(queued).not.toContain(privateOrRemoved);
+  }
 });

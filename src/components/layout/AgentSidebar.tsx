@@ -20,17 +20,17 @@ import { useCostStore } from '../../store/useCostStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { providerRegistry } from '../../providers/ProviderRegistry';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { MemoryMonitor, MemoryUsage } from '../../agent-core/os/MemoryMonitor';
+import { useNativeMemory } from '../../hooks/useNativeMemory';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import { useSessionSearch } from '../../hooks/useSessionSearch';
 import { SessionContextMenu } from './SessionContextMenu';
 import { ConfirmDialog, PromptDialog } from '../ui/SessionDialogs';
-import { ExportDialog, ExportFormat } from '../Export/ExportDialog';
-import { ExportService } from '../../agent-core/export';
+import { ExportDialog } from '../Export/ExportDialog';
+import { snapshotTranscript, type TranscriptExport } from '../../lib/sessionTranscriptExport';
+import { useTranscriptStore } from '../../store/useTranscriptStore';
+import { sessionHasPendingTasks, useTaskQueueStore } from '../../store/useTaskQueueStore';
 import { SessionFolders } from './SessionFolders';
 import { SessionFolder } from './SessionFolders';
-import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
 
 /** 2481 -> "2.5K", 1_250_000 -> "1.3M". Keeps the footer readout to a fixed width. */
 function formatTokenCount(tokens: number): string {
@@ -131,7 +131,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   const [statusFilter, setStatusFilter] = useState<AgentSession['status'] | 'all'>('all');
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [isPending, startTransition] = useTransition();
-  const [memUsage, setMemUsage] = useState<MemoryUsage | null>(null);
+  const memUsage = useNativeMemory();
   const [folders, setFolders] = useState<SessionFolder[]>([]);
 
   // Context menu state
@@ -140,10 +140,12 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   // Rename/delete run through in-app dialogs — `prompt()` is a no-op in WebView2.
   const [renameTarget, setRenameTarget] = useState<AgentSession | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AgentSession | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteSessionBusy = useTaskQueueStore(state => !!deleteTarget && sessionHasPendingTasks(state.tasks, deleteTarget.id)) ||
+    (!!deleteTarget && sessions.some(session => session.id === deleteTarget.id && session.status === 'running'));
 
   // Export state
-  const [exportSession, setExportSession] = useState<AgentSession | null>(null);
-  const [exportPreview, setExportPreview] = useState<Record<ExportFormat, string> | undefined>(undefined);
+  const [exportData, setExportData] = useState<TranscriptExport | null>(null);
 
   const { grouped, filteredCount, totalCount } = useSessionSearch(deferredSearchQuery, {
     favoriteOnly,
@@ -234,95 +236,18 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         break;
       }
       case 'export': {
-        handleExport(session);
+        const messages = useTranscriptStore.getState().messagesBySession;
+        setExportData(snapshotTranscript(session, Object.hasOwn(messages, session.id) ? messages[session.id] : []));
         break;
       }
       case 'delete': {
+        setDeleteError('');
         setDeleteTarget(session);
         break;
       }
     }
     setContextMenu(null);
   }, [contextMenu, addSession, toggleSessionFavorite]);
-
-  const handleExport = useCallback((session: AgentSession) => {
-    const mockSessionObj = { id: session.id, title: session.title, status: session.status, created_at: session.timestamp, updated_at: Date.now(), model_id: 'claude-3.5-sonnet', total_tokens: 15320, metadata: { tags: session.tags || [] } };
-    const mockMessages = [
-      { id: '1', session_id: session.id, role: 'user' as const, content: 'Task description', created_at: Date.now() - 60000 },
-      { id: '2', session_id: session.id, role: 'assistant' as const, content: 'Response content.', created_at: Date.now() - 30000 }
-    ];
-
-    setExportPreview({
-      markdown: ExportService.generateMarkdown(mockSessionObj, mockMessages, [], []),
-      html: ExportService.generateHTML(mockSessionObj, mockMessages, [], []),
-      json: ExportService.generateJSON(mockSessionObj, mockMessages, [], []),
-      csv: ExportService.generateCSV([]),
-      pdf: 'PDF preview not supported inline.'
-    });
-    setExportSession(session);
-  }, []);
-
-  const handleConfirmExport = async (format: ExportFormat, options: any) => {
-    if (format === 'pdf' && exportPreview?.html) {
-      const container = document.createElement('div');
-      container.innerHTML = exportPreview.html;
-      container.style.position = 'absolute';
-      container.style.top = '-9999px';
-      container.style.width = '800px';
-      container.style.background = '#0A0A0B';
-      container.style.color = '#D1D5DB';
-      container.style.padding = '20px';
-      document.body.appendChild(container);
-      try {
-        const canvas = await html2canvas(container, { scale: 2 });
-        const imgData = canvas.toDataURL('image/jpeg', 0.95);
-        const pdf = new jsPDF(options.pdfOrientation || 'portrait', 'mm', options.pdfPageSize || 'A4');
-        const pdfWidth = pdf.internal.pageSize.getWidth();
-        const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
-        pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, pdfHeight);
-        pdf.save(`${exportSession?.title}_export.pdf`);
-      } finally {
-        document.body.removeChild(container);
-      }
-      return;
-    }
-
-    if (exportPreview) {
-      const content = exportPreview[format];
-      const blob = new Blob([content], { type: format === 'json' ? 'application/json' : format === 'csv' ? 'text/csv' : format === 'html' ? 'text/html' : 'text/plain' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${exportSession?.title}_export.${format}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    }
-  };
-
-  useEffect(() => {
-    MemoryMonitor.start();
-    const handleMem = (e: any) => setMemUsage(e.detail);
-    window.addEventListener('system:memory_usage', handleMem);
-    return () => window.removeEventListener('system:memory_usage', handleMem);
-  }, []);
-
-  useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const isTyping = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
-      if (isTyping) return;
-
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
-        event.preventDefault();
-        handleNewSession();
-      }
-    };
-
-    window.addEventListener('keydown', handleShortcut);
-    return () => window.removeEventListener('keydown', handleShortcut);
-  }, [handleNewSession]);
 
   const parentRef = useRef<HTMLDivElement>(null);
 
@@ -339,7 +264,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
 
   return (
     <div className="h-full flex flex-col bg-bg-secondary select-none">
-      {/* Header — branding lives in the titlebar, so this starts at the primary action */}
+      {/* Header — branding lives in the app header, so this starts at the primary action */}
       <div className="p-3 flex flex-col gap-3">
         <button
           onClick={handleNewSession}
@@ -347,7 +272,6 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         >
           <Plus size={16} />
           <span className="text-sm">New Session</span>
-          <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded opacity-60 ml-1">Ctrl+N</span>
         </button>
 
         <div className="relative group">
@@ -596,10 +520,10 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
             <div className="flex justify-between items-center text-[10px] text-text-tertiary font-medium">
               <div className="flex items-center gap-1">
                 <Activity size={10} className={memUsage.manus_rss_mb > 1500 ? "text-red-500" : "text-accent-teal"} />
-                <span>Memory RSS</span>
+                <span>App process RSS</span>
               </div>
               <span className={memUsage.manus_rss_mb > 1500 ? "text-red-500" : "text-text-secondary"}>
-                {Math.round(memUsage.manus_rss_mb)} MB
+                {Math.round(memUsage.manus_rss_mb)} MiB
               </span>
             </div>
           )}
@@ -631,23 +555,27 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
       <ConfirmDialog
         open={!!deleteTarget}
         title={`Delete "${deleteTarget?.title ?? ''}"?`}
-        description="This removes the session and its transcript. This cannot be undone."
+        description={deleteError || (deleteSessionBusy
+          ? 'Stop or cancel this session’s unfinished tasks before deleting it.'
+          : 'Remove this session and its chat, task records, and transcript search entry from this app. This does not delete exported files, model provider copies, or separate audit records. This cannot be undone.')}
         confirmLabel="Delete"
+        confirmDisabled={deleteSessionBusy}
         destructive
         onConfirm={() => {
-          if (deleteTarget) useAgentStore.getState().deleteSession(deleteTarget.id);
-          setDeleteTarget(null);
+          if (!deleteTarget) return;
+          try {
+            const outcome = useAgentStore.getState().deleteSession(deleteTarget.id);
+            if (outcome === 'busy') return;
+            setDeleteTarget(null);
+          } catch {
+            setDeleteError('Could not remove all local records. Try again before leaving this dialog.');
+          }
         }}
         onCancel={() => setDeleteTarget(null)}
       />
 
       {/* Export Dialog */}
-      <ExportDialog
-        isOpen={!!exportSession}
-        onClose={() => setExportSession(null)}
-        onExport={handleConfirmExport}
-        previewData={exportPreview}
-      />
+      {exportData && <ExportDialog data={exportData} onClose={() => setExportData(null)} />}
     </div>
   );
 };

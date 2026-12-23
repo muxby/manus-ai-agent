@@ -1,62 +1,226 @@
+/** Read-only discovery for an unauthenticated, explicitly selected local MCP server.
+ * Streamable HTTP lifecycle: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle
+ * Transport: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
+ */
+const versions = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const maxBytes = 64 * 1024;
+const maxToolsShown = 40;
+const maxSchemaBytes = 8 * 1024;
+const maxSchemaDepth = 16;
+const maxSchemaValues = 2048;
+const localHosts = ['127.0.0.1', 'localhost', '[::1]'];
 
-
-
-import { Tool } from '../plugins/types';
-
-export interface MCPServerConfig {
-  id: string;
+export type MCPSchemaPreview = { json: string } | { unavailable: 'size' | 'invalid' };
+export interface MCPToolPreview {
   name: string;
-  transport: 'stdio' | 'http';
-  command?: string; // For stdio
-  args?: string[];
-  url?: string;     // For http (SSE)
-  authToken?: string;
+  description?: string;
+  inputSchema: MCPSchemaPreview;
+  outputSchema?: MCPSchemaPreview;
+}
+export interface MCPDiscovery {
+  serverName: string;
+  protocolVersion: string;
+  tools: MCPToolPreview[];
+  hasMoreTools: boolean;
+  advertisesTools: boolean;
+}
+type ObjectValue = Record<string, unknown>;
+
+function object(value: unknown): ObjectValue | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : undefined;
 }
 
-export class MCPClient {
-  private config: MCPServerConfig;
-  public tools: Tool[] = [];
+// Keep untrusted formatting characters from reversing or disguising nearby labels.
+function visibleText(value: string): string {
+  return value.replace(/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e-\u200f\u202a-\u202e\u2066-\u2069]/g,
+    char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+}
 
-  constructor(config: MCPServerConfig) {
-    this.config = config;
-  }
-
-  public async connect(): Promise<void> {
-    // In a real implementation:
-    // If stdio, spawn the server process and set up communication
-    // If http, connect via window.fetch/EventSource (SSE)
-    console.log(`[MCP] Connecting to server ${this.config.name} via ${this.config.transport}`);
-
-    // Mocking the initial tools list fetch
-    await this.fetchCapabilities();
-  }
-
-  private async fetchCapabilities() {
-    // Mock the `mcp/list_tools` command response
-    if (this.config.name === 'GitHub MCP') {
-       this.tools = [
-         this.createDynamicTool('github_search', 'Search GitHub repositories', {})
-       ];
-    } else {
-       this.tools = [
-         this.createDynamicTool('mcp_dummy_tool', 'Dummy tool from ' + this.config.name, {})
-       ];
+function schemaPreview(value: unknown): MCPSchemaPreview {
+  if (object(value)?.type !== 'object') return { unavailable:'invalid' };
+  const pending = [{ value, depth:0 }];
+  let count = 0;
+  // Bound recursion and the cost of pretty-printing before serializing received data.
+  while (pending.length) {
+    const item = pending.pop()!;
+    if (item.depth > maxSchemaDepth) return { unavailable:'size' };
+    if (++count > maxSchemaValues) return { unavailable:'size' };
+    if (typeof item.value === 'number' && !Number.isFinite(item.value)) return { unavailable:'invalid' };
+    if (item.value && typeof item.value === 'object') {
+      const children: unknown[] = Array.isArray(item.value) ? item.value : Object.values(item.value);
+      if (count + pending.length + children.length > maxSchemaValues) return { unavailable:'size' };
+      for (const child of children) pending.push({ value:child, depth:item.depth + 1 });
     }
   }
+  // This is never compiled/evaluated, including any $ref or media URL in the schema.
+  const json = visibleText(JSON.stringify(value, null, 2));
+  return new TextEncoder().encode(json).length > maxSchemaBytes ? { unavailable:'size' } : { json };
+}
 
-  private createDynamicTool(name: string, description: string, schema: any): Tool {
-    return {
-      name,
-      description,
-      category: 'System',
-      schema,
-      requiresConfirmation: false,
-      isDestructive: false,
-      execute: async (input: any) => {
-        console.log(`[MCP] Executing ${name} on server ${this.config.name} with input:`, input);
-        return { success: true, output: `Executed ${name} from MCP`, duration_ms: 0 };
+export function localMCPEndpoint(value: string): string {
+  const raw = value.trim();
+  let url: URL;
+  try {
+    if (!raw || raw.length > 512 || /[\x00-\x20\x7f]/.test(raw)) throw Error();
+    url = new URL(raw);
+  } catch {
+    throw Error('Enter a loopback HTTP URL such as http://127.0.0.1:8765/mcp.');
+  }
+  if (url.protocol !== 'http:' || !localHosts.includes(url.hostname) ||
+      url.username || url.password || raw.includes('?') || raw.includes('#')) {
+    throw Error('Only loopback HTTP is supported. Do not include credentials, a query, or a fragment.');
+  }
+  return url.href;
+}
+
+async function rpcBody(response: Response, id: number): Promise<ObjectValue> {
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0].toLowerCase().trim();
+  const streaming = contentType === 'text/event-stream';
+  if (contentType !== 'application/json' && !streaming) {
+    void response.body?.cancel().catch(() => {});
+    throw Error('Expected a Streamable HTTP JSON or SSE response.');
+  }
+  if (Number(response.headers.get('content-length')) > maxBytes) {
+    void response.body?.cancel().catch(() => {});
+    throw Error('MCP response exceeded 64 KiB.');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw Error('MCP returned an empty response.');
+  const decoder = new TextDecoder('utf-8', {fatal:true});
+  let size = 0;
+  let content = '';
+  const dataLines: string[] = [];
+  let offset = 0;
+  const parse = (raw: string): ObjectValue => {
+    let value: unknown;
+    try { value = JSON.parse(raw); }
+    catch { throw Error('MCP returned invalid JSON.'); }
+    const message = object(value);
+    if (!message || message.jsonrpc !== '2.0' || message.id !== id) {
+      throw Error('MCP returned an invalid JSON-RPC response.');
+    }
+    if ('error' in message) throw Error('The MCP server rejected the discovery request.');
+    const result = object(message.result);
+    if (!result) throw Error('The MCP response did not contain a valid result.');
+    return result;
+  };
+  try {
+    while (true) {
+      const read = await reader.read();
+      if (read.done) break;
+      size += read.value.byteLength;
+      if (size > maxBytes) throw Error('MCP response exceeded 64 KiB.');
+      content += decoder.decode(read.value, {stream:true});
+      if (streaming) {
+        // Handle CRLF, LF and CR (including separators split across chunks).
+        // Never answer a server-initiated request or open a continuous GET stream.
+        while (offset < content.length) {
+          const newline = content.slice(offset).search(/[\r\n]/);
+          if (newline < 0) break;
+          const end = offset + newline;
+          if (content[end] === '\r' && end + 1 === content.length) break;
+          const line = content.slice(offset,end);
+          offset = end + (content[end] === '\r' && content[end + 1] === '\n' ? 2 : 1);
+          if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+          if (line || !dataLines.length) continue;
+          const raw = dataLines.splice(0).join('\n');
+          let value: unknown;
+          try { value = JSON.parse(raw); } catch { throw Error('MCP returned invalid JSON in an SSE event.'); }
+          if (object(value)?.id === id) return parse(raw);
+        }
+        content = content.slice(offset);
+        offset = 0;
       }
-    };
+    }
+    content += decoder.decode();
+    if (streaming) throw Error('The MCP event stream ended before the discovery response.');
+    return parse(content);
+  } finally {
+    void reader.cancel().catch(() => {});
   }
 }
 
+export async function discoverLocalMCP(value: string, signal?: AbortSignal): Promise<MCPDiscovery> {
+  const endpoint = localMCPEndpoint(value);
+  const deadline = AbortSignal.timeout(8000);
+  const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let version = '';
+  let session: string | undefined;
+  async function post(method: 'initialize' | 'notifications/initialized' | 'tools/list', body: ObjectValue) {
+    const headers = new Headers({Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json'});
+    if (version) headers.set('MCP-Protocol-Version', version);
+    if (session) headers.set('MCP-Session-Id', session);
+    let response: Response;
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST', body: JSON.stringify({jsonrpc:'2.0', method, ...body}),
+        headers, signal:requestSignal, credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
+      });
+    } catch {
+      signal?.throwIfAborted();
+      if (deadline.aborted) throw Error('The local MCP discovery timed out.');
+      throw Error('Could not reach the local MCP endpoint. Check the server, path, and allowed app origin. Redirects are blocked.');
+    }
+    if (response.status === 401 || response.status === 403) {
+      void response.body?.cancel().catch(() => {});
+      throw Error('The server denied discovery. Authenticated MCP is not supported; check its local Origin policy.');
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw Error(`The local MCP endpoint returned HTTP ${response.status}. It must support Streamable HTTP.`);
+    }
+    return response;
+  }
+
+  try {
+    return await runDiscovery();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (deadline.aborted) throw Error('The local MCP discovery timed out.');
+    throw error;
+  }
+
+  async function runDiscovery(): Promise<MCPDiscovery> {
+    const initialize = await post('initialize', {id:1, params:{
+      protocolVersion:versions[0], capabilities:{}, clientInfo:{name:'Manus discovery', version:'0.1.0'},
+    }});
+    const initial = await rpcBody(initialize, 1);
+    if (typeof initial.protocolVersion !== 'string' || !versions.includes(initial.protocolVersion)) {
+      throw Error('The server negotiated an unsupported MCP version.');
+    }
+    version = initial.protocolVersion;
+    const valueSession = initialize.headers.get('MCP-Session-Id');
+    if (valueSession !== null) {
+      if (!/^[\x21-\x7e]{1,256}$/.test(valueSession)) throw Error('The server returned an invalid MCP session ID.');
+      session = valueSession;
+    }
+    const info = object(initial.serverInfo);
+    const capabilities = object(initial.capabilities);
+    if (!capabilities || typeof info?.name !== 'string' || !info.name.trim() || typeof info.version !== 'string') {
+      throw Error('MCP initialization did not include valid server information and capabilities.');
+    }
+    const ready = await post('notifications/initialized', {});
+    void ready.body?.cancel().catch(() => {});
+    if (ready.status !== 202) throw Error('The server did not accept the MCP initialized notification.');
+    const adverts = object(capabilities.tools);
+    const common = {serverName: visibleText(info.name.trim().slice(0, 80)), protocolVersion: version};
+    if (!adverts) return {...common, tools:[], hasMoreTools:false, advertisesTools:false};
+    const list = await rpcBody(await post('tools/list', {id:2, params:{}}), 2);
+    if (!Array.isArray(list.tools)) throw Error('The server did not return an MCP tools list.');
+    const tools = list.tools.slice(0,maxToolsShown).map(value => {
+      const tool = object(value);
+      if (typeof tool?.name !== 'string' || !tool.name.trim() || tool.name.length > 128 ||
+          !object(tool.inputSchema) || object(tool.inputSchema)?.type !== 'object') {
+        throw Error('The server returned invalid MCP tool metadata.');
+      }
+      return {
+        name:visibleText(tool.name),
+        description:typeof tool.description === 'string' ? visibleText(tool.description.slice(0, 240)) : undefined,
+        inputSchema:schemaPreview(tool.inputSchema),
+        outputSchema:tool.outputSchema === undefined ? undefined : schemaPreview(tool.outputSchema),
+      };
+    });
+    return {...common, tools, advertisesTools:true,
+      hasMoreTools:list.tools.length > maxToolsShown || typeof list.nextCursor === 'string'};
+  }
+}

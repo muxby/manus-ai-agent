@@ -3,6 +3,8 @@
 
 import React, { useMemo } from 'react';
 import { useAgentStore } from '../../store/useAgentStore';
+import { localWeek, recordedModels, recordedTools } from '../../lib/recordedActivity';
+import { useCostStore } from '../../store/useCostStore';
 import { useTranscriptStore } from '../../store/useTranscriptStore';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { Clock, Activity, Settings, Zap, ArrowLeft, Star, PlayCircle } from 'lucide-react';
@@ -21,8 +23,8 @@ const ActivityGrid = ({ sessions }: { sessions: any[] }) => {
   });
 
   const cells = [];
-  for (let i = days; i >= 0; i--) {
-     const d = new Date(today.getTime() - i * 24 * 60 * 60 * 1000);
+  for (let i = days - 1; i >= 0; i--) {
+     const d = new Date(today); d.setDate(d.getDate() - i);
      const count = map.get(d.getTime()) || 0;
      let color = 'bg-[#1F2937] border-[#374151]';
      if (count > 0 && count <= 3) color = 'bg-[#A855F740] border-[#A855F750]';
@@ -51,50 +53,19 @@ export const HistoryView: React.FC = () => {
   const { sessions, setView, setCurrentSession, toggleSessionFavorite } = useAgentStore();
   const { eventsBySession, summariesBySession } = useTranscriptStore();
 
+  const records = useCostStore(s => s.records);
   const stats = useMemo(() => {
     const sortedSessions = [...sessions].sort((a, b) => b.timestamp - a.timestamp);
     const favoriteCount = sessions.filter(session => session.favorite).length;
     const completedCount = sessions.filter(session => session.status === 'completed').length;
     const activeCount = sessions.filter(session => session.status === 'running').length;
 
-    const sessionData = Array.from({ length: 7 }).map((_, i) => {
-       const d = new Date();
-       d.setDate(d.getDate() - (6 - i));
-       d.setHours(0, 0, 0, 0);
-       const nextDay = new Date(d);
-       nextDay.setDate(nextDay.getDate() + 1);
-       const sessionsForDay = sessions.filter(session => session.timestamp >= d.getTime() && session.timestamp < nextDay.getTime());
-       return {
-         name: d.toLocaleDateString(undefined, { weekday: 'short' }),
-         sessions: sessionsForDay.length,
-         completed: sessionsForDay.filter(session => session.status === 'completed').length,
-       };
-    });
-
-    const toolCounts = Object.values(eventsBySession)
-      .flat()
-      .filter(event => event.type === 'tool_call')
-      .reduce<Record<string, number>>((counts, event) => {
-        const name = event.label.replace(/^Tool:\s*/, '') || 'Tool';
-        counts[name] = (counts[name] || 0) + 1;
-        return counts;
-      }, {});
-
-    const toolData = Object.entries(toolCounts).length > 0
-      ? Object.entries(toolCounts).map(([name, value]) => ({ name, value }))
-      : [
-         { name: 'No tool calls', value: 1 },
-      ];
-
-    const modelData = [
-       { name: 'Claude 3.5 Sonnet', value: 60 },
-       { name: 'GPT-4o', value: 25 },
-       { name: 'Gemini 1.5 Pro', value: 10 },
-       { name: 'Ollama Llama3', value: 5 },
-    ];
+    const sessionData = localWeek(sessions);
+    const toolData = recordedTools(sessions, eventsBySession);
+    const modelData = recordedModels(sessions, records);
 
     return { toolData, sessionData, modelData, sortedSessions, favoriteCount, completedCount, activeCount };
-  }, [eventsBySession, sessions]);
+  }, [eventsBySession, sessions, records]);
 
   const COLORS = ['#A855F7', '#2DD4BF', '#F59E0B', '#F43F5E'];
 
@@ -148,7 +119,7 @@ export const HistoryView: React.FC = () => {
         <section className="grid grid-cols-2 gap-6">
            <div className="bg-bg-secondary border border-border-subtle p-6 rounded-2xl flex flex-col h-80">
               <h2 className="text-sm font-bold text-text-secondary uppercase tracking-wider mb-6 flex items-center gap-2">
-                 <Zap size={16} /> Completed Sessions (7 Days)
+                 <Zap size={16} /> Completed Sessions by Creation Day
               </h2>
               <div className="flex-1">
                  <ResponsiveContainer width="100%" height="100%">
@@ -188,8 +159,9 @@ export const HistoryView: React.FC = () => {
 
            <div className="bg-bg-secondary border border-border-subtle p-6 rounded-2xl flex flex-col h-80">
               <h2 className="text-sm font-bold text-text-secondary uppercase tracking-wider mb-6 flex items-center gap-2">
-                 <Settings size={16} /> Tool Execution Distribution
+                 <Settings size={16} /> Recorded Tool Calls
               </h2>
+              {stats.toolData.length === 0 ? <p className="text-sm text-text-tertiary">No tool calls recorded.</p> :
               <div className="flex-1 flex justify-center items-center">
                  <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
@@ -217,17 +189,19 @@ export const HistoryView: React.FC = () => {
                     {stats.toolData.map((d, i) => (
                        <div key={d.name} className="flex items-center gap-2 text-xs text-text-secondary">
                           <div className="w-3 h-3 rounded-full" style={{ backgroundColor: COLORS[i % COLORS.length] }} />
-                          {d.name}
+                          {d.name} · {d.value}
                        </div>
                     ))}
                  </div>
-              </div>
+              </div>}
            </div>
 
            <div className="bg-bg-secondary border border-border-subtle p-6 rounded-2xl flex flex-col h-80">
               <h2 className="text-sm font-bold text-text-secondary uppercase tracking-wider mb-6 flex items-center gap-2">
-                 <Settings size={16} /> Model Usage Distribution
+                 <Settings size={16} /> Recorded Model Usage
               </h2>
+              <p className="mb-2 text-xs text-text-tertiary">Counts saved usage records, not requests or tokens. Older records may name the configured model rather than the serving model.</p>
+              {stats.modelData.length === 0 ? <p className="text-sm text-text-tertiary">No model usage recorded.</p> :
               <div className="flex-1 flex justify-center items-center">
                  <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
@@ -255,11 +229,11 @@ export const HistoryView: React.FC = () => {
                     {stats.modelData.map((d, i) => (
                        <div key={d.name} className="flex items-center gap-2 text-xs text-text-secondary">
                           <div className="w-3 h-3 rounded-full" style={{ backgroundColor: COLORS[i % COLORS.length] }} />
-                          {d.name}
+                          {d.name} · {d.value}
                        </div>
                     ))}
                  </div>
-              </div>
+              </div>}
            </div>
         </section>
 

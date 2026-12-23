@@ -2,17 +2,18 @@
 // Prevents additional console window on Windows in release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_lifecycle;
+mod credential_scope;
 mod safe_archive;
+mod scoped_text;
+mod workspace_origin;
+mod workspace_output;
+mod workspace_scope;
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use chrono::{Datelike, Timelike};
-
-// ─── Global Agent Run State ─────────────────────────────────────────────
-
-static AGENT_RUNNING: AtomicBool = AtomicBool::new(false);
 
 // ─── Database State ───────────────────────────────────────────────────
 
@@ -23,13 +24,13 @@ struct DbState {
 // ─── Agent State ──────────────────────────────────────────────────────
 
 struct AgentState {
-    abort_requested: AtomicBool,
+    runs: Mutex<agent_lifecycle::RunGate>,
 }
 
 impl AgentState {
     fn new() -> Self {
         Self {
-            abort_requested: AtomicBool::new(false),
+            runs: Mutex::new(agent_lifecycle::RunGate::default()),
         }
     }
 }
@@ -153,62 +154,6 @@ fn db_execute(query: String, state: State<DbState>) -> Result<QueryResult, Strin
 fn query_database(query: String, state: State<DbState>) -> Result<String, String> {
     let result = db_execute(query, state)?;
     serde_json::to_string(&result).map_err(|e| e.to_string())
-}
-
-// ─── Shell / Code Execution Commands ────────────────────────────────
-
-#[tauri::command]
-fn execute_command(cmd: String) -> Result<String, String> {
-    let output = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(&cmd)
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if output.status.success() {
-        Ok(stdout)
-    } else {
-        Err(format!("{}\n{}", stdout, stderr))
-    }
-}
-
-#[tauri::command]
-fn execute_python(code: String) -> Result<String, String> {
-    let output = std::process::Command::new("python3")
-        .arg("-c")
-        .arg(&code)
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if output.status.success() {
-        Ok(stdout)
-    } else {
-        Err(format!("{}\n{}", stdout, stderr))
-    }
-}
-
-#[tauri::command]
-fn execute_node(code: String) -> Result<String, String> {
-    let output = std::process::Command::new("node")
-        .arg("-e")
-        .arg(&code)
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if output.status.success() {
-        Ok(stdout)
-    } else {
-        Err(format!("{}\n{}", stdout, stderr))
-    }
 }
 
 // ─── File System Commands ───────────────────────────────────────────
@@ -371,8 +316,10 @@ use sysinfo::System;
 
 #[tauri::command]
 fn get_system_memory() -> Result<String, String> {
-    let mut sys = System::new_all();
+    let mut sys = System::new();
+    let pid = sysinfo::Pid::from_u32(std::process::id());
     sys.refresh_memory();
+    sys.refresh_process(pid);
 
     #[derive(serde::Serialize)]
     struct MemInfo {
@@ -388,17 +335,10 @@ fn get_system_memory() -> Result<String, String> {
     let available = total.saturating_sub(used);
     let usage = if total > 0 { (used as f64 / total as f64) * 100.0 } else { 0.0 };
 
-    // Attempt to find our own process memory
-    let mut manus_rss: u64 = 0;
-    for (pid, process) in sys.processes() {
-        if pid.to_string().contains(std::process::id().to_string().as_str()) {
-            manus_rss = process.memory() / (1024 * 1024);
-            break;
-        }
-    }
-    if manus_rss == 0 {
-        manus_rss = used;
-    }
+    // Never substitute a different PID or total system usage for this process.
+    let manus_rss = sys.process(pid)
+        .map(|process| process.memory() / (1024 * 1024))
+        .ok_or_else(|| "Current process memory is unavailable".to_string())?;
 
     let info = MemInfo {
         total_mb: total,
@@ -773,91 +713,116 @@ fn open_external_url(url: String) -> Result<(), String> {
 // ─── Agent Commands ──────────────────────────────────────────────────
 
 #[tauri::command]
-async fn agent_start(app: AppHandle, text: String, session_id: Option<String>) -> Result<(), String> {
-    // Try to flip from false — if already true, reject (concurrent start blocked)
-    let was_running = AGENT_RUNNING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err();
-
-    if was_running {
-        return Err("Agent is already running".to_string());
-    }
-
-    let sid = session_id.unwrap_or_else(|| format!("session_{}", uuid::Uuid::new_v4()));
-
-    // Emit start event — frontend's useAgentRunner picks this up and runs Agent.run()
-    app.emit("agent:start", serde_json::json!({
+fn agent_start(
+    app: AppHandle, state: State<'_, AgentState>, text: String, session_id: String, run_id: String,
+) -> Result<(), String> {
+    let mut runs = state.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
+    let run = runs.start(run_id, session_id)?;
+    let publish = app.emit("agent:start", serde_json::json!({
         "text": text,
-        "sessionId": sid,
-    })).map_err(|e| {
-        AGENT_RUNNING.store(false, Ordering::SeqCst);
-        e.to_string()
-    })?;
-
+        "sessionId": &run.session_id,
+        "runId": &run.id,
+    }));
+    if let Err(error) = publish {
+        let id = run.id.clone();
+        runs.finish(&id);
+        return Err(error.to_string());
+    }
     Ok(())
 }
 
 #[tauri::command]
-async fn agent_abort(app: AppHandle, state: State<'_, AgentState>) -> Result<(), String> {
-    state.abort_requested.store(true, Ordering::SeqCst);
-    AGENT_RUNNING.store(false, Ordering::SeqCst);
-
-    // Notify frontend of abort so it can update UI state
+fn agent_abort(app: AppHandle, state: State<'_, AgentState>, run_id: String) -> Result<(), String> {
+    let mut runs = state.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
+    let Some(run) = runs.finish(&run_id) else { return Ok(()) };
+    // The mutex keeps publication ordered with the next start. The receiving
+    // frontend still checks both IDs, because delivery can lag behind enqueue.
     app.emit("agent:event", serde_json::json!({
         "type": "error",
         "message": "Agent was aborted by user.",
         "recoverable": true,
-    })).map_err(|e| e.to_string())?;
-
-    Ok(())
+        "runId": run.id,
+        "sessionId": run.session_id,
+    })).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn is_agent_running() -> bool {
-    AGENT_RUNNING.load(Ordering::SeqCst)
+fn is_agent_running(state: State<'_, AgentState>, run_id: Option<String>) -> Result<bool, String> {
+    let runs = state.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
+    Ok(runs.running(run_id.as_deref()))
 }
 
 // ─── Vault Commands (OS Keychain) ───────────────────────────────────
 
-#[tauri::command]
-fn vault_set(service: String, key: String, value: String) -> Result<(), String> {
-    let entry = keyring::Entry::new(&service, &key).map_err(|e| e.to_string())?;
-    entry.set_password(&value).map_err(|e| e.to_string())?;
-    Ok(())
+fn vault_error(error: keyring::Error) -> String {
+    match error {
+        keyring::Error::NoStorageAccess(_) => "vault_locked",
+        _ => "vault_unavailable",
+    }.to_string()
+}
+
+fn vault_entry(window: &tauri::WebviewWindow, provider: &str) -> Result<keyring::Entry, String> {
+    let url = window.url().map_err(|_| "vault_unavailable")?;
+    if !credential_scope::allow_window(window.label(), url.scheme(), url.host_str(), url.port(),
+            !url.username().is_empty() || url.password().is_some()) {
+        return Err("vault_unavailable".into());
+    }
+    let key = credential_scope::account(provider).ok_or("vault_unavailable")?;
+    keyring::Entry::new(credential_scope::SERVICE, key).map_err(vault_error)
 }
 
 #[tauri::command]
-fn vault_get(service: String, key: String) -> Result<Option<String>, String> {
-    let entry = keyring::Entry::new(&service, &key).map_err(|e| e.to_string())?;
+async fn vault_set(window: tauri::WebviewWindow, provider: String, value: String) -> Result<(), String> {
+    if !credential_scope::acceptable(&value) { return Err("vault_invalid".into()); }
+    tauri::async_runtime::spawn_blocking(move || vault_entry(&window, &provider)?.set_password(&value).map_err(vault_error))
+        .await.map_err(|_| "vault_unavailable")?
+}
+
+fn read_vault(entry: &keyring::Entry) -> Result<Option<String>, String> {
     match entry.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(error) => Err(vault_error(error)),
     }
 }
 
 #[tauri::command]
-fn vault_delete(service: String, key: String) -> Result<(), String> {
-    let entry = keyring::Entry::new(&service, &key).map_err(|e| e.to_string())?;
-    entry.delete_password().map_err(|e| e.to_string())?;
-    Ok(())
+async fn vault_get(window: tauri::WebviewWindow, provider: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || read_vault(&vault_entry(&window, &provider)?))
+        .await.map_err(|_| "vault_unavailable")?
+}
+
+#[tauri::command]
+async fn vault_has(window: tauri::WebviewWindow, provider: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || read_vault(&vault_entry(&window, &provider)?)
+        .map(|value| value.is_some_and(|key| !key.is_empty())))
+        .await.map_err(|_| "vault_unavailable")?
+}
+
+#[tauri::command]
+async fn vault_delete(window: tauri::WebviewWindow, provider: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || match vault_entry(&window, &provider)?.delete_password() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(vault_error(error)),
+    }).await.map_err(|_| "vault_unavailable")?
 }
 
 // ─── Agent Event Emitter ─────────────────────────────────────────────
 
 #[tauri::command]
-fn emit_agent_event(app: AppHandle, event: serde_json::Value) -> Result<(), String> {
-    // Forward event from frontend runner to all webview listeners
-    app.emit("agent:event", &event).map_err(|e| e.to_string())?;
-
-    // Track terminal states so is_agent_running stays accurate
-    if let Some(et) = event.get("type").and_then(|t| t.as_str()) {
-        if et == "final_answer" || et == "error" {
-            AGENT_RUNNING.store(false, Ordering::SeqCst);
-        }
-    }
-
-    Ok(())
+fn emit_agent_event(
+    app: AppHandle, state: State<'_, AgentState>, run_id: String, event: serde_json::Value,
+) -> Result<(), String> {
+    let mut runs = state.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
+    let Some(run) = runs.lookup(&run_id) else { return Ok(()) };
+    let mut event = event.as_object().ok_or("Invalid agent event.")?.clone();
+    let terminal = matches!(event.get("type").and_then(|t| t.as_str()), Some("final_answer" | "error"));
+    // An in-flight event cannot assign itself to a different transcript.
+    event.insert("runId".into(), serde_json::json!(&run.id));
+    event.insert("sessionId".into(), serde_json::json!(&run.session_id));
+    let publish = app.emit("agent:event", event).map_err(|e| e.to_string());
+    if terminal { runs.finish(&run_id); }
+    publish
 }
 
 // ─── Advanced File Operations ─────────────────────────────────────
@@ -1659,15 +1624,27 @@ fn main() {
             conn: Mutex::new(None),
         })
         .manage(AgentState::new())
+        .manage(workspace_output::WorkspaceOutputState::default())
+        .on_page_load(|window, payload| {
+            if window.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                let agent = window.state::<AgentState>();
+                let output = window.state::<workspace_output::WorkspaceOutputState>();
+                let Ok(mut runs) = agent.runs.lock() else {
+                    output.reset_window();
+                    return;
+                };
+                // The old renderer cannot complete its run after navigation.
+                // Keep run -> output lock ordering identical to a native
+                // write's final commit; admit no replacement run mid-reset.
+                let _ = runs.reset_for_document_load();
+                output.reset_window();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             // Database
             db_init,
             db_execute,
             query_database,
-            // Shell / Code execution
-            execute_command,
-            execute_python,
-            execute_node,
             // File system
             read_file,
             write_file,
@@ -1703,6 +1680,10 @@ fn main() {
             mouse_scroll,
             keyboard_type,
             keyboard_shortcut,
+            // Scoped output files
+            workspace_output::workspace_pick_output,
+            workspace_output::workspace_revoke_output,
+            workspace_output::workspace_create_new_text,
             // Agent
             agent_start,
             agent_abort,
@@ -1710,6 +1691,7 @@ fn main() {
             emit_agent_event,
             // Vault
             vault_set,
+            vault_has,
             vault_get,
             vault_delete,
             // Utility

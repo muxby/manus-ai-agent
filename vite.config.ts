@@ -38,6 +38,10 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
+    // The delayed OCR worker imports this entry only after a user captures a frame.
+    // Prebundle it in dev so first use does not trigger a full-page reload and
+    // discard that frame. The browser still loads OCR assets only on request.
+    include: ['tesseract.js/dist/tesseract.esm.min.js'],
     exclude: ['better-sqlite3', 'keytar', '@lancedb/lancedb', 'tar', '@xenova/transformers'],
   },
 })

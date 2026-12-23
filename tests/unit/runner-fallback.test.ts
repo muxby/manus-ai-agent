@@ -6,10 +6,11 @@ import { useAgentRunner } from '../../src/hooks/useAgentRunner';
 const mock = vi.hoisted(() => ({
   listeners: new Map<string, (evt: { payload: any }) => any>(),
   cleanup: undefined as undefined | (() => void),
-  events: [] as AgentEvent[],
+  events: [] as (AgentEvent & { runId: string })[],
+  isRunning: vi.fn(),
   provider: vi.fn(),
   getKey: vi.fn(),
-  registry: { getAll: () => [], execute: vi.fn() },
+  registry: { getAll: () => [{name: 'test_counter', schema: {type:'object',properties:{}}}], execute: vi.fn() },
 }));
 // Exercise the actual 'agent:start' listener, Agent, parser and working memory.
 // Replace the React lifecycle, tool execution and all IO with deterministic fakes.
@@ -23,7 +24,10 @@ vi.mock('../../src/lib/tauri', () => ({
     mock.listeners.set(key, handler);
     return () => { if (mock.listeners.get(key) === handler) mock.listeners.delete(key); };
   },
-  agentIPC: { emitEvent: async (event: AgentEvent) => { mock.events.push(event); }, abort: vi.fn() },
+  agentIPC: {
+    emitEvent: async (runId: string, event: AgentEvent) => { mock.events.push({ ...event, runId }); },
+    abort: vi.fn(), isRunning: mock.isRunning,
+  },
 }));
 vi.mock('../../src/store/useSettingsStore', () => ({ getApiKey: mock.getKey }));
 vi.mock('../../src/tools/registry', () => ({ globalRegistry: mock.registry }));
@@ -35,8 +39,8 @@ vi.mock('../../src/providers/ProviderRegistry', () => ({
   providerRegistry: { getDefaultModelConfig: () => ({provider: 'openai', model: 'test'}), getProvider: () => ({defaultModel: 'test'}) },
 }));
 
-function start() {
-  return mock.listeners.get('agent:start')!({payload: {text: 'hello', sessionId: 'test'}});
+function start(runId = 'test-run', sessionId = 'test') {
+  return mock.listeners.get('agent:start')!({payload: {text: 'hello', sessionId, runId}});
 }
 function settings(fallbackProviderIds?: string[]) {
   vi.stubGlobal('localStorage', {getItem: () => JSON.stringify({state: {
@@ -53,6 +57,7 @@ describe('agent:start provider selection', () => {
     mock.listeners.clear();
     vi.resetAllMocks();
     mock.getKey.mockResolvedValue('fake');
+    mock.isRunning.mockResolvedValue(true);
     settings(['google']);
     useAgentRunner();
   });
@@ -65,19 +70,27 @@ describe('agent:start provider selection', () => {
     expect(terminals()).toMatchObject([{type: 'final_answer', content: 'done'}]);
     expect(JSON.stringify(mock.events)).not.toContain('sensitive SDK detail');
   });
-  it('uses the selected provider’s own endpoint, not a stale primary URL', async () => {
+  it('uses the selected provider’s official endpoint, not a stale primary URL', async () => {
     vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ state: {
       modelConfig: { provider: 'openai', model: 'test', baseUrl: 'https://old.invalid' },
-      providerAccessPoints: { openai: 'https://chosen.invalid' },
+      providerAccessPoints: { openai: 'https://api.openai.com/v1' },
       fallbackProviderIds: [],
     } }) });
     mock.provider.mockReturnValue(answer);
     await start();
     expect(mock.provider).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      provider: 'openai', baseUrl: 'https://chosen.invalid',
+      provider: 'openai', baseUrl: 'https://api.openai.com/v1',
     }));
   });
 
+  it('blocks a previously saved custom cloud endpoint before reading any key or sending a prompt', async () => {
+    vi.stubGlobal('localStorage', {getItem:()=>JSON.stringify({state:{modelConfig:{provider:'openai',model:'test'},
+      providerAccessPoints:{openai:'https://proxy.example.invalid/v1'},fallbackProviderIds:[]}})});
+    await start();
+    expect(mock.getKey).not.toHaveBeenCalled();
+    expect(mock.provider).not.toHaveBeenCalled();
+    expect(terminals()).toMatchObject([{type:'error',message:expect.stringContaining('official provider')}]);
+  });
   it('requires an explicit provider-scoped address for a legacy unbound override', async () => {
     vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ state: {
       modelConfig: { provider: 'google', model: 'test', baseUrl: 'https://unbound.invalid' },
@@ -129,12 +142,47 @@ describe('agent:start provider selection', () => {
   });
   it('a native cancellation does not start the next provider or emit a stale terminal event', async () => {
     mock.provider.mockReturnValueOnce({async *chat() {
-      mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.'}});
+      mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.', sessionId: 'test', runId: 'test-run'}});
       throw new Error('stopped');
     }});
     await start();
     expect(mock.provider).toHaveBeenCalledTimes(1);
     expect(terminals()).toEqual([]);
+  });
+  it('ignores a stale start which was stopped before the local listener could act', async () => {
+    mock.isRunning.mockResolvedValue(false);
+    await start('stale', 'closed');
+    expect(mock.getKey).not.toHaveBeenCalled();
+    expect(mock.provider).not.toHaveBeenCalled();
+    expect(mock.events).toEqual([]);
+  });
+  it('ignores aborts addressed to a previous run or a different session', async () => {
+    let began!: () => void;
+    let release!: () => void;
+    let actualSignal: AbortSignal | undefined;
+    const started = new Promise<void>(resolve => { began = resolve; });
+    mock.provider.mockReturnValueOnce({async *chat(_messages: unknown, options: { signal: AbortSignal }) {
+      actualSignal = options.signal;
+      began();
+      await new Promise<void>(resolve => { release = resolve; });
+      yield { type: 'text', text: 'Final Answer: correct session' };
+    }});
+    const running = start('fresh-run', 'fresh-session');
+    await started;
+    for (const scope of [
+      { runId: 'old-run', sessionId: 'fresh-session' },
+      { runId: 'fresh-run', sessionId: 'other-session' },
+    ]) {
+      mock.listeners.get('agent:event')!({payload: {
+        type: 'error', message: 'Agent was aborted by user.', ...scope,
+      }});
+    }
+    expect(actualSignal?.aborted).toBe(false);
+    release();
+    await running;
+    expect(terminals()).toMatchObject([{
+      type: 'final_answer', content: 'correct session', runId: 'fresh-run',
+    }]);
   });
   it('passes the run abort signal to the in-flight request', async () => {
     let abortSignal: AbortSignal | undefined;
@@ -147,7 +195,7 @@ describe('agent:start provider selection', () => {
     }});
     const run = start();
     await started;
-    mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.'}});
+    mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.', sessionId: 'test', runId: 'test-run'}});
     await run;
     expect(abortSignal?.aborted).toBe(true);
     expect(mock.provider).toHaveBeenCalledTimes(1);
@@ -196,5 +244,35 @@ describe('agent:start provider selection', () => {
     await start();
     expect(mock.provider).not.toHaveBeenCalled();
     expect(terminals()).toMatchObject([{type: 'error'}]);
+  });
+});
+
+describe('saved unsupported provider privacy', () => {
+  afterEach(() => { mock.cleanup?.(); vi.unstubAllGlobals(); });
+  it.each([
+    ['current: registry-only provider','{"state":{"modelConfig":{"provider":"groq","model":"example"},"fallbackProviderIds":["openai"]}}',null],
+    ['current: missing provider','{"state":{"modelConfig":{"model":"example"},"fallbackProviderIds":["openai"]}}',null],
+    ['current: empty provider','{"state":{"modelConfig":{"provider":"","model":"example"}}}',null],
+    ['current: unreadable settings','bad-json-synthetic-private',null],
+    ['legacy: registry-only provider',null,'{"provider":"cohere","model":"example"}'],
+    ['legacy: invalid provider type',null,'{"provider":false,"model":"example"}'],
+    ['legacy: missing provider',null,'{"model":"example"}'],
+    ['legacy: unreadable settings',null,'not-a-settings-file'],
+  ])('blocks %s before looking up any provider credential, probing or sending a task',async(_label,current,legacy)=>{
+    mock.events.length=0;mock.listeners.clear();vi.resetAllMocks();mock.isRunning.mockResolvedValue(true);
+    vi.stubGlobal('localStorage',{getItem:(key:string)=>key==='ai-agent-settings'?current:key==='manus-model-config'?legacy:null});
+    const transport=vi.fn();vi.stubGlobal('fetch',transport);
+    useAgentRunner();await start();
+    expect(terminals()).toMatchObject([{type:'error',message:expect.stringContaining('No provider was contacted.')}]);
+    expect(mock.getKey).not.toHaveBeenCalled();expect(mock.provider).not.toHaveBeenCalled();expect(transport).not.toHaveBeenCalled();
+    expect(JSON.stringify(mock.events)).not.toContain('synthetic-private');
+  });
+  it('preserves the explicit supported fallback order and ignores unsupported optional entries',async()=>{
+    mock.events.length=0;mock.listeners.clear();vi.resetAllMocks();mock.isRunning.mockResolvedValue(true);
+    mock.getKey.mockResolvedValue('synthetic-only');mock.provider.mockReturnValueOnce(failing).mockReturnValueOnce(answer);
+    settings(['cohere','google','openai','groq','google']);useAgentRunner();await start();
+    expect(mock.getKey.mock.calls.map(([id])=>id)).toEqual(['openai','google']);
+    expect(mock.provider.mock.calls.map(([c])=>c.provider)).toEqual(['openai','google']);
+    expect(terminals()).toMatchObject([{type:'final_answer', content:'done'}]);
   });
 });

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { revokeAttachmentFiles } from '../tools/attachments';
 
 export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -39,9 +40,19 @@ interface TaskQueueState {
   failTask: (id: string, error?: string) => void;
   setRunnerEnabled: (enabled: boolean) => void;
   clearFinished: () => void;
+  clearSessionTasks: (sessionId: string) => void;
+}
+
+export function sessionHasPendingTasks(tasks: readonly TaskQueueItem[], sessionId: string) {
+  return tasks.some(task => task.sessionId === sessionId &&
+    (task.status === 'queued' || task.status === 'running' || task.status === 'paused'));
 }
 
 function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQueueItem>): TaskQueueItem[] {
+  if (updates.status && ['completed', 'cancelled', 'failed', 'paused'].includes(updates.status)) {
+    const task = tasks.find(item => item.id === id);
+    if (task) revokeAttachmentFiles(task.sessionId, id);
+  }
   return tasks.map((task) =>
     task.id === id
       ? {
@@ -131,10 +142,27 @@ export const useTaskQueueStore = create<TaskQueueState>()(
         set((state) => ({
           tasks: state.tasks.filter((task) => task.status === 'queued' || task.status === 'running' || task.status === 'paused'),
         })),
+      clearSessionTasks: sessionId => set(state => ({
+        tasks: sessionHasPendingTasks(state.tasks, sessionId)
+          ? state.tasks : state.tasks.filter(task => task.sessionId !== sessionId),
+      })),
     }),
     {
       name: 'manus-task-queue-store',
       storage: createJSONStorage(() => localStorage),
+      // A reloaded app cannot own or resume the previous process’s run.
+      merge: (saved, current) => {
+        const previous = saved as Partial<TaskQueueState> | undefined;
+        const tasks = Array.isArray(previous?.tasks) ? previous.tasks : current.tasks;
+        return {
+          ...current,
+          runnerEnabled: typeof previous?.runnerEnabled === 'boolean' ? previous.runnerEnabled : current.runnerEnabled,
+          tasks: tasks.map(task => task.status === 'running'
+            ? { ...task, status: 'failed', error: 'Task interrupted before this app session started. Rerun manually.',
+                updatedAt: Date.now(), completedAt: Date.now() }
+            : task),
+        };
+      },
     }
   )
 );

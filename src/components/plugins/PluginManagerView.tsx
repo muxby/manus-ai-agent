@@ -1,189 +1,90 @@
-
-
-
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { Package, Download, Code, Trash2, Settings2, Upload, Box, ArrowLeft } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, FileJson, Package, Trash2, Upload } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
-// import Form from '@rjsf/core';
-// import validator from '@rjsf/validator-ajv8';
+import {
+  forgetManifest, loadInventory, PLUGIN_INVENTORY_KEY, readPluginManifest, saveManifest, type ManifestMetadata,
+} from '../../lib/pluginInventory';
 
-type Tab = 'installed' | 'marketplace' | 'develop';
+const primary = 'rounded-lg bg-accent-purple px-4 py-2 text-sm font-semibold text-white disabled:opacity-50';
+const subtle = 'rounded-lg border border-border-subtle px-3 py-2 text-sm text-text-secondary hover:bg-bg-tertiary';
+const panel = 'rounded-xl border border-border-subtle bg-bg-secondary p-5';
+function explain(e: unknown): string {
+  if (e instanceof DOMException) return 'Local storage is unavailable or full. No changes were saved.';
+  return e instanceof Error ? e.message : 'The operation could not be completed.';
+}
 
-export const PluginManagerView: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<Tab>('installed');
-  const { setView } = useAgentStore();
-
-  return (
-    <div className="flex flex-col h-full bg-bg-primary text-text-primary">
-      {/* Header */}
-      <div className="h-16 border-b border-border-subtle flex items-center px-6 gap-6 bg-bg-secondary shrink-0">
-        <button
-          onClick={() => setView('workspace')}
-          className="p-2 hover:bg-bg-tertiary rounded-lg transition-colors text-text-tertiary hover:text-text-primary -ml-2"
-          title="Back to workspace"
-        >
-          <ArrowLeft size={18} />
-        </button>
-        <h1 className="text-lg font-bold flex items-center gap-2">
-           <Package className="text-accent-purple" size={20} />
-           Plugin Manager
-        </h1>
-        <div className="flex bg-bg-tertiary p-1 rounded-lg border border-border-subtle ml-8">
-          {(['installed', 'marketplace', 'develop'] as Tab[]).map(t => (
-            <button
-              key={t}
-              onClick={() => setActiveTab(t)}
-              className={`flex-1 flex items-center justify-center gap-2 py-1.5 px-4 rounded-md text-sm font-semibold capitalize transition-all ${activeTab === t ? 'bg-bg-primary shadow-sm text-text-primary' : 'text-text-tertiary hover:text-text-secondary'}`}
-            >
-              {t === 'installed' && <Box size={14} />}
-              {t === 'marketplace' && <Download size={14} />}
-              {t === 'develop' && <Code size={14} />}
-              {t}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-y-auto p-8 relative">
-        <AnimatePresence mode="wait">
-          {activeTab === 'installed' && (
-            <motion.div key="installed" initial={{opacity:0, y:10}} animate={{opacity:1, y:0}} exit={{opacity:0, y:-10}} className="max-w-4xl mx-auto flex flex-col gap-6">
-               <InstalledPluginsTab />
-            </motion.div>
-          )}
-          {activeTab === 'marketplace' && (
-            <motion.div key="marketplace" initial={{opacity:0, y:10}} animate={{opacity:1, y:0}} exit={{opacity:0, y:-10}} className="max-w-5xl mx-auto flex flex-col gap-6">
-               <MarketplaceTab />
-            </motion.div>
-          )}
-          {activeTab === 'develop' && (
-             <motion.div key="develop" initial={{opacity:0, y:10}} animate={{opacity:1, y:0}} exit={{opacity:0, y:-10}} className="max-w-3xl mx-auto flex flex-col gap-6">
-               <DevelopTab />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-    </div>
-  );
-};
-
-const InstalledPluginsTab: React.FC = () => {
-   const [plugins] = useState([
-      { id: 'manus.github', name: 'GitHub Integration', version: '1.2.0', enabled: true, desc: 'Manage repositories, issues, and PRs directly from the agent.' },
-      { id: 'manus.figma', name: 'Figma Inspector', version: '0.9.1', enabled: false, desc: 'Extract colors, typography, and assets from Figma URLs.' },
-   ]);
-   const [selected, setSelected] = useState(plugins[0].id);
-
-   return (
-     <div className="flex gap-6 h-[600px]">
-        <div className="w-64 flex flex-col gap-2 shrink-0">
-           {plugins.map(p => (
-             <button
-               key={p.id}
-               onClick={() => setSelected(p.id)}
-               className={`text-left p-3 rounded-xl border flex flex-col gap-1 transition-all ${selected === p.id ? 'bg-bg-secondary border-accent-purple shadow-sm' : 'bg-transparent border-transparent hover:bg-bg-tertiary'}`}
-             >
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-sm">{p.name}</span>
-                  <div className={`w-2 h-2 rounded-full ${p.enabled ? 'bg-accent-teal' : 'bg-text-tertiary'}`} />
-                </div>
-                <span className="text-xs text-text-tertiary font-mono">{p.version}</span>
-             </button>
-           ))}
-        </div>
-        <div className="flex-1 bg-bg-secondary border border-border-subtle rounded-xl p-6 flex flex-col">
-           {plugins.map(p => selected === p.id && (
-             <div key={p.id} className="flex flex-col h-full animate-in fade-in zoom-in-95 duration-200">
-                <div className="flex justify-between items-start mb-6">
-                   <div>
-                     <h2 className="text-2xl font-bold">{p.name}</h2>
-                     <p className="text-text-tertiary font-mono text-xs mt-1">{p.id} • v{p.version}</p>
-                   </div>
-                   <div className="flex gap-2">
-                      <button className="p-2 border border-border-subtle hover:bg-bg-tertiary rounded-lg text-text-secondary transition-colors" title="Configure">
-                         <Settings2 size={16} />
-                      </button>
-                      <button className="p-2 border border-red-500/20 hover:bg-red-500/10 text-red-500 rounded-lg transition-colors" title="Uninstall">
-                         <Trash2 size={16} />
-                      </button>
-                   </div>
-                </div>
-
-                <p className="text-sm text-text-secondary leading-relaxed mb-6">
-                   {p.desc}
-                </p>
-
-                <div className="mt-auto">
-                   {/* Configuration Form Stub */}
-                </div>
-             </div>
-           ))}
-        </div>
-     </div>
-   );
-};
-
-const MarketplaceTab: React.FC = () => {
-   const marketplace = [
-     { id: 'com.auth0', name: 'Auth0 Manager', author: 'auth0-labs', desc: 'Securely manage users and roles via M2M connection.', downloads: 1240 },
-     { id: 'dev.linear', name: 'Linear Tracker', author: 'linear', desc: 'Create and update Linear issues directly from context.', downloads: 8520 },
-     { id: 'com.stripe', name: 'Stripe Billing', author: 'finance-agents', desc: 'Read-only access to subscriptions and invoices.', downloads: 310 },
-   ];
-
-   return (
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-         {marketplace.map(p => (
-            <div key={p.id} className="bg-bg-secondary border border-border-subtle rounded-xl p-5 flex flex-col hover:border-accent-purple/40 transition-colors">
-               <div className="flex items-center gap-3 mb-3">
-                  <div className="w-10 h-10 bg-bg-tertiary rounded-lg flex items-center justify-center shrink-0">
-                     <Package size={20} className="text-accent-teal" />
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-sm">{p.name}</h3>
-                    <p className="text-xs text-text-tertiary font-mono">{p.author}</p>
-                  </div>
-               </div>
-               <p className="text-xs text-text-secondary mb-4 flex-1">{p.desc}</p>
-               <div className="flex items-center justify-between mt-auto pt-4 border-t border-border-subtle/50">
-                  <span className="text-[10px] text-text-tertiary">{p.downloads.toLocaleString()} SDK downloads</span>
-                  <button className="bg-accent-purple hover:bg-accent-purple/90 text-white font-semibold py-1.5 px-3 rounded text-xs transition-colors shadow-sm">
-                    Install
-                  </button>
-               </div>
-            </div>
-         ))}
-      </div>
-   );
-};
-
-const DevelopTab: React.FC = () => {
-   return (
-     <div className="bg-bg-secondary border border-border-subtle rounded-xl p-8 flex flex-col gap-6">
-        <div>
-           <h2 className="text-lg font-bold">Developer Tools</h2>
-           <p className="text-sm text-text-tertiary mt-1">Sideload unpacked plugins for testing and development. See documentation for the Manifest schema.</p>
-        </div>
-
-        <div className="p-6 border border-dashed border-border-subtle rounded-xl flex flex-col items-center justify-center text-center gap-4 hover:bg-bg-tertiary/50 transition-colors">
-           <Upload size={32} className="text-text-tertiary" />
-           <div>
-              <button className="bg-text-primary text-bg-primary font-bold py-2 px-5 rounded-lg text-sm shadow-md hover:scale-105 transition-transform">
-                Load Unpacked Plugin...
-              </button>
-              <p className="text-xs text-text-tertiary mt-2">Select the folder containing package.json / manifest.json</p>
-           </div>
-        </div>
-
-        <div className="bg-bg-tertiary p-4 rounded-lg flex items-center justify-between">
-           <div>
-             <h4 className="font-bold text-sm">Live Hot Reloading</h4>
-             <p className="text-xs text-text-tertiary">Automatically reload local plugins when files change</p>
-           </div>
-           <button className="w-10 h-5 rounded-full bg-accent-teal/80 p-0.5 relative">
-              <div className="w-4 h-4 rounded-full bg-white translate-x-5 shadow-sm" />
-           </button>
-        </div>
-     </div>
-   );
-};
+export function PluginManagerView() {
+  const setView = useAgentStore(s => s.setView);
+  const [entries, setEntries] = useState<ManifestMetadata[]>([]);
+  const [preview, setPreview] = useState<ManifestMetadata | null>(null);
+  const [reading, setReading] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [storageError, setStorageError] = useState('');
+  const input = useRef<HTMLInputElement>(null), operation = useRef(0);
+  useEffect(() => {
+    const reload = () => {
+      try { setEntries(loadInventory(window.localStorage)); setStorageError(''); }
+      catch (e) { setEntries([]); setStorageError(explain(e)); }
+    };
+    const changed = (e: StorageEvent) => { if (e.storageArea === window.localStorage && (!e.key || e.key === PLUGIN_INVENTORY_KEY)) reload(); };
+    reload(); window.addEventListener('storage', changed);
+    return () => { operation.current++; window.removeEventListener('storage', changed); };
+  }, []);
+  async function choose(file?: File) {
+    const seq = ++operation.current; setPreview(null); setError(''); setNotice('');
+    if (!file) { setReading(false); return; }
+    setReading(true);
+    try { const item = await readPluginManifest(file); if (seq === operation.current) setPreview(item); }
+    catch (e) { if (seq === operation.current) setError(explain(e)); }
+    finally { if (seq === operation.current) setReading(false); }
+  }
+  function save() {
+    if (!preview) return;
+    setError(''); setNotice('');
+    try {
+      const next = saveManifest(window.localStorage, preview); setEntries(next); setPreview(null);
+      setNotice('Metadata saved on this device. No plugin was installed.');
+    } catch (e) { setError(explain(e)); }
+  }
+  function forget(item: ManifestMetadata) {
+    setError(''); setNotice('');
+    try { setEntries(forgetManifest(window.localStorage, item)); setNotice('Metadata removed. The original file was not changed.'); }
+    catch (e) { setError(explain(e)); }
+  }
+  return <div className="flex h-full flex-col bg-bg-primary text-text-primary">
+    <header className="flex h-16 shrink-0 items-center gap-4 border-b border-border-subtle bg-bg-secondary px-6">
+      <button type="button" aria-label="Back to workspace" title="Back to workspace" onClick={() => setView('workspace')}
+        className="rounded-lg p-2 text-text-tertiary hover:bg-bg-tertiary hover:text-text-primary"><ArrowLeft size={18}/></button>
+      <h1 className="flex items-center gap-2 text-lg font-bold"><Package size={20} className="text-accent-purple"/>Plugin Manager</h1>
+    </header>
+    <main className="flex-1 overflow-y-auto p-6"><div className="mx-auto flex max-w-3xl flex-col gap-5">
+      <section className={panel} aria-labelledby="plugin-inventory-title">
+        <h2 id="plugin-inventory-title" className="text-xl font-bold">Local manifest inventory</h2>
+        <p className="mb-4 mt-1 text-sm text-text-secondary">Choose one JSON file to preview its name, version, and description. Saving keeps only those three fields on this device. Manus does not install the plugin, run its code, or grant it access to your files.</p>
+        <input ref={input} type="file" accept=".json,application/json" aria-label="Plugin manifest JSON" className="hidden"
+          onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; void choose(file); }}/>
+        <button type="button" className={primary + ' inline-flex items-center gap-2'} onClick={() => input.current?.click()}><Upload size={15}/>Choose manifest</button>
+        <span className="ml-3 text-xs text-text-tertiary">.json · up to 64 KiB</span>
+        {reading && <p role="status" className="mt-3 text-sm">Reading selected manifest…</p>}
+        {preview && <div className="mt-4 rounded-lg border border-accent-purple/40 bg-bg-tertiary p-4" aria-label="Manifest preview">
+          <h3 className="mb-2 text-sm font-bold text-accent-purple">Preview · not saved</h3>
+          <div className="break-words font-semibold">{preview.name} <span className="font-mono text-xs text-text-tertiary">{preview.version}</span></div>
+          <p className="my-2 break-words text-sm text-text-secondary">{preview.description}</p>
+          <div className="flex gap-2"><button type="button" disabled={Boolean(storageError)} onClick={save} className={primary}>Save metadata</button>
+          <button type="button" onClick={() => {setPreview(null); setError('');}} className={subtle}>Discard preview</button></div>
+        </div>}
+      </section>
+      {(storageError || error) && <p role="alert" className="text-sm text-amber-400">{storageError || error}</p>}
+      {notice && <p role="status" className="text-sm text-accent-teal">{notice}</p>}
+      <section className={panel} aria-labelledby="plugin-saved-title"><h2 id="plugin-saved-title" className="text-lg font-bold">Saved manifests</h2>
+        {!entries.length && !storageError && <p className="mt-2 text-sm text-text-tertiary">No manifests saved on this device.</p>}
+        <ul className="mt-3 flex flex-col gap-3">{entries.map(item => <li key={JSON.stringify([item.name, item.version])}
+          className="flex items-start justify-between gap-4 rounded-lg border border-border-subtle bg-bg-tertiary p-3">
+          <div className="min-w-0"><h3 className="flex items-center gap-2 break-all font-semibold"><FileJson size={16} className="shrink-0 text-accent-purple"/>{item.name}</h3>
+            <p className="mt-1 font-mono text-xs text-text-tertiary">{item.version}</p><p className="mt-2 break-words text-sm text-text-secondary">{item.description}</p></div>
+          <button type="button" aria-label={'Remove metadata for ' + item.name + ' ' + item.version} title="Remove metadata only" className={subtle} onClick={() => forget(item)}><Trash2 size={15}/></button>
+        </li>)}</ul>
+      </section>
+      <aside className="text-sm text-text-tertiary"><strong className="text-text-secondary">Not available in this build:</strong> marketplace downloads, unpacked or executable plugins, plugin configuration, and adding plugin tools to the agent. A saved manifest is a reference, not an installed plugin.</aside>
+    </div></main>
+  </div>;
+}

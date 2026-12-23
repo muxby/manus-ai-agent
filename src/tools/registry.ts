@@ -4,6 +4,7 @@
  */
 
 import { Tool, ToolCategory, ToolContext, ToolResult } from './types';
+import type { WorkspaceDestination } from '../agent-core/types';
 import { WriteBlackboardTool, ReadBlackboardTool } from './system/blackboard';
 import {
   ReadFileTool, WriteFileTool, ListDirectoryTool, SearchFilesTool,
@@ -17,15 +18,26 @@ import { ExecutePythonTool, ExecuteNodeTool, ExecuteBashTool } from './code';
 import { WebSearchTool, FetchDocumentTool, KnowledgeSearchTool } from './knowledge';
 import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool, TextHashTool, TextDiffTool, WordCountTool, SlugifyTool, TextTruncateTool, DetectLanguageTool, HtmlToTextTool, NumberBaseConvertTool, CronNextFireTool, ColorConvertTool, UrlParseTool, UrlShortenTool, FileHashTool, ReadFileLinesTool, JsonSchemaValidateTool, GenerateRandomIntTool, GenerateRandomFloatTool } from './utilities';
 import { getWorkspace, workspaceTools } from './workspace';
+import { commitNewText, CreateWorkspaceTextTool, getOutputFolder, newTextProposal, outputTarget } from './workspace/output';
+import { findAttachment, ReadAttachmentTool } from './attachments';
 import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
 import { auditService } from '../agent-core/security/audit';
+
+import { defaultUtilities, prepareUtilityInput } from './utilityInput';
+import { getWorkflowTextTool, MAX_WORKFLOW_INPUT } from './workflowTextTools';
+
+export { MAX_WORKFLOW_INPUT };
 
 export class PermissionDeniedError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'PermissionDeniedError';
   }
+}
+
+function destinationKey(target: WorkspaceDestination | undefined): string | undefined {
+  return target ? JSON.stringify([target.provider, target.model, target.endpoint]) : undefined;
 }
 
 export class ToolRegistry {
@@ -36,9 +48,7 @@ export class ToolRegistry {
       // Only capabilities backed by real, scoped implementations reach a model.
       // Legacy raw paths, shell commands, network and desktop APIs are not a sandbox.
       for (const tool of [
-        ...workspaceTools, WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool,
-        Base64EncodeTool, Base64DecodeTool, TextDiffTool, TextTruncateTool, HtmlToTextTool,
-        NumberBaseConvertTool, ColorConvertTool, UrlParseTool, GenerateRandomIntTool, GenerateRandomFloatTool,
+        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ...defaultUtilities,
       ]) this.register(tool);
       return;
     }
@@ -149,7 +159,7 @@ export class ToolRegistry {
     }));
   }
 
-  async checkPermissionsSafe(tool: Tool, input: any, signal?: AbortSignal, workspaceId?: string): Promise<boolean> {
+  async checkPermissionsSafe(tool: Tool, input: any, signal?: AbortSignal, workspaceId?: string, destination?: WorkspaceDestination, utilityPreview?: string): Promise<boolean> {
     const categoryName = workspaceId ? `workspace:${workspaceId}:${tool.name}` :
       tool.category === 'FileSystem' && tool.isDestructive ? 'filesystem:write'
       : tool.category === 'FileSystem' ? 'filesystem:read'
@@ -159,20 +169,42 @@ export class ToolRegistry {
       : 'general';
 
     let actionDesc = `Execute tool ${tool.name}`;
-    if (input) {
+    if (input && utilityPreview === undefined) {
       if (input.path) actionDesc += ` on ${input.path}`;
       if (input.url) actionDesc += ` on ${input.url}`;
       if (input.command) actionDesc += `: ${String(input.command).slice(0, 80)}`;
     }
 
-    if (workspaceId) actionDesc += tool.name === 'Workspace.readText'
-      ? '. The text will be sent to your configured model and may appear in the session transcript.'
-      : '. Selected file names will be sent to your configured model.';
-    return permissionManager.checkPermission(tool.name, categoryName, actionDesc, signal);
+    if (workspaceId) {
+      if (!destination) return false;
+      const label = `${destination.provider}/${destination.model} (${destination.endpoint})`;
+      actionDesc += tool.name === 'Workspace.readText'
+        ? `. The text will be sent to ${label} and may appear in the session transcript.`
+        : `. Selected file names will be sent to ${label}.`;
+    }
+    return permissionManager.checkPermission(tool.name, categoryName, actionDesc, signal, utilityPreview !== undefined,
+      utilityPreview === undefined ? undefined : { kind: 'utility', content: utilityPreview });
   }
 
-  async execute(name: string, input: unknown, context: ToolContext): Promise<ToolResult> {
-    const tool = this.getByName(name);
+  async execute(
+    name: string,
+    input: unknown,
+    context: ToolContext,
+    origin?: 'interactive-text-workflow',
+  ): Promise<ToolResult> {
+    const isManualWorkflow = origin === 'interactive-text-workflow';
+    const workflow = isManualWorkflow ? getWorkflowTextTool(name) : undefined;
+    const tool = isManualWorkflow ? workflow?.tool : this.getByName(name);
+    if (isManualWorkflow) {
+      if (!workflow) {
+        return { success: false, output: null, error: 'Unsupported workflow tool.', duration_ms: 0 };
+      }
+      if (!input || typeof input !== 'object' || Object.keys(input).length !== 1 ||
+          !Object.hasOwn(input, 'text') || !('text' in input) || typeof input.text !== 'string' ||
+          input.text.length > MAX_WORKFLOW_INPUT) {
+        return { success: false, output: null, error: 'Invalid workflow text.', duration_ms: 0 };
+      }
+    }
     if (!tool) {
       return { success: false, output: null, error: `Tool "${name}" not found. Available: ${Array.from(this.tools.keys()).join(', ')}`, duration_ms: 0 };
     }
@@ -180,31 +212,86 @@ export class ToolRegistry {
     const cancelled: ToolResult = { success: false, output: null, error: "Tool execution cancelled.", duration_ms: 0 };
     if (context.signal.aborted) return cancelled;
 
-    const sessionId = context.sessionId || 'default';
+    const prepared = !isManualWorkflow ? prepareUtilityInput(tool, input) : undefined;
+    if (prepared && 'error' in prepared) return { success: false, output: null, error: prepared.error, duration_ms: 0 };
+    const utility = prepared && 'input' in prepared ? prepared : undefined;
+    if (utility) input = utility.input;
 
-    const workspace = tool.name.startsWith('Workspace.') ? getWorkspace(sessionId) : undefined;
-    if (tool.name.startsWith('Workspace.') && !workspace) {
+    const sessionId = context.sessionId || 'default';
+    const actor = workflow ? 'manual-workflow' : 'agent';
+
+    const attachment = tool === ReadAttachmentTool ? findAttachment(input, context) : undefined;
+    const attachmentDestination = attachment ? context.attachmentDestination?.() : undefined;
+    if (tool === ReadAttachmentTool && (!attachment || !attachmentDestination)) {
+      return { success: false, output: null,
+        error: !attachment
+          ? 'No matching attachment is available for this task. Select it again.'
+          : 'Attachment content is available only when using local Ollama.', duration_ms: 0 };
+    }
+    const isNewText = tool === CreateWorkspaceTextTool;
+    const outputFolder = isNewText ? getOutputFolder(sessionId) : undefined;
+    const proposal = outputFolder ? newTextProposal(input) : undefined;
+    if (isNewText && (!outputFolder || !proposal || !context.runId)) {
+      return { success: false, output: null, error: !outputFolder
+        ? 'Create new text files only in the desktop app with a selected output folder.'
+        : !context.runId ? 'No active run for this output folder.'
+        : 'Use a simple .txt name and no more than 4 KiB of plain UTF-8 text.', duration_ms: 0 };
+    }
+    const isReadWorkspace = !isNewText && tool.name.startsWith('Workspace.');
+    const workspace = isReadWorkspace ? getWorkspace(sessionId) : undefined;
+    if (isReadWorkspace && !workspace) {
       return { success: false, output: null, error: 'Choose a workspace folder in this session first.', duration_ms: 0 };
     }
     if (workspace && tool.name === 'Workspace.readText' &&
       (typeof (input as { path?: unknown } | null)?.path !== 'string' || !workspace.files.has((input as { path: string }).path))) {
       return { success: false, output: null, error: 'File is not in this selected workspace.', duration_ms: 0 };
     }
-    // A remembered read approval applies only to this file in this grant, not
-    // every file in the directory, nor a subsequently selected directory.
-    const permissionScope = workspace && (tool.name === 'Workspace.readText'
-      ? JSON.stringify([workspace.id, (input as { path: string }).path]) : workspace.id);
+    const workspaceDestination = workspace || outputFolder ? context.workspaceDestination?.() : undefined;
+    const approvedDestination = destinationKey(workspaceDestination);
+    if ((workspace || outputFolder) && !approvedDestination) {
+      return { success: false, output: null, error: 'The selected model destination could not be verified for workspace access.', duration_ms: 0 };
+    }
+    // A remembered approval applies to this selection and exact recipient, not
+    // a different provider, model, custom API path, file, or later directory.
+    const permissionScope = workspace && JSON.stringify([workspace.id,
+      tool.name === 'Workspace.readText' ? (input as {path: string}).path : null, approvedDestination]);
+    const workspaceChanged = () => workspace &&
+      (workspace !== getWorkspace(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
+    const outputChanged = () => outputFolder &&
+      (outputFolder !== getOutputFolder(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
     await auditService.writeLog({
       session_id: sessionId,
       event_type: 'tool_execution_start',
-      actor: 'agent',
+      actor,
       tool_name: tool.name,
     });
 
     try {
-      const isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope);
+      let isGranted: boolean;
+      if (attachment) {
+        isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
+          `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript`,
+          context.signal, true);
+      } else if (outputFolder && proposal && workspaceDestination) {
+        const producer = `${workspaceDestination.provider}/${workspaceDestination.model} (${workspaceDestination.endpoint})`;
+        isGranted = await permissionManager.checkPermission(tool.name, 'workspace:new-text',
+          `create one new text file drafted by ${producer}, without replacing any existing file`, context.signal, true, {
+            target: outputTarget(outputFolder, proposal), content: proposal.text,
+            followup: 'Allow once opens a desktop confirmation. The file is created only after you confirm there too.',
+          });
+      } else if (workflow) {
+        // An approval belongs to this step alone, not another step, a future
+        // run, or any agent, workspace, or attachment permission.
+        isGranted = await permissionManager.checkPermission(tool.name, workflow.permission,
+          `${workflow.action}. No text is sent to a model.`, context.signal, true);
+      } else {
+        isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope, workspaceDestination, utility?.json);
+      }
       if (context.signal.aborted) throw new Error(cancelled.error);
-      if (workspace && workspace !== getWorkspace(sessionId)) throw new Error('Workspace selection changed. Request access again.');
+      if (attachment && (attachment !== findAttachment(input, context)
+        || attachmentDestination !== context.attachmentDestination?.())) throw new Error('Attachment access changed. Select it again.');
+      if (workspaceChanged()) throw new Error('Workspace selection or model destination changed. Request access again.');
+      if (outputChanged()) throw new Error('Output folder or model destination changed. Request access again.');
       if (!isGranted) {
         throw new PermissionDeniedError(`Permission denied for ${tool.name}`);
       }
@@ -212,35 +299,57 @@ export class ToolRegistry {
       await auditService.writeLog({
         session_id: sessionId,
         event_type: 'tool_execution_end',
-        actor: 'agent',
+        actor,
         tool_name: tool.name,
         success: false,
         details: { reason: context.signal.aborted ? 'cancelled' : 'permission_not_granted' },
       });
-      return context.signal.aborted ? cancelled : { success: false, output: null, error: e.message, duration_ms: 0 };
+      return context.signal.aborted ? cancelled : {
+        success: false,
+        output: null,
+        error: e.message,
+        errorCode: e instanceof PermissionDeniedError ? 'permission_denied' : undefined,
+        duration_ms: 0,
+      };
     }
 
     const startTime = Date.now();
     try {
-      const result = await tool.execute(input, context);
+      const result = outputFolder && proposal
+        ? await commitNewText(outputFolder, proposal, context)
+        : await tool.execute(input, context);
       const duration_ms = Date.now() - startTime;
 
       await auditService.writeLog({
         session_id: sessionId,
         event_type: 'tool_execution_end',
-        actor: 'agent',
+        actor,
         tool_name: tool.name,
         success: result.success,
         details: { duration_ms },
       });
 
+      // The audit write above can yield to a cancel, disconnect, or folder
+      // replacement. Recheck grants immediately before handing any output back
+      // to the model, not just before the File read.
+      if (context.signal.aborted) return cancelled;
+      if (workspaceChanged()) {
+        return { success: false, output: null, error: 'Workspace selection or model destination changed. Request access again.', duration_ms };
+      }
+      if (outputChanged()) {
+        return { success: false, output: null, error: 'Output folder or model destination changed. Check the selected folder for any already confirmed file.', duration_ms };
+      }
+      if (attachment && (attachment !== findAttachment(input, context)
+        || attachmentDestination !== context.attachmentDestination?.())) {
+        return { success: false, output: null, error: 'Attachment access changed. Select it again.', duration_ms };
+      }
       return { ...result, duration_ms };
     } catch (e: any) {
       const duration_ms = Date.now() - startTime;
       await auditService.writeLog({
         session_id: sessionId,
         event_type: 'tool_execution_end',
-        actor: 'agent',
+        actor,
         tool_name: tool.name,
         success: false,
         details: { duration_ms },

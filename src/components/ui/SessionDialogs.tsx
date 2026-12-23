@@ -7,8 +7,7 @@ import { AlertTriangle } from 'lucide-react';
  *
  * Tauri's WebView2 host does not implement `prompt()` — it returns null without
  * showing anything, so "Rename session" silently did nothing on Windows. These
- * also match the app's theme instead of rendering an OS-chrome dialog on top of
- * a frameless window.
+ * also match the app's theme instead of rendering a browser-style prompt.
  */
 
 const overlayClasses =
@@ -123,15 +122,20 @@ export const ConfirmDialog: React.FC<{
   title: string;
   description?: string;
   confirmLabel?: string;
+  confirmDisabled?: boolean;
   destructive?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
-}> = ({ open, title, description, confirmLabel = 'Confirm', destructive = false, onConfirm, onCancel }) => {
+}> = ({ open, title, description, confirmLabel = 'Confirm', confirmDisabled = false, destructive = false, onConfirm, onCancel }) => {
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (open) requestAnimationFrame(() => confirmRef.current?.focus());
-  }, [open]);
+    if (open) {
+      const frame = requestAnimationFrame(() => (confirmDisabled ? cancelRef : confirmRef).current?.focus());
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [open, confirmDisabled]);
 
   useDismissOnEscape(open, onCancel);
 
@@ -171,6 +175,7 @@ export const ConfirmDialog: React.FC<{
             <div className="mt-5 flex items-center justify-end gap-2 border-t border-border-subtle px-5 py-4">
               <button
                 onClick={onCancel}
+                ref={cancelRef}
                 className="rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-text-secondary transition-colors hover:bg-hover-overlay"
                 type="button"
               >
@@ -179,7 +184,8 @@ export const ConfirmDialog: React.FC<{
               <button
                 ref={confirmRef}
                 onClick={onConfirm}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-colors ${
+                disabled={confirmDisabled}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                   destructive ? 'bg-red-600 hover:bg-red-500' : 'bg-accent-purple hover:bg-accent-purple/90'
                 }`}
                 type="button"

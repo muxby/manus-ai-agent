@@ -1,10 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getWorkspace, revokeWorkspace, selectWorkspace, workspaceTools } from '../../src/tools/workspace';
 import { globalRegistry } from '../../src/tools/registry';
+import { auditService } from '../../src/agent-core/security/audit';
+import { permissionManager, type PermissionRequest } from '../../src/agent-core/security/permissions';
 import type { ToolContext } from '../../src/tools/types';
 
+const localModel = {provider:'ollama', model:'qwen2.5:1.5b', endpoint:'http://127.0.0.1:11434'};
 const ctx = (id = 'workspace-a'): ToolContext => ({
   sessionId: id, signal: new AbortController().signal, onProgress() {}, workingDirectory: '',
+  workspaceDestination: () => localModel,
 });
 function picked(relativePath: string, text: string | Uint8Array = 'sample') {
   const f = new Blob([text as BlobPart]) as unknown as File;
@@ -12,7 +16,13 @@ function picked(relativePath: string, text: string | Uint8Array = 'sample') {
   return f;
 }
 const [list, read] = workspaceTools;
-afterEach(() => { revokeWorkspace('workspace-a'); revokeWorkspace('workspace-b'); vi.restoreAllMocks(); });
+afterEach(() => {
+  permissionManager.removeAllListeners('request');
+  for (const permission of permissionManager.getPermissions()) {
+    if (permission.tool_category.startsWith('workspace:')) permissionManager.revokePermission(permission.id);
+  }
+  revokeWorkspace('workspace-a'); revokeWorkspace('workspace-b'); vi.restoreAllMocks();
+});
 
 describe('explicit read-only workspace capability', () => {
   it('lists sorted relative file names and only reads exact selected text files', async () => {
@@ -72,4 +82,75 @@ describe('explicit read-only workspace capability', () => {
     expect(r.success).toBe(false);
     expect(r.output).toBeNull();
   });
+  it.each([
+    ['Workspace.readText', {path:'a.txt'}],
+    ['Workspace.listFiles', {}],
+  ])('does not deliver %s after revocation during the final audit write', async (name, input) => {
+    selectWorkspace('workspace-a', [picked('demo/a.txt', 'private test marker')]);
+    vi.spyOn(globalRegistry, 'checkPermissionsSafe').mockResolvedValue(true);
+    let release!: () => void;
+    const writer = auditService.writeLog.bind(auditService);
+    const audit = vi.spyOn(auditService, 'writeLog').mockImplementation(async entry => {
+      if (entry.event_type === 'tool_execution_end') {
+        expect(entry.success).toBe(true); // The local File operation already returned its result.
+        await new Promise<void>(done => { release = done; });
+      }
+      return writer(entry);
+    });
+    const pending = globalRegistry.execute(name, input, ctx());
+    await vi.waitFor(() => expect(audit).toHaveBeenCalledTimes(2));
+    revokeWorkspace('workspace-a');
+    release();
+    await expect(pending).resolves.toMatchObject({success:false, output:null, error:'Workspace selection or model destination changed. Request access again.'});
+  });
+
+  it('requires explicit permission for another provider, model, or endpoint after remembered local access', async () => {
+    const file = picked('demo/a.txt','private fixture');
+    const reads = vi.spyOn(file,'arrayBuffer');
+    selectWorkspace('workspace-a',[file]);
+    const prompts: PermissionRequest[] = [];
+    permissionManager.on('request', (prompt, respond) => {
+      prompts.push(prompt);
+      respond({granted:prompts.length === 1,scope:prompts.length === 1 ? 'always' : 'once'});
+    });
+    const readAt = (target: typeof localModel) => globalRegistry.execute('Workspace.readText',{path:'a.txt'},
+      {...ctx(),workspaceDestination:()=>target});
+    await expect(readAt(localModel)).resolves.toMatchObject({success:true,output:{text:'private fixture'}});
+    await expect(readAt({...localModel})).resolves.toMatchObject({success:true});
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].actionDescription).toContain('ollama/qwen2.5:1.5b (http://127.0.0.1:11434)');
+    for (const other of [
+      {provider:'openai',model:'gpt-test',endpoint:'https://external.invalid/v1'},
+      {...localModel,endpoint:'http://127.0.0.1:11435'},
+      {...localModel,model:'different:1b'},
+    ]) {
+      await expect(readAt(other)).resolves.toMatchObject({success:false,output:null,errorCode:'permission_denied'});
+      expect(prompts.at(-1)?.actionDescription).toContain(`${other.provider}/${other.model} (${other.endpoint})`);
+    }
+    expect(prompts).toHaveLength(4);
+    expect(new Set(prompts.map(p => p.category)).size).toBe(4);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses unknown or changed recipient without reading file bytes', async () => {
+    const file = picked('demo/a.txt');
+    const reads = vi.spyOn(file,'arrayBuffer');
+    selectWorkspace('workspace-a',[file]);
+    let destination: typeof localModel | undefined = undefined;
+    const request = () => globalRegistry.execute('Workspace.readText',{path:'a.txt'},
+      {...ctx(),workspaceDestination:()=>destination});
+    const prompt = vi.fn((_request, respond) => {
+      destination = {...localModel,endpoint:'http://127.0.0.1:11435'};
+      respond({granted:true,scope:'once'});
+    });
+    permissionManager.on('request',prompt);
+    await expect(request()).resolves.toMatchObject({success:false,output:null});
+    expect(prompt).not.toHaveBeenCalled();
+    destination = localModel;
+    await expect(request()).resolves.toMatchObject({success:false,output:null,
+      error:'Workspace selection or model destination changed. Request access again.'});
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(reads).not.toHaveBeenCalled();
+  });
+
 });

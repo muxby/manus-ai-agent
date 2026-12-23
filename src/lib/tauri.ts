@@ -3,6 +3,11 @@
  * Task 3: Uses SecretManager instead of hardcoded keytar service name
  */
 
+import { extractMarkupText, parseWebUrl, truncateText, validateJsonText } from './localTextUtilities';
+import { convertColor, convertIntegerBase, decodeBase64Text, encodeBase64Text } from './localConversions';
+import { isTerminal, type RunScope } from '../agent-core/runScope';
+import type { AgentEvent } from '../agent-core/types';
+import { readNativeMemory } from '../agent-core/os/MemoryMonitor';
 import { backendAdapter } from "../ipclib/BackendAdapter";
 import { secretManager } from "../secrets/SecretManager";
 import { invoke } from "./ipc";
@@ -13,7 +18,7 @@ export { invoke } from "./ipc";
 type EventHandler = (event: any) => void;
 
 const localListeners = new Map<string, Set<EventHandler>>();
-let localAgentRunning = false;
+let localActiveRun: RunScope | null = null;
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && (
@@ -162,15 +167,7 @@ export const fileops = {
 
 // System operations
 export const system = {
-  async getMemory(): Promise<any> {
-    return {
-      total_mb: 16384,
-      used_mb: 8192,
-      available_mb: 8192,
-      usage_percent: 50,
-      manus_rss_mb: 256,
-    };
-  },
+  getMemory: readNativeMemory,
   async getProcesses(): Promise<any[]> {
     return [
       { pid: 1, name: 'init', cpu_percent: 0.1, memory_mb: 10 },
@@ -374,18 +371,13 @@ export const util = {
     return JSON.stringify(JSON.parse(json), null, 2);
   },
   async validateJson(json: string): Promise<any> {
-    try {
-      const parsed = JSON.parse(json);
-      return { valid: true, keys: Object.keys(parsed).length, depth: 1 };
-    } catch (e: any) {
-      return { valid: false, error: e.message };
-    }
+    return validateJsonText(json);
   },
-  async base64Encode(data: string): Promise<string> {
-    return btoa(data);
+  async base64Encode(data: string, urlSafe = false): Promise<string> {
+    return encodeBase64Text(data, urlSafe);
   },
   async base64Decode(data: string): Promise<string> {
-    return atob(data);
+    return decodeBase64Text(data);
   },
   async textHash(text: string, algorithm?: string): Promise<string> {
     if (algorithm === 'md5') {
@@ -427,34 +419,7 @@ export const util = {
     return text.replace(/[\\`*_{}[\]()#+\-.!]/g, '\\$&');
   },
   async colorConvert(color: string, targetFormat: string): Promise<string> {
-    // Parse hex, rgb, hsl
-    let r = 0, g = 0, b = 0;
-    const hexMatch = color.match(/^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i);
-    if (hexMatch) {
-      r = parseInt(hexMatch[1], 16); g = parseInt(hexMatch[2], 16); b = parseInt(hexMatch[3], 16);
-    } else {
-      const rgbMatch = color.match(/rgb\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i);
-      if (rgbMatch) { r = +rgbMatch[1]; g = +rgbMatch[2]; b = +rgbMatch[3]; }
-    }
-    const fmt = targetFormat.toLowerCase();
-    if (fmt === 'hex') return `#${r.toString(16).padStart(2,'0')}${g.toString(16).padStart(2,'0')}${b.toString(16).padStart(2,'0')}`;
-    if (fmt === 'rgb') return `rgb(${r}, ${g}, ${b})`;
-    if (fmt === 'hsl') {
-      const rf = r/255, gf = g/255, bf = b/255;
-      const max = Math.max(rf,gf,bf), min = Math.min(rf,gf,bf);
-      let h=0, s=0, l=(max+min)/2;
-      if (max !== min) {
-        const d = max - min;
-        s = l > 0.5 ? d/(2-max-min) : d/(max+min);
-        switch(max) {
-          case rf: h = ((gf-bf)/d + (gf<bf?6:0))/6; break;
-          case gf: h = ((bf-rf)/d + 2)/6; break;
-          default: h = ((rf-gf)/d + 4)/6;
-        }
-      }
-      return `hsl(${Math.round(h*360)}, ${Math.round(s*100)}%, ${Math.round(l*100)}%)`;
-    }
-    return `hsv(${r}, ${g}, ${b})`;
+    return convertColor(color, targetFormat);
   },
   async cronNextFire(cron: string, count?: number): Promise<string> {
     return new Date(Date.now() + 3600000).toISOString();
@@ -472,7 +437,7 @@ export const util = {
     return Math.floor(min + Math.random() * (max - min + 1));
   },
   async htmlToText(html: string): Promise<string> {
-    return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    return extractMarkupText(html);
   },
   async jsonSchemaValidate(dataStr: string, schemaStr: string): Promise<string> {
     try {
@@ -488,8 +453,8 @@ export const util = {
       return `Invalid: ${e.message}`;
     }
   },
-  async numberBaseConvert(num: number, fromBase: number, toBase: number): Promise<string> {
-    return num.toString(toBase);
+  async numberBaseConvert(input: string, fromBase?: number, toBase?: number): Promise<string> {
+    return convertIntegerBase(input, fromBase, toBase);
   },
   async readFileLines(filepath: string, start?: number, end?: number): Promise<string> {
     // In browser context, this is a stub. Real implementation via Rust backend.
@@ -499,16 +464,10 @@ export const util = {
     return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   },
   async textTruncate(text: string, maxLength: number, suffix?: string): Promise<string> {
-    const s = suffix ?? '...';
-    return text.length > maxLength ? text.slice(0, Math.max(0, maxLength - s.length)) + s : text;
+    return truncateText(text, maxLength, suffix);
   },
   async urlParse(url: string): Promise<any> {
-    try {
-      const u = new URL(url);
-      return { protocol: u.protocol, host: u.host, pathname: u.pathname, search: u.search, hash: u.hash };
-    } catch {
-      return { error: 'Invalid URL' };
-    }
+    return parseWebUrl(url);
   },
   async wordCount(text: string): Promise<number> {
     return text.split(/\s+/).filter(Boolean).length;
@@ -535,44 +494,44 @@ export const vault = {
 
 // Agent IPC helpers for frontend-to-backend agent control
 export const agentIPC = {
-  start: async (_text: string, _sessionId?: string) => {
+  start: async (text: string, scope: RunScope) => {
     if (isTauriRuntime()) {
-      return invoke('agent_start', { text: _text, sessionId: _sessionId });
+      return invoke('agent_start', { text, ...scope });
     }
-
-    const sessionId = _sessionId || `session_${Date.now()}`;
-    localAgentRunning = true;
-    emitLocalEvent('agent:start', { text: _text, sessionId });
+    if (localActiveRun) throw new Error('Agent is already running');
+    if (!localListeners.get('agent:start')?.size) throw new Error('The agent is not ready. Try again.');
+    localActiveRun = { ...scope };
+    emitLocalEvent('agent:start', { text, ...localActiveRun });
   },
-  abort: async () => {
+  abort: async (runId: string) => {
     if (isTauriRuntime()) {
-      return invoke('agent_abort');
+      return invoke('agent_abort', { runId });
     }
-
-    localAgentRunning = false;
+    if (localActiveRun?.runId !== runId) return;
+    const scope = localActiveRun;
+    localActiveRun = null;
     emitLocalEvent('agent:event', {
       type: 'error',
       message: 'Agent was aborted by user.',
       recoverable: true,
       timestamp: Date.now(),
+      ...scope,
     });
   },
-  isRunning: async () => {
+  isRunning: async (runId?: string) => {
     if (isTauriRuntime()) {
-      return invoke<boolean>('is_agent_running');
+      return invoke<boolean>('is_agent_running', { runId });
     }
-
-    return localAgentRunning;
+    return Boolean(localActiveRun && (runId === undefined || localActiveRun.runId === runId));
   },
-  emitEvent: async (_event: any) => {
+  emitEvent: async (runId: string, event: AgentEvent) => {
     if (isTauriRuntime()) {
-      return invoke('emit_agent_event', { event: _event });
+      return invoke('emit_agent_event', { runId, event });
     }
-
-    if (_event?.type === 'final_answer' || _event?.type === 'error') {
-      localAgentRunning = false;
-    }
-    emitLocalEvent('agent:event', _event);
+    if (localActiveRun?.runId !== runId) return;
+    const scopedEvent = { ...event, ...localActiveRun };
+    if (isTerminal(event)) localActiveRun = null;
+    emitLocalEvent('agent:event', scopedEvent);
   },
 };
 

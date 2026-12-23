@@ -12,6 +12,8 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useSettingsStore } from '../../store/useSettingsStore';
+import { canUseDesktopVault } from '../../secrets/SecretManager';
+import { providerAccessPoint } from '../../providers/localOllama';
 
 interface KeyConfig {
   provider: string;
@@ -19,7 +21,7 @@ interface KeyConfig {
   vaultKey: string;
   url: string;
   defaultAccessPoint: string;
-  keyOptional?: boolean;
+  noKey?: boolean;
 }
 
 const KEY_CONFIGS: KeyConfig[] = [
@@ -48,9 +50,9 @@ const KEY_CONFIGS: KeyConfig[] = [
     provider: 'ollama',
     label: 'Ollama Local',
     vaultKey: 'OLLAMA_API_KEY',
-    url: 'http://localhost:11434',
+    url: 'https://ollama.com/download',
     defaultAccessPoint: 'http://localhost:11434',
-    keyOptional: true,
+    noKey: true,
   },
 ];
 
@@ -64,6 +66,8 @@ export const APIKeysSettings: React.FC<{ searchQuery: string }> = ({
 
   const matches = useSettingsFilter(items, searchQuery);
   const isVisible = matches.size > 0;
+  const loadApiKeys = useSettingsStore(s => s.loadApiKeys);
+  useEffect(() => { if (isVisible) void loadApiKeys(); }, [isVisible, loadApiKeys]);
 
   return (
     <SettingsSection title="API Keys & Access Points" isVisible={isVisible}>
@@ -73,8 +77,8 @@ export const APIKeysSettings: React.FC<{ searchQuery: string }> = ({
           <strong className="text-text-primary block mb-1">
             Provider access is controlled here
           </strong>
-          Save the API access point the app should call plus the provider key.
-          Keys are stored in the OS keychain; access points are normal settings.
+          Set an access point for each supported provider. Cloud keys can only be saved in the installed app’s OS keychain.
+          Saved cloud keys can only be used at the official provider access point, not a custom proxy. Local Ollama does not use an API key.
         </div>
       </div>
 
@@ -103,6 +107,7 @@ const APIKeyRow: React.FC<{
     setProviderAccessPoint,
   } = useSettingsStore();
 
+  const vaultSupported = canUseDesktopVault();
   const presence = apiKeys[config.provider];
   const isSaved = !!presence?.saved;
 
@@ -124,12 +129,13 @@ const APIKeyRow: React.FC<{
     setSaving(true);
     setStatusMsg(null);
     try {
-      if (inputVal.trim()) {
-        await setApiKey(config.provider, inputVal.trim());
-      }
-      setProviderAccessPoint(config.provider, accessPointVal.trim());
-      setStatusMsg(inputVal.trim() ? 'Saved key and access point.' : 'Saved access point.');
+      const accessPoint = providerAccessPoint(accessPointVal, config.provider);
+      const key = config.noKey ? '' : inputVal.trim();
+      if (key) await setApiKey(config.provider, key);
+      setProviderAccessPoint(config.provider, accessPoint);
+      setStatusMsg(key ? 'Saved key and access point.' : 'Saved access point.');
       setInputVal('');
+      setShow(false);
     } catch (error: any) {
       setStatusMsg(`Save failed: ${error.message}`);
     } finally {
@@ -142,6 +148,8 @@ const APIKeyRow: React.FC<{
     setStatusMsg(null);
     try {
       await deleteApiKey(config.provider);
+      setInputVal('');
+      setShow(false);
       setStatusMsg('Key deleted from keychain.');
     } catch (error: any) {
       setStatusMsg(`Delete failed: ${error.message}`);
@@ -153,31 +161,35 @@ const APIKeyRow: React.FC<{
   return (
     <SettingRow
       title={`${config.label} Access`}
-      description={`Env: ${config.vaultKey} - Access point: ${providerAccessPoints[config.provider] || config.defaultAccessPoint}`}
+      description={config.noKey ? 'Only a running Ollama server on this computer. No API key is used.' : `Credential: ${config.vaultKey}`}
       isMatch={isMatch}
       searchQuery={searchQuery}
     >
       <div className="flex flex-col gap-2 w-full">
         <div className="flex items-center gap-2 min-h-[20px]">
-          {isSaved && (
+          {!config.noKey && isSaved && (
             <span className="flex items-center gap-1 text-[11px] text-accent-teal font-medium">
               <CheckCircle2 size={12} />
               Key saved
             </span>
           )}
-          {!isSaved && (
+          {(config.noKey || !isSaved) && (
             <span className="text-[11px] text-text-tertiary">
-              {config.keyOptional ? 'Key optional' : 'Key not configured'}
+              {config.noKey ? 'No key required' : !vaultSupported ? 'Key storage unavailable here; use the installed app and OS keychain.' : presence?.unavailable ? 'Could not check the OS keychain. Unlock it or check access.' : !presence ? 'Checking keychain…' : 'Key not configured'}
             </span>
           )}
         </div>
 
         <div className="space-y-1">
-          <label className="text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
+          <label htmlFor={`provider-endpoint-${config.provider}`} className="text-[11px] font-semibold uppercase tracking-wider text-text-tertiary">
             API Access Point
           </label>
           <input
             type="text"
+            id={`provider-endpoint-${config.provider}`}
+            aria-label={`${config.label} API access point`}
+            autoComplete="off"
+            spellCheck={false}
             placeholder={config.defaultAccessPoint}
             value={accessPointVal}
             onChange={(event) => setAccessPointVal(event.target.value)}
@@ -185,26 +197,34 @@ const APIKeyRow: React.FC<{
           />
         </div>
 
-        <div className="relative group">
+        {!config.noKey && <div className="relative group">
           <input
             type={show ? 'text' : 'password'}
-            placeholder={isSaved ? 'Key already saved; paste a new key to replace it' : config.keyOptional ? 'Optional for this provider' : 'Paste your API key here'}
+            aria-label={`${config.label} API key`}
+            disabled={!vaultSupported}
+            autoComplete="off"
+            spellCheck={false}
+            autoCapitalize="none"
+            autoCorrect="off"
+            placeholder={isSaved ? 'Key already saved; paste a new key to replace it' : 'Paste your API key here'}
             value={inputVal}
-            onChange={(event) => setInputVal(event.target.value)}
+            onChange={(event) => {setInputVal(event.target.value); if (!event.target.value) setShow(false);}}
             className="w-full bg-bg-tertiary border border-border-subtle focus:border-accent-purple/40 outline-none rounded-lg py-1.5 pl-3 pr-8 text-sm text-text-primary transition-all font-mono placeholder:text-text-tertiary"
           />
           <button
-            tabIndex={-1}
+            disabled={!vaultSupported || !inputVal}
+            aria-label={`${show ? 'Hide' : 'Show'} entered ${config.label} key`}
+            aria-pressed={show}
             onClick={() => setShow(!show)}
             className="absolute right-2 top-1/2 -translate-y-1/2 text-text-tertiary hover:text-text-primary p-0.5"
             type="button"
           >
             {show ? <EyeOff size={14} /> : <Eye size={14} />}
           </button>
-        </div>
+        </div>}
 
         {statusMsg && (
-          <div className={`text-xs flex items-center gap-1 ${
+          <div role="status" className={`text-xs flex items-center gap-1 ${
             statusMsg.startsWith('Saved') || statusMsg.startsWith('Key deleted')
               ? 'text-accent-teal'
               : 'text-red-400'
@@ -221,7 +241,8 @@ const APIKeyRow: React.FC<{
         <div className="flex items-center gap-2">
           <button
             onClick={handleSave}
-            disabled={(!inputVal.trim() && !accessPointVal.trim()) || saving}
+            disabled={saving || deleting}
+            aria-label={config.noKey ? `Save ${config.label} access point` : `Save ${config.label} access`}
             className="flex-1 flex items-center justify-center gap-1.5 bg-text-primary hover:bg-text-secondary text-bg-primary font-semibold py-1.5 px-3 rounded text-xs transition-colors disabled:opacity-30"
             type="button"
           >
@@ -232,7 +253,7 @@ const APIKeyRow: React.FC<{
           {isSaved && (
             <button
               onClick={handleDelete}
-              disabled={deleting}
+              disabled={saving || deleting}
               className="p-1.5 hover:bg-red-500/10 text-red-500 rounded transition-colors border border-transparent hover:border-red-500/20 disabled:opacity-30"
               title="Delete Key"
               type="button"

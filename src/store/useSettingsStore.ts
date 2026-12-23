@@ -12,6 +12,7 @@ import { ResolvedModelConfig } from '../providers/ProviderRegistry';
 // API key presence metadata — never stores the secret value in the store
 type KeyPresence = {
   saved: boolean;
+  unavailable?: boolean;
   lastUpdated?: number;
 };
 
@@ -20,9 +21,6 @@ interface SettingsState {
   setOnboardingComplete: (complete: boolean) => void;
   shownTips: string[];
   markTipShown: (tipId: string) => void;
-  dismissedUpdateVersion: string | null;
-  dismissedUpdateDate: number | null;
-  setDismissedUpdate: (version: string) => void;
 
   // ── API key presence (not secret values) ────────────────────────────
   apiKeys: Record<string, KeyPresence>;
@@ -44,39 +42,48 @@ const getDefaultModelConfig = (): ResolvedModelConfig => {
   return providerRegistry.getDefaultModelConfig();
 };
 
+// modelConfig is public preference metadata, never a credential container.
+const publicModel = (config: ResolvedModelConfig): ResolvedModelConfig => ({
+  provider: config.provider, model: config.model, baseUrl: config.baseUrl,
+  maxTokens: config.maxTokens, temperature: config.temperature,
+});
+
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set, _get) => ({
       onboarding_complete: false,
       shownTips: [],
-      dismissedUpdateVersion: null,
-      dismissedUpdateDate: null,
       setOnboardingComplete: (complete) => set({ onboarding_complete: complete }),
       markTipShown: (tipId) =>
         set((state) => ({
           shownTips: [...new Set([...state.shownTips, tipId])],
         })),
-      setDismissedUpdate: (version) =>
-        set({ dismissedUpdateVersion: version, dismissedUpdateDate: Date.now() }),
 
       // ── API Keys ─────────────────────────────────────────────────────
       apiKeys: {},
 
       /** Probe each vault key on startup; update presence metadata. */
       loadApiKeys: async () => {
+        const before = _get().apiKeys;
         const presence: Record<string, KeyPresence> = {};
         const providers = providerRegistry.getAllProviders();
         await Promise.all(
           providers.map(async (provider) => {
             try {
               const hasSecret = await secretManager.hasSecret(provider.id);
-              presence[provider.id] = { saved: hasSecret, lastUpdated: hasSecret ? Date.now() : undefined };
+              presence[provider.id] = { saved: hasSecret };
             } catch {
-              presence[provider.id] = { saved: false };
+              presence[provider.id] = { saved: false, unavailable: true };
             }
           })
         );
-        set({ apiKeys: presence });
+        set(state => {
+          const current = { ...state.apiKeys };
+          for (const [id, status] of Object.entries(presence)) {
+            if (current[id] === before[id]) current[id] = status;
+          }
+          return { apiKeys: current };
+        });
       },
 
       /** Store value in secret manager; update presence. */
@@ -92,10 +99,9 @@ export const useSettingsStore = create<SettingsState>()(
 
       /** Remove from secret manager; update presence. */
       deleteApiKey: async (provider) => {
-        try { await secretManager.deleteSecret(provider); } catch { /* ignore if missing */ }
+        await secretManager.deleteSecret(provider);
         set((state) => {
-          const { [provider]: _removed, ...rest } = state.apiKeys;
-          return { apiKeys: rest };
+          return { apiKeys: { ...state.apiKeys, [provider]: { saved: false } } };
         });
       },
 
@@ -105,7 +111,7 @@ export const useSettingsStore = create<SettingsState>()(
       fallbackProviderIds: [],
       setModelConfig: (config) =>
         set((state) => ({
-          modelConfig: { ...state.modelConfig, ...config },
+          modelConfig: publicModel({ ...state.modelConfig, ...config }),
         })),
       setProviderAccessPoint: (provider, accessPoint) =>
         set((state) => {
@@ -125,13 +131,24 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: 'ai-agent-settings',
-      // Only persist modelConfig — NEVER persist secret values
+      // Ignore obsolete credential-bearing fields during hydration. Do not scan,
+      // migrate, or delete credentials; only write safe fields on normal saves.
+      merge: (persisted, current) => {
+        const data = (persisted ?? {}) as Partial<SettingsState>;
+        return {
+          ...current,
+          onboarding_complete: data.onboarding_complete ?? current.onboarding_complete,
+          shownTips: data.shownTips ?? current.shownTips,
+          modelConfig: publicModel({ ...current.modelConfig, ...data.modelConfig }),
+          providerAccessPoints: data.providerAccessPoints ?? current.providerAccessPoints,
+          fallbackProviderIds: data.fallbackProviderIds ?? current.fallbackProviderIds,
+        };
+      },
+      // Only persist public preferences, never a key or its presence.
       partialize: (state) => ({
         onboarding_complete: state.onboarding_complete,
         shownTips: state.shownTips,
-        dismissedUpdateVersion: state.dismissedUpdateVersion,
-        dismissedUpdateDate: state.dismissedUpdateDate,
-        modelConfig: state.modelConfig,
+        modelConfig: publicModel(state.modelConfig),
         providerAccessPoints: state.providerAccessPoints,
         fallbackProviderIds: state.fallbackProviderIds,
       }),
@@ -145,9 +162,5 @@ export const useSettingsStore = create<SettingsState>()(
  * Returns empty string if not found.
  */
 export async function getApiKey(provider: string): Promise<string> {
-  try {
-    return (await secretManager.getSecret(provider)) ?? '';
-  } catch {
-    return '';
-  }
+  return (await secretManager.getSecret(provider)) ?? '';
 }

@@ -14,7 +14,7 @@ interface TipData {
 }
 
 const TIPS: TipData[] = [
-  { id: 'tip1', targetId: 'tip-cmd-k', content: 'Press Cmd+K to open the command palette', placement: 'top' },
+  { id: 'tip1', targetId: 'tip-cmd-k', content: 'Find or change the command palette shortcut in Settings → Keyboard Shortcuts', placement: 'top' },
   { id: 'tip2', targetId: 'tip-drag-files', content: 'Drag files here to add them to your conversation', placement: 'top' },
   { id: 'tip3', targetId: 'tip-agents', content: 'Click @ to invoke specialized agents', placement: 'top' }
 ];

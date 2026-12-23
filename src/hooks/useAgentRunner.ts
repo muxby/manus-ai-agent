@@ -1,14 +1,23 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { listen, agentIPC } from '../lib/tauri';
 import { getApiKey } from '../store/useSettingsStore';
+import { useTaskQueueStore } from '../store/useTaskQueueStore';
+import { useTranscriptStore } from '../store/useTranscriptStore';
+import { collectSessionHistory, conversationScope, decodeQueuedRun } from '../agent-core/sessionHistory';
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
+import { planAgentTask } from '../agent-core/composerBrief';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
-import { AgentEvent, ModelConfig } from '../agent-core/types';
+import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
+import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
+import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
 import { providerRegistry } from '../providers/ProviderRegistry';
+import { cloudCredentialEndpoint } from '../providers/cloudCredentialEndpoint';
+import { isRuntimeProvider, requireRuntimeProvider } from '../providers/runtimeProviders';
+import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint } from '../providers/localOllama';
 
 type ProviderId = ModelConfig['provider'];
 
@@ -19,31 +28,27 @@ interface PersistedSettingsState {
 }
 
 const FALLBACK_PROVIDERS: ProviderId[] = [];
-const VALID_PROVIDERS: ProviderId[] = ['openai', 'anthropic', 'google', 'ollama'];
 
 function readSettingsState(): PersistedSettingsState {
   try {
     const stored = localStorage.getItem('ai-agent-settings');
-    const parsed = stored ? JSON.parse(stored) : null;
-    return parsed?.state || {};
+    if (stored === null) return {};
+    const parsed = JSON.parse(stored);
+    if (!parsed?.state || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) throw Error();
+    return parsed.state;
   } catch {
-    return {};
+    throw Error('Cannot read saved model settings. Choose a supported provider in Settings → AI Models. No provider was contacted.');
   }
-}
-
-function normalizeProvider(provider?: string): ProviderId {
-  return VALID_PROVIDERS.includes(provider as ProviderId)
-    ? provider as ProviderId
-    : 'anthropic';
 }
 
 function loadModelConfig(): ModelConfig {
   const settingsState = readSettingsState();
 
-  if (settingsState.modelConfig) {
+  if (Object.prototype.hasOwnProperty.call(settingsState, 'modelConfig')) {
+    const selected = requireRuntimeProvider(settingsState.modelConfig?.provider);
     const registryDefault = providerRegistry.getDefaultModelConfig();
     return {
-      provider: normalizeProvider(settingsState.modelConfig.provider || registryDefault.provider),
+      provider: selected,
       model: settingsState.modelConfig.model || registryDefault.model,
       baseUrl: settingsState.modelConfig.baseUrl,
       maxTokens: settingsState.modelConfig.maxTokens || registryDefault.maxTokens,
@@ -52,20 +57,20 @@ function loadModelConfig(): ModelConfig {
   }
 
   const stored = localStorage.getItem('manus-model-config');
-  if (stored) {
-    try {
-      const parsed = JSON.parse(stored) as Partial<ModelConfig> & { provider?: string };
-      return {
-        provider: normalizeProvider(parsed.provider),
-        model: parsed.model || 'claude-3-5-sonnet-20241022',
-        apiKey: parsed.apiKey,
-        baseUrl: parsed.baseUrl,
-        maxTokens: parsed.maxTokens || 4096,
-        temperature: parsed.temperature ?? 0.7,
-      };
-    } catch {
-      // fall through
+  if (stored !== null) {
+    let parsed: Partial<ModelConfig>;
+    try { parsed = JSON.parse(stored); } catch {
+      throw Error('Cannot read legacy model settings. Choose a supported provider in Settings → AI Models. No provider was contacted.');
     }
+    // Validate outside the parse catch; never fall through to a default for a saved choice.
+    const selected = requireRuntimeProvider(parsed?.provider);
+    return {
+      provider: selected,
+      model: parsed.model || providerRegistry.getProvider(selected)?.defaultModel || '',
+      baseUrl: parsed.baseUrl,
+      maxTokens: parsed.maxTokens || 4096,
+      temperature: parsed.temperature ?? 0.7,
+    };
   }
 
   return {
@@ -82,7 +87,7 @@ function loadFallbackProviderIds(primaryProvider: ProviderId): ProviderId[] {
     ? settingsFallbacks
     : FALLBACK_PROVIDERS;
 
-  return Array.from(new Set([primaryProvider, ...providerIds.filter((id): id is ProviderId => VALID_PROVIDERS.includes(id as ProviderId))]));
+  return Array.from(new Set([primaryProvider, ...providerIds.filter(isRuntimeProvider)]));
 }
 
 async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: ModelConfig): Promise<ModelConfig | null> {
@@ -96,6 +101,8 @@ async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: Mod
   if (isPrimary && !accessPoint && primaryConfig.baseUrl && primaryConfig.baseUrl !== registryProvider.baseUrl) {
     throw new Error('Confirm the access point for the selected provider in Settings → API Keys before running a task.');
   }
+  const supplied = accessPoint || registryProvider.baseUrl;
+  const destination = providerId === 'ollama' ? supplied : cloudCredentialEndpoint(providerId, supplied);
   const apiKey = providerId === 'ollama' ? '' : await getApiKey(providerId);
 
   if (providerId !== 'ollama' && !apiKey) {
@@ -108,7 +115,7 @@ async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: Mod
     provider: providerId,
     model: providerId === 'ollama' ? model.replace(/^local:/, '') : model,
     apiKey,
-    baseUrl: accessPoint || registryProvider.baseUrl,
+    baseUrl: destination,
     maxTokens: primaryConfig.maxTokens || 4096,
     temperature: primaryConfig.temperature ?? 0.7,
   };
@@ -117,12 +124,14 @@ async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: Mod
 export function useAgentRunner() {
   const agentRef = useRef<Agent | null>(null);
   const acRef = useRef<AbortController | null>(null);
+  const scopeRef = useRef<RunScope | null>(null);
 
   const cleanupRun = useCallback(() => {
     acRef.current?.abort();
     agentRef.current?.abort();
     agentRef.current = null;
     acRef.current = null;
+    scopeRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -130,38 +139,83 @@ export function useAgentRunner() {
     let unlisten: (() => void) | undefined;
 
     listen('agent:start', async (event: {
-      payload: { text: string; sessionId: string };
+      payload: { text: string } & RunScope;
     }) => {
-      const { text, sessionId } = event.payload;
-      if (disposed) return;
+      if (disposed || !isRunScope(event.payload)) return;
+      const { text: payload, sessionId, runId } = event.payload;
+      if (scopeRef.current?.runId === runId || !await agentIPC.isRunning(runId) || disposed) return;
       // A native abort releases the run lock immediately. Superseded
       // callbacks must never publish terminal events for a newer session.
       cleanupRun();
       const ac = new AbortController();
       acRef.current = ac;
+      const runScope = { runId, sessionId };
+      scopeRef.current = runScope;
       const isCurrent = () => !disposed && acRef.current === ac && !ac.signal.aborted;
+      let delivery = Promise.resolve();
+      const emitIfCurrent = (event: AgentEvent) => {
+        if (!isCurrent()) return;
+        const entry = { ...event, timestamp: Date.now() };
+        // Finish must not overtake a pending tool/status event for this run.
+        const pending = delivery.then(async () => {
+          if (isCurrent()) await agentIPC.emitEvent(runId, entry);
+        });
+        delivery = pending.catch(() => { /* a terminal publisher reports bridge failures */ });
+        return pending;
+      };
       let rustAbortUnlisten: (() => void) | undefined;
 
       try {
         rustAbortUnlisten = await listen('agent:event', (evt) => {
           if (
-            evt.payload?.type === 'error' &&
-            evt.payload?.message === 'Agent was aborted by user.'
+            matchesRun(runScope, evt.payload) && evt.payload.type === 'error' &&
+            evt.payload.message === 'Agent was aborted by user.'
           ) {
             ac.abort();
           }
         });
 
-        if (!isCurrent()) return;
+        // Stop may have arrived while the asynchronous event listener was
+        // being registered. Recheck the owned bridge scope before any I/O.
+        if (!isCurrent() || !await agentIPC.isRunning(runId) || !isCurrent()) return;
+        const queued = decodeQueuedRun(payload);
+        if (queued && !useTaskQueueStore.getState().tasks.some(task =>
+          task.id === queued.taskId && task.sessionId === sessionId && task.status === 'running'
+          && task.payload === queued.text)) {
+          throw Error('The queued task no longer matches this session. Please submit it again.');
+        }
+        const text = queued?.text ?? payload;
+        const textOnly = decodeTextOnly(text);
+        const plan = textOnly
+          ? selectTeam(textOnly.objective, { composerMode: textOnly.reviewMode })
+          : planAgentTask(text, queued ? 'verified-composer-queue' : 'direct');
+        if (!plan.objective) throw new Error('Enter a task after the team command.');
         const primaryConfig = loadModelConfig();
-        const providerOrder = loadFallbackProviderIds(primaryConfig.provider);
+        let checkedLocal: ModelConfig | undefined;
+        if (primaryConfig.provider === 'ollama') {
+          const local = await resolveCandidateConfig('ollama', primaryConfig);
+          if (!local) throw Error('The Ollama provider is not configured.');
+          const availability = await checkOllamaAvailability(local.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, local.model, ac.signal);
+          if (!isCurrent()) return;
+          if (availability.kind !== 'available') {
+            // Do not disclose this task to a remote fallback just because
+            // the user-selected local endpoint is unavailable.
+            throw Error(availability.message + ' No other provider was contacted.');
+          }
+          checkedLocal = local;
+        }
+        // Selecting Ollama opts into local-only prompt handling. Even if an
+        // old cloud fallback preference exists, it is not eligible for this run.
+        const providerOrder: ProviderId[] = primaryConfig.provider === 'ollama'
+          ? ['ollama'] : loadFallbackProviderIds(primaryConfig.provider);
         const candidateConfigs = (
-          await Promise.all(providerOrder.map((providerId) => resolveCandidateConfig(providerId, primaryConfig)))
+          await Promise.all(providerOrder.map((providerId) => providerId === 'ollama' && checkedLocal
+            ? checkedLocal : resolveCandidateConfig(providerId, primaryConfig)))
         ).filter((config): config is ModelConfig => Boolean(config));
 
         if (!isCurrent()) return;
         if (candidateConfigs.length === 0) {
-          await agentIPC.emitEvent({
+          await emitIfCurrent({
             type: 'error',
             message: `No runnable model provider found. Add an API key for ${providerOrder.filter((provider) => provider !== 'ollama').join(', ')} or run Ollama locally.`,
             recoverable: true,
@@ -170,7 +224,7 @@ export function useAgentRunner() {
           return;
         }
 
-        await agentIPC.emitEvent({
+        await emitIfCurrent({
           type: 'status_change',
           status: 'thinking',
           message: 'Selecting model provider',
@@ -180,10 +234,33 @@ export function useAgentRunner() {
         const candidates = candidateConfigs.map(config => ({
           label: `${config.provider}/${config.model}`,
           create: () => ProviderFactory.create(config),
+          prepare: config.provider === 'ollama' && primaryConfig.provider !== 'ollama'
+            ? async () => {
+                const availability = await checkOllamaAvailability(config.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, config.model, ac.signal);
+                if (availability.kind !== 'available') throw Error(availability.message);
+              }
+            : undefined,
         }));
+        // After a response begins createRunProvider pins that provider for this
+        // run, including all follow-up observations. Identify it in consent.
+        let attachmentDestination: string | undefined;
+        let workspaceDestination: WorkspaceDestination | undefined;
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
-          const { provider, model } = candidateConfigs[index];
-          await agentIPC.emitEvent({
+          const { provider, model, baseUrl } = candidateConfigs[index];
+          try {
+            const endpoint = providerAccessPoint(baseUrl ?? '', provider);
+            workspaceDestination = endpoint ? {provider, model, endpoint} : undefined;
+            // Raw attachment content remains local-only. The Ollama transport
+            // also refuses redirects after consent.
+            attachmentDestination = provider === 'ollama' && workspaceDestination
+              ? `${provider}/${model} (${new URL(endpoint).origin})` : undefined;
+          } catch {
+            // Reject file transfer if the destination is malformed or could
+            // disclose credentials. Text outside file tools is unaffected.
+            workspaceDestination = undefined;
+            attachmentDestination = undefined;
+          }
+          await emitIfCurrent({
             type: 'orchestrator_event',
             eventType: 'task_delegated',
             agentId: 'model-fallback',
@@ -192,7 +269,7 @@ export function useAgentRunner() {
             timestamp: Date.now(),
           });
         }, async (index) => {
-          await agentIPC.emitEvent({
+          await emitIfCurrent({
             type: 'orchestrator_event',
             eventType: 'sub_agent_failed',
             agentId: 'model-fallback',
@@ -200,49 +277,70 @@ export function useAgentRunner() {
             timestamp: Date.now(),
           });
         });
-        const textOnly = decodeTextOnly(text);
-        const plan = selectTeam(textOnly?.objective ?? text, textOnly?.reviewMode);
-        if (!plan.objective) throw new Error('Enter a task after the team command.');
-        const emitIfCurrent = (event: AgentEvent) =>
-          isCurrent() ? agentIPC.emitEvent({...event, timestamp: Date.now()}) : undefined;
+        const scope = queued ? conversationScope(candidateConfigs) : undefined;
+        const history = queued ? collectSessionHistory(
+          useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
+        ) : [];
+        const finalContext = (usedTools: boolean) => ({
+          taskId: queued?.taskId,
+          // Don't replay even the final summary if it can include tool-derived content.
+          conversationScope: usedTools ? undefined : scope,
+        });
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
           await emitIfCurrent({type:'status_change', status:'thinking', message:'Text only; tools disabled'});
-          const draft = await answerTextOnly(textOnly, plan.objective, provider, ac.signal);
+          const draft = await answerTextOnly(textOnly, plan.objective, provider, ac.signal, history);
           const content = await reviewDraft(plan, draft, provider, ac.signal, emitIfCurrent);
-          await emitIfCurrent({type:'final_answer', content});
+          await emitIfCurrent({type:'final_answer', content, ...finalContext(false)});
           return;
         }
         let heldFinal: Extract<AgentEvent, {type: 'final_answer'}> | undefined;
+        let heldError: Extract<AgentEvent, {type: 'error'}> | undefined;
         let usedTools = false;
         let failedTool: string | undefined;
         const agent = new Agent(provider, globalRegistry, null, (event: AgentEvent) => {
           if (!isCurrent()) return;
+          if (event.type === 'tool_call' || event.type === 'tool_result') usedTools = true;
           if (event.type === 'tool_result') {
-            usedTools = true;
             if (!event.success) failedTool = event.toolName;
           }
-          if (plan.reviewers.length && event.type === 'final_answer') {
+          if (event.type === 'final_answer') {
             // A queue item must not finish until all reviews are finished.
-            heldFinal = event;
+            const final = { ...event, ...finalContext(usedTools) };
+            heldFinal = final;
+          } else if (event.type === 'error') {
+            heldError = event;
           } else {
-            void agentIPC.emitEvent(event);
+            void emitIfCurrent(event)?.catch(() => { /* bridge failures are handled at the terminal event */ });
           }
         });
         agentRef.current = agent;
-        await agent.run(plan.primaryTask, { sessionId, signal: ac.signal });
-        if (!isCurrent() || !heldFinal) return;
+        await agent.run(plan.primaryTask, {
+          sessionId, runId, signal: ac.signal, attachmentTaskId: queued?.taskId,
+          attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
+          workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
+        }, history, plan.objective);
+        if (!isCurrent()) return;
+        if (heldError) {
+          await emitIfCurrent(heldError);
+          return;
+        }
+        if (!heldFinal) return;
         const final = heldFinal;
+        if (!plan.reviewers.length) {
+          await emitIfCurrent(final);
+          return;
+        }
         // Never send failed/denied tool attempts into another generation
         // that might reframe them as successful.
         const content = failedTool
           ? final.content + '\n\nAt least one '+failedTool+' attempt did not complete; additional review skipped.'
           : await reviewDraft(plan, final.content, provider, ac.signal,
               emitIfCurrent, usedTools);
-        if (isCurrent()) await agentIPC.emitEvent({...final, content, timestamp: Date.now()});
+        if (isCurrent()) await emitIfCurrent({...final, content, timestamp: Date.now()});
       } catch (err: any) {
         if (!isCurrent()) return;
-        await agentIPC.emitEvent({
+        await emitIfCurrent({
           type: 'error',
           message: err?.message || String(err),
           timestamp: Date.now(),
@@ -253,20 +351,35 @@ export function useAgentRunner() {
       }
     }).then((fn) => {
       if (disposed) fn();
-      else unlisten = fn;
+      else {
+        unlisten = fn;
+        useAgentRuntimeStore.setState({ ready: true });
+      }
+    }).catch(() => {
+      if (!disposed) useAgentRuntimeStore.setState({ ready: false });
     });
 
     return () => {
       disposed = true;
+      useAgentRuntimeStore.setState({ ready: false });
       cleanupRun();
       if (unlisten) unlisten();
     };
   }, [cleanupRun]);
 
-  const abort = useCallback(() => {
-    cleanupRun();
-    agentIPC.abort();
-  }, [cleanupRun]);
+  const canStopForPermission = useCallback((signal?: AbortSignal) =>
+    Boolean(signal && !signal.aborted && acRef.current && !acRef.current.signal.aborted &&
+      (signal === acRef.current.signal || agentRef.current?.ownsActiveSignal(signal))), []);
 
-  return { abort };
+  const stopForPermission = useCallback((signal?: AbortSignal) => {
+    if (!canStopForPermission(signal)) return;
+    // Cancel the exact pending run before asking IPC to release its lock.
+    // The signal dismisses the prompt and resolves consent as not granted.
+    const scope = scopeRef.current;
+    if (!scope) return;
+    cleanupRun();
+    void agentIPC.abort(scope.runId).catch(() => { /* bridge already closed */ });
+  }, [canStopForPermission, cleanupRun]);
+
+  return { canStopForPermission, stopForPermission };
 }

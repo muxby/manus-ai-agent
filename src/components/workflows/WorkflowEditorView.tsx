@@ -1,35 +1,40 @@
-
-
-
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
   Controls,
   MiniMap,
-  applyNodeChanges,
-  applyEdgeChanges,
-  addEdge,
-  NodeChange,
-  EdgeChange,
-  Edge,
-  Connection,
   Panel,
-  ReactFlowProvider
+  ReactFlowProvider,
+  useReactFlow,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
 import { nodeTypes } from './CustomNodes';
-import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Save, Settings2, Undo2, Redo2 } from 'lucide-react';
+import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Save, Settings2, Undo2, Redo2, AlignLeft, Link2 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 
-const initialNodes = [
-  { id: '1', type: 'UserMessage', position: { x: 250, y: 50 }, data: { label: 'Ask for instructions' } },
-  { id: '2', type: 'ToolCall', position: { x: 250, y: 150 }, data: { label: 'Read README.md' } },
-];
-const initialEdges = [
-  { id: 'e1-2', source: '1', target: '2', animated: true },
-];
+import {
+  createHistory, isWorkflowNodeKind, parseDraft, sampleGraph,
+  serializeDraft, WORKFLOW_DRAFT_KEY, workflowReducer,
+} from './workflowDraft';
+import type { WorkflowGraph } from './workflowDraft';
+import { MAX_WORKFLOW_INPUT, MAX_WORKFLOW_STEPS, startTextWorkflow, validateTextWorkflow } from './textWorkflow';
+
+type WorkflowRun = ReturnType<typeof startTextWorkflow>;
+type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
+
+function loadDraft() {
+  try {
+    const raw = window.localStorage.getItem(WORKFLOW_DRAFT_KEY);
+    if (raw === null) return { graph: sampleGraph, saved: null, error: '' };
+    const graph = parseDraft(raw);
+    if (graph) return { graph, saved: serializeDraft(graph), error: '' };
+  } catch {
+    return { graph: sampleGraph, saved: null, error: 'Local storage is unavailable. Showing the sample diagram.' };
+  }
+  return { graph: sampleGraph, saved: null, error: 'Could not read the saved draft. Showing the sample diagram.' };
+}
 
 const Sidebar = () => {
   const onDragStart = (event: React.DragEvent, nodeType: string) => {
@@ -38,16 +43,18 @@ const Sidebar = () => {
   };
 
   const steps = [
-    { type: 'UserMessage', label: 'User Message', icon: MessageSquare, color: 'text-blue-500' },
-    { type: 'ToolCall', label: 'Tool Call', icon: Terminal, color: 'text-purple-500' },
-    { type: 'Condition', label: 'Condition', icon: GitBranch, color: 'text-amber-500' },
-    { type: 'Loop', label: 'Loop', icon: Repeat, color: 'text-accent-teal' },
-    { type: 'Parallel', label: 'Parallel Form', icon: SplitSquareHorizontal, color: 'text-pink-500' },
-    { type: 'SubWorkflow', label: 'Sub-Workflow', icon: Workflow, color: 'text-slate-500' },
+    { type: 'UserMessage', label: 'Text input', icon: MessageSquare, color: 'text-blue-500' },
+    { type: 'NormalizeWhitespace', label: 'Normalize whitespace', icon: AlignLeft, color: 'text-accent-teal' },
+    { type: 'CreateSlug', label: 'Create slug', icon: Link2, color: 'text-pink-500' },
+    { type: 'ToolCall', label: 'Word count', icon: Terminal, color: 'text-purple-500' },
+    { type: 'Condition', label: 'Condition', icon: GitBranch, color: 'text-amber-500', diagramOnly: true },
+    { type: 'Loop', label: 'Loop', icon: Repeat, color: 'text-accent-teal', diagramOnly: true },
+    { type: 'Parallel', label: 'Parallel Form', icon: SplitSquareHorizontal, color: 'text-pink-500', diagramOnly: true },
+    { type: 'SubWorkflow', label: 'Sub-Workflow', icon: Workflow, color: 'text-slate-500', diagramOnly: true },
   ];
 
   return (
-    <div className="w-64 bg-bg-secondary border-r border-border-subtle p-4 flex flex-col gap-4">
+    <aside aria-label="Step Library" className="w-64 shrink-0 overflow-y-auto bg-bg-secondary border-r border-border-subtle p-4 flex flex-col gap-4">
        <div className="font-bold text-sm tracking-tight border-b border-border-subtle pb-2">Step Library</div>
        <div className="flex flex-col gap-2">
          {steps.map(s => (
@@ -59,52 +66,84 @@ const Sidebar = () => {
            >
               <s.icon size={16} className={s.color} />
               <span className="text-xs font-semibold">{s.label}</span>
+              {s.diagramOnly && <span className="ml-auto text-[9px] text-text-tertiary">Diagram only</span>}
            </div>
          ))}
        </div>
-    </div>
+    </aside>
   );
 };
 
 const Editor = () => {
-  const [nodes, setNodes] = useState<any[]>(initialNodes);
-  const [edges, setEdges] = useState<any[]>(initialEdges);
-  const { setView } = useAgentStore();
-
-  const onNodesChange = useCallback(
-    (changes: NodeChange[]) => setNodes((nds) => applyNodeChanges(changes, nds) as any),
-    []
-  );
-
-  const onEdgesChange = useCallback(
-    (changes: EdgeChange[]) => setEdges((eds) => applyEdgeChanges(changes, eds)),
-    []
-  );
-
-  const onConnect = useCallback(
-    (params: Connection) => setEdges((eds) => addEdge(params, eds)),
-    []
-  );
+  const [loaded] = useState(loadDraft);
+  const [{ present, past, future }, dispatch] = useReducer(workflowReducer, loaded.graph, createHistory);
+  const [saved, setSaved] = useState(loaded.saved);
+  const [error, setError] = useState(loaded.error);
+  const [textInput, setTextInput] = useState('');
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<{ step: number; total: number; label: string } | null>(null);
+  const [lastRun, setLastRun] = useState<{
+    diagram: string;
+    submittedText: string;
+    outcome: WorkflowOutcome;
+  } | null>(null);
+  const activeRun = useRef<WorkflowRun | null>(null);
+  useEffect(() => () => {
+    activeRun.current?.stop();
+    activeRun.current = null;
+  }, []);
+  const setView = useAgentStore(state => state.setView);
+  const { screenToFlowPosition } = useReactFlow<WorkflowGraph['nodes'][number], WorkflowGraph['edges'][number]>();
+  const serialized = useMemo(() => serializeDraft(present), [present]);
+  const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
+  const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
+  const canRun = !running && !graphProblem && Boolean(textInput.trim());
+  const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
+  const status = error || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
       event.preventDefault();
-
       const type = event.dataTransfer.getData('application/reactflow');
-      if (!type) return;
+      if (activeRun.current || !isWorkflowNodeKind(type)) return;
 
-      const position = { x: event.clientX - 300, y: event.clientY - 100 }; // rough offset approximation
-      const newNode = {
-        id: `node_${Date.now()}`,
-        type,
-        position,
-        data: { label: `New ${type}` },
-      };
-
-      setNodes((nds) => nds.concat(newNode as any));
+      const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      dispatch({
+        type: 'add',
+        node: { id: `node_${crypto.randomUUID()}`, type, position, data: { label: `New ${type}` } },
+      });
     },
-    []
+    [screenToFlowPosition],
   );
+
+  const save = () => {
+    try {
+      window.localStorage.setItem(WORKFLOW_DRAFT_KEY, serialized);
+      setSaved(serialized);
+      setError('');
+    } catch {
+      setError('Could not save on this device. Your diagram is still open.');
+    }
+  };
+
+  const run = async () => {
+    if (activeRun.current || !canRun) return;
+    setLastRun(null);
+    const job = startTextWorkflow(present, textInput, setProgress);
+    activeRun.current = job;
+    setRunning(true);
+    const outcome = await job.outcome;
+    if (activeRun.current !== job) return;
+    activeRun.current = null;
+    setRunning(false);
+    setProgress(null);
+    setLastRun({ diagram: serialized, submittedText: textInput, outcome });
+  };
+
+  const close = () => {
+    if (dirty && !window.confirm('Discard unsaved changes to this workflow?')) return;
+    setView('workspace');
+  };
 
   const onDragOver = useCallback((event: React.DragEvent) => {
     event.preventDefault();
@@ -117,21 +156,21 @@ const Editor = () => {
           <div className="flex items-center gap-4">
              <Workflow size={20} className="text-accent-teal" />
              <div>
-                <h1 className="text-sm font-bold">Data Extraction Pipeline</h1>
-                <p className="text-[10px] text-text-tertiary">Unsaved changes • Last run 10m ago</p>
+                <h1 className="text-sm font-bold">Local text workflow</h1>
+                <p role="status" className="text-[10px] text-text-tertiary">{status}</p>
              </div>
           </div>
           <div className="flex items-center gap-2">
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors" title="Undo"><Undo2 size={16}/></button>
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors" title="Redo"><Redo2 size={16}/></button>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Undo" aria-label="Undo" disabled={running || !past.length} onClick={() => dispatch({ type: 'undo' })}><Undo2 size={16}/></button>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Redo" aria-label="Redo" disabled={running || !future.length} onClick={() => dispatch({ type: 'redo' })}><Redo2 size={16}/></button>
              <div className="w-px h-6 bg-border-subtle mx-1" />
-             <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm">
+             <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm" onClick={save}>
                 <Save size={14}/> Save
              </button>
-             <button className="flex items-center gap-2 bg-accent-teal hover:bg-accent-teal/90 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-lg shadow-accent-teal/20">
+             <button className="flex items-center gap-2 bg-accent-teal hover:bg-accent-teal/90 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-lg shadow-accent-teal/20 disabled:opacity-50" disabled={!canRun} onClick={run} aria-describedby="workflow-run-requirements">
                 <Play size={14}/> Run Now
              </button>
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors ml-2" onClick={() => setView('workspace')}>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors ml-2" onClick={close}>
                 Close
              </button>
           </div>
@@ -141,14 +180,20 @@ const Editor = () => {
           <Sidebar />
           <div className="flex-1 h-full" style={{ background: '#0a0a0a' }}>
              <ReactFlow
-               nodes={nodes}
-               edges={edges}
-               onNodesChange={onNodesChange}
-               onEdgesChange={onEdgesChange}
-               onConnect={onConnect}
+               nodes={present.nodes}
+               edges={present.edges}
+               onNodesChange={changes => dispatch({ type: 'nodes', changes })}
+               onEdgesChange={changes => dispatch({ type: 'edges', changes })}
+               onConnect={connection => dispatch({ type: 'connect', connection })}
+               onDelete={({ nodes, edges }) => dispatch({
+                 type: 'delete', nodeIds: nodes.map(node => node.id), edgeIds: edges.map(edge => edge.id),
+               })}
                onDrop={onDrop}
                onDragOver={onDragOver}
                nodeTypes={nodeTypes}
+               nodesDraggable={!running}
+               nodesConnectable={!running}
+               deleteKeyCode={running ? null : 'Backspace'}
                fitView
                colorMode="dark"
              >
@@ -166,16 +211,33 @@ const Editor = () => {
 
                <Panel position="top-right" className="bg-bg-secondary border border-border-subtle p-2 rounded-lg shadow-xl shadow-black/50 text-xs font-mono text-text-secondary flex flex-col gap-1 w-64">
                    <div className="font-bold border-b border-border-subtle/50 pb-1 mb-1 flex items-center gap-2">
-                     <Settings2 size={14}/> Trigger Configuration
+                     <Settings2 size={14}/> Manual workflow
                    </div>
-                   <label className="flex items-center justify-between text-[10px]">
-                     Type:
-                     <select className="bg-bg-primary border border-border-subtle rounded outline-none p-0.5">
-                       <option>Manual</option>
-                       <option>Schedule (Cron)</option>
-                       <option>Webhook</option>
-                     </select>
-                   </label>
+                   <p id="workflow-run-requirements" className="text-[10px]">
+                     {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} local steps. Word count goes last. Each step needs approval; no AI model is used.`}
+                   </p>
+                   <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>
+                   <textarea
+                     id="workflow-run-text"
+                     className="nodrag nowheel min-h-16 w-full resize-y rounded border border-border-subtle bg-bg-primary p-2"
+                     value={textInput}
+                     placeholder="Enter text for this run"
+                     maxLength={MAX_WORKFLOW_INPUT}
+                     onChange={event => { setTextInput(event.target.value); setLastRun(null); }}
+                     disabled={running}
+                   />
+                   <p role="status" className="break-words text-[10px]">
+                     {running ? (progress ? `Step ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.` : 'Preparing workflow…') :
+                       result?.status === 'done' ? `Word count: ${result.words}` :
+                       result?.status === 'cancelled' ? 'Workflow cancelled. No result was produced.' :
+                       result?.status === 'failed' ? result.message : result?.status === 'text' ? 'Workflow completed.' : ''}
+                   </p>
+                   {result?.status === 'text' && (
+                     <pre aria-label="Final text" className="nowheel max-h-28 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-bg-primary p-2">
+                       {result.output || '(empty text)'}
+                     </pre>
+                   )}
+                   <p className="text-[10px] text-text-tertiary">Run text isn’t saved. Scheduling and webhooks aren’t available.</p>
                </Panel>
              </ReactFlow>
           </div>

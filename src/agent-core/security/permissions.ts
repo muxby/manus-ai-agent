@@ -11,6 +11,8 @@ export interface PermissionRequest {
   category: string;
   actionDescription: string;
   signal?: AbortSignal;
+  onceOnly?: boolean;
+  preview?: { kind?: 'file'; target: string; content: string; followup: string } | { kind: 'utility'; content: string };
 }
 
 export type PermissionResponse = {
@@ -38,19 +40,19 @@ export class PermissionManager extends EventEmitter {
   // Hook for UI to listen and present the dialog
   // Event: 'request' (req: PermissionRequest, callback: (res: PermissionResponse) => void)
 
-  async checkPermission(toolName: string, category: string, actionDescription: string, signal?: AbortSignal): Promise<boolean> {
+  async checkPermission(toolName: string, category: string, actionDescription: string, signal?: AbortSignal, onceOnly = false, preview?: PermissionRequest['preview']): Promise<boolean> {
     if (signal?.aborted) return false;
     // 1. Check if 'always' granted
     const existing = Array.from(this.permissions.values()).find(
       p => p.tool_category === category && p.scope === 'always'
     );
 
-    if (existing) {
+    if (existing && !onceOnly) {
       return existing.granted;
     }
 
     // 2. Check if 'session' granted
-    if (this.sessionGrantedCategories.has(category)) {
+    if (!onceOnly && this.sessionGrantedCategories.has(category)) {
       return true;
     }
 
@@ -66,7 +68,7 @@ export class PermissionManager extends EventEmitter {
         settled = true;
         signal?.removeEventListener('abort', onAbort);
         const { granted, scope } = signal?.aborted ? denied : response;
-        if (scope === 'always' || scope === 'session') {
+        if (!onceOnly && (scope === 'always' || scope === 'session')) {
           const id = crypto.randomUUID();
           try {
             this.addPermission({
@@ -108,7 +110,7 @@ export class PermissionManager extends EventEmitter {
 
       let presented = false;
       try {
-        presented = this.emit('request', { toolName, category, actionDescription, signal }, respond);
+        presented = this.emit('request', { toolName, category, actionDescription, signal, onceOnly, preview }, respond);
       } catch {
         // A broken handler cannot grant permission or keep the request pending.
       }

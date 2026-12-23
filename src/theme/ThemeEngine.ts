@@ -57,7 +57,7 @@ export class ThemeEngine {
     const config = configManager.getSection('themes');
     this.currentThemeId = config.defaultThemeId;
     this.currentMode = this.detectPreferredMode();
-    this.listenForOSChanges();
+    // AppShell applies system changes only when the saved preference is "system".
   }
 
   private detectPreferredMode(): 'dark' | 'light' {
@@ -65,15 +65,6 @@ export class ThemeEngine {
       return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
     return 'dark';
-  }
-
-  private listenForOSChanges(): void {
-    if (typeof window !== 'undefined') {
-      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
-        this.currentMode = e.matches ? 'dark' : 'light';
-        this.apply();
-      });
-    }
   }
 
   getTheme(id?: string): ThemeConfig | undefined {

@@ -446,44 +446,9 @@ export const defaultConfig: UnifiedConfig = {
     },
   },
 
-  mcp: {
-    enableRegistry: true,
-    servers: [
-      {
-        id: 'filesystem',
-        name: 'Filesystem MCP',
-        transport: 'stdio',
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-filesystem'],
-        capabilities: { tools: true, resources: true, prompts: false },
-        authentication: { type: 'none' },
-        healthCheck: { enabled: true, intervalMs: 30000 },
-        enabled: false,
-      },
-      {
-        id: 'github',
-        name: 'GitHub MCP',
-        transport: 'stdio',
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-github'],
-        capabilities: { tools: true, resources: true, prompts: false },
-        authentication: { type: 'api-key' },
-        healthCheck: { enabled: true, intervalMs: 30000 },
-        enabled: false,
-      },
-      {
-        id: 'postgres',
-        name: 'PostgreSQL MCP',
-        transport: 'stdio',
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-postgres'],
-        capabilities: { tools: true, resources: true, prompts: false },
-        authentication: { type: 'none' },
-        healthCheck: { enabled: true, intervalMs: 30000 },
-        enabled: false,
-      },
-    ],
-  },
+  // Legacy config remains parseable, but does not auto-connect or launch anything.
+  // Explicit local discovery endpoints are saved independently in MCP Settings.
+  mcp: { enableRegistry: false, servers: [] },
 
   journeys: {
     definitions: [
