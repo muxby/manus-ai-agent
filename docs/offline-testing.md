@@ -15,7 +15,11 @@ counting them again.
 Generated cases exercise specific code paths. They do not represent separate
 native desktop sessions, live model calls, or comprehensive app coverage.
 The Chromium composer tests separately exercise approval, denial, and model
-response repair through the actual browser UI with a fixture model.
+response repair through the actual browser UI with a fixture model. GitHub
+Actions runs the composer and permission smoke specs in a separate Chromium
+job. It starts a loopback Vite server, intercepts model requests without
+contacting a provider, and needs no keys. These four browser cases are not part
+of either generated matrix.
 
 Run `MANUS_STREAM_CAMPAIGN=1 npm exec -- vitest run` (PowerShell:
 `$env:MANUS_STREAM_CAMPAIGN = "1"; npm.cmd exec -- vitest run`) to enable
