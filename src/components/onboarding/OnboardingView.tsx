@@ -1,3 +1,4 @@
+import { isRuntimeProvider, requireRuntimeProvider } from '@/providers/runtimeProviders';
 /**
  * Onboarding View with Dynamic Journey Configuration
  * Task 14: Dynamic Onboarding, Tips & Notification Flow Configuration
@@ -97,7 +98,7 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
   const [scanning, setScanning] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const providers = providerRegistry.getAllProviders();
+  const providers = providerRegistry.getAllProviders().filter(entry => isRuntimeProvider(entry.id));
   const provider = providerRegistry.getProvider(selectedProvider);
   const isLocal = selectedProvider === 'ollama';
 
@@ -132,6 +133,7 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
     setSaving(true);
     setStatus('');
     try {
+      requireRuntimeProvider(selectedProvider);
       const accessPoint = providerAccessPoint(baseUrl, selectedProvider);
       if (!isLocal && apiKey.trim()) await saveApiKey(selectedProvider, apiKey.trim());
       const model = isLocal ? localModel : provider?.defaultModel;

@@ -238,3 +238,33 @@ describe('agent:start provider selection', () => {
     expect(terminals()).toMatchObject([{type: 'error'}]);
   });
 });
+
+describe('saved unsupported provider privacy', () => {
+  afterEach(() => { mock.cleanup?.(); vi.unstubAllGlobals(); });
+  it.each([
+    ['current: registry-only provider','{"state":{"modelConfig":{"provider":"groq","model":"example"},"fallbackProviderIds":["openai"]}}',null],
+    ['current: missing provider','{"state":{"modelConfig":{"model":"example"},"fallbackProviderIds":["openai"]}}',null],
+    ['current: empty provider','{"state":{"modelConfig":{"provider":"","model":"example"}}}',null],
+    ['current: unreadable settings','bad-json-synthetic-private',null],
+    ['legacy: registry-only provider',null,'{"provider":"cohere","model":"example"}'],
+    ['legacy: invalid provider type',null,'{"provider":false,"model":"example"}'],
+    ['legacy: missing provider',null,'{"model":"example"}'],
+    ['legacy: unreadable settings',null,'not-a-settings-file'],
+  ])('blocks %s before looking up any provider credential, probing or sending a task',async(_label,current,legacy)=>{
+    mock.events.length=0;mock.listeners.clear();vi.resetAllMocks();mock.isRunning.mockResolvedValue(true);
+    vi.stubGlobal('localStorage',{getItem:(key:string)=>key==='ai-agent-settings'?current:key==='manus-model-config'?legacy:null});
+    const transport=vi.fn();vi.stubGlobal('fetch',transport);
+    useAgentRunner();await start();
+    expect(terminals()).toMatchObject([{type:'error',message:expect.stringContaining('No provider was contacted.')}]);
+    expect(mock.getKey).not.toHaveBeenCalled();expect(mock.provider).not.toHaveBeenCalled();expect(transport).not.toHaveBeenCalled();
+    expect(JSON.stringify(mock.events)).not.toContain('synthetic-private');
+  });
+  it('preserves the explicit supported fallback order and ignores unsupported optional entries',async()=>{
+    mock.events.length=0;mock.listeners.clear();vi.resetAllMocks();mock.isRunning.mockResolvedValue(true);
+    mock.getKey.mockResolvedValue('synthetic-only');mock.provider.mockReturnValueOnce(failing).mockReturnValueOnce(answer);
+    settings(['cohere','google','openai','groq','google']);useAgentRunner();await start();
+    expect(mock.getKey.mock.calls.map(([id])=>id)).toEqual(['openai','google']);
+    expect(mock.provider.mock.calls.map(([c])=>c.provider)).toEqual(['openai','google']);
+    expect(terminals()).toMatchObject([{type:'final_answer', content:'done'}]);
+  });
+});
