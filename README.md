@@ -62,7 +62,7 @@ Unsubmitted attachments are cleared on session switch. Submitted files are scope
 
 In the desktop app, choose **Choose output folder** in the composer and select a local folder in the system picker. Ask Manus to create a new `.txt` file. The in-app approval displays the exact path and complete text, and the operating-system confirmation must also be accepted. Keep the Manus window in front when opening either system dialog. Creation is exclusive: an existing file, subdirectory or symlink cannot be overwritten. Only simple names and up to 4 KiB of UTF-8 text are accepted. No native file deletion, arbitrary path writes, or folder reuse across sessions is granted. If a write fails after a new file is allocated, the app reports the failure rather than deleting or claiming it succeeded.
 
-**Disconnect output folder** or reloading the app clears the selection. Text-only mode does not offer this tool. Browser mode remains read-only because its folder API does not provide the same exclusive creation guarantee.
+Folder names must have a Unicode path without control or directional formatting characters, so the destination shown in both confirmations is not shortened or escaped. **Disconnect output folder** or reloading the app clears the selection. Stop cancels the run, but if the system confirmation is already open, dismiss it with **No** or close it. A late **Yes** cannot write after the run or folder access is revoked; Stop does not undo a file already created. Text-only mode does not offer this tool. Browser mode remains read-only because its folder API does not provide the same exclusive creation guarantee.
 
 ## Local text workflows
 

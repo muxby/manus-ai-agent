@@ -1,6 +1,7 @@
 //! A write-only capability for creating one new small UTF-8 .txt file.
 //! No absolute paths, symlink traversal, or read/write/delete operations from an agent.
 use cap_std::ambient_authority;
+use crate::workspace_scope::consent_path;
 use cap_std::fs::{Dir, OpenOptions};
 use same_file::Handle;
 use std::io::{self, Write};
@@ -65,7 +66,9 @@ impl OutputDirectory {
     // OS chooser. Subsequent creation uses this exact open directory rather
     // than looking up an absolute path again.
     pub fn open_selected(path: &Path) -> io::Result<Self> {
+        consent_path(path).map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
         let display_path = path.canonicalize()?;
+        consent_path(&display_path).map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
         let handle = Dir::open_ambient_dir(&display_path, ambient_authority())?;
         let identity = Handle::from_file(handle.try_clone()?.into_std_file())?;
         Ok(Self { handle, identity, display_path })
@@ -151,6 +154,20 @@ mod tests {
         assert_ne!(first.is_ok(), second.is_ok());
         let expected = if first.is_ok() { "first" } else { "second" };
         assert_eq!(fs::read_to_string(tmp.0.join("race.txt")).unwrap(), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ambiguous_selected_or_canonical_path_cannot_become_an_output_capability() {
+        let tmp = TempRoot::new();
+        let destination = tmp.0.join("drafts\u{202e}notes");
+        let alias = tmp.0.join("ordinary-alias");
+        fs::create_dir(&destination).unwrap();
+        std::os::unix::fs::symlink(&destination, &alias).unwrap();
+        for path in [&destination, &alias] {
+            assert_eq!(OutputDirectory::open_selected(path).err().unwrap().kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(destination.read_dir().unwrap().next().is_none());
     }
 
     #[cfg(unix)]

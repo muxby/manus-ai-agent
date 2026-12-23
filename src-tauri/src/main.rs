@@ -7,6 +7,7 @@ mod safe_archive;
 mod scoped_text;
 mod workspace_origin;
 mod workspace_output;
+mod workspace_scope;
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;

@@ -22,6 +22,7 @@ digest = sys.argv[4]
 r = json.loads(report_path.read_text())
 r.update(status="running", method="packaged Tauri + WebKitGTK; real local Ollama; private Xvfb/DBus and loopback-only network")
 processes, logs, driver = [], [], None
+attempt = {}
 
 def save():
     report_path.write_text(json.dumps(r, indent=2) + "\n")
@@ -96,14 +97,20 @@ def transcript():
       return {msgs:t?.messagesBySession?.[s] || [],events:t?.eventsBySession?.[s] || []};
     """)
 
-def submit(task):
+def submit(task, stage):
     t = transcript()
+    attempt.clear()
+    attempt.update(stage=stage, started=time.monotonic(), msgs=len(t["msgs"]),
+                   events=len(t["events"]), chats=chat_count())
+    r["stage"]=stage
+    save()
     box = visible("//textarea[@placeholder='Describe your next objective...']")
     box.send_keys(task)
     btn("Send objective").click()
     return len(t["msgs"]), len(t["events"])
 
 def result(baseline, pattern):
+    attempt["pattern"]=pattern
     def find():
         for msg in transcript()["msgs"][baseline[0]:]:
             if msg["role"] == "assistant" and re.search(pattern, msg["content"], re.I):
@@ -126,6 +133,44 @@ def chat_count():
     # Ollama's own completed /api/chat access records; no direct requests to that route by this test.
     log=(w / "ollama.log").read_text(errors="replace")
     return len(re.findall(r'\|\s*200\s*\|[^\n]+\bPOST\s+"/api/chat"', log))
+
+def failure_state():
+    # Emit only fixed labels, counts and booleans. Do not include model replies,
+    # error messages, task text, markup, endpoint values or raw service logs.
+    if not attempt:
+        return {}
+    info={"stage":attempt["stage"],"elapsed_s":round(time.monotonic()-attempt["started"],1)}
+    try:
+        info["chat_200_since_submit"]=max(0,chat_count()-attempt["chats"])
+        with (w/"ollama.log").open("rb") as src:
+            src.seek(0,2); src.seek(max(0,src.tell()-65536))
+            tail=src.read(65536).decode(errors="replace")
+        info["provider_has_loaded_runner"]=bool(re.search(r"llama runner started|runner started in",tail,re.I))
+        info["provider_has_chat_http_error"]=bool(re.search(r'\|\s*[45]\d\d\s*\|[^\n]+\bPOST\s+"/api/chat"',tail))
+    except (OSError,ValueError):
+        info["provider_diagnostics_unavailable"]=True
+    if driver is not None:
+        try:
+            t=transcript()
+            msgs=t["msgs"][attempt["msgs"]:]
+            events=t["events"][attempt["events"]:]
+            finals=[str(m.get("content","")) for m in msgs if m.get("role")=="assistant"]
+            info.update(user_message_recorded=any(m.get("role")=="user" for m in msgs),
+                        assistant_messages=len(finals),
+                        event_counts={k:sum(e.get("type")==k for e in events)
+                                      for k in ("status_change","final_answer","error","tool_call","tool_result")})
+            pat=attempt.get("pattern")
+            if pat is not None:
+                matches=[m.strip() for m in finals if re.search(pat,m,re.I)]
+                body=driver.find_element(By.TAG_NAME,"body").text
+                info["expected_format_in_transcript"]=bool(matches)
+                info["matching_reply_in_visible_ui"]=any(m in body for m in matches)
+            if attempt["stage"]=="direct-answer":
+                info["expected_number_present_in_reply"]=any(
+                    re.search(r"\b(?:42|forty[\s-]+two)\b",m,re.I) is not None for m in finals)
+        except Exception:
+            info["webview_diagnostics_unavailable"]=True
+    return info
 
 try:
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
@@ -171,25 +216,26 @@ try:
     if chat_count()!=0: raise RuntimeError("Discovery triggered generation")
     check("keyless setup, model discovery, selection and availability checked through native UI")
     btn("Back to workspace").click()
-    direct=submit("/text What is six times seven? Answer with only the number.")
+    direct=submit("/text What is six times seven? Answer with only the number.", "direct-answer")
     result(direct,r'^\s*42[.!]?\s*$')
     wait(lambda: chat_count()>=1)
     check("real local inference produced visible correct answer 42")
     suffix="Use exactly one Action and JSON Action Input first. Wait for the actual tool observation before the Final Answer."
-    baseline=submit("Use Utility.wordCount on this text: copper hummingbird flies over seven green hills. " + suffix)
+    baseline=submit("Use Utility.wordCount on this text: copper hummingbird flies over seven green hills. " + suffix, "allow-once")
     action(baseline,True)
     result(baseline,r'\b(?:7|seven)\b')
     events=transcript()["events"][baseline[1]:]
     assert any(e["type"]=="tool_result" and e["label"]=="Result: Utility.wordCount" and e["success"] and e["detail"]=="7" for e in events)
     wait(lambda: chat_count()>=3)
     check("one-time approval, exact successful tool result 7, and visible model answer")
-    denied=submit("Use Utility.wordCount to count the words in: silver fox crosses river. " + suffix)
+    denied=submit("Use Utility.wordCount to count the words in: silver fox crosses river. " + suffix, "deny")
     action(denied,False)
     visible("//*[normalize-space(text())='Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.']",45)
     de=transcript()["events"][denied[1]:]
     assert any(e["type"]=="tool_result" and e["success"] is False for e in de)
     assert not any(e["type"]=="tool_result" and e["success"] for e in de)
     check("next task prompted again; denial blocked the tool and showed truthful terminal output")
+    r["stage"]="native-close"; save(); attempt.clear()
     driver.quit(); driver=None
     wait(lambda:not pathlib.Path(f"/proc/{pid}").exists(),15)
     r["completed_local_chat_requests"]=chat_count()
@@ -200,6 +246,9 @@ except BaseException as e:
     # No screens, prompts, application files, credentials or model payloads in the evidence artifact.
     r["failure_type"]=type(e).__name__
     r["failed_after"]=r["checks"][-1] if r["checks"] else "preparation"
+    if attempt:
+        r["runtime_diagnostics"]=failure_state()
+        print("SANITIZED RUNTIME:",json.dumps(r["runtime_diagnostics"],sort_keys=True),flush=True)
     print("FAIL after:",r["failed_after"],type(e).__name__,flush=True)
     raise
 finally:
