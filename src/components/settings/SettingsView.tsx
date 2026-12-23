@@ -186,6 +186,7 @@ export const SettingsView: React.FC = () => {
       {/* Header */}
       <div className="h-16 border-b border-border-subtle flex items-center px-6 gap-6 bg-bg-secondary shrink-0">
         <button
+          aria-label="Back to workspace"
           onClick={() => setView('workspace')}
           className="p-2 hover:bg-bg-tertiary rounded-lg transition-colors text-text-tertiary hover:text-text-primary -ml-2"
         >
@@ -241,7 +242,11 @@ export const SettingsView: React.FC = () => {
                   />
                 )}
                 {(activeCategory === 'general' || searchQuery) && <GeneralSettings searchQuery={searchQuery} />}
-                {(activeCategory === 'models' || searchQuery) && <AIModelsSettings searchQuery={searchQuery} />}
+                {(activeCategory === 'models' || searchQuery) && <AIModelsSettings searchQuery={searchQuery} onManageEndpoints={() => {
+                  setActiveCategory('apikeys');
+                  setSearchQuery('');
+                  document.getElementById('settings-content-area')?.scrollTo(0, 0);
+                }} />}
                 {(activeCategory === 'apikeys' || searchQuery) && <APIKeysSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'tools' || searchQuery) && <ToolPermissionsSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'audit' || searchQuery) && <AuditLogSettings searchQuery={searchQuery} />}

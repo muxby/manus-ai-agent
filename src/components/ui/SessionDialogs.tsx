@@ -7,8 +7,7 @@ import { AlertTriangle } from 'lucide-react';
  *
  * Tauri's WebView2 host does not implement `prompt()` — it returns null without
  * showing anything, so "Rename session" silently did nothing on Windows. These
- * also match the app's theme instead of rendering an OS-chrome dialog on top of
- * a frameless window.
+ * also match the app's theme instead of rendering a browser-style prompt.
  */
 
 const overlayClasses =

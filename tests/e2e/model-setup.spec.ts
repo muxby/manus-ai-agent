@@ -31,13 +31,102 @@ test('AI Models checks configuration offline and only discovers local models on 
   await check.click();
   await expect(page.getByText(/No readable API key was found|Could not check local credential storage/)).toBeVisible();
   expect(discoveryCalls).toBe(0);
-  await page.getByRole('button', { name: 'Find Ollama models on localhost:11434' }).click();
+  await page.getByRole('button', { name: 'Find Ollama models' }).click();
   await expect(page.getByText('Found 1 local model(s).')).toBeVisible();
   await page.locator('select').filter({ has: page.locator('option[value="local:test-local"]') }).selectOption('local:test-local');
   await expect(page.getByText(/No readable API key was found|Could not check local credential storage/)).toHaveCount(0);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ai-agent-settings')!).state.modelConfig.baseUrl)).toBeUndefined();
-  await check.click();
-  await expect(page.getByText(/Server availability and model installation were not checked/)).toBeVisible();
-  expect(discoveryCalls).toBe(1);
+  await expect(page.getByRole('status').filter({hasText:'test-local is installed and Ollama is reachable.'})).toBeVisible();
+  expect(discoveryCalls).toBe(2);
   expect(providerCalls).toEqual([]);
+});
+
+test('local setup surfaces connection errors and Manage Endpoints preserves a custom local access point', async ({ page }) => {
+  const appUrl = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+  const original = 'http://localhost:11434/api/tags';
+  const configured = 'http://127.0.0.1:12011/api/tags';
+  const calls: string[] = [];
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === new URL(appUrl).origin) return route.continue();
+    calls.push(url.href);
+    if (url.href === configured) {
+      return route.fulfill({json: {models: [{name: 'qwen2.5:1.5b'}]}});
+    }
+    return route.abort();
+  });
+  const settings = async () => {
+    await page.getByRole('button', {name: /^settings/i}).click();
+    await page.getByRole('button', {name: 'AI Models', exact: true}).click();
+  };
+  await page.goto(appUrl);
+  await page.getByRole('button', {name: /skip setup/i}).click();
+  await settings();
+  const scan = page.getByRole('button', {name: 'Find Ollama models'});
+  await expect(scan).toBeInViewport();
+  await scan.click();
+  await expect(page.getByRole('status').filter({hasText: /Could not reach Ollama/})).toBeVisible();
+  await expect(page.getByText('ollama pull qwen2.5:1.5b', {exact: true})).toBeVisible();
+  await page.getByRole('button', {name: 'Manage Endpoints'}).click();
+  await expect(page.getByText('API Keys & Access Points', {exact: true})).toBeVisible();
+  const local = page.getByRole('textbox', {name: 'Ollama Local API access point'});
+  const save = page.getByRole('button', {name: 'Save Ollama Local access point'});
+  await local.fill('https://other-service.invalid');
+  await save.click();
+  await expect(page.getByRole('status').filter({hasText: /Ollama requires a loopback URL/})).toBeVisible();
+  await local.fill('http://127.0.0.1:12011/');
+  await save.click();
+  await expect(page.getByRole('status').filter({hasText: 'Saved access point.'})).toBeVisible();
+  await page.getByRole('button', {name: 'AI Models', exact: true}).click();
+  await scan.click();
+  await page.getByRole('combobox', {name: 'Choose a local Ollama model'}).selectOption('qwen2.5:1.5b');
+  await expect(page.getByText('Primary model: qwen2.5:1.5b (local, no API key)')).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'qwen2.5:1.5b is installed and Ollama is reachable.'})).toBeVisible();
+  expect(calls).toEqual([original, configured, configured]);
+  await page.reload();
+  await settings();
+  await expect(page.getByRole('combobox', {name: 'Primary reasoning model'})).toHaveValue('local:qwen2.5:1.5b');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ai-agent-settings')!).state)).toMatchObject({
+    modelConfig: {provider: 'ollama', model: 'qwen2.5:1.5b', baseUrl: 'http://127.0.0.1:12011'},
+    providerAccessPoints: {ollama: 'http://127.0.0.1:12011'},
+  });
+});
+
+test('a missing or disconnected primary Ollama model cannot start inference or reach a cloud fallback', async ({ page }) => {
+  const appUrl = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+  const calls: {method: string; url: string}[] = [];
+  let reachable = true;
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === new URL(appUrl).origin) return route.continue();
+    calls.push({method: route.request().method(), url: url.href});
+    if (url.href === 'http://localhost:11434/api/tags' && reachable) {
+      return route.fulfill({json: {models: [{name: 'different:1b'}]}});
+    }
+    return route.abort();
+  });
+  await page.addInitScript(() => {
+    if (localStorage.getItem('ai-agent-settings')) return;
+    localStorage.setItem('ai-agent-settings', JSON.stringify({state: {
+      onboarding_complete: true,
+      modelConfig: { provider: 'ollama', model: 'qwen2.5:1.5b', maxTokens: 4096, temperature: 0.7 },
+      providerAccessPoints: {}, fallbackProviderIds: ['openai'],
+    }, version: 0}));
+  });
+  await page.goto(appUrl);
+  const input = page.locator('textarea').first();
+  await input.fill('/text Answer using the selected model');
+  await input.press('Enter');
+  await expect(page.getByText(/Ollama is reachable, but qwen2.5:1.5b is not installed/).first()).toBeVisible();
+  expect(calls).toEqual([{method:'GET', url:'http://localhost:11434/api/tags'}]);
+
+  reachable = false;
+  await page.getByRole('button', {name: /^settings/i}).click();
+  await page.getByRole('button', {name: 'AI Models', exact: true}).click();
+  await expect(page.getByRole('status').filter({hasText: 'Ollama is unavailable at http://localhost:11434'})).toBeVisible();
+  await page.getByRole('button', {name: 'Back to workspace'}).click();
+  await input.fill('/text Retry without another provider');
+  await input.press('Enter');
+  await expect(page.getByText(/Ollama is unavailable at http:\/\/localhost:11434/).first()).toBeVisible();
+  expect(calls).toEqual(Array.from({length: 3}, () => ({method:'GET', url:'http://localhost:11434/api/tags'})));
 });

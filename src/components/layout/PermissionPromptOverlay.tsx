@@ -11,7 +11,12 @@ interface PendingRequest {
    callback: (res: PermissionResponse) => void;
 }
 
-export const PermissionPromptOverlay: React.FC = () => {
+interface PermissionPromptOverlayProps {
+  canStopTask: (signal?: AbortSignal) => boolean;
+  onStopTask: (signal?: AbortSignal) => void;
+}
+
+export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = ({ canStopTask, onStopTask }) => {
   const [requests, setRequests] = useState<PendingRequest[]>([]);
 
   const pending = useRef(new Map<string, (response: PermissionResponse) => void>());
@@ -52,10 +57,13 @@ export const PermissionPromptOverlay: React.FC = () => {
 
   return (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-      <div className="bg-bg-secondary border border-border-subtle w-full max-w-md rounded-2xl overflow-hidden shadow-2xl flex flex-col p-6 animate-in slide-in-from-bottom-4">
+      <div
+        role="dialog" aria-modal="true" aria-labelledby="permission-required-title"
+        className="bg-bg-secondary border border-border-subtle w-full max-w-md max-h-[calc(100dvh-2rem)] rounded-2xl overflow-y-auto shadow-2xl flex flex-col p-6 animate-in slide-in-from-bottom-4"
+      >
         <div className="flex items-center gap-3 text-amber-500 mb-4">
            <ShieldAlert size={28} />
-           <h2 className="text-xl font-bold">Permission Required</h2>
+           <h2 id="permission-required-title" className="text-xl font-bold">Permission Required</h2>
         </div>
 
         <p className="text-text-secondary text-sm mb-6">
@@ -91,6 +99,16 @@ export const PermissionPromptOverlay: React.FC = () => {
               <span className="font-bold text-red-500 text-sm">Deny</span>
               <span className="text-xs text-red-500/70">Block this action</span>
            </button>
+           {canStopTask(currentRequest.req.signal) && (
+             <button
+               type="button"
+               onClick={() => onStopTask(currentRequest.req.signal)}
+               className="w-full text-left p-3 rounded-lg border border-border-subtle bg-bg-primary hover:bg-bg-tertiary transition-colors flex flex-col"
+             >
+               <span className="font-bold text-sm">Stop task</span>
+               <span className="text-xs text-text-tertiary">Cancel the run without granting access</span>
+             </button>
+           )}
         </div>
       </div>
     </div>

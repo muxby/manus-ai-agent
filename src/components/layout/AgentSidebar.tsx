@@ -339,7 +339,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
 
   return (
     <div className="h-full flex flex-col bg-bg-secondary select-none">
-      {/* Header — branding lives in the titlebar, so this starts at the primary action */}
+      {/* Header — branding lives in the app header, so this starts at the primary action */}
       <div className="p-3 flex flex-col gap-3">
         <button
           onClick={handleNewSession}

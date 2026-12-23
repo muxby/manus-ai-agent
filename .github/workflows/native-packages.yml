@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/native-packages.yml'
+      - '.github/scripts/windows-startup.ps1'
       - 'src/**'
       - 'src-tauri/**'
       - 'package*.json'
@@ -72,6 +73,7 @@ jobs:
       - name: Run native Rust tests on the runner
         run: cargo test --manifest-path src-tauri/Cargo.toml --release --locked --bin manus-tauri
       - name: Verify and collect output
+        id: package_verified
         run: |
           set -euo pipefail
           mkdir -p native-artifacts
@@ -108,7 +110,21 @@ jobs:
             *) exit 1 ;;
           esac
           git rev-parse HEAD > native-artifacts/source-commit.txt
+      - name: Exercise installed Windows application from first launch through close
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: powershell
+        run: ./.github/scripts/windows-startup.ps1
+      - name: Preserve native startup evidence (including partial failures)
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Manus-windows-native-startup-${{ github.event.pull_request.head.sha || github.sha }}
+          path: native-smoke-evidence/windows-startup.json
+          if-no-files-found: warn
+          retention-days: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.package_verified.outcome == 'success'
         with:
           name: Manus-${{ matrix.platform }}-${{ github.event.pull_request.head.sha || github.sha }}
           path: native-artifacts

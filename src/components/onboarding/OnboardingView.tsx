@@ -10,6 +10,7 @@ import { useAgentStore } from '@/store/useAgentStore';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useThemeStore } from '@/store/useThemeStore';
 import { providerRegistry } from '@/providers/ProviderRegistry';
+import { discoverOllamaModels, providerAccessPoint } from '@/providers/localOllama';
 import { userJourneyService } from '@/journeys/UserJourneyService';
 import {
   Brain, Server, Shield, Rocket, Check,
@@ -90,30 +91,67 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
     (data.baseUrl as string) || getDefaultAccessPoint((data.provider as string) || 'anthropic')
   );
   const { setApiKey: saveApiKey, setModelConfig, setProviderAccessPoint } = useSettingsStore();
+  const [localModels, setLocalModels] = useState<string[]>([]);
+  const [localModel, setLocalModel] = useState((data.model as string) ?? '');
+  const [status, setStatus] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const providers = providerRegistry.getAllProviders();
   const provider = providerRegistry.getProvider(selectedProvider);
+  const isLocal = selectedProvider === 'ollama';
 
   const handleProviderChange = (providerId: string) => {
     setSelectedProvider(providerId);
     setBaseUrl(getDefaultAccessPoint(providerId));
+    setApiKey('');
+    setLocalModels([]);
+    setLocalModel('');
+    setStatus('');
+  };
+
+  const findLocal = async () => {
+    setScanning(true);
+    setLocalModels([]);
+    setLocalModel('');
+    setStatus('');
+    try {
+      const models = await discoverOllamaModels(baseUrl);
+      setLocalModels(models);
+      if (models.length === 1) setLocalModel(models[0]);
+      setStatus(models.length ? `Found ${models.length} local model(s).` :
+        'Ollama is running, but no models are installed. Pull a model and scan again.');
+    } catch {
+      setStatus('Could not reach Ollama. Make sure it is running, or use the Windows troubleshooting steps under Settings → AI Models.');
+    } finally {
+      setScanning(false);
+    }
   };
 
   const handleSave = async () => {
-    if (apiKey) {
-      await saveApiKey(selectedProvider, apiKey.trim());
+    setSaving(true);
+    setStatus('');
+    try {
+      const accessPoint = providerAccessPoint(baseUrl, selectedProvider);
+      if (!isLocal && apiKey.trim()) await saveApiKey(selectedProvider, apiKey.trim());
+      const model = isLocal ? localModel : provider?.defaultModel;
+      setProviderAccessPoint(selectedProvider, accessPoint);
+      setModelConfig({
+        provider: selectedProvider,
+        model,
+        baseUrl: accessPoint || undefined,
+        maxTokens: 4096,
+        temperature: 0.7,
+      });
+      setData('provider', selectedProvider);
+      setData('baseUrl', accessPoint);
+      setData('model', model);
+      onNext();
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Could not save the provider settings.');
+    } finally {
+      setSaving(false);
     }
-    setProviderAccessPoint(selectedProvider, baseUrl);
-    setModelConfig({
-      provider: selectedProvider,
-      model: provider?.defaultModel,
-      baseUrl: baseUrl.trim() || undefined,
-      maxTokens: 4096,
-      temperature: 0.7,
-    });
-    setData('provider', selectedProvider);
-    setData('baseUrl', baseUrl);
-    onNext();
   };
 
   return (
@@ -124,7 +162,7 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
         </div>
         <div>
           <h2 className="text-xl font-semibold">Choose Your Model</h2>
-          <p className="text-sm opacity-50">Select an AI provider and enter API key</p>
+          <p className="text-sm opacity-50">Use Ollama without a key, or configure a cloud provider</p>
         </div>
       </div>
 
@@ -134,6 +172,7 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
           {providers.map((p) => (
             <button
               key={p.id}
+              disabled={scanning || saving}
               onClick={() => handleProviderChange(p.id)}
               className={cn(
                 "p-3 rounded-lg border text-left transition-all",
@@ -154,7 +193,11 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
         <input
           type="text"
           value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
+          disabled={scanning || saving}
+          onChange={(e) => {
+            setBaseUrl(e.target.value);
+            if (isLocal) { setLocalModels([]); setLocalModel(''); setStatus(''); }
+          }}
           placeholder={getDefaultAccessPoint(selectedProvider) || 'https://api.example.com/v1'}
           className="w-full px-3 py-2 rounded-lg border border-[var(--color-border-subtle)] bg-transparent text-sm focus:outline-none focus:border-purple-500/50"
         />
@@ -163,25 +206,42 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
         </p>
       </div>
 
-      <div className="space-y-3">
+      {isLocal ? (
+        <div className="space-y-2">
+          <p className="text-sm opacity-70">No API key is needed. Install and open Ollama, then run <code>ollama pull qwen2.5:1.5b</code> in PowerShell or Terminal.</p>
+          <Button type="button" variant="outline" disabled={scanning || saving} onClick={findLocal}>
+            {scanning ? 'Looking for local models…' : 'Find Ollama models'}
+          </Button>
+          {localModels.length > 0 && (
+            <select aria-label="Choose a local Ollama model" value={localModel}
+              onChange={event => setLocalModel(event.target.value)}
+              className="block w-full rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-sm text-text-primary">
+              <option value="" disabled>Choose a local model</option>
+              {localModels.map(model => <option key={model} value={model}>{model}</option>)}
+            </select>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
         <label className="text-sm font-medium">API Key</label>
         <input
           type="password"
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          placeholder={selectedProvider === 'ollama' ? 'Optional for local Ollama' : 'Enter your API key'}
+          placeholder="Enter your API key"
           className="w-full px-3 py-2 rounded-lg border border-[var(--color-border-subtle)] bg-transparent text-sm focus:outline-none focus:border-purple-500/50"
         />
         <p className="text-xs opacity-50">
           Stored securely in your system's keychain via the SecretManager.
         </p>
       </div>
-
+      )}
+      {status && <p role="status" className="text-sm text-text-secondary">{status}</p>}
       <div className="flex justify-between">
         <Button variant="ghost" onClick={onBack} disabled={isFirst}>
           <ChevronLeft className="h-4 w-4 mr-2" /> Back
         </Button>
-        <Button onClick={handleSave} className="gap-2">
+        <Button onClick={handleSave} disabled={saving || scanning || (isLocal && !localModel)} className="gap-2">
           Continue <ChevronRight className="h-4 w-4" />
         </Button>
       </div>
@@ -362,8 +422,8 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-[var(--color-bg-secondary)] rounded-xl border border-[var(--color-border-subtle)] shadow-xl max-w-lg w-full p-6 space-y-6">
+    <div className="absolute inset-0 z-50 flex flex-col overflow-y-auto bg-black/50 p-4 backdrop-blur-sm">
+      <div className="m-auto w-full max-w-lg shrink-0 space-y-6 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-bg-secondary)] p-6 shadow-xl">
         {/* Progress bar */}
         <div className="flex items-center gap-2 mb-4">
           {steps.map((step, i) => (

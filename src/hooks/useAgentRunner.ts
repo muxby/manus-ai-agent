@@ -9,6 +9,7 @@ import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
 import { AgentEvent, ModelConfig } from '../agent-core/types';
 import { providerRegistry } from '../providers/ProviderRegistry';
+import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT } from '../providers/localOllama';
 
 type ProviderId = ModelConfig['provider'];
 
@@ -154,9 +155,26 @@ export function useAgentRunner() {
 
         if (!isCurrent()) return;
         const primaryConfig = loadModelConfig();
-        const providerOrder = loadFallbackProviderIds(primaryConfig.provider);
+        let checkedLocal: ModelConfig | undefined;
+        if (primaryConfig.provider === 'ollama') {
+          const local = await resolveCandidateConfig('ollama', primaryConfig);
+          if (!local) throw Error('The Ollama provider is not configured.');
+          const availability = await checkOllamaAvailability(local.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, local.model, ac.signal);
+          if (!isCurrent()) return;
+          if (availability.kind !== 'available') {
+            // Do not disclose this task to a remote fallback just because
+            // the user-selected local endpoint is unavailable.
+            throw Error(availability.message + ' No other provider was contacted.');
+          }
+          checkedLocal = local;
+        }
+        // Selecting Ollama opts into local-only prompt handling. Even if an
+        // old cloud fallback preference exists, it is not eligible for this run.
+        const providerOrder: ProviderId[] = primaryConfig.provider === 'ollama'
+          ? ['ollama'] : loadFallbackProviderIds(primaryConfig.provider);
         const candidateConfigs = (
-          await Promise.all(providerOrder.map((providerId) => resolveCandidateConfig(providerId, primaryConfig)))
+          await Promise.all(providerOrder.map((providerId) => providerId === 'ollama' && checkedLocal
+            ? checkedLocal : resolveCandidateConfig(providerId, primaryConfig)))
         ).filter((config): config is ModelConfig => Boolean(config));
 
         if (!isCurrent()) return;
@@ -180,6 +198,12 @@ export function useAgentRunner() {
         const candidates = candidateConfigs.map(config => ({
           label: `${config.provider}/${config.model}`,
           create: () => ProviderFactory.create(config),
+          prepare: config.provider === 'ollama' && primaryConfig.provider !== 'ollama'
+            ? async () => {
+                const availability = await checkOllamaAvailability(config.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, config.model, ac.signal);
+                if (availability.kind !== 'available') throw Error(availability.message);
+              }
+            : undefined,
         }));
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
           const { provider, model } = candidateConfigs[index];
@@ -263,10 +287,16 @@ export function useAgentRunner() {
     };
   }, [cleanupRun]);
 
-  const abort = useCallback(() => {
-    cleanupRun();
-    agentIPC.abort();
-  }, [cleanupRun]);
+  const canStopForPermission = useCallback((signal?: AbortSignal) =>
+    Boolean(signal && !signal.aborted && signal === acRef.current?.signal), []);
 
-  return { abort };
+  const stopForPermission = useCallback((signal?: AbortSignal) => {
+    if (!canStopForPermission(signal)) return;
+    // Cancel the exact pending run before asking IPC to release its lock.
+    // The signal dismisses the prompt and resolves consent as not granted.
+    cleanupRun();
+    void agentIPC.abort();
+  }, [canStopForPermission, cleanupRun]);
+
+  return { canStopForPermission, stopForPermission };
 }

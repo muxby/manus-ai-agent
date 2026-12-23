@@ -217,7 +217,13 @@ export class ToolRegistry {
         success: false,
         details: { reason: context.signal.aborted ? 'cancelled' : 'permission_not_granted' },
       });
-      return context.signal.aborted ? cancelled : { success: false, output: null, error: e.message, duration_ms: 0 };
+      return context.signal.aborted ? cancelled : {
+        success: false,
+        output: null,
+        error: e.message,
+        errorCode: e instanceof PermissionDeniedError ? 'permission_denied' : undefined,
+        duration_ms: 0,
+      };
     }
 
     const startTime = Date.now();

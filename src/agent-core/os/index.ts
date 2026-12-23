@@ -6,6 +6,7 @@ import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
 import { readOllamaResponse } from './ollamaStream';
+import { localOllamaEndpoint } from '../../providers/localOllama';
 
 export interface ChatOptions { stop?: string[]; signal?: AbortSignal }
 
@@ -85,7 +86,7 @@ export class OllamaProvider implements ModelProvider {
   private model: string;
 
   constructor(config: ModelConfig) {
-    this.baseUrl = config.baseUrl || 'http://localhost:11434';
+    this.baseUrl = localOllamaEndpoint(config.baseUrl);
     this.model = (config.model || 'llama3.2').replace(/^local:/, '');
   }
 
@@ -93,6 +94,8 @@ export class OllamaProvider implements ModelProvider {
     const response = await fetch(`${this.baseUrl}/api/chat`, {
       method: 'POST',
       signal: options?.signal,
+      credentials: 'omit',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: this.model,

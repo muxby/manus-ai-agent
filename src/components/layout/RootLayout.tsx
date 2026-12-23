@@ -1,7 +1,6 @@
 
-import React, { useEffect } from 'react';
-import { Titlebar } from './Titlebar';
-import { DesktopResizeHandles } from './DesktopResizeHandles';
+import React from 'react';
+import { AppHeader } from './AppHeader';
 import { UpdateNotification } from './UpdateNotification';
 import { PermissionPromptOverlay } from './PermissionPromptOverlay';
 import { CommandPalette } from './CommandPalette';
@@ -11,7 +10,6 @@ import { ApprovalCenter } from '../agent/ApprovalCenter';
 import { Settings } from 'lucide-react';
 import { useNotifications } from '../../hooks/useNotifications';
 import { useAgentRunner } from '../../hooks/useAgentRunner';
-import { ensureDesktopWindowBehavior } from '../../lib/desktopWindow';
 import { useAgentStore } from '../../store/useAgentStore';
 
 interface RootLayoutProps {
@@ -21,11 +19,7 @@ interface RootLayoutProps {
 export const RootLayout: React.FC<RootLayoutProps> = ({ children }) => {
   const notifications = useNotifications();
   const { setView } = useAgentStore();
-  useAgentRunner();
-
-  useEffect(() => {
-    ensureDesktopWindowBehavior().catch(() => {});
-  }, []);
+  const { canStopForPermission, stopForPermission } = useAgentRunner();
 
   const openSettings = () => {
     try {
@@ -38,16 +32,14 @@ export const RootLayout: React.FC<RootLayoutProps> = ({ children }) => {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-bg-primary text-text-primary font-sans overflow-hidden">
-      <DesktopResizeHandles />
-
-      {/* Update notification bar (top, before titlebar) */}
+      {/* Update notification bar (top, before app header) */}
       <UpdateNotification />
 
       {/*
-        Titlebar doubles as the app header: it owns the global controls so they
-        sit in dedicated chrome instead of floating over the workspace.
+        The operating system owns the real window chrome. This header only
+        contains app controls and cannot replace the native caption buttons.
       */}
-      <Titlebar
+      <AppHeader
         actions={
           <>
             <ApprovalCenter />
@@ -77,7 +69,7 @@ export const RootLayout: React.FC<RootLayoutProps> = ({ children }) => {
         {children}
         <CommandPalette />
       </div>
-      <PermissionPromptOverlay />
+      <PermissionPromptOverlay canStopTask={canStopForPermission} onStopTask={stopForPermission} />
     </div>
   );
 };

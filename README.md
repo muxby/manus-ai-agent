@@ -48,6 +48,8 @@ Cargo writes to `src-tauri/target/` by default. If you deliberately use a differ
 
 To verify compilation on a clean Windows runner, a maintainer can open **Actions → Windows native build check → Run workflow** and choose the revision. The manual job has read-only repository permissions. It does not publish, create an installer, call a model, launch the app, or test interaction on a physical PC.
 
+To use a model without an API key, see [Local Ollama setup and Windows troubleshooting](docs/local-ollama.md).
+
 ## Project checks
 
 From the root, run `npm.cmd run lint` for TypeScript and `npm.cmd exec -- vitest run` for the unit suite. Browser tests and unit tests are useful but do not verify a physical Windows launch or OS-level permissions. See [GUIDE.md](GUIDE.md#setup--installation) for setup and troubleshooting.

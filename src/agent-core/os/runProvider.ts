@@ -4,6 +4,7 @@ import type { Message, StreamChunk } from '../types';
 export interface ProviderCandidate {
   label: string;
   create: () => ModelProvider;
+  prepare?: () => Promise<void>;
 }
 
 // One instance per agent run. Never restart an agent loop or share its
@@ -46,6 +47,8 @@ export function createRunProvider(
         await onAttempt(index);
         signal.throwIfAborted();
         try {
+          await candidate.prepare?.();
+          signal.throwIfAborted();
           const provider = candidate.create();
           for await (const chunk of read(provider, messages, options)) {
             if (chunk.type === 'text' && chunk.text) {

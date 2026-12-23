@@ -38,7 +38,7 @@ describe('tool audit data minimization', () => {
   it('does not record inputs for a denied call', async () => {
     const { registry, tool, execute } = setup(false);
     const result = await registry.execute(tool.name, { text: 'private-input-example' }, context);
-    expect(result.success).toBe(false);
+    expect(result).toMatchObject({success: false, errorCode: 'permission_denied'});
     expect(execute).not.toHaveBeenCalled();
     expect(writeLog).toHaveBeenCalledTimes(2);
     expect(writeLog).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -91,6 +91,7 @@ describe('tool cancellation', () => {
 
     const result = await registry.execute(tool.name, {}, { ...context, signal: controller.signal });
     expect(result).toMatchObject({ success: false, error: 'Tool execution cancelled.' });
+    expect(result.errorCode).toBeUndefined();
     expect(execute).not.toHaveBeenCalled();
     expect(writeLog).toHaveBeenLastCalledWith(expect.objectContaining({ details: { reason: 'cancelled' } }));
   });

@@ -377,6 +377,12 @@ Settings → AI Models → select provider and model. Models are configured per-
 - Web assets only: `npm.cmd run build`.
 - Native release executable, without an installer: `npm.cmd run tauri:build -- --no-bundle -- --locked`. Unless `CARGO_TARGET_DIR` is overridden locally, look under `src-tauri/target/release/`. Compiling an executable does not prove that it launches or that native commands work on the desktop.
 
+### Native window controls
+
+The installed desktop app uses the operating system's titlebar and resize edges. Minimize, maximize/restore, and close are available as soon as the window opens, even while the initial setup wizard is showing. The branded header inside the app still has settings, theme, notifications and approvals. The browser preview does not draw desktop window buttons.
+
+When verifying a fresh Windows installer, launch Manus with a clean profile. Without skipping setup, minimize and restore it from the taskbar, maximize then restore it from the titlebar, and close it with **X**. Relaunch, skip setup, and check the same controls from the workspace. On macOS/Linux, check the equivalent controls provided by the desktop environment.
+
 ### Quality checks
 
 ```powershell
