@@ -59,6 +59,92 @@ function Get-NsisPayloadHash([string]$path) {
   try { [BitConverter]::ToString($hash.ComputeHash($binary)).Replace('-', '') } finally { $hash.Dispose() }
 }
 
+# Only the explicit, same-repository hosted workspace draft gets direct
+# WebView2 loopback networking. Enforced image-specific firewall blocks cover
+# every non-loopback IPv4/IPv6 destination before the app can launch.
+$workspaceRules=@()
+$workspaceRuntimeImages=@()
+$workspaceRootWebview=$null
+function Assert-OwnedWorkspaceDraft {
+  if ($env:GITHUB_EVENT_NAME -ne 'pull_request' -or -not (Test-Path -LiteralPath $env:GITHUB_EVENT_PATH -PathType Leaf)) {
+    throw 'Workspace direct-network test requires an owned draft event.'
+  }
+  $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+  if ($event.action -notin @('opened','synchronize') -or $event.pull_request.draft -ne $true -or
+      $event.pull_request.base.ref -cne 'main' -or $event.pull_request.head.repo.id -ne $event.repository.id -or
+      $event.pull_request.head.ref -cne 'manus-sprint-native-windows-workspace-v2-20261224' -or
+      $event.pull_request.head.sha -cne $head) { throw 'Unexpected workspace draft scope or source revision.' }
+}
+function Normalize-ExactAddressRange([string]$entry) {
+  $parts=$entry.Split('-')
+  if ($parts.Count -ne 2) { throw 'Expected exact non-loopback firewall address range.' }
+  ([Net.IPAddress]::Parse($parts[0]).ToString()+'-'+[Net.IPAddress]::Parse($parts[1]).ToString()).ToLowerInvariant()
+}
+function Limit-WorkspaceNetwork([string]$program,[string]$runtimeRoot) {
+  Assert-OwnedWorkspaceDraft
+  $script:workspaceRuntimeImages=@(Get-ChildItem -Path "$runtimeRoot/*/msedgewebview2.exe" -File | Select-Object -ExpandProperty FullName)
+  if (-not $script:workspaceRuntimeImages.Count) { throw 'No installed WebView2 image for the isolated test.' }
+  $ranges=@('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff')
+  $expected=@($ranges | ForEach-Object { Normalize-ExactAddressRange $_ } | Sort-Object)
+  $profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore)
+  if ($profiles.Count -lt 3 -or @($profiles | Where-Object { $_.Enabled -ne $true }).Count) {
+    throw 'Required hosted firewall enforcement not active.'
+  }
+  $prefix='ManusNativeWorkspace-'+[Guid]::NewGuid().ToString('N')+'-'
+  foreach ($image in @($program)+$script:workspaceRuntimeImages) {
+    $rule=$prefix+$script:workspaceRules.Count
+    New-NetFirewallRule -Name $rule -DisplayName $rule -Direction Outbound -Action Block -Profile Any -Program $image -RemoteAddress $ranges -Enabled True | Out-Null
+    $script:workspaceRules += $rule
+    $active=Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule -ErrorAction Stop
+    if ($active.Enabled -ne 'True' -or $active.Direction -ne 'Outbound' -or $active.Action -ne 'Block') {
+      throw 'Required image-specific egress block not active.'
+    }
+    $actual=@(($active | Get-NetFirewallAddressFilter).RemoteAddress | ForEach-Object { Normalize-ExactAddressRange $_ } | Sort-Object)
+    $programActual=($active | Get-NetFirewallApplicationFilter).Program
+    if ($actual.Count -ne $expected.Count -or @(Compare-Object -ReferenceObject $expected -DifferenceObject $actual).Count -or
+        -not [string]::Equals([IO.Path]::GetFullPath($programActual),[IO.Path]::GetFullPath($image),[StringComparison]::OrdinalIgnoreCase)) {
+      throw 'Required image/address isolation did not match the installed test images.'
+    }
+  }
+  $report.workspace_egress_isolation='active-image-specific-non-loopback-blocks'
+  $report.workspace_egress_rule_count=$script:workspaceRules.Count
+  Save-Report
+}
+function Remove-WorkspaceNetwork {
+  if (-not $script:workspaceRules.Count) { return }
+  # Stop only WebView2 processes using this disposable test's exact profile.
+  # Do not terminate unrelated runtime processes or lift rules while this
+  # isolated profile remains alive.
+  $profile=[IO.Path]::GetFullPath($env:WEBVIEW2_USER_DATA_FOLDER)
+  for ($i=0;$i -lt 40;$i++) {
+    $owned=@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object {
+      $_.ExecutablePath -in $script:workspaceRuntimeImages -and $_.CommandLine -and
+      ($_.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+       ($script:workspaceRootWebview -and $_.ProcessId -eq $script:workspaceRootWebview.ProcessId -and
+        $_.ExecutablePath -eq $script:workspaceRootWebview.ExecutablePath -and
+        $_.CommandLine -ceq $script:workspaceRootWebview.CommandLine))
+    })
+    if (-not $owned.Count) { break }
+    if ($i -eq 20) {
+      foreach ($proc in $owned) {
+        # Recheck the same process/profile immediately before termination.
+        $live=Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ProcessId)"
+        if ($live -and $live.ExecutablePath -eq $proc.ExecutablePath -and $live.CommandLine -eq $proc.CommandLine) {
+          Stop-Process -Id $proc.ProcessId -ErrorAction Stop
+        }
+      }
+    }
+    Start-Sleep -Milliseconds 250
+  }
+  if ($owned.Count) { throw 'Disposable WebView2 profile did not stop; egress blocks retained.' }
+  foreach ($rule in $script:workspaceRules) {
+    Remove-NetFirewallRule -Name $rule -ErrorAction Stop
+    if (Get-NetFirewallRule -PolicyStore ActiveStore -Name $rule -ErrorAction SilentlyContinue) {
+      throw 'Temporary workspace isolation rule still present.'
+    }
+  }
+  $report.workspace_egress_cleanup='removed-all-verified'
+}
 $app=$null
 try {
   foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes')) { Add-Type -AssemblyName $assembly }
@@ -95,6 +181,12 @@ try {
   $report.installed_executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $installedExecutable).Hash
   if ($report.installed_executable_sha256 -ne $expected) { throw 'Installed executable differs from the exact expected unsigned NSIS payload from this checkout.' }
   Passed 'installed exact packaged release executable'
+  if ($env:MANUS_NATIVE_WINDOWS_WORKSPACE -eq 'true') {
+    Limit-WorkspaceNetwork $installedExecutable $runtime
+    # No proxy only for this isolated WebView2 environment. No browser
+    # security feature is disabled and no global proxy settings are changed.
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--force-renderer-accessibility --disable-background-networking --disable-sync --no-proxy-server'
+  }
   $app=Start-Process -FilePath $installedExecutable -WorkingDirectory $tmp -PassThru
   $hwnd=Until { $app.Refresh(); if ($app.HasExited) { throw 'Installed app exited before creating a window.' }; if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $app.MainWindowHandle } } 'visible native main window' 45
   $window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
@@ -103,6 +195,13 @@ try {
   if ($skip.Current.IsOffscreen -or -not $skip.Current.IsEnabled) { throw 'Skip Setup is not visibly actionable on first launch.' }
   $webview=Until { Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='msedgewebview2.exe'" | Select-Object -First 1 } 'actual WebView2 child process'
   $report.webview_runtime=(Get-Item $webview.ExecutablePath).VersionInfo.FileVersion
+  if ($env:MANUS_NATIVE_WINDOWS_WORKSPACE -eq 'true') {
+    $script:workspaceRootWebview=$webview
+    if ($webview.ExecutablePath -notin $workspaceRuntimeImages -or -not $webview.CommandLine -or
+        $webview.CommandLine.IndexOf([IO.Path]::GetFullPath($env:WEBVIEW2_USER_DATA_FOLDER),[StringComparison]::OrdinalIgnoreCase) -lt 0) {
+      throw 'Actual WebView2 runtime image or isolated profile did not match verified egress scope.'
+    }
+  }
   Passed 'fresh first-run screen in installed Manus WebView2'
 
   $report.caption_targets=[ordered]@{}
@@ -134,6 +233,10 @@ try {
   Press (Button $window 'Save Ollama Local access point')
   [void](Element $window 'Saved access point.' ([Windows.Automation.ControlType]::Text) 'local access point saved without credential')
   Passed 'Manage Endpoints opens working editor and saves local access point without key'
+  if ($env:MANUS_NATIVE_WINDOWS_WORKSPACE -eq 'true') {
+    # Only an explicitly selected owned draft gate runs this experimental suite.
+    & (Join-Path $PSScriptRoot 'windows-workspace-smoke.ps1') -OwnerPid $app.Id -InstalledExe $installedExecutable -Work $tmp
+  }
   [void](Caption 'Close after setup' 5 0xF060 20)
   Command 0xF060
   if (-not $app.WaitForExit(12000) -or $app.ExitCode -ne 0) { throw 'Caption Close did not cleanly exit the actual app.' }
@@ -144,6 +247,15 @@ try {
   $report.failure=$_.Exception.Message
   throw
 } finally {
-  Save-Report
-  if ($null -ne $app -and -not $app.HasExited) { $app.Kill() }
+  try {
+    if ($null -ne $app -and -not $app.HasExited) {
+      $app.Kill()
+      if (-not $app.WaitForExit(8000)) { throw 'Installed test app did not stop.' }
+    }
+    Remove-WorkspaceNetwork
+  } catch {
+    $report.status='failed'
+    $report.workspace_egress_cleanup='not-verified'
+    throw 'Disposable native process or egress isolation cleanup not verified.'
+  } finally { Save-Report }
 }
