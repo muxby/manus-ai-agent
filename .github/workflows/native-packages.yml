@@ -67,7 +67,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Compile and package without release signing credentials
         run: |
-          node -e 'const fs=require("node:fs"); fs.writeFileSync("ci-bundle.json", JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          node -e 'const fs=require("node:fs"); fs.writeFileSync("ci-bundle.json", JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",linux:{deb:{depends:["libxdo3"]}},icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
           node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles "$TARGET_BUNDLE" --config "$(pwd)/ci-bundle.json" -- --locked
       - name: Run native Rust tests on the runner
         run: cargo test --manifest-path src-tauri/Cargo.toml --release --locked --bin manus-tauri
@@ -97,6 +97,7 @@ jobs:
               packs=(src-tauri/target/release/bundle/deb/*.deb)
               [[ ${#packs[@]} -eq 1 && -s "${packs[0]}" ]]
               dpkg-deb --info "${packs[0]}"
+              dpkg-deb --field "${packs[0]}" Depends | grep -Eq '(^|[ ,])libxdo3([ ,(]|$)'
               test "$(dpkg-deb --field "${packs[0]}" Architecture)" = amd64
               dpkg-deb --extract "${packs[0]}" "$RUNNER_TEMP/manus-deb"
               bins=("$RUNNER_TEMP"/manus-deb/usr/bin/*)
