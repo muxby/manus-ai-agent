@@ -5,10 +5,7 @@
 use std::{
     convert::Infallible,
     ffi::c_void,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender},
-    },
+    sync::mpsc::{self, SyncSender},
     time::Duration,
 };
 use windows::{
@@ -54,23 +51,18 @@ const UNAVAILABLE: &str =
 const CHANGED: &str =
     "That window closed, moved, or changed. Choose it again while it is visible.";
 const NO_FRAME: &str = "Windows did not provide a usable frame for the selected window.";
-static DRAWING: AtomicBool = AtomicBool::new(false);
+mod gate;
+use gate::{CaptureGate, RESTART_MESSAGE};
+pub use gate::Reservation;
 
-/// Kept across the native consent dialog and the one-frame capture.
-pub struct Reservation(());
-impl Reservation {
-    pub fn acquire() -> Result<Self, &'static str> {
-        DRAWING
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .map(|_| Self(()))
-            .map_err(|_| "Dismiss the previous window picker before trying again.")
-    }
+static CAPTURE_GATE: CaptureGate = CaptureGate::new();
+
+pub fn capture_state() -> &'static str {
+    CAPTURE_GATE.state()
 }
 
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        DRAWING.store(false, Ordering::Release);
-    }
+pub fn reserve_capture() -> Result<Reservation<'static>, &'static str> {
+    CAPTURE_GATE.reserve()
 }
 
 struct Process(HANDLE);
@@ -193,7 +185,7 @@ fn verify_supported() -> Result<(), &'static str> {
 }
 
 /// Run on the application's Windows UI thread. Titles never leave this dialog.
-pub fn choose_once(owner: isize, _: &Reservation) -> Result<Option<Selection>, &'static str> {
+pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection>, &'static str> {
     verify_supported()?;
     let owner = HWND(owner as *mut c_void);
     if !unsafe { IsWindow(Some(owner)).as_bool() } {
@@ -352,7 +344,7 @@ fn encode_frame(frame: &mut Frame) -> FrameResult {
 
 /// Blocking, single-use. Always requests the OS border. Does not capture a
 /// monitor or try to restore, activate or manipulate the selected application.
-pub fn capture_once(selection: Selection, _: Reservation) -> FrameResult {
+pub fn capture_once(selection: Selection, reservation: Reservation<'_>) -> FrameResult {
     let selected = selection.0;
     let window = Window::from_raw_hwnd(selected.hwnd as *mut c_void);
     if identity(window).as_ref() != Some(&selected) {
@@ -371,7 +363,12 @@ pub fn capture_once(selection: Selection, _: Reservation) -> FrameResult {
     );
     let capture = FirstFrame::start_free_threaded(settings).map_err(|_| NO_FRAME)?;
     let result = receiver.recv_timeout(Duration::from_secs(4)).unwrap_or(Err(NO_FRAME));
-    capture.stop().map_err(|_| NO_FRAME)?;
+    if capture.stop().is_err() {
+        // The capture library can return before joining its worker on error.
+        // Discard any pixels and refuse further capture until process exit.
+        reservation.shutdown_unconfirmed();
+        return Err(RESTART_MESSAGE);
+    }
     if identity(window).as_ref() != Some(&selected) {
         return Err(CHANGED);
     }
@@ -388,13 +385,5 @@ mod tests {
         assert!(!source_size_ok(10000, 3000));
         assert!(!source_size_ok(4096, 8192));
         assert!(!source_size_ok(0, 720));
-    }
-
-    #[test]
-    fn concurrent_picker_is_rejected_and_cancelling_releases_it() {
-        let permit = Reservation::acquire().unwrap();
-        assert!(Reservation::acquire().is_err());
-        drop(permit);
-        assert!(Reservation::acquire().is_ok());
     }
 }

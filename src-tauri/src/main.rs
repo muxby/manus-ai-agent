@@ -1657,6 +1657,7 @@ fn main() {
         .manage(AgentState::new())
         .invoke_handler(tauri::generate_handler![
             native_window_preview::capture_native_window_preview,
+            native_window_preview::native_window_preview_state,
             // Database
             db_init,
             db_execute,

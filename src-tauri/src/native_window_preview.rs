@@ -16,17 +16,34 @@ fn local_preview_url(url: &tauri::Url, dev: bool) -> bool {
     }
 }
 
+#[cfg(windows)]
+fn trusted_preview_window(window: &WebviewWindow) -> bool {
+    window.label() == "main"
+        && window.url().is_ok_and(|url| local_preview_url(&url, cfg!(debug_assertions)))
+}
+
+/// A renderer reload must reread the process latch before offering either
+/// picker. This command does not enumerate windows, grant consent, or capture.
+#[tauri::command]
+pub fn native_window_preview_state(window: WebviewWindow) -> &'static str {
+    #[cfg(windows)]
+    if trusted_preview_window(&window) {
+        return manus_windows_window_preview::capture_state();
+    }
+    let _ = window;
+    "unavailable"
+}
+
 #[tauri::command]
 pub async fn capture_native_window_preview(window: WebviewWindow) -> Result<Response, String> {
     #[cfg(windows)]
     {
-        use manus_windows_window_preview::{capture_once, choose_once, Reservation};
+        use manus_windows_window_preview::{capture_once, choose_once, reserve_capture};
 
-        let local = window.url().is_ok_and(|url| local_preview_url(&url, cfg!(debug_assertions)));
-        if window.label() != "main" || !local || !window.is_focused().unwrap_or(false) {
+        if !trusted_preview_window(&window) || !window.is_focused().unwrap_or(false) {
             return Err("Open the local window picker from the focused Manus window.".into());
         }
-        let reservation = Reservation::acquire().map_err(str::to_owned)?;
+        let reservation = reserve_capture().map_err(str::to_owned)?;
         let owner = window.hwnd().map_err(|_| "The Manus window handle is unavailable.".to_owned())?.0 as isize;
         let (send, receive) = tokio::sync::oneshot::channel();
         window.run_on_main_thread(move || {

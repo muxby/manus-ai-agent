@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 public static class ManusWindowPreviewSmokeNative {
     [StructLayout(LayoutKind.Sequential)]
@@ -22,20 +23,97 @@ public static class ManusWindowPreviewSmokeNative {
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll", EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(IntPtr hwnd, int index);
 
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int capacity);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int GetClassNameW(IntPtr hwnd, StringBuilder text, int capacity);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32.dll")] private static extern uint IsDlgButtonChecked(IntPtr hwnd, int id);
+    [DllImport("user32.dll", SetLastError=true, ExactSpelling=true)]
+    private static extern IntPtr SendMessageTimeoutW(
+        IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam,
+        uint flags, uint milliseconds, out UIntPtr result);
+
+    private static string Text(IntPtr hwnd) {
+        var text = new StringBuilder(260);
+        return GetWindowTextW(hwnd, text, text.Capacity) > 0 ? text.ToString() : "";
+    }
+
+    private static string Class(IntPtr hwnd) {
+        var text = new StringBuilder(128);
+        return GetClassNameW(hwnd, text, text.Capacity) > 0 ? text.ToString() : "";
+    }
+
+    public static bool IsPreviewDialog(int appPid, IntPtr owner, IntPtr dialog) {
+        if (owner == IntPtr.Zero || dialog == IntPtr.Zero || owner == dialog ||
+            !IsWindowVisible(dialog) || GetWindow(dialog, 4 /* GW_OWNER */) != owner)
+            return false;
+        uint ownerPid;
+        uint dialogPid;
+        GetWindowThreadProcessId(owner, out ownerPid);
+        GetWindowThreadProcessId(dialog, out dialogPid);
+        return ownerPid == appPid && dialogPid == appPid
+            && Class(dialog) == "#32770"
+            && Text(dialog) == "Manus \u00b7 Windows window preview";
+    }
+
     public static IntPtr[] OwnedDialogs(int appPid, IntPtr owner) {
         var windows = new List<IntPtr>();
         using (var app = Process.GetProcessById(appPid)) {
             foreach (ProcessThread thread in app.Threads) {
                 EnumThreadWindows((uint)thread.Id, (hwnd, _) => {
-                    uint pid;
-                    GetWindowThreadProcessId(hwnd, out pid);
-                    if (pid == appPid && IsWindowVisible(hwnd) && GetWindow(hwnd, 4 /* GW_OWNER */) == owner)
-                        windows.Add(hwnd);
+                    if (IsPreviewDialog(appPid, owner, hwnd)) windows.Add(hwnd);
                     return true;
                 }, IntPtr.Zero);
             }
         }
         return windows.ToArray();
+    }
+
+    public static void ActivatePreviewButton(int appPid, IntPtr owner, IntPtr dialog, bool confirm) {
+        // The only allowed controls are IDCANCEL and the fixed application
+        // confirm button from TaskDialogIndirect. No pointer payloads or input.
+        SendPreviewMessage(appPid, owner, dialog, 1126 /* TDM_CLICK_BUTTON */,
+            confirm ? 100 : 2, true);
+    }
+
+    public static bool SelectVerifiedFixtureRadio(int appPid, IntPtr owner, IntPtr dialog) {
+        if (!IsPreviewDialog(appPid, owner, dialog))
+            throw new InvalidOperationException("The native task dialog is not owned by the exact Manus window.");
+        int targetId = 0;
+        for (int id = 1000; id < 1020; id++) {
+            var option = GetDlgItem(dialog, id);
+            if (option == IntPtr.Zero || !IsChild(dialog, option) || Class(option) != "Button")
+                continue;
+            uint pid;
+            GetWindowThreadProcessId(option, out pid);
+            var text = Text(option);
+            const string target = "MANUS WGC FIXTURE TARGET";
+            if (pid != appPid || !text.StartsWith(target, StringComparison.Ordinal)
+                || !text.Substring(target.Length).TrimStart().StartsWith("(", StringComparison.Ordinal))
+                continue;
+            if (targetId != 0)
+                throw new InvalidOperationException("More than one radio matched the disposable target.");
+            targetId = id;
+        }
+        if (targetId == 0) return false;
+        SendPreviewMessage(appPid, owner, dialog, 1134 /* TDM_CLICK_RADIO_BUTTON */, targetId, false);
+        return IsPreviewDialog(appPid, owner, dialog) && IsDlgButtonChecked(dialog, targetId) == 1;
+    }
+
+    private static void SendPreviewMessage(
+        int appPid, IntPtr owner, IntPtr dialog, uint message, int id, bool closesDialog) {
+        if (!IsPreviewDialog(appPid, owner, dialog))
+            throw new InvalidOperationException("The native task dialog is not owned by the exact Manus window.");
+        UIntPtr ignored;
+        var delivered = SendMessageTimeoutW(dialog, message, new IntPtr(id), IntPtr.Zero,
+            0x0002 /* SMTO_ABORTIFHUNG */ | 0x0020 /* SMTO_ERRORONEXIT */, 3000, out ignored);
+        // Closing buttons can destroy the dialog while replying. The caller
+        // still has to prove the expected status in the actual app.
+        if (delivered == IntPtr.Zero && (!closesDialog || IsWindow(dialog)))
+            throw new InvalidOperationException("The owned native task dialog did not handle the expected control.");
     }
 
     public static bool DecoyCoversTarget(IntPtr target, IntPtr decoy) {
@@ -117,7 +195,10 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     $unsupportedName = 'Native capture needs Windows 11 24H2 or newer and a graphics session that supports single-window sharing.'
 
     function PreviewDialog {
-        $button = Button $root $nativeChoice
+        $button = Until {
+            $candidate = Find-PreviewName $root $nativeChoice
+            if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
+        } 'enabled Windows window picker after the process status check' 12
         $button.SetFocus() # UIA for this one owned button; no pointer, keystrokes or global injection.
         Press $button
         Until {
@@ -125,24 +206,47 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
                 $report.capture_status = 'blocked: interactive WGC is unavailable on this hosted image'
                 throw $unsupportedName
             }
-            foreach ($handle in [ManusWindowPreviewSmokeNative]::OwnedDialogs($app.Id, $owner)) {
-                $element = [Windows.Automation.AutomationElement]::FromHandle($handle)
-                # The label is a known constant from the native preview implementation.
-                if ($element.Current.ProcessId -eq $app.Id -and $element.Current.Name -like 'Manus*Windows window preview') {
-                    return $element
+            $dialogs=@([ManusWindowPreviewSmokeNative]::OwnedDialogs($app.Id, $owner))
+            if ($dialogs.Count -gt 1) { throw 'More than one exact owned Manus native task dialog was found.' }
+            if ($dialogs.Count -eq 1) {
+                $element = [Windows.Automation.AutomationElement]::FromHandle($dialogs[0])
+                if ($null -eq $element -or $element.Current.ProcessId -ne $app.Id) {
+                    throw 'UI Automation could not verify the owned native dialog belongs to Manus.'
                 }
+                return $dialogs[0]
             }
         } 'owned native consent dialog (or explicit unsupported result)' 14
     }
-    function PreviewSelectTarget($dialog) {
+    function PreviewPress([IntPtr]$dialog, [bool]$confirm) {
+        [ManusWindowPreviewSmokeNative]::ActivatePreviewButton($app.Id,$owner,$dialog,$confirm)
+    }
+    function PreviewSelectTarget([IntPtr]$dialog) {
+        if (-not [ManusWindowPreviewSmokeNative]::IsPreviewDialog($app.Id,$owner,$dialog)) {
+            throw 'The native task dialog is not owned by the exact Manus window.'
+        }
+        $element = [Windows.Automation.AutomationElement]::FromHandle($dialog)
+        if ($null -eq $element -or $element.Current.ProcessId -ne $app.Id) {
+            throw 'UI Automation could not verify the owned native radio belongs to Manus.'
+        }
         $condition = [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::RadioButton)
-        $radio = Until {
-            foreach ($row in $dialog.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)) {
-                if ($row.Current.Name -like 'MANUS WGC FIXTURE TARGET (*') { return $row }
+        $rows = @($element.FindAll([Windows.Automation.TreeScope]::Descendants,$condition) |
+            Where-Object { $_.Current.Name -cmatch '^MANUS WGC FIXTURE TARGET\s+\(' })
+        if ($rows.Count -gt 1) { throw 'More than one UIA radio matched the disposable target.' }
+        if ($rows.Count -eq 1) {
+            $selection = $null
+            if ($rows[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+                $selection.Select()
+                [void](Until { $selection.Current.IsSelected } 'selected native UIA radio for the disposable target' 6)
+                return
             }
-        } 'radio option for the exact disposable target' 6
-        $radio.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        }
+        # When UIA cannot provide selection, use exact native child control
+        # text plus checked state in the same already verified modal. Never
+        # guess a radio ID or address an unrelated desktop window.
+        if (-not [ManusWindowPreviewSmokeNative]::SelectVerifiedFixtureRadio($app.Id,$owner,$dialog)) {
+            throw 'Not verified: no identifiable, selectable native radio for the disposable target.'
+        }
     }
     function PreviewNoFrame {
         if ((Find-PreviewName $root $imageName) -or (Find-PreviewName $root $recognizedName)) {
@@ -165,13 +269,13 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     try {
         Press (Button $root 'Window preview')
         $dialog = PreviewDialog
-        Press (Button $dialog 'Cancel')
+        PreviewPress $dialog $false
         [void](Until { Find-PreviewName $root 'Window selection cancelled. Nothing was captured.' } 'local cancellation acknowledgement')
         PreviewNoFrame
         Passed 'WGC cancellation did not create an image or text'
 
         $dialog = PreviewDialog
-        Press (Button $dialog 'Take one snapshot')
+        PreviewPress $dialog $true
         [void](Until { Find-PreviewName $root 'No window was selected. Nothing was captured.' } 'explicit no-selection refusal')
         PreviewNoFrame
         Passed 'WGC confirmation with no chosen window was rejected'
@@ -184,7 +288,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if (-not [ManusWindowPreviewSmokeNative]::DecoyCoversTarget($fixtures.TargetHandle,$fixtures.DecoyHandle)) {
             throw 'The target was no longer occluded at capture confirmation.'
         }
-        Press (Button $dialog 'Take one snapshot')
+        PreviewPress $dialog $true
         [void](Until { Find-PreviewName $root $imageName } 'one resulting snapshot in installed Windows WebView2' 14)
         [void](Until { Find-PreviewName $root 'Snapshot ready. Sharing stopped. Click the image to inspect a frame coordinate.' } 'capture completion status')
         Press (Button $root 'Read English text locally')
@@ -203,7 +307,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if ($fixtures.Replacement.Id -eq $fixtures.Target.Id) {
             throw 'Fixture process identity was not distinct.'
         }
-        Press (Button $dialog 'Take one snapshot')
+        PreviewPress $dialog $true
         [void](Until { Find-PreviewName $root $changedName } 'closed-target refusal after explicit selection' 14)
         PreviewNoFrame
         Passed 'WGC rejected the expired grant and did not capture a similar replacement or the decoy'
