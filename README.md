@@ -44,6 +44,8 @@ The second command should print `tauri-cli 2.10.1` using the copy pinned in this
 
 Cargo writes to `src-tauri/target/` by default. If you deliberately use a different build folder, set `CARGO_TARGET_DIR` in your own environment. Do not commit a machine-specific path. No provider key is needed to build or inspect the workspace.
 
+To verify compilation on a clean Windows runner, a maintainer can open **Actions → Windows native build check → Run workflow** and choose the revision. The manual job has read-only repository permissions. It does not publish, create an installer, call a model, launch the app, or test interaction on a physical PC.
+
 ## Project checks
 
 From the root, run `npm.cmd run lint` for TypeScript and `npm.cmd exec -- vitest run` for the unit suite. Browser tests and unit tests are useful but do not verify a physical Windows launch or OS-level permissions. See [GUIDE.md](GUIDE.md#setup--installation) for setup and troubleshooting.

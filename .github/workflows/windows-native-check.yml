@@ -1,0 +1,55 @@
+name: Windows native build check
+
+# Build only when this workflow changes or on manual request. Never launch the app.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/windows-native-check.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Check the Windows Rust toolchain
+        run: |
+          rustc -vV
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo --version
+      - name: Restore locked JavaScript dependencies
+        run: npm.cmd ci --ignore-scripts --no-audit --no-fund
+      - name: Verify the project-local Tauri CLI
+        run: |
+          $expected = (Get-Content package.json -Raw | ConvertFrom-Json).devDependencies.'@tauri-apps/cli'
+          $version = npm.cmd run --silent tauri -- --version
+          if ($LASTEXITCODE -ne 0 -or "$version".Trim() -ne "tauri-cli $expected") {
+            throw "Project-local Tauri CLI did not report the pinned version."
+          }
+      - name: Type-check
+        run: npm.cmd run lint
+      - name: Run offline unit tests
+        run: npm.cmd exec -- vitest run
+      - name: Compile the Windows application without bundling or launching
+        run: npm.cmd run tauri:build -- --ci --no-bundle -- --locked
+      - name: Verify the executable exists
+        run: |
+          $exe = Get-Item 'src-tauri/target/release/manus-tauri.exe' -ErrorAction Stop
+          if ($exe.Length -eq 0) { throw "Empty Windows executable." }
+          Write-Output "Built $($exe.Name): $($exe.Length) bytes. No interactive launch was tested."
