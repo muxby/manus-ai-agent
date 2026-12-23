@@ -1,5 +1,6 @@
 import type { ModelProvider } from './os';
 import { parseReactStep } from './reactStep';
+import { requestedScalar, readScalar } from './scalarAnswer';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 
 const PREFIX = 'Manus composer payload: text-only/v1\n';
@@ -62,11 +63,14 @@ export async function answerTextOnly(
 ): Promise<string> {
   signal.throwIfAborted();
   let output = '';
+  const scalar = requestedScalar(objective);
   const system = 'Answer the user directly in plain text. You do not have access to tools, files, apps, or the network. '+
     'Do not output tool commands or claim you used a tool. If the answer needs information not supplied here, say what is missing.'+
     (request.omittedAttachments ? ' The user attached files, but their contents were not provided to this text-only run.' : '') +
-    (history.length ? ' ' + PRIOR_CONVERSATION_NOTICE : '');
-  for await (const chunk of provider.chat([{role:'system',content:system},...history,{role:'user',content:objective}], {signal})) {
+    (history.length ? ' ' + PRIOR_CONVERSATION_NOTICE : '') +
+    (scalar ? ' Return your answer as one JSON '+scalar+' without a label, quotation marks or explanation. If the requested value cannot be determined from the question and available context, return null instead of guessing.' : '');
+  for await (const chunk of provider.chat([{role:'system',content:system},...history,{role:'user',content:objective}],
+    scalar ? {signal, scalar} : {signal})) {
     signal.throwIfAborted();
     if (chunk.type === 'error') throw Error('The model could not answer this text-only task.');
     if (chunk.type !== 'text' || !chunk.text) continue;
@@ -78,6 +82,7 @@ export async function answerTextOnly(
   if (step.kind === 'action' || (step.kind === 'invalid' && step.attemptedAction)) {
     throw Error('The model tried to call a tool in a text-only task. No tool was run.');
   }
+  if (scalar) return readScalar(output, scalar);
   const answer = step.kind === 'final' ? step.finalAnswer : output.trim();
   if (!answer || /^Thought\s*:/i.test(answer)) {
     throw Error('The model did not return a text-only answer.');

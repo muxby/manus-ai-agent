@@ -8,8 +8,9 @@ import { GoogleGenAI } from '@google/genai';
 import { readOllamaResponse } from './ollamaStream';
 import { localOllamaEndpoint } from '../../providers/localOllama';
 import { localInferenceOptions } from '../../providers/localInferenceOptions';
+import { scalarSchema, type ScalarType } from '../scalarAnswer';
 
-export interface ChatOptions { stop?: string[]; signal?: AbortSignal }
+export interface ChatOptions { stop?: string[]; signal?: AbortSignal; scalar?: ScalarType }
 
 export interface ModelProvider {
   chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk>;
@@ -104,6 +105,7 @@ export class OllamaProvider implements ModelProvider {
         model: this.model,
         messages: messages.map(m => ({ role: m.role, content: m.content })),
         stream: true,
+        format: scalarSchema(options?.scalar),
         options: { ...this.generation, stop: options?.stop }
       })
     });
