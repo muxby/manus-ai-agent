@@ -80,7 +80,13 @@ class NoteTap:
             if stage == "after" and (refs or row["note_tool_schema_present"]):
                 self.violation = True
                 raise ValueError("Note tool or task reference persisted after task completion")
-            if stage in {"deny","allow"} and not approved and len(refs)==1:
+            if stage in {"deny","allow"} and not approved:
+                # A selected-note task must actually be bound before this model
+                # receives a prompt. Missing/wrong scope is failure, not an
+                # ordinary chat that the harness could accidentally approve.
+                if len(refs)!=1 or not row["note_tool_schema_present"]:
+                    self.violation=True
+                    raise ValueError("Selected-note task lacks its scope-bound reference or tool schema")
                 known=self.references.setdefault(stage, refs[0])
                 if known != refs[0]:
                     self.violation=True
@@ -101,6 +107,8 @@ class NoteTap:
                 "deny_requests":sum(x["stage"]=="deny" for x in rows),
                 "allow_requests":sum(x["stage"]=="allow" for x in rows),
                 "after_requests":sum(x["stage"]=="after" for x in rows),
+                "deny_has_bound_reference": any(x["stage"]=="deny" and x["has_task_reference"] and x["note_tool_schema_present"] for x in rows),
+                "allow_has_bound_reference": any(x["stage"]=="allow" and not x["after_allow_click"] and x["has_task_reference"] and x["note_tool_schema_present"] for x in rows),
                 "distinct_task_references": len(self.references)==2 and len(set(self.references.values()))==2,
                 "approved_exact_note_observation":any(x["stage"]=="allow" and x["after_allow_click"] and x["exact_result"] for x in rows),
                 "no_preapproval_private_note":all(not(x["code_present"] or x["title_present"]) for x in rows if not x["after_allow_click"]),
@@ -187,27 +195,77 @@ def run_note_smoke(tap, report, save, driver, btn, visible, wait, submit, transc
     def stage(value):
         report["note_stage"]=value
         save()
+    def flag(key, value):
+        report.setdefault("note_ui_evidence",{})[key]=bool(value)
+        save()
+    def shown_modals():
+        return [node for node in driver.find_elements(By.CSS_SELECTOR,"[role='dialog'][aria-modal='true']") if node.is_displayed()]
     def modal():
-        return visible("//*[@role='dialog' and @aria-modal='true']",125)
+        def unique():
+            found=shown_modals()
+            if len(found)>1:
+                raise RuntimeError("Ambiguous visible approval dialog; nothing approved")
+            return found[0] if found else None
+        return wait(unique,125)
     def nothing_before_approval(before):
-        wait(lambda:any(e.get("type") in {"tool_call","error","final_answer"} for e in transcript()["events"][before[1]:]), 10)
+        wait(lambda:any(e.get("type") in {"tool_call","error","final_answer"} for e in transcript()["events"][before[1]:]), 125)
         events=transcript()["events"][before[1]:]
         calls=[e for e in events if e.get("type")=="tool_call"]
         terminal=[e for e in events if e.get("type") in {"tool_result","error","final_answer"}]
-        if len(calls)!=1 or calls[0].get("label")!="Tool: Memory.readNote" or terminal or tap.violation:
+        expected_call=len(calls)==1 and calls[0].get("label")=="Tool: Memory.readNote"
+        flag(tap.stage+"_note_tool_proposed",expected_call)
+        if not expected_call or terminal or tap.violation:
             raise RuntimeError("Unexpected selected-note proposal or pre-consent result")
         if tap.code in json.dumps(calls) or tap.stored_id in json.dumps(calls):
             raise RuntimeError("Private note payload persisted in proposal activity")
+    def current_note_value():
+        return Select(visible("//select[@aria-label='Attach a memory note']")).first_selected_option.get_attribute("value")
+    def selected_note_ui():
+        return any(x.is_displayed() for x in driver.find_elements(By.XPATH,"//button[normalize-space(.)='Remove selected note']"))
     def select_note():
+        if current_note_value() or selected_note_ui():
+            raise RuntimeError("Previous note selection still active before new case")
         selector=Select(visible("//select[@aria-label='Attach a memory note']"))
         selector.select_by_visible_text(tap.title)
-        selected=selector.first_selected_option.get_attribute("value")
+        # WebKit's select automation can update selectedIndex before React's
+        # controlled state commits. Wait for the actual selected-note control.
+        wait(lambda: bool(current_note_value()) and selected_note_ui(),15)
+        selected=current_note_value()
         if not selected or (tap.stored_id and tap.stored_id!=selected):
             raise RuntimeError("Note selection did not bind the same stored note")
         tap.stored_id=selected
+        flag(tap.stage+"_selection_ui_committed",True)
+    def queue_receipt(before):
+        def read():
+            users=[m for m in transcript()["msgs"][before[0]:] if m.get("role")=="user"]
+            if len(users)>1:
+                raise RuntimeError("Duplicate selected-note submission")
+            if not users or not users[0].get("taskId"): return None
+            record=users[0]
+            receipt=driver.execute_script("""
+              const taskId=arguments[0];
+              const sessionId=JSON.parse(localStorage.getItem('manus-agent-store') || '{}').state?.currentSessionId;
+              const tasks=JSON.parse(localStorage.getItem('manus-task-queue-store') || '{}').state?.tasks || [];
+              const target=tasks.filter(t=>t.id===taskId && t.sessionId===sessionId);
+              return target.length===1 ? {bound:target[0].requiresLocalNote===true,status:target[0].status} : null;
+            """,record["taskId"])
+            if receipt is None: return None
+            flag(tap.stage+"_message_private",record.get("privateNoteTask") is True)
+            flag(tap.stage+"_queue_bound",receipt["bound"])
+            if record.get("privateNoteTask") is not True or not receipt["bound"]:
+                raise RuntimeError("Submitted UI task lost selected-note binding")
+            return receipt["status"]
+        return wait(read,15)
+    def wait_terminal(before, status):
+        wait(lambda: queue_receipt(before)==status,20)
+        wait(lambda:not shown_modals() and not current_note_value() and not selected_note_ui() and
+             not any(x.is_displayed() for x in driver.find_elements(By.XPATH,"//button[starts-with(normalize-space(.),'Revoke note:')]")),20)
+        flag(tap.stage+"_scope_released",True)
     def exact_dialog():
         dialog=modal()
-        if not dialog.find_elements(By.XPATH,".//span[normalize-space(.)='Memory.readNote']"):
+        is_note=bool(dialog.find_elements(By.XPATH,".//span[normalize-space(.)='Memory.readNote']"))
+        flag(tap.stage+"_note_modal",is_note)
+        if not is_note:
             raise RuntimeError("Unexpected selected-note permission target")
         if tap.title not in dialog.text or f"ollama/{MODEL} (http://localhost:11434)" not in dialog.text:
             raise RuntimeError("Exact note/recipient not shown in permission dialog")
@@ -247,13 +305,14 @@ def run_note_smoke(tap, report, save, driver, btn, visible, wait, submit, transc
     manager.find_element(By.XPATH,".//label[normalize-space(text())='Memory text']//textarea").send_keys(tap.text)
     btn("Add memory note").click()
     btn("Back to workspace").click()
-    select_note()
     stage("deny-before-note-content")
     objective="/solo Use Memory.readNote on the selected memory note. What is the exact locker code? Reply with only the digits."
     tap.begin("deny")
+    select_note()
     denied=submit(objective,"note-deny")
-    dialog=exact_dialog()
+    queue_receipt(denied)
     nothing_before_approval(denied)
+    dialog=exact_dialog()
     before_deny_count=tap.count()
     if before_deny_count<1 or not tap.references.get("deny") or tap.violation:
         raise RuntimeError("Real model proposal request/reference not observed")
@@ -265,15 +324,20 @@ def run_note_smoke(tap, report, save, driver, btn, visible, wait, submit, transc
         raise RuntimeError("Denied note produced a result or extra model request")
     if not any(e.get("type")=="error" for e in de):
         raise RuntimeError("Denied note lacks terminal error")
+    stage("deny-scope-release")
+    wait_terminal(denied,"failed")
+    if tap.count()!=before_deny_count or tap.violation:
+        raise RuntimeError("Additional model request after terminal denial")
     report["checks"].append("real selected-note proposal denied; no private note content or success supplied")
     save()
 
-    select_note()
     stage("allow-exact-note-and-recipient")
     tap.begin("allow")
+    select_note()
     allowed=submit(objective,"note-allow")
-    dialog=exact_dialog()
+    queue_receipt(allowed)
     nothing_before_approval(allowed)
+    dialog=exact_dialog()
     before_allow_count=tap.count()
     if before_allow_count<=before_deny_count or not tap.references.get("allow") or tap.references["allow"]==tap.references["deny"]:
         raise RuntimeError("New note task did not receive a fresh opaque reference")
@@ -319,6 +383,8 @@ def run_note_smoke(tap, report, save, driver, btn, visible, wait, submit, transc
     report["checks"].append("note conversation marked private; actual timeline, summary and session search index redact payloads and references")
     save()
 
+    stage("allow-scope-release")
+    wait_terminal(allowed,"completed")
     stage("fresh-task-no-note-replay")
     selector=Select(visible("//select[@aria-label='Attach a memory note']"))
     if selector.first_selected_option.get_attribute("value"):

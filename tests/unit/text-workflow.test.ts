@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { permissionManager, type PermissionRequest, type PermissionResponse } from '../../src/agent-core/security/permissions';
 import { auditService } from '../../src/agent-core/security/audit';
 import { globalRegistry } from '../../src/tools/registry';
-import { MAX_WORKFLOW_STEPS, MAX_WORKFLOW_INPUT, startTextWorkflow, validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
+import { getWorkflowTextTool } from '../../src/tools/workflowTextTools';
+import { MAX_WORKFLOW_STEPS, MAX_WORKFLOW_INPUT, canStopTextWorkflow, stopTextWorkflow, startTextWorkflow, validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
 import { type WorkflowGraph, type WorkflowNodeKind, parseDraft, sampleGraph, serializeDraft } from '../../src/components/workflows/workflowDraft';
 
 function chain(...types: WorkflowNodeKind[]): WorkflowGraph {
@@ -154,6 +155,43 @@ describe('manual workflow and attachment permission boundaries', () => {
     await vi.waitFor(() => expect(pending).toHaveBeenCalledOnce());
     run.stop();
     await expect(run.outcome).resolves.toEqual({ status: 'cancelled' });
+  });
+
+  it('stops only its own pending workflow; late approvals cannot execute or affect another run', async () => {
+    const pending = vi.fn((_request: PermissionRequest, _respond: (response: PermissionResponse) => void) => {});
+    onRequest(pending);
+    const wordCount = vi.spyOn(getWorkflowTextTool('Utility.wordCount')!.tool, 'execute');
+    const first = startTextWorkflow(sampleGraph, 'must not run');
+    let second: ReturnType<typeof startTextWorkflow> | undefined;
+    try {
+      await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(1));
+      second = startTextWorkflow(sampleGraph, 'second run has words');
+      await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(2));
+
+      const [requestA, allowA] = pending.mock.calls[0];
+      const [requestB, allowB] = pending.mock.calls[1];
+      expect(requestA.signal).not.toBe(requestB.signal);
+      expect(canStopTextWorkflow(requestA.signal)).toBe(true);
+      expect(canStopTextWorkflow(requestB.signal)).toBe(true);
+      expect(stopTextWorkflow(requestA.signal)).toBe(true);
+      expect(canStopTextWorkflow(requestA.signal)).toBe(false);
+      allowA({ granted: true, scope: 'once' }); // Stale UI reply after abort.
+      await expect(first.outcome).resolves.toEqual({ status: 'cancelled' });
+      expect(wordCount).not.toHaveBeenCalled();
+      expect(stopTextWorkflow(requestA.signal)).toBe(false);
+      expect(canStopTextWorkflow(requestB.signal)).toBe(true);
+
+      allowB({ granted: true, scope: 'once' });
+      await expect(second.outcome).resolves.toEqual({ status: 'done', words: 4 });
+      expect(wordCount).toHaveBeenCalledOnce();
+      expect(wordCount.mock.calls[0][0]).toEqual({ text: 'second run has words' });
+      expect(canStopTextWorkflow(requestB.signal)).toBe(false);
+      expect(stopTextWorkflow(requestB.signal)).toBe(false);
+    } finally {
+      first.stop();
+      second?.stop();
+      wordCount.mockRestore();
+    }
   });
 
   it('runs actual approved text transforms in edge order, and a rerun asks again', async () => {

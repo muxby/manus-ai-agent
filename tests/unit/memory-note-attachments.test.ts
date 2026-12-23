@@ -5,6 +5,7 @@ import { buildSessionIndexContent, normalizeAgentEvent, summarizeTranscript, typ
 import { useWorkspaceIndexStore } from '../../src/store/useWorkspaceIndexStore';
 import { useTaskQueueStore } from '../../src/store/useTaskQueueStore';
 import { activeMemoryNote, bindMemoryNote, eligibleMemoryNote, findMemoryNote, memoryNoteRecipient,
+  memoryNoteDraftMatchesSelection, memoryNoteSelectionRequired, requestsMemoryNote,
   ReadMemoryNoteTool, redactNoteTaskEvent, revokeTaskMemoryNote, stageMemoryNote, taskMemoryNote } from '../../src/tools/memoryNotes';
 import { globalRegistry } from '../../src/tools/registry';
 import { permissionManager, type PermissionRequest, type PermissionResponse } from '../../src/agent-core/security/permissions';
@@ -38,6 +39,33 @@ afterEach(()=>{
   permissionManager.removeAllListeners('request');vi.restoreAllMocks();
 });
 describe('explicit memory-note capability',()=>{
+  it('will not submit a stale native picker value or another session draft',()=>{
+    const {note}=stage();
+    const draft={owner:sessionId,note};
+    expect(memoryNoteDraftMatchesSelection(sessionId,sessionId,draft,note,note.id)).toBe(true);
+    expect(memoryNoteDraftMatchesSelection(sessionId,sessionId,undefined,undefined,'')).toBe(true);
+    expect(memoryNoteDraftMatchesSelection(sessionId,sessionId,undefined,undefined,note.id)).toBe(false);
+    expect(memoryNoteDraftMatchesSelection(sessionId,sessionId,draft,undefined,note.id)).toBe(false);
+    expect(memoryNoteDraftMatchesSelection(sessionId,sessionId,draft,note,'')).toBe(false);
+    expect(memoryNoteDraftMatchesSelection('another',sessionId,draft,note,note.id)).toBe(false);
+    expect(memoryNoteDraftMatchesSelection(sessionId,sessionId,{owner:'another',note},note,note.id)).toBe(false);
+    useWorkspaceIndexStore.getState().saveMemoryNote(title,body,note.id);
+    expect(memoryNoteDraftMatchesSelection(sessionId,sessionId,draft,note,note.id)).toBe(false);
+  });
+
+  it('does not run an unrelated tool or model for an explicitly requested but unbound note',async()=>{
+    const chat=vi.fn(async function*(){yield {type:'text' as const,text:'Action: Utility.wordCount\\nAction Input: {"text":"wrong task"}'};});
+    const events:AgentEvent[]=[];
+    const agent=new Agent({chat},globalRegistry,null,event=>events.push(event));
+    for(const objective of ['Use Memory.readNote on the selected note.', 'Please call Memory.readNote', 'Use Memory.readNote.', 'Run memory.readnote to read it.']){
+      expect(requestsMemoryNote(objective)).toBe(true);
+      await expect(agent.run(objective,context({memoryNoteTaskId:undefined}))).rejects.toThrow(memoryNoteSelectionRequired);
+    }
+    expect(requestsMemoryNote('Explain how Memory.readNote works.')).toBe(false);
+    expect(chat).not.toHaveBeenCalled();
+    expect(events).toHaveLength(0);
+  });
+
   it('binds only the exact task, run and revision; stored ID is never a capability',async()=>{
     const {note,id}=stage();
     expect(taskMemoryNote(sessionId,taskId)).toEqual({reference:id,title});

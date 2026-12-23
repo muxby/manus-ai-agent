@@ -1,13 +1,14 @@
 import type { Tool } from './types';
+import {textDigestBytes} from '../lib/localTextDigest';
 import {
   Base64DecodeTool, Base64EncodeTool, ColorConvertTool, GenerateRandomFloatTool, GenerateRandomIntTool,
-  HtmlToTextTool, NumberBaseConvertTool, PrettyJsonTool, SlugifyTool, TextDiffTool, TextTruncateTool,
+  HtmlToTextTool, NumberBaseConvertTool, PrettyJsonTool, SlugifyTool, TextDiffTool, TextHashTool, TextTruncateTool,
   UrlParseTool, ValidateJsonTool, WordCountTool,
 } from './utilities';
 
 export const defaultUtilities: readonly Tool[] = [
   WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool,
-  TextDiffTool, TextTruncateTool, HtmlToTextTool, NumberBaseConvertTool, ColorConvertTool, UrlParseTool,
+  TextHashTool, TextDiffTool, TextTruncateTool, HtmlToTextTool, NumberBaseConvertTool, ColorConvertTool, UrlParseTool,
   GenerateRandomIntTool, GenerateRandomFloatTool,
 ];
 
@@ -55,6 +56,10 @@ export function prepareUtilityInput(tool: Tool, value: unknown): Prepared | unde
     if (typeof item === 'number' && (item < field.minimum || item > field.maximum))
       return invalid(key + ' is outside the allowed range');
     snapshot[key] = Object.is(item, -0) ? 0 : item as string | number | boolean;
+  }
+  if (tool === TextHashTool) {
+    try { textDigestBytes(snapshot.content); }
+    catch { return invalid('content must be valid Unicode text of at most 4,096 UTF-8 bytes'); }
   }
   if (tool === GenerateRandomIntTool || tool === GenerateRandomFloatTool) {
     const min = Number(snapshot.min ?? 0);

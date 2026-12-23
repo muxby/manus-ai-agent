@@ -7,7 +7,7 @@ const actorNames = new Set(['agent','manual-workflow','user','system']);
 // Unrecognized/plugin-provided names are intentionally not copied into a public report.
 const toolNames = new Set([
   'Workflow.normalizeWhitespace','Workflow.joinText','Workspace.listFiles','Workspace.readText','Workspace.readLines','Workspace.createText','Attachments.readText','Memory.readNote',
-  ...['wordCount','slugify','prettyJson','validateJson','base64Encode','base64Decode','textDiff','textTruncate','htmlToText',
+  ...['wordCount','slugify','prettyJson','validateJson','base64Encode','base64Decode','textHash','textDiff','textTruncate','htmlToText',
     'numberBaseConvert','colorConvert','urlParse','generateRandomInt','generateRandomFloat'].map(s=>'Utility.'+s)
 ]);
 

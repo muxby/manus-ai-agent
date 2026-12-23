@@ -58,8 +58,9 @@ import { useAgentRuntimeStore } from '../../store/useAgentRuntimeStore';
 import { AgentProfile, useAgentProfileStore } from '../../store/useAgentProfileStore';
 import { estimateTokens, useCostStore } from '../../store/useCostStore';
 import { useApprovalStore } from '../../store/useApprovalStore';
-import { useWorkspaceIndexStore, type WorkspaceIndexDocument } from '../../store/useWorkspaceIndexStore';
-import { eligibleMemoryNote, isCurrentMemoryNote, memoryNoteUnavailable, revokeTaskMemoryNote, stageMemoryNote, taskMemoryNote } from '../../tools/memoryNotes';
+import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
+import { eligibleMemoryNote, isCurrentMemoryNote, memoryNoteDraftMatchesSelection, memoryNoteUnavailable,
+  revokeTaskMemoryNote, stageMemoryNote, taskMemoryNote, type MemoryNoteDraft } from '../../tools/memoryNotes';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { MessageFeed, TokenUsageDashboard, MessageSearch, PinnedMessages } from '../MessageFeed';
 import { BreakpointModal } from '../AgentCoordination';
@@ -286,7 +287,20 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     owner: currentSessionId, files: [], notice: '',
   });
   const [, refreshAttachmentAccess] = useState(0);
-  const [noteDraft, setNoteDraft] = useState<{owner:string|null; note:WorkspaceIndexDocument}>();
+  const [noteDraft, setNoteDraft] = useState<MemoryNoteDraft>();
+  const noteDraftRef = useRef<MemoryNoteDraft | undefined>(undefined);
+  const noteSelectRef = useRef<HTMLSelectElement>(null);
+  const [notePickerRevision, setNotePickerRevision] = useState(0);
+  const setMemoryNoteDraft = useCallback((next: MemoryNoteDraft | undefined) => {
+    noteDraftRef.current = next;
+    setNoteDraft(next);
+  }, []);
+  const clearNoteDraft = useCallback(() => {
+    setMemoryNoteDraft(undefined);
+    // Replace the actual control on clear/submit. Native WebViews must not
+    // retain an old option selection when the same note is attached again.
+    setNotePickerRevision(previous => previous + 1);
+  }, [setMemoryNoteDraft]);
   const selectedNote = noteDraft && noteDraft.owner === currentSessionId ? noteDraft.note : undefined;
   const validNote = selectedNote && isCurrentMemoryNote(selectedNote);
   const [noteNotice, setNoteNotice] = useState('');
@@ -305,9 +319,16 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   useEffect(() => {
     setAttachmentDraft(previous => previous.owner === currentSessionId
       ? previous : { owner: currentSessionId, files: [], notice: '' });
-    setNoteDraft(previous => previous?.owner === currentSessionId ? previous : undefined);
+    if (noteDraftRef.current && noteDraftRef.current.owner !== currentSessionId) clearNoteDraft();
     setNoteNotice('');
-  }, [currentSessionId]);
+  }, [currentSessionId, clearNoteDraft]);
+  const updateNoteSelection = (control: HTMLSelectElement) => {
+    // Ignore detached controls and events delivered after a session switch.
+    if (control !== noteSelectRef.current || useAgentStore.getState().currentSessionId !== currentSessionId) return;
+    const note = useWorkspaceIndexStore.getState().documents.find(item => item.id === control.value && eligibleMemoryNote(item));
+    setMemoryNoteDraft(note ? {owner:currentSessionId,note} : undefined);
+    setNoteNotice('');
+  };
   const [showBriefPreview, setShowBriefPreview] = useState(false);
   // Collapsed by default; remembered so users who live in the options keep them open.
   const [showComposerOptions, setShowComposerOptions] = useState(() => {
@@ -740,6 +761,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, [eventsBySession, messagesBySession, sessions, summariesBySession, upsertIndexDocument]);
 
   const handleSend = () => {
+     if (!memoryNoteDraftMatchesSelection(useAgentStore.getState().currentSessionId, currentSessionId,
+       noteDraftRef.current, selectedNote, noteSelectRef.current?.value ?? '')) {
+       setNoteNotice('The note selection is not ready. Select the note again or remove it before sending.');
+       return;
+     }
      if (!objective) return;
      const noteForRun = !textOnlyTask ? selectedNote : undefined;
      if (noteForRun && (!isCurrentMemoryNote(noteForRun) || modelConfig.provider !== 'ollama')) {
@@ -805,7 +831,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
      setInputValue('');
      setAttachmentDraft({ owner: sessionId, files: [], notice: '' });
-     setNoteDraft(undefined);
+     clearNoteDraft();
      setNoteNotice('');
      setShowBriefPreview(false);
   };
@@ -930,7 +956,7 @@ ${objective}` +
   const clearComposer = () => {
     setInputValue('');
     setAttachmentDraft({ owner: currentSessionId, files: [], notice: '' });
-    setNoteDraft(undefined);
+    clearNoteDraft();
     setNoteNotice('');
     setShowBriefPreview(false);
   };
@@ -1356,19 +1382,17 @@ ${objective}` +
             </div>
             {(availableNotes.length > 0 || selectedNote) && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               <label className="flex min-w-0 items-center gap-2">Attach a memory note
-                <select aria-label="Attach a memory note" disabled={modelConfig.provider !== 'ollama'}
+                <select key={`${currentSessionId ?? 'draft'}:${notePickerRevision}`} ref={noteSelectRef}
+                  aria-label="Attach a memory note" disabled={modelConfig.provider !== 'ollama'}
                   className="max-w-[15rem] min-w-0 rounded border border-border-subtle bg-bg-primary px-2 py-1"
                   value={validNote ? selectedNote?.id ?? '' : ''}
-                  onChange={event => {
-                    const note = availableNotes.find(item => item.id === event.target.value);
-                    setNoteDraft(note ? {owner:currentSessionId,note} : undefined);
-                    setNoteNotice('');
-                  }}>
+                  onInput={event => updateNoteSelection(event.currentTarget)}
+                  onChange={event => updateNoteSelection(event.currentTarget)}>
                   <option value="">No note selected</option>
                   {availableNotes.map(note => <option key={note.id} value={note.id}>{note.title}</option>)}
                 </select>
               </label>
-              {selectedNote && <button type="button" className="underline" onClick={() => {setNoteDraft(undefined);setNoteNotice('');}}>Remove selected note</button>}
+              {selectedNote && <button type="button" className="underline" onClick={() => {clearNoteDraft();setNoteNotice('');}}>Remove selected note</button>}
               <span>{textOnlyTask ? 'Text-only mode does not read notes.' : modelConfig.provider !== 'ollama'
                 ? 'Local Ollama is required.' : 'Only an approved read can share this note with local Ollama.'}</span>
               {selectedNote && !validNote && <span role="status">The selected note changed. Select it again or remove it.</span>}

@@ -28,6 +28,25 @@ export function eligibleMemoryNote(note: WorkspaceIndexDocument): boolean {
 export function isCurrentMemoryNote(note: WorkspaceIndexDocument): boolean {
   return eligibleMemoryNote(note) && useWorkspaceIndexStore.getState().documents.includes(note);
 }
+
+export type MemoryNoteDraft = { readonly owner: string | null; readonly note: WorkspaceIndexDocument };
+
+// A visible native select value alone is not proof that its controlled
+// React selection event ran. Refuse to send when the actual draft, renderer,
+// current session and selected option are not in exact agreement.
+export function memoryNoteDraftMatchesSelection(
+  liveOwner: string | null, renderedOwner: string | null, draft: MemoryNoteDraft | undefined,
+  renderedNote: WorkspaceIndexDocument | undefined, visibleId: string,
+): boolean {
+  if (!draft && !renderedNote && !visibleId) return true;
+  return liveOwner === renderedOwner && !!draft && draft.owner === liveOwner
+    && draft.note === renderedNote && visibleId === draft.note.id && isCurrentMemoryNote(draft.note);
+}
+
+export const memoryNoteSelectionRequired = 'Select a memory note in the composer before requesting Memory.readNote.';
+export function requestsMemoryNote(objective: string): boolean {
+  return /^\s*(?:please[ \t]+)?(?:use|call|run)[ \t]+Memory\.readNote(?=[ \t]+(?:on|with|to|for)\b|[.!?]?\s*$)/i.test(objective);
+}
 function currentGrant(sessionId: string, taskId?: string): NoteGrant | undefined {
   const grant = taskId ? grants.get(taskId) : undefined;
   if (!grant || grant.sessionId !== sessionId) return;

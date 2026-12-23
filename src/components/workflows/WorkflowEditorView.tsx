@@ -12,7 +12,7 @@ import '@xyflow/react/dist/style.css';
 
 import { nodeTypes } from './CustomNodes';
 import { WorkflowTransferDialog } from './WorkflowTransferDialog';
-import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Save, Settings2, Undo2, Redo2, AlignLeft, Link2 } from 'lucide-react';
+import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 
 import {
@@ -37,8 +37,9 @@ function loadDraft() {
   return { graph: sampleGraph, saved: null, error: 'Could not read the saved draft. Showing the sample diagram.' };
 }
 
-const Sidebar = () => {
+const Sidebar = ({ disabled }: { disabled: boolean }) => {
   const onDragStart = (event: React.DragEvent, nodeType: string) => {
+    if (disabled) { event.preventDefault(); return; }
     event.dataTransfer.setData('application/reactflow', nodeType);
     event.dataTransfer.effectAllowed = 'move';
   };
@@ -64,7 +65,8 @@ const Sidebar = () => {
              key={s.type}
              className="flex items-center gap-3 p-3 bg-bg-primary border border-border-subtle rounded-lg cursor-grab hover:border-accent-purple/50 transition-colors"
              onDragStart={(e) => onDragStart(e, s.type)}
-             draggable
+             draggable={!disabled}
+             aria-disabled={disabled}
            >
               <s.icon size={16} className={s.color} />
               <span className="text-xs font-semibold">{s.label}</span>
@@ -83,6 +85,7 @@ const Editor = () => {
   const [error, setError] = useState(loaded.error);
   const [textInput, setTextInput] = useState('');
   const [running, setRunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [fitAfterImport, setFitAfterImport] = useState(false);
   const [progress, setProgress] = useState<{ step: number; total: number; label: string } | null>(null);
@@ -92,9 +95,11 @@ const Editor = () => {
     outcome: WorkflowOutcome;
   } | null>(null);
   const activeRun = useRef<WorkflowRun | null>(null);
+  const stopRequested = useRef<WorkflowRun | null>(null);
   useEffect(() => () => {
     activeRun.current?.stop();
     activeRun.current = null;
+    stopRequested.current = null;
   }, []);
   const setView = useAgentStore(state => state.setView);
   const { screenToFlowPosition, fitView } = useReactFlow<WorkflowGraph['nodes'][number], WorkflowGraph['edges'][number]>();
@@ -107,6 +112,11 @@ const Editor = () => {
     return () => cancelAnimationFrame(frame);
   }, [fitAfterImport, present, fitView]);
   const serialized = useMemo(() => serializeDraft(present), [present]);
+  // Editing a diagram invalidates previous output permanently. Undoing the
+  // edit restores the diagram, not an old run result.
+  useEffect(() => {
+    setLastRun(previous => previous && previous.diagram !== serialized ? null : previous);
+  }, [serialized]);
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
   const canRun = !running && !graphProblem && Boolean(textInput.trim());
@@ -128,7 +138,12 @@ const Editor = () => {
     [screenToFlowPosition],
   );
 
+  const editWhileIdle = (action: Parameters<typeof workflowReducer>[1]) => {
+    if (!activeRun.current) dispatch(action);
+  };
+
   const save = () => {
+    if (activeRun.current) return;
     try {
       window.localStorage.setItem(WORKFLOW_DRAFT_KEY, serialized);
       setSaved(serialized);
@@ -141,15 +156,29 @@ const Editor = () => {
   const run = async () => {
     if (activeRun.current || transferOpen || !canRun) return;
     setLastRun(null);
+    setStopping(false);
+    stopRequested.current = null;
     const job = startTextWorkflow(present, textInput, setProgress);
     activeRun.current = job;
     setRunning(true);
     const outcome = await job.outcome;
     if (activeRun.current !== job) return;
+    const stopped = stopRequested.current === job;
     activeRun.current = null;
+    stopRequested.current = null;
     setRunning(false);
+    setStopping(false);
     setProgress(null);
-    setLastRun({ diagram: serialized, submittedText: textInput, outcome });
+    setLastRun({ diagram: serialized, submittedText: textInput,
+      outcome: stopped ? { status: 'cancelled' } : outcome });
+  };
+
+  const stopRun = () => {
+    const job = activeRun.current;
+    if (!job || stopRequested.current === job) return;
+    stopRequested.current = job;
+    setStopping(true);
+    job.stop();
   };
 
   const importDiagram = (graph: WorkflowGraph) => {
@@ -164,6 +193,7 @@ const Editor = () => {
   };
 
   const close = () => {
+    if (activeRun.current) return;
     if (dirty && !window.confirm('Discard unsaved changes to this workflow?')) return;
     setView('workspace');
   };
@@ -184,33 +214,39 @@ const Editor = () => {
              </div>
           </div>
           <div className="flex items-center gap-2">
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Undo" aria-label="Undo" disabled={running || !past.length} onClick={() => dispatch({ type: 'undo' })}><Undo2 size={16}/></button>
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Redo" aria-label="Redo" disabled={running || !future.length} onClick={() => dispatch({ type: 'redo' })}><Redo2 size={16}/></button>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Undo" aria-label="Undo" disabled={running || !past.length} onClick={() => editWhileIdle({ type: 'undo' })}><Undo2 size={16}/></button>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Redo" aria-label="Redo" disabled={running || !future.length} onClick={() => editWhileIdle({ type: 'redo' })}><Redo2 size={16}/></button>
              <div className="w-px h-6 bg-border-subtle mx-1" />
              <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary text-xs font-semibold disabled:opacity-50"
-               disabled={running} onClick={() => setTransferOpen(true)}>Transfer diagram</button>
-             <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm" onClick={save}>
+               disabled={running} onClick={() => { if (!activeRun.current) setTransferOpen(true); }}>Transfer diagram</button>
+             <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm disabled:opacity-50" disabled={running} onClick={save}>
                 <Save size={14}/> Save
              </button>
              <button className="flex items-center gap-2 bg-accent-teal hover:bg-accent-teal/90 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-lg shadow-accent-teal/20 disabled:opacity-50" disabled={!canRun} onClick={run} aria-describedby="workflow-run-requirements">
                 <Play size={14}/> Run Now
              </button>
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors ml-2" onClick={close}>
+             {running && (
+               <button type="button" className="flex items-center gap-2 rounded-lg border border-border-subtle bg-bg-primary px-3 py-1.5 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50"
+                 onClick={stopRun} disabled={stopping}>
+                 <Square size={14}/> {stopping ? 'Stopping…' : 'Stop Run'}
+               </button>
+             )}
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors ml-2 disabled:opacity-50" disabled={running} onClick={close}>
                 Close
              </button>
           </div>
        </div>
 
        <div className="flex-1 flex overflow-hidden">
-          <Sidebar />
+          <Sidebar disabled={running} />
           <div className="flex-1 h-full" style={{ background: '#0a0a0a' }}>
              <ReactFlow
                nodes={present.nodes}
                edges={present.edges}
-               onNodesChange={changes => dispatch({ type: 'nodes', changes })}
-               onEdgesChange={changes => dispatch({ type: 'edges', changes })}
-               onConnect={connection => dispatch({ type: 'connect', connection })}
-               onDelete={({ nodes, edges }) => dispatch({
+               onNodesChange={changes => editWhileIdle({ type: 'nodes', changes })}
+               onEdgesChange={changes => editWhileIdle({ type: 'edges', changes })}
+               onConnect={connection => editWhileIdle({ type: 'connect', connection })}
+               onDelete={({ nodes, edges }) => editWhileIdle({
                  type: 'delete', nodeIds: nodes.map(node => node.id), edgeIds: edges.map(edge => edge.id),
                })}
                onDrop={onDrop}
@@ -248,11 +284,11 @@ const Editor = () => {
                      value={textInput}
                      placeholder="Enter text for this run"
                      maxLength={MAX_WORKFLOW_INPUT}
-                     onChange={event => { setTextInput(event.target.value); setLastRun(null); }}
+                     onChange={event => { if (!activeRun.current) { setTextInput(event.target.value); setLastRun(null); } }}
                      disabled={running}
                    />
                    <p role="status" className="break-words text-[10px]">
-                     {running ? (progress ? `Step ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.` : 'Preparing workflow…') :
+                     {stopping ? 'Stopping workflow…' : running ? (progress ? `Step ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.` : 'Preparing workflow…') :
                        result?.status === 'done' ? `Word count: ${result.words}` :
                        result?.status === 'cancelled' ? 'Workflow cancelled. No result was produced.' :
                        result?.status === 'failed' ? result.message :

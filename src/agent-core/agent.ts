@@ -18,7 +18,7 @@ import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralA
 import { pureCallKey } from './pureObservation';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 import { attachmentFiles, ReadAttachmentTool } from '../tools/attachments';
-import { activeMemoryNote, memoryNoteNotRead, memoryNoteRecipient, memoryNoteUnavailable, ReadMemoryNoteTool, redactNoteTaskEvent } from '../tools/memoryNotes';
+import { activeMemoryNote, memoryNoteNotRead, memoryNoteRecipient, memoryNoteSelectionRequired, memoryNoteUnavailable, ReadMemoryNoteTool, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
 import { CreateWorkspaceTextTool, getOutputFolder } from '../tools/workspace/output';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
 
@@ -105,6 +105,9 @@ export class Agent {
       signal: activeSignal,
     };
 
+    // Explicit note requests may not fall through to unrelated ordinary tools
+    // when the composer did not bind a selected note for this task.
+    if (!toolContext.memoryNoteTaskId && requestsMemoryNote(objective)) throw Error(memoryNoteSelectionRequired);
     this._abortCtrl = { controller: internalCtrl, signal: activeSignal };
 
     this.emit({ type: 'status_change', status: 'thinking' });

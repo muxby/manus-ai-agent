@@ -1,3 +1,4 @@
+import { MAX_TEXT_DIGEST_BYTES } from '../../lib/localTextDigest';
 import { MAX_BASE64_CHARS, MAX_BASE64_TEXT_BYTES, MAX_COLOR_CHARS, MAX_INTEGER_CHARS } from '../../lib/localConversions';
 import { Tool, ToolContext, ToolResult } from '../types';
 import { invoke, util } from '../../lib/tauri';
@@ -188,27 +189,31 @@ export const Base64DecodeTool: Tool = {
 export const TextHashTool: Tool = {
   name: 'Utility.textHash',
   description:
-    'Compute a cryptographic hash of a text string. ' +
-    'Supports MD5, SHA-1, and SHA-256. Use for integrity verification or deduplication.',
+    'Compute SHA-256 of exactly the supplied Unicode text encoded as UTF-8 (up to 4 KiB). ' +
+    'Returns the real digest as 64 lowercase hexadecimal characters. Whitespace and line endings are preserved; no normalization. ' +
+    'Use only for nonsecret text integrity checks. Do not supply passwords, keys or tokens; task input and output may appear in the session and configured model.',
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      content: { type: 'string', description: 'Text content to hash' },
-      algorithm: { type: 'string', description: 'Hash algorithm: md5, sha1, or sha256 (default: sha256)' },
+      content: { type: 'string', maxLength: MAX_TEXT_DIGEST_BYTES, description: 'Exact nonsecret Unicode text (up to 4,096 UTF-8 bytes)' },
+      algorithm: { type: 'string', maxLength: 6, enum:['sha256'], description: 'Only sha256 is supported (the default)' },
     },
     required: ['content'],
   },
-  requiresConfirmation: false,
+  requiresConfirmation: true,
   isDestructive: false,
-  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+  async execute(input: {content:string;algorithm?:string}, context: ToolContext): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const algo = input.algorithm || 'sha256';
-      const result = await util.textHash(input.content, algo as any);
+      context.signal.throwIfAborted();
+      const result = await util.textHash(input.content, input.algorithm);
+      context.signal.throwIfAborted();
       return { success: true, output: result, duration_ms: Date.now() - startTime };
-    } catch (e: any) {
-      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    } catch (error) {
+      return { success: false, output: null, error: context.signal.aborted ? 'Tool execution cancelled.' :
+        error instanceof Error ? error.message : 'SHA-256 failed; no digest was produced.', duration_ms: Date.now() - startTime };
     }
   },
 };

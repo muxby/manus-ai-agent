@@ -11,7 +11,7 @@ import { planAgentTask } from '../agent-core/composerBrief';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
-import { bindMemoryNote, memoryNoteNotRead, memoryNoteUnavailable, redactNoteTaskEvent } from '../tools/memoryNotes';
+import { bindMemoryNote, memoryNoteNotRead, memoryNoteSelectionRequired, memoryNoteUnavailable, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
 import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
@@ -196,6 +196,9 @@ export function useAgentRunner() {
         if (!plan.objective) throw new Error('Enter a task after the team command.');
         const primaryConfig = loadModelConfig();
         const noteTaskId = queueItem?.requiresLocalNote === true ? queueItem.id : undefined;
+        if (!noteTaskId && !textOnly && requestsMemoryNote(plan.objective)) {
+          throw Error(memoryNoteSelectionRequired);
+        }
         // A queued note task never falls back to cloud or silently loses its
         // explicit selection on reload, revision, cancellation or retry.
         if (noteTaskId && (textOnly || primaryConfig.provider !== 'ollama')) {

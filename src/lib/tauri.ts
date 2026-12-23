@@ -3,6 +3,7 @@
  * Task 3: Uses SecretManager instead of hardcoded keytar service name
  */
 
+import { sha256Text } from './localTextDigest';
 import { extractMarkupText, parseWebUrl, truncateText, validateJsonText } from './localTextUtilities';
 import { convertColor, convertIntegerBase, decodeBase64Text, encodeBase64Text } from './localConversions';
 import { isTerminal, type RunScope } from '../agent-core/runScope';
@@ -380,25 +381,7 @@ export const util = {
     return decodeBase64Text(data);
   },
   async textHash(text: string, algorithm?: string): Promise<string> {
-    if (algorithm === 'md5') {
-      // Simple implementation for browser
-      let hash = 0;
-      for (let i = 0; i < text.length; i++) { hash = ((hash << 5) - hash) + text.charCodeAt(i) | 0; }
-      return Math.abs(hash).toString(16).padStart(8, '0');
-    }
-    if (algorithm === 'sha1') {
-      let hash = 0;
-      for (let i = 0; i < text.length; i++) { hash = ((hash << 5) - hash) + text.charCodeAt(i) | 0; }
-      return Math.abs(hash).toString(16).padStart(8, '0') + '00000';
-    }
-    // sha256 - browser-compatible hex encoding
-    const enc = new TextEncoder();
-    const data = enc.encode(text);
-    let hash2 = 0;
-    for (let i = 0; i < data.length; i++) {
-      hash2 = ((hash2 << 5) - hash2 + data[i]) | 0;
-    }
-    return Math.abs(hash2).toString(16).padStart(8, '0') + Math.abs(data.reduce((h, b) => ((h << 5) - h + b) | 0, 0)).toString(16).padStart(8, '0');
+    return sha256Text(text,algorithm);
   },
   async textDiff(textA: string, textB: string): Promise<string> {
     const aLines = textA.split('\n');

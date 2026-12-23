@@ -122,7 +122,11 @@ for (const decision of ['allow','deny'] as const) {
         JSON.stringify({done:false,message:{content:answer}})+'\n'+JSON.stringify({done:true})+'\n'});
     });
     await page.goto(url);
-    await page.getByLabel('Attach a memory note').selectOption(storedId);
+    const notePicker=page.getByLabel('Attach a memory note');
+    const selectedIndicator=page.getByRole('button',{name:'Remove selected note',exact:true});
+    await notePicker.selectOption(storedId);
+    await expect(notePicker).toHaveValue(storedId);
+    await expect(selectedIndicator).toBeVisible();
     const composer=page.getByPlaceholder('Describe your next objective...');
     await composer.fill('Use the attached note to verify its text.');
     await composer.press('Enter');
@@ -141,6 +145,49 @@ for (const decision of ['allow','deny'] as const) {
       await dialog.getByRole('button',{name:/^Deny/}).click();
       await expect(page.getByText(/Permission not granted for Memory.readNote/).first()).toBeVisible();
       expect(requests).toHaveLength(1);
+
+      // Native PR23 failed on the immediate same-note retry after Deny.
+      // Require a fresh controlled picker selection, not a retained option.
+      const deniedReference=reference;
+      await expect(dialog).toHaveCount(0);
+      await expect(notePicker).toHaveValue('');
+      await expect(selectedIndicator).toHaveCount(0);
+      await notePicker.selectOption(storedId);
+      await expect(notePicker).toHaveValue(storedId);
+      await expect(selectedIndicator).toBeVisible();
+      await composer.fill('/solo Use Memory.readNote on the selected memory note. Verify its text.');
+      await composer.press('Enter');
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByText(/Read the selected memory note/)).toContainText(noteTitle);
+      await expect(dialog.getByText(/Read the selected memory note/)).toContainText('ollama/memory-fixture ('+provider+')');
+      expect(await dialog.getByLabel('Exact memory note text').textContent()).toBe(privateText);
+      await expect(dialog.getByRole('button',{name:/Allow always|Allow this session/})).toHaveCount(0);
+      expect(requests).toHaveLength(2);
+      expect(reference).not.toBe(deniedReference);
+      expect(reference).toMatch(/^[a-f0-9-]{36}$/);
+      const beforeConsent=JSON.stringify(requests[1]);
+      expect(beforeConsent).not.toContain(deniedReference);
+      expect(beforeConsent).not.toContain(noteTitle);
+      expect(beforeConsent).not.toContain('MEMORY-PRIVATE-FIXTURE');
+      expect(beforeConsent).not.toContain(storedId);
+      await dialog.getByRole('button',{name:/^Allow once/}).click();
+      await expect(page.getByText('Selected note verified. '+privateText,{exact:true}).first()).toBeVisible();
+      expect(requests).toHaveLength(3);
+      expect(JSON.parse(requests[2].at(-1)!.content.replace(/^Observation: /,''))).toMatchObject({title:noteTitle,text:privateText});
+
+      // A missing selection must not escalate an explicit note request into
+      // ordinary model inference or a different tool consent dialog.
+      await expect(notePicker).toHaveValue('');
+      await expect(selectedIndicator).toHaveCount(0);
+      await composer.fill('/solo Use Memory.readNote on the selected memory note.');
+      await composer.press('Enter');
+      await expect.poll(()=>page.evaluate(()=>{
+        const state=JSON.parse(localStorage.getItem('manus-transcript-store')!).state;
+        return Object.values(state.eventsBySession).flat().some((event:any)=>event.type==='error'
+          && event.detail==='Select a memory note in the composer before requesting Memory.readNote.');
+      })).toBe(true);
+      expect(requests).toHaveLength(3);
+      await expect(dialog).toHaveCount(0);
       return;
     }
     await dialog.getByRole('button',{name:/^Allow once/}).click();
