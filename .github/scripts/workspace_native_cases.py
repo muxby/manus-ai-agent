@@ -19,6 +19,7 @@ CASES = {
     "WORKSPACE_SMOKE_CREATE": (TARGET, BODY),
     "WORKSPACE_SMOKE_COLLISION": (TARGET, "Do not replace the existing file.\n"),
     "WORKSPACE_SMOKE_REVOKE": ("revoked.txt", "Do not write after disconnecting.\n"),
+    "WORKSPACE_SMOKE_PENDING_DOCUMENT": ("interrupted.txt", "Do not write before an interrupted approval.\n"),
     "WORKSPACE_SMOKE_RELOAD": ("reloaded.txt", "Do not write after reload.\n"),
 }
 
@@ -249,7 +250,7 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks, phase=lambda _: N
             if observed.get("success") is not success or reason.lower() not in observed["detail"].lower():
                 raise RuntimeError("The observed native file tool result did not match the expected outcome")
 
-        def approval(scenario, in_app, native=None, created=False, reason=""):
+        def pending_approval(scenario):
             name, text = CASES[scenario]
             before = start(scenario)
             modal = shown(driver, "//*[@role='dialog' and @aria-modal='true']")
@@ -263,6 +264,11 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks, phase=lambda _: N
             for persistent in ("Allow always", "Allow this session"):
                 if modal.find_elements(By.XPATH, f".//button/span[normalize-space(.)='{persistent}']"):
                     raise NativeDialogError("workspace-write-offered-persistent-approval")
+            return before, modal
+
+        def approval(scenario, in_app, native=None, created=False, reason=""):
+            name, text = CASES[scenario]
+            before, modal = pending_approval(scenario)
             expect_files(created=scenario == "WORKSPACE_SMOKE_COLLISION")
             click = "Allow once" if in_app else "Deny"
             modal.find_element(By.XPATH, f".//button[span[normalize-space(.)='{click}']]").click()
@@ -302,11 +308,17 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks, phase=lambda _: N
         dialogs.assert_none()
         expect_files(created=True)
         checks.append("explicit disconnect blocked the next action with no native prompt")
-        phase("reload-revokes-output-folder")
+        phase("reload-interrupts-unapproved-workspace-run")
         output_picker()
-        driver.refresh()  # Real WebView navigation exercises the native reload revocation.
+        pending_approval("WORKSPACE_SMOKE_PENDING_DOCUMENT")
+        dialogs.assert_none()
+        expect_files(created=True)
+        # Do not answer the app prompt. Reload the real WebView with a native
+        # run still awaiting consent, then prove a replacement task can start.
+        driver.refresh()
         button(driver, "Choose output folder")
+        wait(driver, lambda: not driver.find_elements(By.XPATH, "//*[@role='dialog' and @aria-modal='true']"))
         results(start("WORKSPACE_SMOKE_RELOAD"), False, "selected output folder")
         dialogs.assert_none()
         expect_files(created=True)
-        checks.append("reload required selecting the output folder anew")
+        checks.append("reload interrupted pending consent, released the old run, and required a new folder selection")

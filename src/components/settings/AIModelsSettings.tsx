@@ -9,16 +9,27 @@ import { secretManager } from '../../secrets/SecretManager';
 import { checkModelSetup, type ModelSetupResult } from './checkModelSetup';
 import { DEFAULT_OLLAMA_ENDPOINT, checkOllamaAvailability, discoverOllamaModels, localOllamaEndpoint, type OllamaAvailability } from '../../providers/localOllama';
 
+// These are menu choices, not a server-discovered catalog or availability check.
+const cloudChoices = [
+  { provider: 'anthropic', group: 'Anthropic', id: 'claude-3-5-sonnet-20241022', label: 'Claude 3.5 Sonnet' },
+  { provider: 'anthropic', group: 'Anthropic', id: 'claude-3-opus', label: 'Claude 3 Opus' },
+  { provider: 'openai', group: 'OpenAI', id: 'gpt-4o', label: 'GPT-4o' },
+  { provider: 'openai', group: 'OpenAI', id: 'gpt-4-turbo', label: 'GPT-4 Turbo' },
+  { provider: 'google', group: 'Google', id: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
+];
+
 export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints: () => void }> = ({
   searchQuery, onManageEndpoints,
 }) => {
   const { modelConfig, providerAccessPoints, fallbackProviderIds, setModelConfig, setFallbackProviderIds } = useSettingsStore();
   const localOptionsForRun = localInferenceOptions(modelConfig);
 
-  const [primaryModel, setPrimaryModel] = useState(
-    modelConfig?.model ?? 'claude-3-5-sonnet-20241022'
-  );
-  const [fastModel, setFastModel] = useState('gpt-4o-mini');
+  // Use the actual stored pair, including models configured in onboarding or an older build.
+  // A saved out-of-menu ID is display-only; never infer a new provider from its spelling.
+  const isLocal = modelConfig.provider === 'ollama';
+  const savedCloud = !isLocal && !cloudChoices.some(c => c.provider === modelConfig.provider && c.id === modelConfig.model);
+  const primaryModel = isLocal ? `local:${modelConfig.model}` : modelConfig.model;
+  const primaryOption = savedCloud ? 'saved-current-model' : primaryModel;
   const [isRefreshingLocal, setIsRefreshingLocal] = useState(false);
   const [scan, setScan] = useState<{ address: string; names: string[]; message: string; failed: boolean }>();
   const localAddress = providerAccessPoints.ollama?.trim() || DEFAULT_OLLAMA_ENDPOINT;
@@ -27,13 +38,6 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   catch { displayedLocalAddress = 'Invalid. Update it under Provider Endpoints.'; }
   const currentScan = scan?.address === localAddress ? scan : undefined;
   const localModels = currentScan?.names ?? [];
-  useEffect(() => {
-    const model = modelConfig?.provider === 'ollama'
-      ? `local:${modelConfig?.model ?? 'llama3.2'}`
-      : modelConfig?.model ?? 'claude-3-5-sonnet-20241022';
-    setPrimaryModel(model);
-  }, [modelConfig]);
-
   const scanLocalModels = async () => {
     setIsRefreshingLocal(true);
     setScan(undefined);
@@ -54,7 +58,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
     }
   };
 
-  const selectedLocalModel = primaryModel.startsWith('local:') ? primaryModel.slice(6) : '';
+  const selectedLocalModel = isLocal ? modelConfig.model : '';
   const [localCheck, setLocalCheck] = useState<{ address: string; model: string; answer: OllamaAvailability }>();
   const [localRecheck, setLocalRecheck] = useState(0);
   useEffect(() => {
@@ -74,7 +78,6 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
     : localModels;
 
   const handlePrimaryChange = (model: string) => {
-    setPrimaryModel(model);
     // Derive provider from model prefix
     const provider = model.startsWith('claude') || model.startsWith('gpt')
       ? model.startsWith('claude') ? 'anthropic' : 'openai'
@@ -244,23 +247,22 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
         <div className="flex flex-col gap-2 w-full">
           <select
             aria-label="Primary reasoning model"
-            value={primaryModel}
+            value={primaryOption}
             onChange={(e) => handlePrimaryChange(e.target.value)}
             className="w-full bg-bg-tertiary border border-border-subtle rounded-lg py-1.5 px-3 text-sm text-text-primary outline-none focus:border-accent-purple/40 cursor-pointer"
           >
-            <optgroup label="Anthropic">
-              <option value="claude-3-5-sonnet-20241022">
-                Claude 3.5 Sonnet
+            {savedCloud && (
+              <option value="saved-current-model" disabled>
+                {modelConfig.provider}: {modelConfig.model || 'No model configured'} (currently configured)
               </option>
-              <option value="claude-3-opus">Claude 3 Opus</option>
-            </optgroup>
-            <optgroup label="OpenAI">
-              <option value="gpt-4o">GPT-4o</option>
-              <option value="gpt-4-turbo">GPT-4 Turbo</option>
-            </optgroup>
-            <optgroup label="Google">
-              <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
-            </optgroup>
+            )}
+            {['Anthropic','OpenAI','Google'].map(group => (
+              <optgroup key={group} label={group}>
+                {cloudChoices.filter(c => c.group === group).map(c => (
+                  <option key={c.id} value={c.id}>{c.label}</option>
+                ))}
+              </optgroup>
+            ))}
             {localOptions.length > 0 && (
               <optgroup label="Local (Ollama)">
                 {localOptions.map((m) => (
@@ -271,7 +273,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
               </optgroup>
             )}
           </select>
-          {models.find((m) => m.id === primaryModel) && (
+          {!savedCloud && models.find((m) => m.id === primaryModel) && (
             <div className="flex items-center gap-2 mt-1">
               {models
                 .find((m) => m.id === primaryModel)!
@@ -348,20 +350,12 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
       </SettingRow>
 
       <SettingRow
-        title="Fast & Cheap Model"
-        description="Used for quick validations, self-correction, artifact generation, and cheap background tasks."
+        title="Helper model"
+        description="Helpers use the same model as the active run. A separate fast model cannot be configured."
         isMatch={matches.has('fast')}
         searchQuery={searchQuery}
       >
-        <select
-          value={fastModel}
-          onChange={(e) => setFastModel(e.target.value)}
-          className="w-full bg-bg-tertiary border border-border-subtle rounded-lg py-1.5 px-3 text-sm text-text-primary outline-none focus:border-accent-purple/40 cursor-pointer"
-        >
-          <option value="gpt-4o-mini">GPT-4o mini (OpenAI)</option>
-          <option value="claude-3-haiku">Claude 3 Haiku (Anthropic)</option>
-          <option value="gemini-1.5-flash">Gemini 1.5 Flash (Google)</option>
-        </select>
+        <span className="text-xs text-text-tertiary">Uses the active model</span>
       </SettingRow>
 
       {modelConfig.provider !== 'ollama' && <SettingRow

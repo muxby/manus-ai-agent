@@ -34,6 +34,12 @@ impl RunGate {
         self.lookup(id)?;
         self.0.take()
     }
+
+    // Called synchronously by the main WebView's native document-start hook,
+    // never by a task response or a renderer-supplied identifier.
+    pub fn reset_for_document_load(&mut self) -> Option<RunScope> {
+        self.0.take()
+    }
 }
 
 #[cfg(test)]
@@ -57,6 +63,21 @@ mod tests {
         assert!(!gate.matches_session("one", "second"));
         assert_eq!(gate.finish("two").unwrap().session_id, "second");
         assert!(!gate.running(None));
+    }
+
+    #[test]
+    fn document_reload_releases_the_old_run_and_ignores_its_late_callbacks() {
+        let mut gate = RunGate::default();
+        assert!(gate.reset_for_document_load().is_none());
+        gate.start("old-document-run".into(), "same-session".into()).unwrap();
+        let interrupted = gate.reset_for_document_load().unwrap();
+        assert_eq!(interrupted.id, "old-document-run");
+        assert!(!gate.running(None));
+
+        gate.start("new-document-run".into(), "same-session".into()).unwrap();
+        assert!(!gate.matches_session(&interrupted.id, "same-session"));
+        assert!(gate.finish(&interrupted.id).is_none());
+        assert!(gate.matches_session("new-document-run", "same-session"));
     }
 
     #[test]

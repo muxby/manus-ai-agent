@@ -1627,7 +1627,17 @@ fn main() {
         .manage(workspace_output::WorkspaceOutputState::default())
         .on_page_load(|window, payload| {
             if window.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
-                window.state::<workspace_output::WorkspaceOutputState>().reset_window();
+                let agent = window.state::<AgentState>();
+                let output = window.state::<workspace_output::WorkspaceOutputState>();
+                let Ok(mut runs) = agent.runs.lock() else {
+                    output.reset_window();
+                    return;
+                };
+                // The old renderer cannot complete its run after navigation.
+                // Keep run -> output lock ordering identical to a native
+                // write's final commit; admit no replacement run mid-reset.
+                let _ = runs.reset_for_document_load();
+                output.reset_window();
             }
         })
         .invoke_handler(tauri::generate_handler![
