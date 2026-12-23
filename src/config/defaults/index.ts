@@ -394,6 +394,8 @@ export const defaultConfig: UnifiedConfig = {
     enableTaskDecomposition: true,
     reactFormatTemplate:
       'You MUST output your response in the following strict ReAct (Reasoning and Acting) format.\n' +
+      'Return exactly one next step: a single tool action OR a final answer, not both.\n' +
+      'Never write an Observation or claim a tool result before the system gives you one.\n' +
       'Do NOT output anything else before or after this format.\n\n' +
       '```\n' +
       'Thought: <explain your reasoning and next step>\n' +

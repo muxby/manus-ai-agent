@@ -3,7 +3,6 @@
  * Task 11: Uses AgentConfigService instead of hardcoded values
  */
 
-import { ModelProvider } from './providers';
 import { ToolRegistry, globalRegistry } from '../tools/registry';
 import { ToolContext, ToolResult } from '../tools/types';
 import { buildSystemPrompt } from './prompts/system';
@@ -11,6 +10,7 @@ import { WorkingMemory } from './memory/working';
 import { VectorMemory } from './memory/vector';
 import { AgentEvent } from './types';
 import { agentConfigService } from './AgentConfigService';
+import { parseReactStep } from './reactStep';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
 
 export interface ReActStep {
@@ -90,6 +90,11 @@ export class Agent {
       undefined // personaId - could be passed from context
     );
 
+    let rejectedSteps = 0;
+    let pendingRepair: string | undefined;
+    let repairRequiresAction = false;
+    const maxProtocolRepairs = 2;
+
     for (let iteration = 0; iteration < maxIterations; iteration++) {
       if (activeSignal.aborted) {
         this.emit({ type: 'error', message: 'Agent aborted by user' });
@@ -100,6 +105,17 @@ export class Agent {
       this.emit({ type: 'status_change', status: 'thinking', iteration });
 
       const messages = this.memory.getMessages();
+      if (pendingRepair) {
+        // The invalid model text is never echoed or persisted. Combine the
+        // correction with the latest user/observation for chat templates that
+        // expect alternating roles.
+        const last = messages.at(-1);
+        if (last?.role === 'user') {
+          messages[messages.length - 1] = { role: 'user', content: last.content + '\n\n' + pendingRepair };
+        } else {
+          messages.push({ role: 'user', content: pendingRepair });
+        }
+      }
       const fullMessages = [
         { role: 'system' as const, content: systemPrompt },
         ...messages,
@@ -112,7 +128,7 @@ export class Agent {
           if (activeSignal.aborted) break;
           if (chunk.type === 'text' && chunk.text) {
             responseText += chunk.text;
-            this.emit({ type: 'stream_text', text: chunk.text, iteration });
+            // Do not publish unvalidated tool directives or proposed answers.
           }
         }
       } catch (error) {
@@ -127,9 +143,26 @@ export class Agent {
         return 'Agent execution was aborted.';
       }
 
-      const step = this.parseResponse(responseText);
+      const step = parseReactStep(responseText);
+      if (step.kind === 'invalid' || (repairRequiresAction && step.kind !== 'action')) {
+        repairRequiresAction ||= step.kind === 'invalid' && step.attemptedAction;
+        if (rejectedSteps >= maxProtocolRepairs || iteration + 1 >= maxIterations) {
+          this._abortCtrl = null;
+          throw new Error('The model could not produce a valid step. No action or answer from the rejected step was used.');
+        }
+        rejectedSteps++;
+        pendingRepair = 'Protocol correction: The previous response was rejected. ' +
+          (repairRequiresAction
+            ? 'No attempted tool call from that response ran. Send exactly one Action: tool name and Action Input: JSON object, with no Final Answer. Wait for a real observation.'
+            : 'Send either one Action: and Action Input: JSON object, or one Final Answer:, never both.') +
+          ' An initial Thought: is optional. Never write an Observation:.';
+        this.emit({ type: 'self_correction', originalError: 'Invalid or ambiguous model response; retrying.', iteration });
+        continue;
+      }
+      pendingRepair = undefined;
+      repairRequiresAction = false;
 
-      if (step.finalAnswer) {
+      if (step.kind === 'final') {
         this.emit({ type: 'thought', content: step.thought, iteration });
         this.emit({ type: 'final_answer', content: step.finalAnswer, iteration });
         this.memory.add({ role: 'assistant', content: step.finalAnswer });
@@ -149,7 +182,7 @@ export class Agent {
         return step.finalAnswer;
       }
 
-      if (step.action) {
+      if (step.kind === 'action') {
         this.emit({ type: 'thought', content: step.thought, iteration });
         this.emit({
           type: 'tool_call',
@@ -197,16 +230,6 @@ export class Agent {
 
         continue;
       }
-
-      // Unparseable response — treat as thought
-      this.emit({ type: 'thought', content: responseText, iteration });
-      this.memory.add({ role: 'assistant', content: responseText });
-
-      if (!responseText.includes('Action:') && responseText.length > 20) {
-        this.emit({ type: 'final_answer', content: responseText, iteration });
-        this._abortCtrl = null;
-        return responseText;
-      }
     }
 
     const fallback = `I've reached the maximum number of iterations (${maxIterations}) without completing the task. Here's what I've gathered so far:\n\n${this.memory.getSummary()}`;
@@ -218,42 +241,6 @@ export class Agent {
   /** Signal the internal AbortController to cancel the running loop. */
   abort() {
     this._abortCtrl?.abort();
-  }
-
-  private parseResponse(text: string): ReActStep {
-    const thoughtMatch = text.match(
-      /Thought:\s*([\s\S]*?)(?=\n(?:Action|Final Answer):|$)/
-    );
-    const actionMatch = text.match(/Action:\s*(\S+)/);
-    const actionInputMatch = text.match(
-      /Action Input:\s*([\s\S]*?)(?=\n(?:Observation|Thought):|$)/
-    );
-    const finalAnswerMatch = text.match(/Final Answer:\s*([\s\S]*?)$/);
-
-    const thought = thoughtMatch?.[1]?.trim() || '';
-
-    if (finalAnswerMatch) {
-      return { thought, finalAnswer: finalAnswerMatch[1].trim() };
-    }
-
-    if (actionMatch) {
-      let actionInput: any = {};
-      if (actionInputMatch) {
-        try {
-          actionInput = JSON.parse(actionInputMatch[1].trim());
-        } catch {
-          const raw = actionInputMatch[1].trim();
-          if (raw.startsWith('{') || raw.startsWith('[')) {
-            actionInput = JSON.parse(raw);
-          } else {
-            actionInput = { input: raw };
-          }
-        }
-      }
-      return { thought, action: actionMatch[1], actionInput };
-    }
-
-    return { thought: text.trim() };
   }
 
   private emit(event: AgentEvent) {

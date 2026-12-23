@@ -152,6 +152,45 @@ describe('agent:start provider selection', () => {
     expect(abortSignal?.aborted).toBe(true);
     expect(mock.provider).toHaveBeenCalledTimes(1);
   });
+  it('rejects mixed directives, then runs only the repaired action and uses its observation', async () => {
+    const mixed = 'Thought: count\nAction: test_counter\nAction Input: {}\n' +
+      'Action: other_counter\nAction Input: {}\nFinal Answer: made-up count';
+    const chat = vi.fn().mockImplementationOnce(async function* () {
+      yield {type: 'text', text: mixed};
+    }).mockImplementationOnce(async function* () {
+      expect(mock.registry.execute).not.toHaveBeenCalled();
+      yield {type: 'text', text: 'Action: test_counter\nAction Input: {}'};
+    }).mockImplementationOnce(async function* () {
+      yield {type: 'text', text: 'Final Answer: Verified 7 words.'};
+    });
+    mock.registry.execute.mockResolvedValue({success: true, output: 7, duration_ms: 1});
+    mock.provider.mockReturnValue({chat});
+    await start();
+    expect(chat).toHaveBeenCalledTimes(3);
+    const repair = chat.mock.calls[1][0].at(-1).content;
+    expect(repair).toContain('Protocol correction:');
+    expect(repair).toContain('No attempted tool call from that response ran.');
+    expect(chat.mock.calls[2][0].at(-1)).toEqual({role: 'user', content: 'Observation: 7'});
+    expect(mock.registry.execute).toHaveBeenCalledExactlyOnceWith('test_counter', {}, expect.anything());
+    expect(terminals()).toMatchObject([{type: 'final_answer', content: 'Verified 7 words.'}]);
+    expect(JSON.stringify(mock.events)).not.toContain('made-up count');
+    expect(JSON.stringify(chat.mock.calls)).not.toContain('made-up count');
+  });
+
+  it('bounds retries and does not accept a bare final answer instead of a repaired action', async () => {
+    const chat = vi.fn().mockImplementationOnce(async function* () {
+      yield {type: 'text', text: 'Action: test_counter\nAction Input: {broken'};
+    }).mockImplementation(async function* () {
+      yield {type: 'text', text: 'Final Answer: I counted 100.'};
+    });
+    mock.provider.mockReturnValue({chat});
+    await start();
+    expect(chat).toHaveBeenCalledTimes(3);
+    expect(mock.registry.execute).not.toHaveBeenCalled();
+    expect(terminals()).toMatchObject([{type: 'error', message: expect.stringContaining('could not produce a valid step')}]);
+    expect(JSON.stringify(mock.events)).not.toContain('I counted 100.');
+  });
+
   it('a failure during configuration still releases the active run through an error event', async () => {
     mock.getKey.mockRejectedValue(new Error('vault unavailable'));
     await start();

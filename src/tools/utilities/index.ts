@@ -236,9 +236,7 @@ export const TextDiffTool: Tool = {
 
 export const WordCountTool: Tool = {
   name: 'Utility.wordCount',
-  description:
-    'Count lines, words, and characters in a text string. ' +
-    'Distinguishes between total character count and non-whitespace character count.',
+  description: 'Count whitespace-separated words in a text string. Returns a single number.',
   category: 'System',
   schema: {
     type: 'object',
