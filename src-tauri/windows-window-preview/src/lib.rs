@@ -9,23 +9,16 @@ use std::{
     time::Duration,
 };
 use windows::{
-    core::{HSTRING, PCWSTR},
+    core::HSTRING,
     Foundation::Metadata::ApiInformation,
     Graphics::Capture::GraphicsCaptureSession,
     Win32::{
         Foundation::{CloseHandle, FILETIME, HANDLE, HWND},
         Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
         System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
-        UI::{
-            Controls::{
-                TaskDialogIndirect, TASKDIALOG_BUTTON, TASKDIALOGCONFIG,
-                TDCBF_CANCEL_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION,
-                TDF_NO_DEFAULT_RADIO_BUTTON, TDF_POSITION_RELATIVE_TO_WINDOW,
-            },
-            WindowsAndMessaging::{
-                GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowTextLengthW, GetWindowTextW,
-                GetWindowThreadProcessId, IsIconic, IsWindow,
-            },
+        UI::WindowsAndMessaging::{
+            GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowTextLengthW, GetWindowTextW,
+            GetWindowThreadProcessId, IsIconic, IsWindow,
         },
     },
 };
@@ -40,9 +33,6 @@ use windows_capture::{
     window::Window,
 };
 
-const FIRST_OPTION: i32 = 1000;
-const CAPTURE_BUTTON: i32 = 100;
-const MAX_CANDIDATES: usize = 20;
 const MAX_SOURCE_PIXELS: usize = 16_000_000;
 const MAX_SOURCE_SIDE: u32 = 8192;
 
@@ -52,6 +42,8 @@ const CHANGED: &str =
     "That window closed, moved, or changed. Choose it again while it is visible.";
 const NO_FRAME: &str = "Windows did not provide a usable frame for the selected window.";
 mod gate;
+mod picker;
+mod picker_layout;
 use gate::{CaptureGate, RESTART_MESSAGE};
 pub use gate::Reservation;
 
@@ -166,9 +158,9 @@ fn safe_label(target: &WindowIdentity) -> String {
         .take(105)
         .collect();
     let [x, y, right, bottom] = target.bounds;
-    // Escape Windows dialog accelerator characters. Geometry distinguishes
-    // two windows that happen to have the same title.
-    format!("{}  ({} × {}, position {}, {})", title.replace('&', "&&"), right - x, bottom - y, x, y)
+    // Geometry distinguishes windows with the same title; native list text
+    // is not an accelerator, markup or model input.
+    format!("{}  ({} × {}, position {}, {})", title, right - x, bottom - y, x, y)
 }
 
 /// Opaque, consumed selection; constructible only by the native modal.
@@ -209,54 +201,21 @@ pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection
         .map_err(|_| "Windows could not list application windows for this picker.")?
         .into_iter()
         .filter_map(identity)
-        .take(MAX_CANDIDATES)
+        .take(picker_layout::MAX_CHOICES)
         .collect();
     if candidates.is_empty() {
         return Err("No visible eligible application window is open.");
     }
 
-    let title = HSTRING::from("Manus · Windows window preview");
-    let heading = HSTRING::from("Choose one window for a local snapshot");
-    let explanation = HSTRING::from(
-        "Select a window, then choose Take one snapshot. Nothing is recorded, saved, sent to the model, or clicked.",
-    );
-    let capture = HSTRING::from("Take one snapshot");
-    let labels: Vec<_> = candidates.iter().map(|candidate| HSTRING::from(safe_label(candidate))).collect();
-    let radio: Vec<_> = labels.iter().enumerate().map(|(index, label)| TASKDIALOG_BUTTON {
-        nButtonID: FIRST_OPTION + index as i32,
-        pszButtonText: PCWSTR(label.as_ptr()),
-    }).collect();
-    let button = TASKDIALOG_BUTTON {
-        nButtonID: CAPTURE_BUTTON,
-        pszButtonText: PCWSTR(capture.as_ptr()),
-    };
-
-    let options = TASKDIALOGCONFIG {
-        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-        hwndParent: owner,
-        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_NO_DEFAULT_RADIO_BUTTON | TDF_POSITION_RELATIVE_TO_WINDOW,
-        dwCommonButtons: TDCBF_CANCEL_BUTTON,
-        pszWindowTitle: PCWSTR(title.as_ptr()),
-        pszMainInstruction: PCWSTR(heading.as_ptr()),
-        pszContent: PCWSTR(explanation.as_ptr()),
-        cButtons: 1,
-        pButtons: &button,
-        nDefaultButton: CAPTURE_BUTTON,
-        cRadioButtons: radio.len() as u32,
-        pRadioButtons: radio.as_ptr(),
-        ..Default::default()
-    };
-    let (mut pressed, mut option) = (0, 0);
+    let labels = candidates.iter().map(safe_label).collect::<Vec<_>>();
     verify_foreground_owner(owner)?;
-    // SAFETY: Native strings and button arrays outlive the synchronous modal.
-    unsafe { TaskDialogIndirect(&options, Some(&mut pressed), Some(&mut option), None) }
-        .map_err(|_| "The native window picker could not open.")?;
-    if pressed != CAPTURE_BUTTON {
-        return Ok(None);
+    match picker::choose_index(owner, &labels) {
+        picker_layout::PickerResult::Cancelled => Ok(None),
+        picker_layout::PickerResult::NoSelection => Err("No window was selected. Nothing was captured."),
+        picker_layout::PickerResult::Selected(index) => candidates.into_iter().nth(index)
+            .map(Selection).map(Some).ok_or(CHANGED),
+        picker_layout::PickerResult::Failed => Err("The native window picker could not open."),
     }
-    let index = option.checked_sub(FIRST_OPTION).and_then(|n| usize::try_from(n).ok());
-    let selected = index.and_then(|n| candidates.into_iter().nth(n));
-    selected.map(Selection).ok_or("No window was selected. Nothing was captured.").map(Some)
 }
 
 // This conversion runs on the WinRT capture thread immediately before
