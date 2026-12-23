@@ -7,6 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
 import { readOllamaResponse } from './ollamaStream';
 import { localOllamaEndpoint } from '../../providers/localOllama';
+import { localInferenceOptions } from '../../providers/localInferenceOptions';
 
 export interface ChatOptions { stop?: string[]; signal?: AbortSignal }
 
@@ -84,10 +85,12 @@ export class AnthropicProvider implements ModelProvider {
 export class OllamaProvider implements ModelProvider {
   private baseUrl: string;
   private model: string;
+  private readonly generation: ReturnType<typeof localInferenceOptions>;
 
   constructor(config: ModelConfig) {
     this.baseUrl = localOllamaEndpoint(config.baseUrl);
     this.model = (config.model || 'llama3.2').replace(/^local:/, '');
+    this.generation = localInferenceOptions(config);
   }
 
   async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
@@ -101,7 +104,7 @@ export class OllamaProvider implements ModelProvider {
         model: this.model,
         messages: messages.map(m => ({ role: m.role, content: m.content })),
         stream: true,
-        options: { stop: options?.stop }
+        options: { ...this.generation, stop: options?.stop }
       })
     });
 
