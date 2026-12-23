@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-type Fixture = { surface: string | null; reject?: boolean; delay?: boolean; unavailable?: boolean; audio?: boolean };
+type Fixture = { surface: string | null; reject?: boolean; delay?: boolean; unavailable?: boolean; audio?: boolean; ocrText?: string };
 // The picker itself is substituted, never the app. Only a locally drawn test
 // card enters Chromium's real media-stream -> video -> canvas pipeline.
 async function open(page: import('@playwright/test').Page, fixture: Fixture) {
@@ -19,6 +19,11 @@ async function open(page: import('@playwright/test').Page, fixture: Fixture) {
       const interval = setInterval(() => {
         ctx.fillStyle = '#18c254'; ctx.fillRect(0, 0, 320, 180);
         ctx.fillStyle = '#161820'; ctx.fillRect(tick++ % 10, 0, 2, 2);
+        if (fixture.ocrText) {
+          ctx.fillStyle = '#fff'; ctx.fillRect(12, 24, 296, 130);
+          ctx.fillStyle = '#000'; ctx.font = 'bold 31px Arial';
+          ctx.fillText(fixture.ocrText, 24, 102);
+        }
       }, 30);
       const stop = track.stop.bind(track);
       track.stop = () => { clearInterval(interval); state.stopped++; stop(); };
@@ -100,6 +105,68 @@ test('hiding the document clears a captured frame without another request', asyn
   await page.getByRole('button', { name: 'Window preview' }).click();
   await expect(d.getByRole('img')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__windowTest.calls)).toBe(1);
+});
+
+test('real local WASM recognizes visible English only when requested; output is local and discarded', async ({ page }) => {
+  const text = 'MANUS TEST 4271';
+  const preview = await open(page, { surface: 'window', ocrText: text });
+  const external: string[] = [], uploads: string[] = [], ocrAssets: string[] = [];
+  const origin = new URL(page.url()).origin;
+  page.context().on('request', request => {
+    const url = new URL(request.url());
+    if (url.protocol.startsWith('http') && url.origin !== origin) external.push(url.hostname);
+    if (!['GET', 'HEAD'].includes(request.method())) uploads.push(request.method());
+    if (/worker\.min|windowOcrWorker|traineddata|tesseract-core/.test(url.pathname)) ocrAssets.push(url.pathname);
+  });
+  await preview.getByRole('button', { name: 'Choose a window' }).click();
+  await expect(preview.getByRole('img')).toBeVisible();
+  const recognized = preview.getByLabel('Recognized window text');
+  await expect(recognized).toHaveCount(0);
+  expect(ocrAssets).toEqual([]);
+  await preview.getByRole('button', { name: 'Read English text locally' }).click();
+  await expect(recognized).toHaveText(text, { timeout: 18_000 });
+  expect(ocrAssets.some(asset => asset.includes('traineddata'))).toBe(true);
+  expect(external).toEqual([]);
+  expect(uploads).toEqual([]);
+  await preview.getByRole('button', { name: 'Close preview' }).click();
+  await page.getByRole('button', { name: 'Window preview' }).click();
+  await expect(recognized).toHaveCount(0);
+  await expect(preview.getByRole('img')).toHaveCount(0);
+});
+test('closing during OCR terminates the worker and clears the snapshot', async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    const trace = { started: 0, terminated: 0 };
+    (window as any).__ocrTest = trace;
+    window.Worker = class extends NativeWorker {
+      private isOcr = false;
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.isOcr = String(url).includes('windowOcrWorker');
+        if (this.isOcr) trace.started++;
+      }
+      postMessage(data: unknown, options?: StructuredSerializeOptions | Transferable[]) {
+        // Hold the synthetic image submission until the dialog closes.
+        if (this.isOcr) return;
+        if (Array.isArray(options)) super.postMessage(data, options);
+        else super.postMessage(data, options);
+      }
+      terminate() {
+        if (this.isOcr) trace.terminated++;
+        super.terminate();
+      }
+    };
+  });
+  const preview = await open(page, { surface: 'window', ocrText: 'CANCEL TEST' });
+  await preview.getByRole('button', { name: 'Choose a window' }).click();
+  await expect(preview.getByRole('img')).toBeVisible();
+  await preview.getByRole('button', { name: 'Read English text locally' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__ocrTest.started)).toBe(1);
+  await preview.getByRole('button', { name: 'Close preview' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__ocrTest.terminated)).toBe(1);
+  await page.getByRole('button', { name: 'Window preview' }).click();
+  await expect(preview.getByRole('img')).toHaveCount(0);
+  await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
 });
 test('closing and reopening the panel does not open a second pending system picker', async ({ page }) => {
   const preview = await open(page, { surface: 'window', delay: true });

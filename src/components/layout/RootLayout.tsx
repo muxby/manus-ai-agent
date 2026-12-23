@@ -1,7 +1,6 @@
 
 import React from 'react';
 import { AppHeader } from './AppHeader';
-import { UpdateNotification } from './UpdateNotification';
 import { PermissionPromptOverlay } from './PermissionPromptOverlay';
 import { CommandPalette } from './CommandPalette';
 import { NotificationCenter } from './NotificationCenter';
@@ -11,6 +10,7 @@ import { Settings } from 'lucide-react';
 import { useNotifications } from '../../hooks/useNotifications';
 import { useAgentRunner } from '../../hooks/useAgentRunner';
 import { useAgentStore } from '../../store/useAgentStore';
+import { canStopTextWorkflow, stopTextWorkflow } from '../workflows/textWorkflow';
 
 interface RootLayoutProps {
   children?: React.ReactNode;
@@ -32,9 +32,6 @@ export const RootLayout: React.FC<RootLayoutProps> = ({ children }) => {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-bg-primary text-text-primary font-sans overflow-hidden">
-      {/* Update notification bar (top, before app header) */}
-      <UpdateNotification />
-
       {/*
         The operating system owns the real window chrome. This header only
         contains app controls and cannot replace the native caption buttons.
@@ -69,7 +66,10 @@ export const RootLayout: React.FC<RootLayoutProps> = ({ children }) => {
         {children}
         <CommandPalette />
       </div>
-      <PermissionPromptOverlay canStopTask={canStopForPermission} onStopTask={stopForPermission} />
+      <PermissionPromptOverlay
+        canStopTask={signal => canStopTextWorkflow(signal) || canStopForPermission(signal)}
+        onStopTask={signal => { if (!stopTextWorkflow(signal)) stopForPermission(signal); }}
+      />
     </div>
   );
 };

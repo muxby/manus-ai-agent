@@ -40,6 +40,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
+import { ATTACHMENT_EXTENSIONS, attachmentFiles, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
@@ -272,7 +273,26 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   });
   const [activeMode, setActiveMode] = useState<(typeof COMMAND_MODES)[number]['id']>('auto');
   const [enabledContext, setEnabledContext] = useState<string[]>(['workspace', 'code', 'visual']);
-  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const [attachmentDraft, setAttachmentDraft] = useState<{ owner: string | null; files: File[]; notice: string }>({
+    owner: currentSessionId, files: [], notice: '',
+  });
+  const [, refreshAttachmentAccess] = useState(0);
+  const attachedFiles = attachmentDraft.owner === currentSessionId ? attachmentDraft.files : [];
+  const attachmentNotice = attachmentDraft.owner === currentSessionId ? attachmentDraft.notice : '';
+  const updateAttachmentSelection = useCallback((selection: File[]) => {
+    if (!selection.length) return;
+    if (currentSessionId) revokeMatchingAttachments(currentSessionId, selection);
+    setAttachmentDraft(previous => {
+      const current = previous.owner === currentSessionId ? previous.files : [];
+      const { files, refused } = mergeAttachmentSelection(current, selection);
+      return { owner: currentSessionId, files, notice: refused
+        ? `${refused} file${refused === 1 ? ' was' : 's were'} not attached. Choose up to four supported text files (4 KiB each). Hidden, credential, and unsupported files are excluded.` : '' };
+    });
+  }, [currentSessionId]);
+  useEffect(() => {
+    setAttachmentDraft(previous => previous.owner === currentSessionId
+      ? previous : { owner: currentSessionId, files: [], notice: '' });
+  }, [currentSessionId]);
   const [showBriefPreview, setShowBriefPreview] = useState(false);
   // Collapsed by default; remembered so users who live in the options keep them open.
   const [showComposerOptions, setShowComposerOptions] = useState(() => {
@@ -341,6 +361,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const processedEventCountRef = useRef(0);
   const activeTaskPayloadRef = useRef('');
   const activeSessionId = activeRunSessionId || currentSessionId;
+  const taskAttachments = tasks.filter(task => task.sessionId === currentSessionId
+    && (task.status === 'running' || task.status === 'queued'))
+    .flatMap(task => attachmentFiles(task.sessionId, task.id).map(file => ({ task, file })));
   const transcriptMessages = activeSessionId ? messagesBySession[activeSessionId] || [] : [];
   const transcriptEvents = activeSessionId ? eventsBySession[activeSessionId] || [] : [];
   const currentSummary = activeSessionId ? summariesBySession[activeSessionId] : undefined;
@@ -512,14 +535,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   useEffect(() => {
      // Handle File Drops
-     const onFiles = (e: any) => {
-        const files: File[] = e.detail.files;
-        setAttachedFiles(prev => [...prev, ...files]);
-        if (files.length === 1) {
-           setInputValue(prev => prev + `\n[Attached File: ${files[0].name}]`);
-        } else {
-           setInputValue(prev => prev + `\n[Attached ${files.length} Files]`);
-        }
+     const onFiles = (event: Event) => {
+        const files = (event as CustomEvent<{ files?: File[] }>).detail?.files;
+        if (files) updateAttachmentSelection(Array.from(files));
      };
      const onUrl = (e: any) => {
         setInputValue(prev => prev + `\nAnalyze this page: ${e.detail.url}`);
@@ -538,7 +556,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         window.removeEventListener('url-dropped', onUrl);
         window.removeEventListener('clipboard-captured', onClipboard);
      };
-  }, []);
+  }, [updateAttachmentSelection]);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -676,6 +694,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        payload: taskPayload,
        profileId: activeProfile?.id,
      });
+     if (!textOnlyTask && attachedFiles.length) stageAttachmentFiles(sessionId, taskId, attachedFiles);
      addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId });
      rememberObjective(objective);
 
@@ -698,7 +717,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      }
 
      setInputValue('');
-     setAttachedFiles([]);
+     setAttachmentDraft({ owner: sessionId, files: [], notice: '' });
      setShowBriefPreview(false);
   };
 
@@ -738,8 +757,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    if (files.length === 0) return;
-    setAttachedFiles(prev => [...prev, ...files]);
+    updateAttachmentSelection(files);
     e.target.value = '';
   };
 
@@ -760,6 +778,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files.' : '',
       attachedFiles.length > 0 ? 'Attached references:' : '',
       ...fileLines,
+      attachedFiles.length > 0 ? 'Use Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.' : '',
       '',
       'User objective:',
       objective,
@@ -815,7 +834,7 @@ ${objective}` +
 
   const clearComposer = () => {
     setInputValue('');
-    setAttachedFiles([]);
+    setAttachmentDraft({ owner: currentSessionId, files: [], notice: '' });
     setShowBriefPreview(false);
   };
 
@@ -1034,13 +1053,22 @@ ${objective}` +
                </motion.div>
             )}
          </AnimatePresence>
-        <div className="glass rounded-2xl p-4 shadow-2xl relative overflow-hidden group/input border-border-subtle focus-within:border-accent-purple/40 transition-all duration-300">
+        <div className="glass rounded-2xl p-4 shadow-2xl relative overflow-hidden group/input border-border-subtle focus-within:border-accent-purple/40 transition-all duration-300"
+          onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+          onDrop={event => {
+            if (!event.dataTransfer.files.length) return;
+            event.preventDefault();
+            event.stopPropagation();
+            updateAttachmentSelection(Array.from(event.dataTransfer.files));
+          }}>
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[linear-gradient(135deg,rgba(124,58,237,0.14),rgba(13,148,136,0.09),rgba(245,158,11,0.08))] opacity-0 group-focus-within/input:opacity-100 transition-opacity" />
 
           <input
             ref={fileInputRef}
             type="file"
             multiple
+            accept={ATTACHMENT_EXTENSIONS}
+            aria-label="Attach text files"
             onChange={handleFileSelect}
             className="hidden"
           />
@@ -1204,12 +1232,18 @@ ${objective}` +
               </>}
               {folderFeedback && <span role="status">{folderFeedback}</span>}
             </div>
+            {attachmentNotice && <p role="status" className="text-xs text-text-tertiary">{attachmentNotice}</p>}
             {attachedFiles.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-text-tertiary">
+                  {textOnlyTask ? 'Text-only mode does not read attachments.' : 'Text is shared only with local Ollama and only after approval.'}
+                </span>
                 {attachedFiles.map((file, index) => (
                   <button
                     key={`${file.name}-${index}`}
-                    onClick={() => setAttachedFiles(prev => prev.filter((_, fileIndex) => fileIndex !== index))}
+                    onClick={() => setAttachmentDraft(prev => ({
+                      ...prev, files: prev.files.filter((_, fileIndex) => fileIndex !== index),
+                    }))}
                     className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-primary/70 px-2.5 py-1 text-[11px] text-text-tertiary transition-colors hover:text-red-300"
                     title="Remove attachment"
                     type="button"
@@ -1220,6 +1254,19 @@ ${objective}` +
                 ))}
               </div>
             )}
+            {taskAttachments.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+                <span>Files selected for queued or running tasks:</span>
+                {taskAttachments.map(({ task, file }) => (
+                  <button key={`${task.id}/${file.name}`} type="button" className="underline hover:text-red-300"
+                    title="Stop additional reads for this task; text already sent cannot be recalled"
+                    onClick={() => {
+                      revokeAttachmentFiles(task.sessionId, task.id, file.name);
+                      refreshAttachmentAccess(n => n + 1);
+                    }}>Revoke {file.name}</button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex items-end gap-3 min-h-[44px]">
@@ -1227,7 +1274,7 @@ ${objective}` +
                id="tip-drag-files"
                onClick={() => fileInputRef.current?.click()}
                className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-hover-overlay rounded-xl"
-               title="Attach file"
+               title="Attach file" aria-label="Attach text file"
                type="button"
              >
                 <Paperclip size={18} />

@@ -20,7 +20,7 @@ import { useCostStore } from '../../store/useCostStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { providerRegistry } from '../../providers/ProviderRegistry';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { MemoryMonitor, MemoryUsage } from '../../agent-core/os/MemoryMonitor';
+import { useNativeMemory } from '../../hooks/useNativeMemory';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import { useSessionSearch } from '../../hooks/useSessionSearch';
 import { SessionContextMenu } from './SessionContextMenu';
@@ -130,7 +130,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   const [statusFilter, setStatusFilter] = useState<AgentSession['status'] | 'all'>('all');
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [isPending, startTransition] = useTransition();
-  const [memUsage, setMemUsage] = useState<MemoryUsage | null>(null);
+  const memUsage = useNativeMemory();
   const [folders, setFolders] = useState<SessionFolder[]>([]);
 
   // Context menu state
@@ -243,13 +243,6 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
     }
     setContextMenu(null);
   }, [contextMenu, addSession, toggleSessionFavorite]);
-
-  useEffect(() => {
-    MemoryMonitor.start();
-    const handleMem = (e: any) => setMemUsage(e.detail);
-    window.addEventListener('system:memory_usage', handleMem);
-    return () => window.removeEventListener('system:memory_usage', handleMem);
-  }, []);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -539,10 +532,10 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
             <div className="flex justify-between items-center text-[10px] text-text-tertiary font-medium">
               <div className="flex items-center gap-1">
                 <Activity size={10} className={memUsage.manus_rss_mb > 1500 ? "text-red-500" : "text-accent-teal"} />
-                <span>Memory RSS</span>
+                <span>App process RSS</span>
               </div>
               <span className={memUsage.manus_rss_mb > 1500 ? "text-red-500" : "text-text-secondary"}>
-                {Math.round(memUsage.manus_rss_mb)} MB
+                {Math.round(memUsage.manus_rss_mb)} MiB
               </span>
             </div>
           )}

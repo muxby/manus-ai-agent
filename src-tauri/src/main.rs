@@ -371,8 +371,10 @@ use sysinfo::System;
 
 #[tauri::command]
 fn get_system_memory() -> Result<String, String> {
-    let mut sys = System::new_all();
+    let mut sys = System::new();
+    let pid = sysinfo::Pid::from_u32(std::process::id());
     sys.refresh_memory();
+    sys.refresh_process(pid);
 
     #[derive(serde::Serialize)]
     struct MemInfo {
@@ -388,17 +390,10 @@ fn get_system_memory() -> Result<String, String> {
     let available = total.saturating_sub(used);
     let usage = if total > 0 { (used as f64 / total as f64) * 100.0 } else { 0.0 };
 
-    // Attempt to find our own process memory
-    let mut manus_rss: u64 = 0;
-    for (pid, process) in sys.processes() {
-        if pid.to_string().contains(std::process::id().to_string().as_str()) {
-            manus_rss = process.memory() / (1024 * 1024);
-            break;
-        }
-    }
-    if manus_rss == 0 {
-        manus_rss = used;
-    }
+    // Never substitute a different PID or total system usage for this process.
+    let manus_rss = sys.process(pid)
+        .map(|process| process.memory() / (1024 * 1024))
+        .ok_or_else(|| "Current process memory is unavailable".to_string())?;
 
     let info = MemInfo {
         total_mb: total,

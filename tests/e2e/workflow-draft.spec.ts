@@ -21,23 +21,23 @@ test('draw, undo, redo, save and reopen a local workflow through the real editor
   await expect(edges).toHaveCount(1);
   await expect(page.getByText('Sample diagram · Not saved')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Run Now', exact: true })).toBeDisabled();
-  await expect(page.getByText(/Execution, schedules, and webhooks aren’t available/)).toBeVisible();
+  await expect(page.getByText(/Scheduling and webhooks aren’t available/)).toBeVisible();
   await expect(undo).toBeDisabled();
   await expect(redo).toBeDisabled();
 
   // HTML drag from the visible palette, then add a connection between actual handles.
-  await page.getByText('User Message', { exact: true }).dragTo(canvas, { targetPosition: { x: 220, y: 100 } });
+  await page.getByRole('complementary', { name: 'Step Library' }).getByText('Text input', { exact: true }).dragTo(canvas, { targetPosition: { x: 220, y: 100 } });
   await expect(nodes).toHaveCount(3);
-  await expect(page.getByText('New UserMessage', { exact: true })).toBeVisible();
+  await expect(nodes.filter({ has: page.getByText('Text input', { exact: true }) })).toHaveCount(2);
   // screenToFlowPosition must put the node at the drop point despite zoom and canvas offsets.
   const originalDrop = await canvas.boundingBox();
   const placedNode = await nodes.last().boundingBox();
   expect(placedNode!.x).toBeCloseTo(originalDrop!.x + 220, 0);
   expect(placedNode!.y).toBeCloseTo(originalDrop!.y + 100, 0);
   await page.getByRole('button', { name: /^fit view$/i }).click();
-  const newNode = nodes.filter({ hasText: 'New UserMessage' });
+  const newNode = page.locator('.react-flow__node[data-id^="node_"]');
   const sourceHandle = newNode.locator('.source');
-  const targetHandle = nodes.filter({ hasText: 'Read README.md' }).locator('.target');
+  const targetHandle = nodes.filter({ hasText: 'Word count' }).locator('.target');
   await expect(sourceHandle).toBeInViewport();
   await expect(targetHandle).toBeInViewport();
   // Playwright waits for the fit animation to stabilize before the pointer moves.
@@ -71,7 +71,7 @@ test('draw, undo, redo, save and reopen a local workflow through the real editor
   await expect(edges).toHaveCount(2);
 
   // A movement made of many pointer events is only one history entry.
-  const nodeElement = page.getByText('New UserMessage', { exact: true });
+  const nodeElement = newNode.getByText('Text input', { exact: true });
   await nodeElement.hover();
   const original = (await nodeElement.boundingBox())!;
   await page.mouse.move(original.x + 15, original.y + 5);

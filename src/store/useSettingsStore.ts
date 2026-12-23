@@ -20,9 +20,6 @@ interface SettingsState {
   setOnboardingComplete: (complete: boolean) => void;
   shownTips: string[];
   markTipShown: (tipId: string) => void;
-  dismissedUpdateVersion: string | null;
-  dismissedUpdateDate: number | null;
-  setDismissedUpdate: (version: string) => void;
 
   // ── API key presence (not secret values) ────────────────────────────
   apiKeys: Record<string, KeyPresence>;
@@ -49,15 +46,11 @@ export const useSettingsStore = create<SettingsState>()(
     (set, _get) => ({
       onboarding_complete: false,
       shownTips: [],
-      dismissedUpdateVersion: null,
-      dismissedUpdateDate: null,
       setOnboardingComplete: (complete) => set({ onboarding_complete: complete }),
       markTipShown: (tipId) =>
         set((state) => ({
           shownTips: [...new Set([...state.shownTips, tipId])],
         })),
-      setDismissedUpdate: (version) =>
-        set({ dismissedUpdateVersion: version, dismissedUpdateDate: Date.now() }),
 
       // ── API Keys ─────────────────────────────────────────────────────
       apiKeys: {},
@@ -129,8 +122,6 @@ export const useSettingsStore = create<SettingsState>()(
       partialize: (state) => ({
         onboarding_complete: state.onboarding_complete,
         shownTips: state.shownTips,
-        dismissedUpdateVersion: state.dismissedUpdateVersion,
-        dismissedUpdateDate: state.dismissedUpdateDate,
         modelConfig: state.modelConfig,
         providerAccessPoints: state.providerAccessPoints,
         fallbackProviderIds: state.fallbackProviderIds,

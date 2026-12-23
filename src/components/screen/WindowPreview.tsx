@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppWindow } from 'lucide-react';
 import { framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
+import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
 
 type Frame = Awaited<ReturnType<typeof takeWindowPreview>>;
 export function WindowPreview() {
   const [opened, setOpened] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
+  const [reading, setReading] = useState(false);
+  const [windowText, setWindowText] = useState<string | null>(null);
+  const extraction = useRef<AbortController | null>(null);
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -17,6 +21,8 @@ export function WindowPreview() {
   const clear = useCallback(() => {
     request.current?.abort();
     request.current = null;
+    extraction.current?.abort();
+    extraction.current = null;
     if (frame.current) { frame.current.canvas.width = 0; frame.current.canvas.height = 0; }
     frame.current = null;
     host.current?.replaceChildren();
@@ -25,6 +31,7 @@ export function WindowPreview() {
     clear();
     dialog.current?.close();
     setPoint(null); setStatus(''); setBusy(false); setOpened(false);
+    setReading(false); setWindowText(null);
   }, [clear]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) close(); };
@@ -40,7 +47,7 @@ export function WindowPreview() {
 
   async function capture() {
     if (busy) return;
-    clear(); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
+    clear(); setReading(false); setWindowText(null); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
     try {
@@ -66,11 +73,40 @@ export function WindowPreview() {
     }
   }
 
+  async function readText() {
+    const currentFrame = frame.current;
+    if (!currentFrame || reading || extraction.current) return;
+    const controller = new AbortController();
+    extraction.current = controller;
+    setReading(true);
+    setWindowText(null);
+    setStatus('Reading visible English text locally…');
+    try {
+      const text = await recognizeWindowText(currentFrame.canvas, controller.signal);
+      if (controller.signal.aborted || frame.current !== currentFrame) return;
+      if (text) {
+        setWindowText(text);
+        setStatus('Text read locally. Nothing was sent to your chat or model.');
+      } else {
+        setStatus('No readable English text was found in this snapshot.');
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setStatus(error instanceof WindowOcrError ? error.message : 'Local text extraction could not run in this host.');
+      }
+    } finally {
+      if (extraction.current === controller) {
+        extraction.current = null;
+        setReading(false);
+      }
+    }
+  }
+
   const button = 'inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
   return <>
     <button type="button" className={button} onClick={() => setOpened(true)}><AppWindow size={14} />Window preview</button>
     {opened && <dialog ref={dialog} aria-labelledby="window-preview-heading" onCancel={event => { event.preventDefault(); close(); }}
-      className="m-auto w-[min(92vw,42rem)] rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/50">
+      className="m-auto w-[min(92vw,42rem)] max-h-[90vh] overflow-y-auto rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/50">
       <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-base font-semibold" id="window-preview-heading">Window preview</h2>
         <button type="button" className={button} onClick={close}>Close preview</button></div>
       <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays here, is never sent to the agent, and cannot control your mouse. Closing this preview clears it.</p>
@@ -81,6 +117,11 @@ export function WindowPreview() {
         const f = frame.current;
         if (f && event.target === f.canvas) setPoint(framePoint(event.clientX, event.clientY, f.canvas.getBoundingClientRect(), f.width, f.height));
       }}></div>
+      {frame.current && <button type="button" className={button + ' mt-3'} onClick={readText} disabled={reading}>
+        {reading ? 'Reading text…' : 'Read English text locally'}
+      </button>}
+      {windowText !== null && <pre tabIndex={0} aria-label="Recognized window text"
+        className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-border-subtle p-2 text-sm text-text-secondary">{windowText}</pre>}
       {point && <p className="mt-2 text-sm text-text-secondary">Frame position: {point.x}, {point.y} · not a desktop click</p>}
     </dialog>}
   </>;

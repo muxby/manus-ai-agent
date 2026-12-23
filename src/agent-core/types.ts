@@ -73,6 +73,8 @@ export interface ToolResult {
 
 export interface ToolContext {
   sessionId: string;
+  attachmentTaskId?: string;
+  attachmentDestination?: () => string | undefined;
   workingDirectory: string;
   onProgress: (message: string) => void;
   signal: AbortSignal;

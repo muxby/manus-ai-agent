@@ -71,6 +71,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
         </p>
 
         <div className="grid grid-cols-1 gap-3">
+           {!currentRequest.req.onceOnly && <>
            <button
              onClick={() => handleRespond(true, 'always')}
              className="w-full text-left p-3 rounded-lg border border-border-subtle bg-bg-primary hover:border-accent-purple hover:bg-accent-purple/10 flex flex-col transition-colors"
@@ -85,6 +86,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
               <span className="font-bold text-sm">Allow this session</span>
               <span className="text-xs text-text-tertiary">Grant until you close the app</span>
            </button>
+           </>}
            <button
              onClick={() => handleRespond(true, 'once')}
              className="w-full text-left p-3 rounded-lg border border-border-subtle bg-bg-primary hover:border-accent-purple hover:bg-accent-purple/10 flex flex-col transition-colors"

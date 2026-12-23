@@ -17,9 +17,12 @@ import { ExecutePythonTool, ExecuteNodeTool, ExecuteBashTool } from './code';
 import { WebSearchTool, FetchDocumentTool, KnowledgeSearchTool } from './knowledge';
 import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool, TextHashTool, TextDiffTool, WordCountTool, SlugifyTool, TextTruncateTool, DetectLanguageTool, HtmlToTextTool, NumberBaseConvertTool, CronNextFireTool, ColorConvertTool, UrlParseTool, UrlShortenTool, FileHashTool, ReadFileLinesTool, JsonSchemaValidateTool, GenerateRandomIntTool, GenerateRandomFloatTool } from './utilities';
 import { getWorkspace, workspaceTools } from './workspace';
+import { findAttachment, ReadAttachmentTool } from './attachments';
 import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
 import { auditService } from '../agent-core/security/audit';
+
+export const MAX_WORKFLOW_INPUT = 8_192;
 
 export class PermissionDeniedError extends Error {
   constructor(message: string) {
@@ -36,7 +39,7 @@ export class ToolRegistry {
       // Only capabilities backed by real, scoped implementations reach a model.
       // Legacy raw paths, shell commands, network and desktop APIs are not a sandbox.
       for (const tool of [
-        ...workspaceTools, WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool,
+        ...workspaceTools, ReadAttachmentTool, WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool,
         Base64EncodeTool, Base64DecodeTool, TextDiffTool, TextTruncateTool, HtmlToTextTool,
         NumberBaseConvertTool, ColorConvertTool, UrlParseTool, GenerateRandomIntTool, GenerateRandomFloatTool,
       ]) this.register(tool);
@@ -171,8 +174,23 @@ export class ToolRegistry {
     return permissionManager.checkPermission(tool.name, categoryName, actionDesc, signal);
   }
 
-  async execute(name: string, input: unknown, context: ToolContext): Promise<ToolResult> {
+  async execute(
+    name: string,
+    input: unknown,
+    context: ToolContext,
+    origin?: 'interactive-word-count-workflow',
+  ): Promise<ToolResult> {
     const tool = this.getByName(name);
+    const isManualWordCount = origin === 'interactive-word-count-workflow';
+    if (isManualWordCount) {
+      if (tool !== WordCountTool) {
+        return { success: false, output: null, error: 'Unsupported workflow tool.', duration_ms: 0 };
+      }
+      const text = (input as { text?: unknown } | null)?.text;
+      if (typeof text !== 'string' || text.length > MAX_WORKFLOW_INPUT || !text.trim()) {
+        return { success: false, output: null, error: 'Invalid workflow text.', duration_ms: 0 };
+      }
+    }
     if (!tool) {
       return { success: false, output: null, error: `Tool "${name}" not found. Available: ${Array.from(this.tools.keys()).join(', ')}`, duration_ms: 0 };
     }
@@ -182,6 +200,14 @@ export class ToolRegistry {
 
     const sessionId = context.sessionId || 'default';
 
+    const attachment = tool === ReadAttachmentTool ? findAttachment(input, context) : undefined;
+    const attachmentDestination = attachment ? context.attachmentDestination?.() : undefined;
+    if (tool === ReadAttachmentTool && (!attachment || !attachmentDestination)) {
+      return { success: false, output: null,
+        error: !attachment
+          ? 'No matching attachment is available for this task. Select it again.'
+          : 'Attachment content is available only when using local Ollama.', duration_ms: 0 };
+    }
     const workspace = tool.name.startsWith('Workspace.') ? getWorkspace(sessionId) : undefined;
     if (tool.name.startsWith('Workspace.') && !workspace) {
       return { success: false, output: null, error: 'Choose a workspace folder in this session first.', duration_ms: 0 };
@@ -202,8 +228,22 @@ export class ToolRegistry {
     });
 
     try {
-      const isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope);
+      let isGranted: boolean;
+      if (attachment) {
+        isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
+          `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript`,
+          context.signal, true);
+      } else if (isManualWordCount) {
+        // Approval is tied to this local word-count run, not to any general
+        // System permission, attachment access, or future workflow run.
+        isGranted = await permissionManager.checkPermission(tool.name, 'workflow:word-count',
+          'count words in this workflow’s text locally. No text is sent to a model.', context.signal, true);
+      } else {
+        isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope);
+      }
       if (context.signal.aborted) throw new Error(cancelled.error);
+      if (attachment && (attachment !== findAttachment(input, context)
+        || attachmentDestination !== context.attachmentDestination?.())) throw new Error('Attachment access changed. Select it again.');
       if (workspace && workspace !== getWorkspace(sessionId)) throw new Error('Workspace selection changed. Request access again.');
       if (!isGranted) {
         throw new PermissionDeniedError(`Permission denied for ${tool.name}`);
@@ -240,6 +280,10 @@ export class ToolRegistry {
         details: { duration_ms },
       });
 
+      if (attachment && attachment !== findAttachment(input, context)) {
+        return context.signal.aborted ? cancelled : { success: false, output: null,
+          error: 'Attachment access changed. Select it again.', duration_ms };
+      }
       return { ...result, duration_ms };
     } catch (e: any) {
       const duration_ms = Date.now() - startTime;

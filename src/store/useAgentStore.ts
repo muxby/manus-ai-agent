@@ -3,6 +3,7 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { revokeSessionAttachments } from '../tools/attachments';
 
 export interface AgentSession {
   id: string;
@@ -46,10 +47,13 @@ export const useAgentStore = create<AgentState>()(
       toggleSessionFavorite: (id) => set((state) => ({
         sessions: state.sessions.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s)
       })),
-      deleteSession: (id) => set((state) => ({
-        sessions: state.sessions.filter(s => s.id !== id),
-        currentSessionId: state.currentSessionId === id ? null : state.currentSessionId,
-      })),
+      deleteSession: (id) => {
+        revokeSessionAttachments(id);
+        set((state) => ({
+          sessions: state.sessions.filter(s => s.id !== id),
+          currentSessionId: state.currentSessionId === id ? null : state.currentSessionId,
+        }));
+      },
       setCurrentSession: (id) => set({ currentSessionId: id }),
       updateStatus: (status) => set({ status: status }),
     }),

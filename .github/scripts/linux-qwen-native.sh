@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# No credentials or personal session: stage dependencies, then leave only loopback for the actual app.
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux ]]
+repo="$(pwd -P)"
+w="$(mktemp -d "$RUNNER_TEMP/manus-linux-qwen.XXXXXX")"
+report="$repo/native-smoke-evidence/linux-qwen.json"
+mkdir -p "$(dirname "$report")" "$w/home" "$w/model" "$w/runtime" "$w/xdg"
+chmod 700 "$w/home" "$w/xdg"
+sha="$(git rev-parse HEAD)"
+jq -n --arg sha "$sha" '{source_commit:$sha,status:"incomplete",stage:"prepare",checks:[]}' > "$report"
+stage() { jq --arg s "$1" '.stage=$s' "$report" > "$w/report" && mv "$w/report" "$report"; }
+stop_stage_server() { if [[ -n "${server_pid:-}" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true; server_pid=; fi; }
+trap stop_stage_server EXIT
+stage install
+sudo apt-get install -y --no-install-recommends webkit2gtk-driver python3-selenium dbus-x11 xauth xvfb x11-utils iproute2
+shopt -s nullglob
+packs=(native-artifacts/*.deb)
+[[ ${#packs[@]} == 1 && "$(<native-artifacts/source-commit.txt)" == "$sha" ]]
+sudo apt-get install -y --no-install-recommends "./${packs[0]}"
+pkg="$(dpkg-deb --field "${packs[0]}" Package)"
+mapfile -t bins < <(dpkg-query -L "$pkg" | grep -E '^/usr/bin/[^/]+$')
+[[ ${#bins[@]} == 1 && -x "${bins[0]}" ]]
+# Compare to the exact path in the pristine extracted package, even if stripped during bundling.
+cmp "${bins[0]}" "$RUNNER_TEMP/manus-deb${bins[0]}"
+app="${bins[0]}"
+jq --arg deb "$(sha256sum "${packs[0]}" | cut -d' ' -f1)" --arg exe "$(sha256sum "$app" | cut -d' ' -f1)" '.deb_sha256=$deb|.installed_exe_sha256=$exe' "$report" > "$w/report" && mv "$w/report" "$report"
+
+stage provider-download
+# Official version-qualified CPU-capable binary; no install script or GPU libraries needed.
+curl -fLSs --proto '=https' --proto-redir '=https' --retry 2 --max-time 360 https://github.com/ollama/ollama/releases/download/v0.11.10/ollama-linux-amd64.tgz -o "$w/ollama.tgz"
+echo "da2be71e972752e3099ef1d1226050d2b3d1ce79a4fec3bdb6edc70a7601e060  $w/ollama.tgz" | sha256sum -c -
+tar --no-same-owner --exclude='*/cuda*' --exclude='*/rocm*' --exclude='*/vulkan*' -xzf "$w/ollama.tgz" -C "$w/runtime"
+ollama="$w/runtime/bin/ollama"; test -x "$ollama"
+export HOME="$w/home" OLLAMA_MODELS="$w/model" OLLAMA_HOST=127.0.0.1:11435 OLLAMA_NO_CLOUD=1
+stage model-download
+if ss -ltnH 'sport = :11435' | grep -q .; then echo 'Staging port is occupied'; exit 1; fi
+"$ollama" serve > "$w/prefetch.log" 2>&1 & server_pid=$!
+for _ in $(seq 1 90); do kill -0 "$server_pid"; if curl -fsS http://127.0.0.1:11435/api/version >/dev/null 2>&1; then break; fi; sleep 1; done
+"$ollama" pull qwen2.5:1.5b > "$w/pull.log" 2>&1
+digest=65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b
+curl -fsS http://127.0.0.1:11435/api/tags | jq -e --arg d "$digest" 'any(.models[]; .name=="qwen2.5:1.5b" and .digest==$d)' >/dev/null
+stop_stage_server
+stage isolated-native-runtime
+# Only dependency preparation has networking. Neither WebKit, Manus, WebDriver nor the inference
+# server can reach the internet, user accounts, or other machines during the acceptance test.
+sudo unshare --net -- bash -eu -c '
+  ip link set lo up
+  exec runuser -u "$1" -- env -i HOME="$2/home" XDG_RUNTIME_DIR="$2/xdg" \
+    PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+    XDG_CONFIG_HOME="$2/home/.config" XDG_DATA_HOME="$2/home/.local/share" XDG_CACHE_HOME="$2/home/.cache" \
+    GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+    TAURI_WEBVIEW_AUTOMATION=true OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$2/model" \
+    OLLAMA_ORIGINS=tauri://localhost,http://tauri.localhost,https://tauri.localhost OLLAMA_NO_CLOUD=1 \
+    OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_CONTEXT_LENGTH=4096 OLLAMA_KEEP_ALIVE=10m \
+    xvfb-run -a -s "-screen 0 1920x1080x24 -nolisten tcp" dbus-run-session -- \
+    /usr/bin/python3 "$3/.github/scripts/linux-qwen-native.py" "$2" "$4" "$5" "$6"
+' -- "$(id -un)" "$w" "$repo" "$app" "$report" "$digest"

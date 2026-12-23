@@ -1,70 +1,174 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Server, Plus, Trash2 } from 'lucide-react';
+import { SettingsSection, useSettingsFilter } from './SharedUI';
+import { discoverLocalMCP, localMCPEndpoint, type MCPDiscovery } from '../../agent-core/mcp';
 
+const storageKey = 'manus-local-mcp-v1';
+const maxSaved = 8;
+const filterItems = [{id:'mcp', text:'MCP Servers local endpoints Model Context Protocol tools configuration connect test discovery'}];
+type SavedServer = { name: string; endpoint: string };
+type Outcome = { endpoint: string; result?: MCPDiscovery; error?: string };
+const inputClass = 'rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-purple/40';
+const actionClass = 'inline-flex items-center justify-center rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-1.5 text-xs font-semibold text-text-secondary hover:text-text-primary disabled:opacity-40';
 
+function config(name: unknown, endpoint: unknown): SavedServer {
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 60 || /[\x00-\x1f\x7f]/.test(name)) {
+    throw Error('Enter a server label of 1–60 characters.');
+  }
+  if (typeof endpoint !== 'string') throw Error('Enter a local MCP endpoint.');
+  return {name:name.trim(), endpoint:localMCPEndpoint(endpoint)};
+}
 
-import React, { useState } from 'react';
-import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
-import { Server, Plus, Trash2, Webhook, Terminal } from 'lucide-react';
+function readSaved(): SavedServer[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(storageKey) || '[]');
+    if (!Array.isArray(value)) return [];
+    const saved = new Map<string, SavedServer>();
+    for (const row of value.slice(0,maxSaved)) {
+      try {
+        const normalized = config(row?.name, row?.endpoint);
+        saved.set(normalized.endpoint, normalized);
+      } catch { /* Ignore stale/unsupported settings. Never contact them. */ }
+    }
+    return [...saved.values()];
+  } catch { return []; }
+}
 
 export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQuery }) => {
-  const [servers, setServers] = useState([
-    { id: '1', name: 'GitHub MCP', transport: 'stdio', command: 'npx @modelcontextprotocol/server-github', args: '' },
-    { id: '2', name: 'Local Database', transport: 'http', url: 'http://localhost:8080/mcp' }
-  ]);
+  const [saved, setSaved] = useState(readSaved);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState('');
+  const [endpoint, setEndpoint] = useState('');
+  const [formError, setFormError] = useState('');
+  const [running, setRunning] = useState<string>();
+  const [results, setResults] = useState<Map<string,Outcome>>(() => new Map());
+  const pending = useRef<AbortController | null>(null);
+  const visible = useSettingsFilter(filterItems, searchQuery).size > 0;
+  useEffect(() => {
+    if (!visible) {
+      pending.current?.abort();
+      pending.current = null;
+      setRunning(undefined);
+    }
+    return () => { pending.current?.abort();pending.current = null; };
+  }, [visible]);
 
-  const items = [
-    { id: 'mcp_servers', text: 'MCP Servers Model Context Protocol tools dynamic fetch add connect' }
-  ];
-
-  const matches = useSettingsFilter(items, searchQuery);
-  const isVisible = matches.size > 0;
+  function persist(next: SavedServer[]) {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+      setSaved(next);
+      return true;
+    } catch {
+      setFormError('Could not save MCP settings in local storage.');
+      return false;
+    }
+  }
+  function add(event: React.FormEvent) {
+    event.preventDefault();
+    try {
+      const row = config(name, endpoint);
+      if (saved.length >= maxSaved) throw Error(`Save at most ${maxSaved} MCP endpoints.`);
+      if (saved.some(item => item.endpoint === row.endpoint)) throw Error('This endpoint is already saved.');
+      setFormError('');
+      if (!persist([...saved,row])) return;
+      setName('');setEndpoint('');setEditing(false);
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : 'Could not save the endpoint.');
+    }
+  }
+  function remove(address: string) {
+    if (!persist(saved.filter(server => server.endpoint !== address))) return;
+    setResults(old => { const next=new Map(old); next.delete(address);return next; });
+  }
+  async function discover(address: string) {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setRunning(address);
+    setResults(old => {const next=new Map(old);next.delete(address);return next;});
+    try {
+      const result = await discoverLocalMCP(address, controller.signal);
+      if (!controller.signal.aborted) {
+        setResults(old => new Map(old).set(address,{endpoint:address,result}));
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setResults(old => new Map(old).set(address,{endpoint:address,error:
+          error instanceof Error && error.name !== 'TimeoutError' && error.name !== 'TypeError'
+            ? error.message : 'The local MCP discovery failed or timed out.'}));
+      }
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null;
+        setRunning(undefined);
+      }
+    }
+  }
+  function cancel() {
+    pending.current?.abort();
+    pending.current = null;
+    setRunning(undefined);
+  }
 
   return (
-    <SettingsSection title="MCP Servers" isVisible={isVisible}>
-
-      <div className="bg-bg-tertiary border border-border-subtle rounded-xl overflow-hidden">
-         <table className="w-full text-left text-sm">
-           <thead className="bg-bg-secondary/50 border-b border-border-subtle text-text-tertiary text-xs uppercase tracking-wider font-semibold">
-             <tr>
-               <th className="px-4 py-3 font-medium">Server Name</th>
-               <th className="px-4 py-3 font-medium">Configuration</th>
-               <th className="px-4 py-3 font-medium text-center">Actions</th>
-             </tr>
-           </thead>
-           <tbody className="divide-y divide-border-subtle/50">
-             {servers.map(s => (
-               <tr key={s.id} className="group hover:bg-bg-secondary/30 transition-colors">
-                 <td className="px-4 py-3">
-                    <div className="flex items-center gap-2 text-text-primary font-medium">
-                      <Server size={14} className="text-accent-teal" />
-                      {s.name}
-                    </div>
-                 </td>
-                 <td className="px-4 py-3">
-                    <div className="flex items-center gap-2 text-text-secondary text-xs font-mono bg-bg-primary py-1 px-2 rounded border border-border-subtle inline-flex">
-                       {s.transport === 'stdio' ? <Terminal size={12}/> : <Webhook size={12}/>}
-                       {s.transport === 'stdio' ? s.command : s.url}
-                    </div>
-                 </td>
-                 <td className="px-4 py-3 text-center">
-                    <button className="p-1.5 text-text-tertiary hover:bg-red-500/10 hover:text-red-500 rounded transition-colors" title="Remove Server">
-                      <Trash2 size={14} />
-                    </button>
-                 </td>
-               </tr>
-             ))}
-             {servers.length === 0 && (
-               <tr><td colSpan={3} className="px-4 py-8 text-center text-text-tertiary text-xs">No MCP servers configured.</td></tr>
-             )}
-           </tbody>
-         </table>
-         <div className="p-3 border-t border-border-subtle bg-bg-secondary/30">
-            <button className="flex items-center justify-center gap-2 w-full py-2 bg-text-primary text-bg-primary font-semibold rounded-lg text-sm hover:scale-[0.99] transition-transform">
-               <Plus size={16} /> Add MCP Server
-            </button>
-         </div>
+    <SettingsSection title="MCP Servers" isVisible={visible}>
+      <div className="rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-secondary">
+        Discover tool names from a local Streamable HTTP MCP server you already started. Saving a server does not contact it.
+        Discovery does not run tools or make them available to the agent. Remote servers, authentication and command-line servers are not supported here.
       </div>
-
+      <div className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
+        {saved.length === 0 && <p className="px-4 py-6 text-sm text-text-tertiary">No MCP servers configured.</p>}
+        <ul className="divide-y divide-border-subtle">
+          {saved.map(server => {
+            const outcome = results.get(server.endpoint);
+            const report = outcome?.result;
+            return <li key={server.endpoint} className="space-y-2 px-4 py-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="flex items-center gap-2 text-sm font-semibold text-text-primary"><Server size={14} className="text-accent-teal" />{server.name}</h3>
+                  <p className="mt-1 break-all font-mono text-xs text-text-tertiary">{server.endpoint}</p>
+                </div>
+                <div className="flex gap-2">
+                  <button type="button" className={actionClass} disabled={!!running} onClick={() => void discover(server.endpoint)} aria-label={`Test and discover ${server.name}`}>
+                    Test &amp; discover
+                  </button>
+                  {running === server.endpoint && <button type="button" className={actionClass} onClick={cancel}>Cancel discovery</button>}
+                  <button type="button" className={actionClass} disabled={running === server.endpoint} onClick={() => remove(server.endpoint)} aria-label={`Remove ${server.name}`}><Trash2 size={14} /></button>
+                </div>
+              </div>
+              <p role="status" className={`text-xs ${outcome?.error ? 'text-red-400' : report ? 'text-accent-teal' : 'text-text-tertiary'}`}>
+                {running === server.endpoint ? 'Checking local endpoint…' : outcome?.error || (report
+                  ? (report.advertisesTools ? `Discovery succeeded: ${report.tools.length} tool(s) shown.` : 'Discovery succeeded: server does not advertise tools.')
+                  : 'Not checked in this view.')}
+              </p>
+              {report && <div className="space-y-1 rounded-lg border border-border-subtle bg-bg-primary p-3 text-xs text-text-secondary">
+                <p className="break-all">Server: {report.serverName} · MCP {report.protocolVersion}</p>
+                <ul className="list-disc space-y-1 pl-4">
+                  {report.tools.map((tool,index) => <li key={`${tool.name}:${index}`} className="break-words"><span className="font-mono">{tool.name}</span>{tool.description && ` — ${tool.description}`}</li>)}
+                </ul>
+                {report.hasMoreTools && <p>Showing a limited preview from the first page.</p>}
+                <p>No tools were run or added to the agent.</p>
+              </div>}
+            </li>;
+          })}
+        </ul>
+        <div className="border-t border-border-subtle p-3">
+          {editing ? <form onSubmit={add} className="flex flex-col gap-2">
+            <label htmlFor="local-mcp-name" className="text-xs font-semibold text-text-secondary">Server label</label>
+            <input className={inputClass} id="local-mcp-name" value={name} maxLength={60} onChange={event => setName(event.target.value)} />
+            <label htmlFor="local-mcp-endpoint" className="text-xs font-semibold text-text-secondary">Local MCP endpoint</label>
+            <input className={inputClass} id="local-mcp-endpoint" value={endpoint} maxLength={512} onChange={event => setEndpoint(event.target.value)}
+              placeholder="http://127.0.0.1:8765/mcp" autoComplete="off" spellCheck={false} />
+            <div className="flex gap-2">
+              <button type="submit" className={actionClass}>Save MCP endpoint</button>
+              <button type="button" className={actionClass} onClick={() => {setEditing(false);setFormError('');}}>Cancel</button>
+            </div>
+          </form> : <button type="button" className={actionClass + ' gap-2'} onClick={() => setEditing(true)} disabled={saved.length >= maxSaved}>
+            <Plus size={16} /> Add MCP endpoint
+          </button>}
+          {formError && <p role="alert" className="mt-2 text-xs text-red-400">{formError}</p>}
+        </div>
+      </div>
     </SettingsSection>
   );
 };
-

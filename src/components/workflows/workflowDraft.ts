@@ -12,8 +12,8 @@ export const isWorkflowNodeKind = (value: unknown): value is WorkflowNodeKind =>
 
 export const sampleGraph: WorkflowGraph = {
   nodes: [
-    { id: '1', type: 'UserMessage', position: { x: 250, y: 50 }, data: { label: 'Ask for instructions' } },
-    { id: '2', type: 'ToolCall', position: { x: 250, y: 150 }, data: { label: 'Read README.md' } },
+    { id: '1', type: 'UserMessage', position: { x: 250, y: 50 }, data: { label: 'Text input' } },
+    { id: '2', type: 'ToolCall', position: { x: 250, y: 150 }, data: { label: 'Word count' } },
   ],
   edges: [{ id: 'e1-2', source: '1', target: '2', animated: true }],
 };

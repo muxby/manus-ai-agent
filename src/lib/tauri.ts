@@ -3,6 +3,7 @@
  * Task 3: Uses SecretManager instead of hardcoded keytar service name
  */
 
+import { readNativeMemory } from '../agent-core/os/MemoryMonitor';
 import { backendAdapter } from "../ipclib/BackendAdapter";
 import { secretManager } from "../secrets/SecretManager";
 import { invoke } from "./ipc";
@@ -162,15 +163,7 @@ export const fileops = {
 
 // System operations
 export const system = {
-  async getMemory(): Promise<any> {
-    return {
-      total_mb: 16384,
-      used_mb: 8192,
-      available_mb: 8192,
-      usage_percent: 50,
-      manus_rss_mb: 256,
-    };
-  },
+  getMemory: readNativeMemory,
   async getProcesses(): Promise<any[]> {
     return [
       { pid: 1, name: 'init', cpu_percent: 0.1, memory_mb: 10 },

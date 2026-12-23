@@ -52,6 +52,12 @@ To use a model without an API key, see [Local Ollama setup and Windows troublesh
 
 Follow-ups can include up to four recent completed chat turns from the same session when using a single unchanged provider endpoint. This works after reload for conversations made by this version. Prior tool runs, tool results, other sessions, and older untagged transcripts are not included. History is not replayed after switching endpoints or when provider fallbacks are configured. The `/text` mode still runs no tools.
 
+## Attach text to a task
+
+Use the paperclip to attach up to four supported UTF-8 text files, each up to 4 KiB. For example, attach a `.txt` or `.md` note, then ask Manus to read it. The first prompt includes file names, not their contents. Only a local Ollama model can request the text. Before any file bytes are read or sent, **Allow once** identifies the file, model, and endpoint. Approved text may appear in the transcript. Binary and dot-prefixed files aren't supported. Text-only mode never reads attachments.
+
+Unsubmitted attachments are cleared on session switch. Submitted files are scoped to that task only. Revoke them in the composer, replace a file by picking the same name again, or cancel the task. Pause, completion, and reload also end its file access; reattach the file to a new task if needed.
+
 ## Project checks
 
 From the root, run `npm.cmd run lint` for TypeScript and `npm.cmd exec -- vitest run` for the unit suite. Browser tests and unit tests are useful but do not verify a physical Windows launch or OS-level permissions. See [GUIDE.md](GUIDE.md#setup--installation) for setup and troubleshooting.

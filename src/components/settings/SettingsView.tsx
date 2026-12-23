@@ -18,11 +18,11 @@ import { MemoryStorageSettings } from './MemoryStorageSettings';
 import { KeyboardShortcutsSettings } from './KeyboardShortcutsSettings';
 import { MCPServersSettings } from './MCPServersSettings';
 import { AuditLogSettings } from './AuditLogSettings';
+import { AboutSettings } from './AboutSettings';
 import { HealthDashboardSettings } from './HealthDashboard';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 
 const PrivacySettings: React.FC<{searchQuery: string}> = () => <div className="p-6 text-text-secondary">Privacy settings coming soon.</div>;
-const AboutSettings: React.FC<{searchQuery: string}> = () => <div className="p-6 text-text-secondary">About page coming soon.</div>;
 
 export type SettingsCategory = 'setup' | 'general' | 'models' | 'apikeys' | 'tools' | 'mcp' | 'storage' | 'shortcuts' | 'privacy' | 'audit' | 'about' | 'health';
 
@@ -255,7 +255,6 @@ export const SettingsView: React.FC = () => {
                 {(activeCategory === 'storage' || searchQuery) && <MemoryStorageSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'shortcuts' || searchQuery) && <KeyboardShortcutsSettings searchQuery={searchQuery} />}
 
-                {/* Minimal stubs for others to satisfy full structure */}
                 {(activeCategory === 'privacy' || searchQuery) && <PrivacySettings searchQuery={searchQuery} />}
                 {(activeCategory === 'about' || searchQuery) && <AboutSettings searchQuery={searchQuery} />}
               </>

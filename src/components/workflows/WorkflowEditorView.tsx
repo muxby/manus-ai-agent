@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useReducer, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -19,6 +19,10 @@ import {
   serializeDraft, WORKFLOW_DRAFT_KEY, workflowReducer,
 } from './workflowDraft';
 import type { WorkflowGraph } from './workflowDraft';
+import { MAX_WORKFLOW_INPUT, startTextWorkflow, validateTextWorkflow } from './textWorkflow';
+
+type WorkflowRun = ReturnType<typeof startTextWorkflow>;
+type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
 
 function loadDraft() {
   try {
@@ -39,8 +43,8 @@ const Sidebar = () => {
   };
 
   const steps = [
-    { type: 'UserMessage', label: 'User Message', icon: MessageSquare, color: 'text-blue-500' },
-    { type: 'ToolCall', label: 'Tool Call', icon: Terminal, color: 'text-purple-500' },
+    { type: 'UserMessage', label: 'Text input', icon: MessageSquare, color: 'text-blue-500' },
+    { type: 'ToolCall', label: 'Word count', icon: Terminal, color: 'text-purple-500' },
     { type: 'Condition', label: 'Condition', icon: GitBranch, color: 'text-amber-500' },
     { type: 'Loop', label: 'Loop', icon: Repeat, color: 'text-accent-teal' },
     { type: 'Parallel', label: 'Parallel Form', icon: SplitSquareHorizontal, color: 'text-pink-500' },
@@ -48,7 +52,7 @@ const Sidebar = () => {
   ];
 
   return (
-    <div className="w-64 bg-bg-secondary border-r border-border-subtle p-4 flex flex-col gap-4">
+    <aside aria-label="Step Library" className="w-64 bg-bg-secondary border-r border-border-subtle p-4 flex flex-col gap-4">
        <div className="font-bold text-sm tracking-tight border-b border-border-subtle pb-2">Step Library</div>
        <div className="flex flex-col gap-2">
          {steps.map(s => (
@@ -63,7 +67,7 @@ const Sidebar = () => {
            </div>
          ))}
        </div>
-    </div>
+    </aside>
   );
 };
 
@@ -72,9 +76,24 @@ const Editor = () => {
   const [{ present, past, future }, dispatch] = useReducer(workflowReducer, loaded.graph, createHistory);
   const [saved, setSaved] = useState(loaded.saved);
   const [error, setError] = useState(loaded.error);
+  const [textInput, setTextInput] = useState('');
+  const [running, setRunning] = useState(false);
+  const [lastRun, setLastRun] = useState<{
+    diagram: string;
+    submittedText: string;
+    outcome: WorkflowOutcome;
+  } | null>(null);
+  const activeRun = useRef<WorkflowRun | null>(null);
+  useEffect(() => () => {
+    activeRun.current?.stop();
+    activeRun.current = null;
+  }, []);
   const setView = useAgentStore(state => state.setView);
   const { screenToFlowPosition } = useReactFlow<WorkflowGraph['nodes'][number], WorkflowGraph['edges'][number]>();
   const serialized = useMemo(() => serializeDraft(present), [present]);
+  const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
+  const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
+  const canRun = !running && !graphProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
   const status = error || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
 
@@ -101,6 +120,19 @@ const Editor = () => {
     } catch {
       setError('Could not save on this device. Your diagram is still open.');
     }
+  };
+
+  const run = async () => {
+    if (activeRun.current || !canRun) return;
+    setLastRun(null);
+    const job = startTextWorkflow(present, textInput);
+    activeRun.current = job;
+    setRunning(true);
+    const outcome = await job.outcome;
+    if (activeRun.current !== job) return;
+    activeRun.current = null;
+    setRunning(false);
+    setLastRun({ diagram: serialized, submittedText: textInput, outcome });
   };
 
   const close = () => {
@@ -130,7 +162,7 @@ const Editor = () => {
              <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm" onClick={save}>
                 <Save size={14}/> Save
              </button>
-             <button className="flex items-center gap-2 bg-accent-teal hover:bg-accent-teal/90 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-lg shadow-accent-teal/20 disabled:opacity-50" disabled title="Workflow execution is not yet available">
+             <button className="flex items-center gap-2 bg-accent-teal hover:bg-accent-teal/90 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-lg shadow-accent-teal/20 disabled:opacity-50" disabled={!canRun} onClick={run} aria-describedby="workflow-run-requirements">
                 <Play size={14}/> Run Now
              </button>
              <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors ml-2" onClick={close}>
@@ -171,9 +203,28 @@ const Editor = () => {
 
                <Panel position="top-right" className="bg-bg-secondary border border-border-subtle p-2 rounded-lg shadow-xl shadow-black/50 text-xs font-mono text-text-secondary flex flex-col gap-1 w-64">
                    <div className="font-bold border-b border-border-subtle/50 pb-1 mb-1 flex items-center gap-2">
-                     <Settings2 size={14}/> Trigger Configuration
+                     <Settings2 size={14}/> Manual workflow
                    </div>
-                   <p className="text-[10px]">Execution, schedules, and webhooks aren’t available. You can edit and save this diagram locally.</p>
+                   <p id="workflow-run-requirements" className="text-[10px]">
+                     {graphProblem || 'This manual workflow uses the local word-count tool, not an AI model.'}
+                   </p>
+                   <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Text to count</label>
+                   <textarea
+                     id="workflow-run-text"
+                     className="nodrag nowheel min-h-16 w-full resize-y rounded border border-border-subtle bg-bg-primary p-2"
+                     value={textInput}
+                     placeholder="Enter text for this run"
+                     maxLength={MAX_WORKFLOW_INPUT}
+                     onChange={event => { setTextInput(event.target.value); setLastRun(null); }}
+                     disabled={running}
+                   />
+                   <p role="status" className="break-words text-[10px]">
+                     {running ? 'Running: waiting for permission or a result.' :
+                       result?.status === 'done' ? `Word count: ${result.words}` :
+                       result?.status === 'cancelled' ? 'Workflow cancelled. No result was produced.' :
+                       result?.status === 'failed' ? result.message : ''}
+                   </p>
+                   <p className="text-[10px] text-text-tertiary">Run text isn’t saved. Scheduling and webhooks aren’t available.</p>
                </Panel>
              </ReactFlow>
           </div>

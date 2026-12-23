@@ -46,12 +46,12 @@ const BaseNode: React.FC<{
   );
 };
 
-export const UserMessageNode: React.FC<any> = ({ data }) => (
-  <BaseNode title={data?.label || 'User Message'} icon={MessageSquare} colorClass="border-l-blue-500" />
+export const UserMessageNode: React.FC = () => (
+  <BaseNode title="Text input" icon={MessageSquare} colorClass="border-l-blue-500" />
 );
 
-export const ToolCallNode: React.FC<any> = ({ data }) => (
-  <BaseNode title={data?.label || 'Tool Call'} icon={Terminal} colorClass="border-l-purple-500" />
+export const ToolCallNode: React.FC = () => (
+  <BaseNode title="Word count" icon={Terminal} colorClass="border-l-purple-500" />
 );
 
 export const ConditionNode: React.FC<any> = ({ data }) => (

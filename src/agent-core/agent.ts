@@ -12,6 +12,7 @@ import { AgentEvent } from './types';
 import { agentConfigService } from './AgentConfigService';
 import { parseReactStep } from './reactStep';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
+import { attachmentFiles, ReadAttachmentTool } from '../tools/attachments';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
 
 export interface ReActStep {
@@ -64,6 +65,8 @@ export class Agent {
     // Use configurable working directory from sandbox config
     const toolContext: ToolContext = {
       sessionId: this.sessionId,
+      attachmentTaskId: context.attachmentTaskId,
+      attachmentDestination: context.attachmentDestination,
       workingDirectory: context.workingDirectory || sandboxConfigService.getWorkingDirectory(this.sessionId),
       onProgress: (msg) =>
         this.emit({ type: 'status_change', status: 'acting', message: msg }),
@@ -86,7 +89,8 @@ export class Agent {
     }
 
     const systemPrompt = buildSystemPrompt(
-      this.registry.getAll(),
+      this.registry.getAll().filter(tool => tool !== ReadAttachmentTool ||
+        attachmentFiles(this.sessionId, toolContext.attachmentTaskId).length > 0),
       memories,
       null,
       '',

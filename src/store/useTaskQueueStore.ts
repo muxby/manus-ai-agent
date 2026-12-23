@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { revokeAttachmentFiles } from '../tools/attachments';
 
 export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -42,6 +43,10 @@ interface TaskQueueState {
 }
 
 function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQueueItem>): TaskQueueItem[] {
+  if (updates.status && ['completed', 'cancelled', 'failed', 'paused'].includes(updates.status)) {
+    const task = tasks.find(item => item.id === id);
+    if (task) revokeAttachmentFiles(task.sessionId, id);
+  }
   return tasks.map((task) =>
     task.id === id
       ? {

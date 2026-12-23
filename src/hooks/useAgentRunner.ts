@@ -215,8 +215,22 @@ export function useAgentRunner() {
               }
             : undefined,
         }));
+        // After a response begins createRunProvider pins that provider for this
+        // run, including all follow-up observations. Identify it in consent.
+        let attachmentDestination: string | undefined;
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
-          const { provider, model } = candidateConfigs[index];
+          const { provider, model, baseUrl } = candidateConfigs[index];
+          try {
+            const url = new URL(baseUrl ?? '');
+            // Raw attachment content is local-only in this release. The
+            // Ollama transport also refuses redirects after consent.
+            const localDestination = provider === 'ollama' && ['http:', 'https:'].includes(url.protocol)
+              && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+            attachmentDestination = localDestination && !url.username && !url.password
+              ? `${provider}/${model} (${url.origin})` : undefined;
+          } catch {
+            attachmentDestination = undefined;
+          }
           await agentIPC.emitEvent({
             type: 'orchestrator_event',
             eventType: 'task_delegated',
@@ -275,7 +289,10 @@ export function useAgentRunner() {
           }
         });
         agentRef.current = agent;
-        await agent.run(plan.primaryTask, { sessionId, signal: ac.signal }, history);
+        await agent.run(plan.primaryTask, {
+          sessionId, signal: ac.signal, attachmentTaskId: queued?.taskId,
+          attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
+        }, history);
         if (!isCurrent() || !heldFinal) return;
         const final = heldFinal;
         // Never send failed/denied tool attempts into another generation
