@@ -28,6 +28,9 @@ chrono = "0.4"
 similar = "2"
 url = "2"
 
+[target.'cfg(windows)'.dependencies]
+manus-windows-window-preview = { path = "windows-window-preview" }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

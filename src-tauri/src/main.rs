@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod safe_archive;
+mod native_window_preview;
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -1655,6 +1656,7 @@ fn main() {
         })
         .manage(AgentState::new())
         .invoke_handler(tauri::generate_handler![
+            native_window_preview::capture_native_window_preview,
             // Database
             db_init,
             db_execute,

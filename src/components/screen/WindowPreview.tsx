@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppWindow } from 'lucide-react';
 import { framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
+import { isWindowsNativePreviewHost, takeNativeWindowPreview } from './captureNativeWindowFrame';
 
 type Frame = Awaited<ReturnType<typeof takeWindowPreview>>;
 export function WindowPreview() {
@@ -16,6 +17,7 @@ export function WindowPreview() {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
   const frame = useRef<Frame | null>(null);
+  const nativeWindows = isWindowsNativePreviewHost();
   const supported = globalThis.isSecureContext && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
   const clear = useCallback(() => {
@@ -45,13 +47,13 @@ export function WindowPreview() {
   }, [close, clear]);
   useEffect(() => { if (opened) dialog.current?.showModal(); }, [opened]);
 
-  async function capture() {
+  async function capture(native = false) {
     if (busy) return;
     clear(); setReading(false); setWindowText(null); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
     try {
-      const result = await takeWindowPreview(controller.signal);
+      const result = await (native ? takeNativeWindowPreview : takeWindowPreview)(controller.signal);
       if (controller.signal.aborted || !dialog.current?.open || !host.current) {
         result.canvas.width = 0; return;
       }
@@ -110,8 +112,13 @@ export function WindowPreview() {
       <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-base font-semibold" id="window-preview-heading">Window preview</h2>
         <button type="button" className={button} onClick={close}>Close preview</button></div>
       <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays here, is never sent to the agent, and cannot control your mouse. Closing this preview clears it.</p>
-      {supported ? <button type="button" className={button} onClick={capture} disabled={busy}>Choose a window</button>
-        : <p>Single-window capture is unavailable in this host. Try a supported desktop browser on localhost or HTTPS.</p>}
+      <div className="flex flex-wrap gap-2">
+        {nativeWindows && <button type="button" className={button} onClick={() => void capture(true)} disabled={busy}>
+          Choose a Windows window (11 24H2+)
+        </button>}
+        {supported && <button type="button" className={button} onClick={() => void capture()} disabled={busy}>Choose a window</button>}
+      </div>
+      {!supported && !nativeWindows && <p>Single-window capture is unavailable in this host. Try a supported desktop browser on localhost or HTTPS.</p>}
       <p role="status" className="my-2 text-sm text-text-secondary">{status}</p>
       <div className="w-fit max-w-full" ref={host} onClick={event => {
         const f = frame.current;
