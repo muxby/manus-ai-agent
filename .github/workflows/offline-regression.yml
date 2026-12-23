@@ -45,7 +45,7 @@ jobs:
       - name: Check composer and permission flows with offline fixtures
         run: >-
           npm exec -- playwright test --project=chromium --reporter=line --retries=0
-          tests/e2e/composer-tool-loop.spec.ts tests/e2e/permission-prompt.spec.ts tests/e2e/native-window-chrome.spec.ts tests/e2e/header-popovers.spec.ts
+          tests/e2e/composer-tool-loop.spec.ts tests/e2e/permission-prompt.spec.ts tests/e2e/native-window-chrome.spec.ts tests/e2e/header-popovers.spec.ts tests/e2e/busy-workspace-viewport.spec.ts
           tests/e2e/model-setup.spec.ts tests/e2e/onboarding.spec.ts tests/e2e/composer-attachment-state.spec.ts
           tests/e2e/workspace-folder.spec.ts tests/e2e/window-preview.spec.ts
         env:
