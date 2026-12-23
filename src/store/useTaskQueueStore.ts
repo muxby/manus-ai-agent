@@ -40,6 +40,12 @@ interface TaskQueueState {
   failTask: (id: string, error?: string) => void;
   setRunnerEnabled: (enabled: boolean) => void;
   clearFinished: () => void;
+  clearSessionTasks: (sessionId: string) => void;
+}
+
+export function sessionHasPendingTasks(tasks: readonly TaskQueueItem[], sessionId: string) {
+  return tasks.some(task => task.sessionId === sessionId &&
+    (task.status === 'queued' || task.status === 'running' || task.status === 'paused'));
 }
 
 function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQueueItem>): TaskQueueItem[] {
@@ -136,6 +142,10 @@ export const useTaskQueueStore = create<TaskQueueState>()(
         set((state) => ({
           tasks: state.tasks.filter((task) => task.status === 'queued' || task.status === 'running' || task.status === 'paused'),
         })),
+      clearSessionTasks: sessionId => set(state => ({
+        tasks: sessionHasPendingTasks(state.tasks, sessionId)
+          ? state.tasks : state.tasks.filter(task => task.sessionId !== sessionId),
+      })),
     }),
     {
       name: 'manus-task-queue-store',

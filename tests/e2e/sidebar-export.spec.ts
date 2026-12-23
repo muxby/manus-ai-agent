@@ -16,7 +16,15 @@ test.beforeEach(async ({ page }) => {
     save('manus-transcript-store', { messagesBySession: {
       chosen: [m('c2','assistant','Sample answer · hello دنیا',2), m('c1','user','=My notes <em> & "detail"\napi_key: EXAMPLE-NOT-A-REAL-KEY',1), m('d','system','DIAGNOSTIC_ONLY',3)],
       other: [m('x','user','OTHER_SESSION_ONLY',0)],
-    }, eventsBySession: { chosen: [{ id:'evt',sessionId:'chosen',type:'tool_result',label:'Read',detail:'WORKSPACE_FILE_ONLY',timestamp:t }] }, summariesBySession: {} });
+    }, eventsBySession: { chosen: [{ id:'evt',sessionId:'chosen',type:'tool_result',label:'Read',detail:'WORKSPACE_FILE_ONLY',timestamp:t }] },
+    summariesBySession: {chosen:'RAW_SUMMARY_ONLY'} });
+    save('manus-workspace-index', { documents:[{id:'memory:fixture',source:'memory',title:'fixture',content:'NON_SESSION_INDEX_ONLY',updatedAt:t}] });
+    const copied: string[] = [];
+    Object.defineProperty(window, 'manusExportCopies', { value:copied });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable:true,
+      value:{writeText:async (text: string) => { copied.push(text); }},
+    });
   });
   await page.goto(url);
 });
@@ -73,4 +81,40 @@ test('empty transcript is reported without synthetic messages; PDF is a local fi
   expect(pdf.data.subarray(0,5).toString()).toBe('%PDF-');
   expect(pdf.preview).toContain('2 saved chat messages');
   expect(pdf.preview).toContain('Sample answer · hello دنیا');
+});
+
+test('workspace, command palette and operations export the same selected redacted chat only', async ({ page }) => {
+  await page.getByText('Selected <Notes>', {exact:true}).click();
+  const copied = () => page.evaluate(() => (window as unknown as {manusExportCopies:string[]}).manusExportCopies);
+  const privateFixture = /WORKSPACE_FILE_ONLY|DIAGNOSTIC_ONLY|OTHER_SESSION_ONLY|EXAMPLE-NOT-A-REAL-KEY|RAW_SUMMARY_ONLY|NON_SESSION_INDEX_ONLY/;
+  const verifyChat = (text: string) => {
+    expect(text).toContain('Selected <Notes>');
+    expect(text).toContain('Sample answer · hello دنیا');
+    expect(text).toContain('api_key: [redacted]');
+    expect(text).not.toMatch(privateFixture);
+  };
+
+  await page.getByTitle('Copy saved chat as Markdown').click();
+  await expect.poll(async () => (await copied()).length).toBe(1);
+  const markdown = (await copied())[0];
+  verifyChat(markdown);
+
+  await page.keyboard.press('Control+k');
+  await page.getByRole('button',{name:/^Copy current session/}).click();
+  await expect.poll(async () => (await copied()).length).toBe(2);
+  expect((await copied())[1]).toBe(markdown);
+
+  await page.getByTitle('Operations Center',{exact:true}).click();
+  const operations = page.locator('section').filter({has:page.getByRole('heading',{name:'Operations Center',exact:true})});
+  await operations.getByRole('button',{name:'Export',exact:true}).click();
+  await operations.getByRole('button',{name:'Copy chat Markdown',exact:true}).click();
+  await expect.poll(async () => (await copied()).length).toBe(3);
+  expect((await copied())[2]).toBe(markdown);
+  const response = page.waitForEvent('download');
+  await operations.getByRole('button',{name:'Download chat JSON',exact:true}).click();
+  const result = await response;
+  const data = await readFile((await result.path())!, 'utf8');
+  verifyChat(data);
+  expect(Object.keys(JSON.parse(data))).toEqual(['format','session','messages']);
+  expect(result.suggestedFilename()).toBe('Manus-Selected _Notes_.json');
 });

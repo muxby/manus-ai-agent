@@ -48,7 +48,6 @@ import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import {
   createTranscriptMessage,
-  exportTranscriptMarkdown,
   normalizeAgentEvent,
   summarizeTranscript,
   useTranscriptStore,
@@ -66,6 +65,7 @@ import { RunTimeline } from '../agent/RunTimeline';
 import { TaskQueuePanel } from '../agent/TaskQueuePanel';
 import { AgentProfileSelector } from '../agent/AgentProfileSelector';
 import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
+import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
 import { composerTextOnly } from '../../agent-core/textOnly';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
@@ -467,6 +467,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
      const eventSessionId = activeRunSessionId;
      if (eventSessionId && eventSessionId === lastEvent.sessionId) {
+        // The event effect can have been queued before an explicit deletion.
+        // Read the live registry, not the captured render's session list.
+        if (!useAgentStore.getState().sessions.some(session => session.id === eventSessionId)) {
+          processedEventCountRef.current = events.length;
+          return;
+        }
         const newEvents = events.slice(processedEventCountRef.current);
         if (sessions.some(session => session.id === eventSessionId)) newEvents.forEach((event) => {
           const normalizedEvent = normalizeAgentEvent(event, eventSessionId);
@@ -685,20 +691,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, [activeTaskId, isRunning, runQueuedTask, runnerEnabled, runnerReady, tasks]);
 
   useEffect(() => {
-    const sessionIds = new Set([
-      ...Object.keys(messagesBySession),
-      ...Object.keys(eventsBySession),
-      ...Object.keys(summariesBySession),
-    ]);
-
-    sessionIds.forEach((sessionId) => {
+    const registered = useAgentStore.getState().sessions;
+    registered.forEach(({ id:sessionId, title }) => {
       const messages = messagesBySession[sessionId] || [];
       const timelineEvents = eventsBySession[sessionId] || [];
       const summary = summariesBySession[sessionId];
 
       if (messages.length === 0 && timelineEvents.length === 0 && !summary) return;
 
-      const title = sessions.find((item) => item.id === sessionId)?.title || sessionId;
       const content = [
         summary ? `Summary: ${summary}` : '',
         ...messages.map((message) => `${message.role}: ${message.content}`),
@@ -908,7 +908,9 @@ ${objective}` +
 
   const exportCurrentTranscript = async () => {
     if (!activeSessionId) return;
-    const markdown = exportTranscriptMarkdown(displayTitle, transcriptMessages, transcriptEvents, currentSummary);
+    const selected = sessions.find(item => item.id === activeSessionId);
+    if (!selected) return;
+    const markdown = transcriptText(snapshotTranscript(selected, transcriptMessages), 'markdown');
     await writeTextToClipboard(markdown);
     setCopiedBrief(true);
     setTimeout(() => setCopiedBrief(false), 1600);
@@ -992,9 +994,9 @@ ${objective}` +
           </button>
           <button
             onClick={exportCurrentTranscript}
-            disabled={!activeSessionId || (mappedMessages.length === 0 && transcriptEvents.length === 0)}
+            disabled={!activeSessionId || !transcriptMessages.some(message => message.role === 'user' || message.role === 'assistant')}
             className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
-            title="Copy transcript as Markdown"
+            title="Copy saved chat as Markdown"
             type="button"
           >
             <FileDown size={13} />
@@ -1044,7 +1046,6 @@ ${objective}` +
       {showOperations && (
         <AgentOperationsPanel
           activeSessionId={activeSessionId}
-          displayTitle={displayTitle}
           onClose={() => setShowOperations(false)}
         />
       )}

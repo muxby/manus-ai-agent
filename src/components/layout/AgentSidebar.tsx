@@ -28,6 +28,7 @@ import { ConfirmDialog, PromptDialog } from '../ui/SessionDialogs';
 import { ExportDialog } from '../Export/ExportDialog';
 import { snapshotTranscript, type TranscriptExport } from '../../lib/sessionTranscriptExport';
 import { useTranscriptStore } from '../../store/useTranscriptStore';
+import { sessionHasPendingTasks, useTaskQueueStore } from '../../store/useTaskQueueStore';
 import { SessionFolders } from './SessionFolders';
 import { SessionFolder } from './SessionFolders';
 
@@ -139,6 +140,9 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   // Rename/delete run through in-app dialogs — `prompt()` is a no-op in WebView2.
   const [renameTarget, setRenameTarget] = useState<AgentSession | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AgentSession | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteSessionBusy = useTaskQueueStore(state => !!deleteTarget && sessionHasPendingTasks(state.tasks, deleteTarget.id)) ||
+    (!!deleteTarget && sessions.some(session => session.id === deleteTarget.id && session.status === 'running'));
 
   // Export state
   const [exportData, setExportData] = useState<TranscriptExport | null>(null);
@@ -237,6 +241,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         break;
       }
       case 'delete': {
+        setDeleteError('');
         setDeleteTarget(session);
         break;
       }
@@ -550,12 +555,21 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
       <ConfirmDialog
         open={!!deleteTarget}
         title={`Delete "${deleteTarget?.title ?? ''}"?`}
-        description="This removes the session and its transcript. This cannot be undone."
+        description={deleteError || (deleteSessionBusy
+          ? 'Stop or cancel this session’s unfinished tasks before deleting it.'
+          : 'Remove this session and its chat, task records, and transcript search entry from this app. This does not delete exported files, model provider copies, or separate audit records. This cannot be undone.')}
         confirmLabel="Delete"
+        confirmDisabled={deleteSessionBusy}
         destructive
         onConfirm={() => {
-          if (deleteTarget) useAgentStore.getState().deleteSession(deleteTarget.id);
-          setDeleteTarget(null);
+          if (!deleteTarget) return;
+          try {
+            const outcome = useAgentStore.getState().deleteSession(deleteTarget.id);
+            if (outcome === 'busy') return;
+            setDeleteTarget(null);
+          } catch {
+            setDeleteError('Could not remove all local records. Try again before leaving this dialog.');
+          }
         }}
         onCancel={() => setDeleteTarget(null)}
       />

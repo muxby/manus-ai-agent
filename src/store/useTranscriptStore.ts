@@ -190,34 +190,6 @@ export function summarizeTranscript(events: TranscriptEvent[]): string {
   return `Captured ${events.length} event${events.length === 1 ? '' : 's'} with ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}.`;
 }
 
-export function exportTranscriptMarkdown(
-  sessionTitle: string,
-  messages: TranscriptMessage[],
-  events: TranscriptEvent[],
-  summary?: string
-): string {
-  const lines = [
-    `# ${sessionTitle}`,
-    '',
-    summary ? `## Summary\n\n${summary}\n` : '',
-    '## Conversation',
-    '',
-    ...messages.flatMap((message) => [
-      `### ${message.role[0].toUpperCase()}${message.role.slice(1)} — ${new Date(message.timestamp).toLocaleString()}`,
-      '',
-      message.content,
-      '',
-    ]),
-    '## Timeline',
-    '',
-    ...events.flatMap((event) => [
-      `- **${event.label}** (${new Date(event.timestamp).toLocaleTimeString()}): ${event.detail.replace(/\s+/g, ' ').slice(0, 240)}`,
-    ]),
-  ];
-
-  return lines.filter((line) => line !== undefined).join('\n');
-}
-
 export const useTranscriptStore = create<TranscriptState>()(
   persist(
     (set) => ({

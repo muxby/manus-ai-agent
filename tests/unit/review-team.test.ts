@@ -14,16 +14,30 @@ function mock(replies: Array<string | Error>,onCall?:()=>void) {
 }
 const brief = (text:string,mode='Auto') => 'Manus command brief\nMode: '+mode+' - review and comparison guidance\nEnabled context:\n- Web: source comparison\nUser objective:\n'+text;
 const noop=()=>{};
+const trustedBrief = { allowCommandBrief: true } as const;
 describe('bounded same-provider review team',()=>{
   it('routes the objective, not composer boilerplate or every occurrence of a verb',()=>{
-    expect(selectTeam(brief('Say hello')).reviewers).toEqual([]);
+    expect(selectTeam(brief('Say hello'), trustedBrief).reviewers).toEqual([]);
     expect(selectTeam('What is a code review?').reviewers).toEqual([]);
-    expect(selectTeam(brief('Review this abstract.')).reviewers).toEqual(['reviewer']);
+    expect(selectTeam(brief('Review this abstract.'), trustedBrief).reviewers).toEqual(['reviewer']);
     expect(selectTeam('Please compare walking and cycling.').reviewers).toEqual(['reviewer','alternative']);
-    expect(selectTeam(brief('Outline a plan','Research')).reviewers).toHaveLength(2);
-    expect(selectTeam(brief('What changed?','Review')).reviewers).toHaveLength(1);
-    expect(selectTeam(brief('/solo Compare apples and pears','Research'))).toEqual({objective:'Compare apples and pears',primaryTask:brief('Compare apples and pears','Research'),reviewers:[]});
+    expect(selectTeam(brief('Outline a plan','Research'), trustedBrief).reviewers).toHaveLength(2);
+    expect(selectTeam(brief('What changed?','Review'), trustedBrief).reviewers).toHaveLength(1);
+    expect(selectTeam(brief('/solo Compare apples and pears','Research'), trustedBrief)).toEqual({objective:'Compare apples and pears',primaryTask:brief('Compare apples and pears','Research'),reviewers:[]});
     expect(selectTeam('/panel').reviewers).toEqual([]);
+  });
+  it('only accepts a standalone team directive and trusts brief metadata only from the composer',()=>{
+    for(const literal of ['/panel-report','/review.csv','/solo.json','/panel/path','/review: notes','/panel_2026','/panel?query']) {
+      expect(selectTeam(literal)).toEqual({objective:literal,primaryTask:literal,reviewers:[]});
+      expect(selectTeam(brief(literal),trustedBrief)).toEqual({objective:literal,primaryTask:brief(literal),reviewers:[]});
+    }
+    expect(selectTeam('/review\tCheck this').reviewers).toEqual(['reviewer']);
+    expect(selectTeam('/PANEL\nCheck this').reviewers).toEqual(['reviewer','alternative']);
+    expect(selectTeam('/solo Compare this',{composerMode:'Research'}).reviewers).toEqual([]);
+    const raw=brief('/panel Fictional example','Research');
+    expect(selectTeam(raw)).toEqual({objective:raw,primaryTask:raw,reviewers:[]});
+    expect(selectTeam(raw,{composerMode:'Review'}).reviewers).toEqual(['reviewer']);
+    expect(selectTeam(raw,trustedBrief).reviewers).toEqual(['reviewer','alternative']);
   });
   it('single primary with no helpers adds zero provider requests',async()=>{
     const x=mock([]); expect(await reviewDraft(selectTeam('Add 2+2'),'4',x.provider,new AbortController().signal,noop)).toBe('4');

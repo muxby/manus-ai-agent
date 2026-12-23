@@ -283,7 +283,9 @@ export function useAgentRunner() {
           conversationScope: usedTools ? undefined : scope,
         });
         const textOnly = decodeTextOnly(text);
-        const plan = selectTeam(textOnly?.objective ?? text, textOnly?.reviewMode);
+        const plan = textOnly
+          ? selectTeam(textOnly.objective, { composerMode: textOnly.reviewMode })
+          : selectTeam(text, { allowCommandBrief: Boolean(queued) });
         if (!plan.objective) throw new Error('Enter a task after the team command.');
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.

@@ -13,21 +13,17 @@ import {
   X,
 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
-import {
-  exportTranscriptMarkdown,
-  useTranscriptStore,
-} from '../../store/useTranscriptStore';
+import { useTranscriptStore } from '../../store/useTranscriptStore';
+import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
+import { saveTranscript } from '../../lib/saveTranscript';
 import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
 import { useCostStore } from '../../store/useCostStore';
-import { useApprovalStore } from '../../store/useApprovalStore';
-import { useCrashReportStore } from '../../store/useCrashReportStore';
 import { read_file } from '../../lib/tauri';
 
 type OperationsTab = 'search' | 'cost' | 'index' | 'export';
 
 interface AgentOperationsPanelProps {
   activeSessionId?: string | null;
-  displayTitle: string;
   onClose: () => void;
 }
 
@@ -53,18 +49,6 @@ async function writeClipboard(text: string) {
   }
 }
 
-function downloadJson(filename: string, data: unknown) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}
-
 function getSessionTitle(sessionId: string, sessions: ReturnType<typeof useAgentStore.getState>['sessions']) {
   return sessions.find((session) => session.id === sessionId)?.title || sessionId;
 }
@@ -75,7 +59,6 @@ function getPathTitle(path: string) {
 
 export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
   activeSessionId,
-  displayTitle,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<OperationsTab>('search');
@@ -87,6 +70,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
   const [indexStatus, setIndexStatus] = useState<string | null>(null);
   const [isIndexingFile, setIsIndexingFile] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [exportError, setExportError] = useState('');
   const { sessions, setCurrentSession } = useAgentStore();
   const {
     messagesBySession,
@@ -100,13 +84,15 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
     clearIndex,
     search: searchWorkspaceIndex,
   } = useWorkspaceIndexStore();
+  const knownSessions = useMemo(() => new Set(sessions.map(session => session.id)), [sessions]);
+  const isVisibleDocument = (document: (typeof documents)[number]) => document.source !== 'session' ||
+    (!!document.sessionId && knownSessions.has(document.sessionId));
+  const visibleDocuments = documents.filter(isVisibleDocument);
   const {
     records,
     clearSessionCosts,
     clearAllCosts,
   } = useCostStore();
-  const { requests } = useApprovalStore();
-  const { reports } = useCrashReportStore();
 
   const transcriptSearchResults = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -122,6 +108,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
     }> = [];
 
     Object.entries(messagesBySession).forEach(([sessionId, messages]) => {
+      if (!knownSessions.has(sessionId)) return;
       messages.forEach((message) => {
         if (!message.content.toLowerCase().includes(query)) return;
         results.push({
@@ -136,6 +123,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
     });
 
     Object.entries(eventsBySession).forEach(([sessionId, events]) => {
+      if (!knownSessions.has(sessionId)) return;
       events.forEach((event) => {
         const content = `${event.label} ${event.detail}`;
         if (!content.toLowerCase().includes(query)) return;
@@ -151,6 +139,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
     });
 
     Object.entries(summariesBySession).forEach(([sessionId, summary]) => {
+      if (!knownSessions.has(sessionId)) return;
       if (!summary.toLowerCase().includes(query)) return;
       results.push({
         id: `summary-${sessionId}`,
@@ -163,16 +152,18 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
     });
 
     return results.sort((a, b) => b.timestamp - a.timestamp).slice(0, 10);
-  }, [eventsBySession, messagesBySession, searchQuery, sessions, summariesBySession]);
+  }, [eventsBySession, knownSessions, messagesBySession, searchQuery, sessions, summariesBySession]);
 
   const workspaceResults = useMemo(
-    () => searchQuery.trim() ? searchWorkspaceIndex(searchQuery, 8) : [],
-    [documents, searchQuery, searchWorkspaceIndex]
+    () => searchQuery.trim() ? searchWorkspaceIndex(searchQuery, documents.length)
+      .filter(({document}) => isVisibleDocument(document)).slice(0,8) : [],
+    [documents, knownSessions, searchQuery, searchWorkspaceIndex]
   );
 
   const indexResults = useMemo(
-    () => indexQuery.trim() ? searchWorkspaceIndex(indexQuery, 8) : [],
-    [documents, indexQuery, searchWorkspaceIndex]
+    () => indexQuery.trim() ? searchWorkspaceIndex(indexQuery, documents.length)
+      .filter(({document}) => isVisibleDocument(document)).slice(0,8) : [],
+    [documents, knownSessions, indexQuery, searchWorkspaceIndex]
   );
 
   const activeSessionCostRecords = activeSessionId
@@ -182,41 +173,26 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
   const totalPromptTokens = activeSessionCostRecords.reduce((total, record) => total + record.promptTokens, 0);
   const totalCompletionTokens = activeSessionCostRecords.reduce((total, record) => total + record.completionTokens, 0);
 
-  const activeMessages = activeSessionId ? messagesBySession[activeSessionId] || [] : [];
-  const activeEvents = activeSessionId ? eventsBySession[activeSessionId] || [] : [];
-  const activeSummary = activeSessionId ? summariesBySession[activeSessionId] : undefined;
+  const selected = sessions.find(session => session.id === activeSessionId);
+  const chatSnapshot = () => selected ? snapshotTranscript(selected, messagesBySession[selected.id] || []) : null;
 
-  const buildExportBundle = () => ({
-    exportedAt: new Date().toISOString(),
-    session: activeSessionId
-      ? {
-          id: activeSessionId,
-          title: displayTitle,
-          summary: activeSummary,
-          markdown: exportTranscriptMarkdown(displayTitle, activeMessages, activeEvents, activeSummary),
-          messages: activeMessages,
-          events: activeEvents,
-        }
-      : null,
-    costs: activeSessionId
-      ? records.filter((record) => record.sessionId === activeSessionId)
-      : records,
-    approvals: activeSessionId
-      ? requests.filter((request) => request.sessionId === activeSessionId)
-      : requests,
-    crashReports: reports,
-    workspaceIndex: activeSessionId
-      ? documents.filter((document) => document.sessionId === activeSessionId || document.source !== 'session')
-      : documents,
-  });
+  const saveChatJson = async () => {
+    const data = chatSnapshot();
+    if (!data) return;
+    setExportError('');
+    try { await saveTranscript(data, 'json', {size:'a4', orientation:'portrait'}); }
+    catch { setExportError('Could not prepare the chat download.'); }
+  };
 
   const copyMarkdownExport = async () => {
-    if (!activeSessionId) return;
-    const bundle = buildExportBundle();
-    const costSummary = `\n\n## Cost Summary\n\n- Estimated cost: $${totalCost.toFixed(4)}\n- Prompt tokens: ${totalPromptTokens}\n- Completion tokens: ${totalCompletionTokens}\n`;
-    await writeClipboard(`${bundle.session?.markdown || ''}${costSummary}`);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+    const data = chatSnapshot();
+    if (!data) return;
+    setExportError('');
+    try {
+      await writeClipboard(transcriptText(data, 'markdown'));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch { setExportError('Could not copy the chat.'); }
   };
 
   const indexFile = async () => {
@@ -263,7 +239,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle p-3">
           <div>
             <h3 className="text-xs font-bold uppercase tracking-wider text-text-primary">Operations Center</h3>
-            <p className="text-[11px] text-text-tertiary">Search transcripts, manage index memory, track costs, and export bundles.</p>
+            <p className="text-[11px] text-text-tertiary">Search transcripts, manage index memory, track costs, and export saved chat.</p>
           </div>
           <button
             onClick={onClose}
@@ -471,7 +447,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
                 <input
                   value={indexQuery}
                   onChange={(event) => setIndexQuery(event.target.value)}
-                  placeholder={`${documents.length} indexed documents. Search index...`}
+                  placeholder={`${visibleDocuments.length} indexed documents. Search index...`}
                   className="w-full rounded-lg border border-border-subtle bg-bg-secondary py-2 pl-9 pr-3 text-sm text-text-primary outline-none focus:border-accent-purple/40"
                 />
               </div>
@@ -479,7 +455,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
               <div className="flex items-center justify-end">
                 <button
                   onClick={clearIndex}
-                  disabled={documents.length === 0}
+                  disabled={visibleDocuments.length === 0}
                   className="flex items-center gap-1.5 rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-text-tertiary hover:bg-bg-tertiary disabled:cursor-not-allowed disabled:opacity-40"
                   type="button"
                 >
@@ -489,7 +465,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
               </div>
 
               <div className="grid gap-2">
-                {(indexQuery.trim() ? indexResults.map((result) => result.document) : documents.slice(0, 8)).map((document) => (
+                {(indexQuery.trim() ? indexResults.map((result) => result.document) : visibleDocuments.slice(0, 8)).map((document) => (
                   <div key={document.id} className="flex items-start gap-3 rounded-lg bg-bg-secondary/50 p-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
@@ -515,50 +491,35 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
           {activeTab === 'export' && (
             <div className="space-y-3">
               <div className="rounded-lg border border-border-subtle bg-bg-secondary/40 p-3">
-                <div className="text-sm font-semibold text-text-primary">Export Bundle</div>
+                <div className="text-sm font-semibold text-text-primary">Export saved chat</div>
                 <p className="mt-1 text-xs leading-5 text-text-tertiary">
-                  Bundles include transcript messages, timeline events, summaries, cost records, approvals, crash reports, and workspace index documents.
+                  Only the selected session’s saved user and assistant messages are included. Tool logs, diagnostic data, and indexed files are excluded. Review your chat before sharing.
                 </p>
               </div>
 
               <div className="grid gap-2 sm:grid-cols-2">
                 <button
-                  onClick={() => downloadJson(`manus-export-${activeSessionId || 'workspace'}-${Date.now()}.json`, buildExportBundle())}
-                  className="flex items-center justify-center gap-2 rounded-lg border border-border-subtle bg-bg-tertiary px-4 py-3 text-sm font-semibold text-text-secondary hover:border-accent-purple/30"
+                  onClick={saveChatJson}
+                  disabled={!selected}
+                  className="flex items-center justify-center gap-2 rounded-lg border border-border-subtle bg-bg-tertiary px-4 py-3 text-sm font-semibold text-text-secondary hover:border-accent-purple/30 disabled:cursor-not-allowed disabled:opacity-40"
                   type="button"
                 >
                   <Download size={15} />
-                  Download JSON Bundle
+                  Download chat JSON
                 </button>
                 <button
                   onClick={copyMarkdownExport}
-                  disabled={!activeSessionId}
+                  disabled={!selected}
                   className="flex items-center justify-center gap-2 rounded-lg border border-border-subtle bg-bg-tertiary px-4 py-3 text-sm font-semibold text-text-secondary hover:border-accent-purple/30 disabled:cursor-not-allowed disabled:opacity-40"
                   type="button"
                 >
                   <Copy size={15} />
-                  {copied ? 'Copied Markdown' : 'Copy Markdown Export'}
+                  {copied ? 'Copied Markdown' : 'Copy chat Markdown'}
                 </button>
               </div>
 
-              <div className="grid gap-2 sm:grid-cols-4">
-                <div className="rounded-lg bg-bg-secondary/50 p-3">
-                  <div className="text-[10px] uppercase tracking-wider text-text-tertiary">Messages</div>
-                  <div className="mt-1 font-mono text-lg text-text-primary">{activeMessages.length}</div>
-                </div>
-                <div className="rounded-lg bg-bg-secondary/50 p-3">
-                  <div className="text-[10px] uppercase tracking-wider text-text-tertiary">Events</div>
-                  <div className="mt-1 font-mono text-lg text-text-primary">{activeEvents.length}</div>
-                </div>
-                <div className="rounded-lg bg-bg-secondary/50 p-3">
-                  <div className="text-[10px] uppercase tracking-wider text-text-tertiary">Costs</div>
-                  <div className="mt-1 font-mono text-lg text-text-primary">{activeSessionCostRecords.length}</div>
-                </div>
-                <div className="rounded-lg bg-bg-secondary/50 p-3">
-                  <div className="text-[10px] uppercase tracking-wider text-text-tertiary">Index Docs</div>
-                  <div className="mt-1 font-mono text-lg text-text-primary">{documents.length}</div>
-                </div>
-              </div>
+              {!selected && <p className="text-xs text-text-tertiary">Open a session to export its chat.</p>}
+              {exportError && <p role="alert" className="text-xs text-red-400">{exportError}</p>}
             </div>
           )}
         </div>

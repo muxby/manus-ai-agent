@@ -21,7 +21,8 @@ import { useSettingsStore } from '../../store/useSettingsStore';
 import { useUIStore } from '../../store/useUIStore';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useThemeStore } from '../../store/useThemeStore';
-import { exportTranscriptMarkdown, useTranscriptStore } from '../../store/useTranscriptStore';
+import { useTranscriptStore } from '../../store/useTranscriptStore';
+import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
 import { ClipboardMonitor } from '../../agent-core/os/ClipboardMonitor';
 
 interface CommandGroup {
@@ -41,7 +42,7 @@ const BASE_COMMANDS: CommandGroup[] = [
     { id: 'settings', label: 'Open Settings', icon: Settings, shortcut: 'settings', description: 'Configure API keys and preferences' },
     { id: 'history', label: 'Open History', icon: History, description: 'Review previous sessions and usage' },
     { id: 'toggle-theme', label: 'Toggle Theme', icon: Moon, shortcut: 'toggle-theme', description: 'Switch between light and dark mode' },
-    { id: 'export', label: 'Copy current session', icon: Download, description: 'Copy this thread as Markdown' },
+    { id: 'export', label: 'Copy current session', icon: Download, description: 'Copy saved chat as Markdown, without tool logs' },
   ]},
   { group: 'Tools', items: [
     { id: 'browser', label: 'Run Browser', icon: Globe, description: 'Open autonomous browsing tool' },
@@ -71,7 +72,7 @@ export const CommandPalette: React.FC = () => {
   const { commandPaletteOpen, setCommandPaletteOpen } = useUIStore();
   const { currentSessionId, sessions, addSession, setCurrentSession, setView } = useAgentStore();
   const { mode, setMode } = useThemeStore();
-  const { messagesBySession, eventsBySession, summariesBySession } = useTranscriptStore();
+  const messagesBySession = useTranscriptStore(state => state.messagesBySession);
   const [search, setSearch] = useState('');
   const [clipboardHistory, setClipboardHistory] = useState<string[]>([]);
 
@@ -102,12 +103,8 @@ export const CommandPalette: React.FC = () => {
   const exportCurrentSession = async () => {
     if (!currentSessionId) return;
     const session = sessions.find((item) => item.id === currentSessionId);
-    const markdown = exportTranscriptMarkdown(
-      session?.title || 'New Session',
-      messagesBySession[currentSessionId] || [],
-      eventsBySession[currentSessionId] || [],
-      summariesBySession[currentSessionId]
-    );
+    if (!session) return;
+    const markdown = transcriptText(snapshotTranscript(session, messagesBySession[session.id] || []), 'markdown');
     await writeTextToClipboard(markdown);
     close();
   };

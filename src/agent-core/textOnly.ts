@@ -1,4 +1,5 @@
 import type { ModelProvider } from './os';
+import { REVIEW_TEAM_DIRECTIVE } from './reviewTeam';
 import { parseReactStep } from './reactStep';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 
@@ -11,7 +12,6 @@ export interface TextOnlyRequest {
   omittedAttachments: boolean;
 }
 
-const teamDirective = /^\/(solo|review|panel)(?=\s|$)/i;
 const textDirective = /^\/text(?:-only)?(?=\s|$)/i;
 
 export function composerTextOnly(
@@ -23,7 +23,7 @@ export function composerTextOnly(
   // model text, workspace file text, tool results, or attachment metadata.
   const text = value.trim();
   if (!text) return undefined;
-  const beforeText = teamDirective.exec(text)?.[0];
+  const beforeText = REVIEW_TEAM_DIRECTIVE.exec(text)?.[0];
   const remainder = beforeText ? text.slice(beforeText.length).trimStart() : text;
   const explicit = textDirective.exec(remainder)?.[0];
   const objective = explicit

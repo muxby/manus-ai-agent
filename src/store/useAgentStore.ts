@@ -6,6 +6,9 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { revokeSessionAttachments } from '../tools/attachments';
 import { revokeWorkspace } from '../tools/workspace';
 import { disconnectOutputFolder } from '../tools/workspace/output';
+import { sessionHasPendingTasks, useTaskQueueStore } from './useTaskQueueStore';
+import { useTranscriptStore } from './useTranscriptStore';
+import { useWorkspaceIndexStore } from './useWorkspaceIndexStore';
 
 export interface AgentSession {
   id: string;
@@ -26,14 +29,14 @@ interface AgentState {
   updateSession: (id: string, updates: Partial<AgentSession>) => void;
   updateSessionTags: (id: string, tags: string[]) => void;
   toggleSessionFavorite: (id: string) => void;
-  deleteSession: (id: string) => void;
+  deleteSession: (id: string) => 'deleted' | 'busy' | 'missing';
   setCurrentSession: (id: string) => void;
   updateStatus: (status: AgentState['status']) => void;
 }
 
 export const useAgentStore = create<AgentState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       view: 'workspace',
       sessions: [],
       currentSessionId: null,
@@ -50,6 +53,13 @@ export const useAgentStore = create<AgentState>()(
         sessions: state.sessions.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s)
       })),
       deleteSession: (id) => {
+        const target = get().sessions.find(session => session.id === id);
+        if (!target) return 'missing';
+        const queue = useTaskQueueStore.getState();
+        if (target.status === 'running' || sessionHasPendingTasks(queue.tasks, id)) return 'busy';
+        useTranscriptStore.getState().clearSessionTranscript(id);
+        useWorkspaceIndexStore.getState().removeDocument(`session:${id}`);
+        queue.clearSessionTasks(id);
         revokeSessionAttachments(id);
         revokeWorkspace(id);
         void disconnectOutputFolder(id).catch(() => { /* native selection also ends when the app exits */ });
@@ -57,6 +67,7 @@ export const useAgentStore = create<AgentState>()(
           sessions: state.sessions.filter(s => s.id !== id),
           currentSessionId: state.currentSessionId === id ? null : state.currentSessionId,
         }));
+        return 'deleted';
       },
       setCurrentSession: (id) => set({ currentSessionId: id }),
       updateStatus: (status) => set({ status: status }),
