@@ -40,6 +40,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
+import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import {
@@ -405,7 +406,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           if (event.type === 'final_answer') {
             addMessage(
               eventSessionId,
-              createTranscriptMessage('assistant', event.content, 'agent')
+              {
+                ...createTranscriptMessage('assistant', event.content, 'agent'),
+                taskId: event.taskId,
+                conversationScope: event.conversationScope,
+              }
             );
           } else if (event.type === 'error' && event.code === 'permission_denied') {
             addMessage(eventSessionId, createTranscriptMessage('system', event.message, 'diagnostic'));
@@ -588,7 +593,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        timestamp: Date.now(),
        success: true,
      });
-     executeTask(task.payload, task.sessionId);
+     executeTask(encodeQueuedRun(task.id, task.payload), task.sessionId);
   }, [
     activeTaskId,
     addEvent,
@@ -671,7 +676,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        payload: taskPayload,
        profileId: activeProfile?.id,
      });
-     addMessage(sessionId, createTranscriptMessage('user', objective, 'composer'));
+     addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId });
      rememberObjective(objective);
 
      if (shouldRunImmediately) {

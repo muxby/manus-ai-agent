@@ -1,0 +1,110 @@
+import { expect, test } from '@playwright/test';
+
+const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+
+test.beforeEach(async ({ page }) => {
+  await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort());
+  await page.goto(url);
+  await page.getByRole('button', { name: /skip setup/i }).click();
+});
+
+test('draw, undo, redo, save and reopen a local workflow through the real editor', async ({ page }) => {
+  const open = () => page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  const canvas = page.locator('.react-flow__pane');
+  const nodes = page.locator('.react-flow__node');
+  const edges = page.locator('.react-flow__edge');
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  const redo = page.getByRole('button', { name: 'Redo', exact: true });
+
+  await open();
+  await expect(nodes).toHaveCount(2);
+  await expect(edges).toHaveCount(1);
+  await expect(page.getByText('Sample diagram · Not saved')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Run Now', exact: true })).toBeDisabled();
+  await expect(page.getByText(/Execution, schedules, and webhooks aren’t available/)).toBeVisible();
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+
+  // HTML drag from the visible palette, then add a connection between actual handles.
+  await page.getByText('User Message', { exact: true }).dragTo(canvas, { targetPosition: { x: 220, y: 100 } });
+  await expect(nodes).toHaveCount(3);
+  await expect(page.getByText('New UserMessage', { exact: true })).toBeVisible();
+  // screenToFlowPosition must put the node at the drop point despite zoom and canvas offsets.
+  const originalDrop = await canvas.boundingBox();
+  const placedNode = await nodes.last().boundingBox();
+  expect(placedNode!.x).toBeCloseTo(originalDrop!.x + 220, 0);
+  expect(placedNode!.y).toBeCloseTo(originalDrop!.y + 100, 0);
+  await page.getByRole('button', { name: /^fit view$/i }).click();
+  const newNode = nodes.filter({ hasText: 'New UserMessage' });
+  const sourceHandle = newNode.locator('.source');
+  const targetHandle = nodes.filter({ hasText: 'Read README.md' }).locator('.target');
+  await expect(sourceHandle).toBeInViewport();
+  await expect(targetHandle).toBeInViewport();
+  // Playwright waits for the fit animation to stabilize before the pointer moves.
+  await sourceHandle.hover();
+  await targetHandle.hover();
+  const a = (await sourceHandle.boundingBox())!;
+  const b = (await targetHandle.boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 14 });
+  await page.mouse.up();
+  await expect(edges).toHaveCount(2);
+  await expect(page.getByText('Unsaved changes')).toBeVisible();
+  await undo.click();
+  await expect(edges).toHaveCount(1);
+  await undo.click();
+  await expect(nodes).toHaveCount(2);
+  await expect(page.getByText('Sample diagram · Not saved')).toBeVisible();
+  await redo.click();
+  await expect(nodes).toHaveCount(3);
+  await redo.click();
+  await expect(edges).toHaveCount(2);
+
+  // Deleting a node and its incident edge is one undoable edit.
+  await newNode.click();
+  await page.keyboard.press('Backspace');
+  await expect(nodes).toHaveCount(2);
+  await expect(edges).toHaveCount(1);
+  await undo.click();
+  await expect(nodes).toHaveCount(3);
+  await expect(edges).toHaveCount(2);
+
+  // A movement made of many pointer events is only one history entry.
+  const nodeElement = page.getByText('New UserMessage', { exact: true });
+  await nodeElement.hover();
+  const original = (await nodeElement.boundingBox())!;
+  await page.mouse.move(original.x + 15, original.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(original.x + 90, original.y + 75, { steps: 20 });
+  await page.mouse.up();
+  expect((await nodeElement.boundingBox())!.x).toBeGreaterThan(original.x + 40);
+  await undo.click();
+  expect((await nodeElement.boundingBox())!.x).toBeCloseTo(original.x, 0);
+
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Saved on this device')).toBeVisible();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await open();
+  await expect(nodes).toHaveCount(3);
+  await expect(edges).toHaveCount(2);
+  await expect(page.getByText('Saved on this device')).toBeVisible();
+
+  await page.reload();
+  await open();
+  await expect(nodes).toHaveCount(3);
+  await expect(edges).toHaveCount(2);
+  await expect(page.getByText('Saved on this device')).toBeVisible();
+  await expect(undo).toBeDisabled();
+});
+
+test('recover from a corrupt workflow draft without silently replacing it', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('manus-workflow-draft', '{invalid'));
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  await expect(page.locator('.react-flow__node')).toHaveCount(2);
+  await expect(page.getByText('Could not read the saved draft. Showing the sample diagram.')).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft'))).toBe('{invalid');
+
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Saved on this device')).toBeVisible();
+});

@@ -1,5 +1,6 @@
 import type { ModelProvider } from './os';
 import { parseReactStep } from './reactStep';
+import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 
 const PREFIX = 'Manus composer payload: text-only/v1\n';
 type ReviewMode = 'Review' | 'Research';
@@ -57,13 +58,15 @@ export function decodeTextOnly(payload: string): TextOnlyRequest | undefined {
 
 export async function answerTextOnly(
   request: TextOnlyRequest, objective: string, provider: ModelProvider, signal: AbortSignal,
+  history: readonly PriorConversationMessage[] = [],
 ): Promise<string> {
   signal.throwIfAborted();
   let output = '';
   const system = 'Answer the user directly in plain text. You do not have access to tools, files, apps, or the network. '+
     'Do not output tool commands or claim you used a tool. If the answer needs information not supplied here, say what is missing.'+
-    (request.omittedAttachments ? ' The user attached files, but their contents were not provided to this text-only run.' : '');
-  for await (const chunk of provider.chat([{role:'system',content:system},{role:'user',content:objective}], {signal})) {
+    (request.omittedAttachments ? ' The user attached files, but their contents were not provided to this text-only run.' : '') +
+    (history.length ? ' ' + PRIOR_CONVERSATION_NOTICE : '');
+  for await (const chunk of provider.chat([{role:'system',content:system},...history,{role:'user',content:objective}], {signal})) {
     signal.throwIfAborted();
     if (chunk.type === 'error') throw Error('The model could not answer this text-only task.');
     if (chunk.type !== 'text' || !chunk.text) continue;

@@ -1,0 +1,76 @@
+import { test, expect, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+test.beforeEach(async ({ page }) => {
+  await page.route('**/*', r => new URL(r.request().url()).origin === new URL(url).origin ? r.continue() : r.abort());
+  await page.addInitScript(() => {
+    const t = 1746460800000;
+    const save = (key: string, state: object) => localStorage.setItem(key, JSON.stringify({ version: 0, state }));
+    save('ai-agent-settings', { onboarding_complete: true, shownTips: [] });
+    save('manus-agent-store', {
+      currentSessionId: 'other',
+      sessions: ['chosen', 'empty', 'other'].map((id,i) => ({ id, title: ['Selected <Notes>', 'Blank notes', 'Other chat'][i], timestamp: t+i, status: 'idle' })),
+    });
+    const m = (id: string, role: string, content: string, n: number) => ({ id, role, content, timestamp: t+n });
+    save('manus-transcript-store', { messagesBySession: {
+      chosen: [m('c2','assistant','Sample answer · hello دنیا',2), m('c1','user','=My notes <em> & "detail"\napi_key: EXAMPLE-NOT-A-REAL-KEY',1), m('d','system','DIAGNOSTIC_ONLY',3)],
+      other: [m('x','user','OTHER_SESSION_ONLY',0)],
+    }, eventsBySession: { chosen: [{ id:'evt',sessionId:'chosen',type:'tool_result',label:'Read',detail:'WORKSPACE_FILE_ONLY',timestamp:t }] }, summariesBySession: {} });
+  });
+  await page.goto(url);
+});
+
+async function openExport(page: Page, title: string) {
+  const row = page.locator('div.group').filter({ has: page.getByText(title, { exact: true }) })
+    .filter({ has: page.getByTitle('Session options') }).last();
+  await row.hover();
+  await row.getByTitle('Session options').click();
+  await page.getByRole('button', { name: 'Rename', exact: true }).locator('..').getByRole('button', { name: 'Export', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Export session' });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+async function download(page: Page, format: string, title = 'Selected <Notes>') {
+  const dialog = await openExport(page, title);
+  await dialog.getByLabel('Format', { exact: true }).selectOption(format);
+  const preview = await dialog.locator('pre').innerText();
+  const result = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: /save to disk/i }).click();
+  const file = await result;
+  expect(await file.failure()).toBeNull();
+  await expect(dialog).toBeHidden();
+  return { data: await readFile((await file.path())!), filename: file.suggestedFilename(), preview };
+}
+test('actual non-active session JSON export has ordered chat, no unrelated or fabricated data', async ({ page }) => {
+  const { data, filename, preview } = await download(page, 'json');
+  expect(filename).toBe('Manus-Selected _Notes_.json');
+  expect(data.toString()).toBe(preview);
+  const result = JSON.parse(data.toString());
+  expect(result.session).toEqual({ id:'chosen',title:'Selected <Notes>',status:'idle',timestamp:'2025-05-05T16:00:00.000Z' });
+  expect(result.messages.map((m: { role: string; content: string }) => [m.role,m.content])).toEqual([
+    ['user', '=My notes <em> & "detail"\napi_key: [redacted]'],
+    ['assistant', 'Sample answer · hello دنیا'],
+  ]);
+  expect(preview).not.toMatch(/WORKSPACE_FILE_ONLY|DIAGNOSTIC_ONLY|OTHER_SESSION_ONLY|EXAMPLE-NOT-A-REAL-KEY|claude-3\.5-sonnet|15320/);
+});
+test('HTML, markdown and spreadsheet downloads preserve literal text without active formatting', async ({ page }) => {
+  const html = await download(page, 'html');
+  expect(html.data.toString()).toContain('&lt;em&gt; &amp; &quot;detail&quot;');
+  expect(html.data.toString()).toContain('Sample answer · hello دنیا');
+  expect(html.data.toString()).not.toContain('EXAMPLE-NOT-A-REAL-KEY');
+  const md = await download(page, 'markdown');
+  expect(md.filename.endsWith('.md')).toBeTruthy(); expect(md.data.toString()).toContain('```text\n=My notes');
+  const csv = await download(page, 'csv');
+  expect(csv.data.toString()).toContain('"\'=My notes <em> & ""detail""');
+  expect(csv.data.toString()).toContain('Sample answer · hello دنیا');
+});
+test('empty transcript is reported without synthetic messages; PDF is a local file', async ({ page }) => {
+  const empty = await download(page, 'json', 'Blank notes');
+  expect(JSON.parse(empty.data.toString()).messages).toEqual([]);
+  const pdf = await download(page, 'pdf');
+  expect(pdf.filename.endsWith('.pdf')).toBeTruthy();
+  expect(pdf.data.subarray(0,5).toString()).toBe('%PDF-');
+  expect(pdf.preview).toContain('2 saved chat messages');
+  expect(pdf.preview).toContain('Sample answer · hello دنیا');
+});

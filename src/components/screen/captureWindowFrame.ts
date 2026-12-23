@@ -1,5 +1,8 @@
 // Local UI only. This module is not an agent tool or a Tauri command.
 export class PreviewError extends Error {}
+
+// getDisplayMedia has no AbortSignal. The OS picker can outlive our panel.
+let captureInProgress = false;
 export function isWindowOnly(stream: MediaStream) {
   const [track] = stream.getVideoTracks();
   return stream.getTracks().length === 1 && track?.readyState === 'live'
@@ -57,31 +60,45 @@ export async function takeWindowPreview(signal: AbortSignal) {
     monitorTypeSurfaces: 'exclude', selfBrowserSurface: 'exclude',
     surfaceSwitching: 'exclude', systemAudio: 'exclude', windowAudio: 'exclude',
   } as const;
-  const stream = await devices.getDisplayMedia(options);
-  const video = document.createElement('video');
-  const stop = () => { stream.getTracks().forEach(track => track.stop()); };
+  if (captureInProgress) throw new PreviewError('Dismiss the previous system picker before trying again.');
+  captureInProgress = true;
   try {
-    signal.throwIfAborted(); // The user may close the panel while the OS picker is open.
-    if (!isWindowOnly(stream)) throw new PreviewError('No preview: select one application window, not a tab or screen. This host must report the window type.');
-    video.muted = true;
-    video.playsInline = true;
-    signal.addEventListener('abort', stop, { once: true });
-    await waitForFrame(video, stream, signal);
-    signal.throwIfAborted();
-    if (!isWindowOnly(stream) || !stream.active || stream.getVideoTracks()[0].muted) throw new PreviewError('The selected window is no longer available.');
-    const width = video.videoWidth, height = video.videoHeight;
-    const size = previewSize(width, height);
-    if (!size) throw new PreviewError('No window frame was available.');
-    const canvas = document.createElement('canvas');
-    canvas.width = size.width; canvas.height = size.height;
-    const context = canvas.getContext('2d', { alpha: false });
-    if (!context) throw new PreviewError('This host cannot display a preview.');
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return { canvas, width, height };
+    const stream = await devices.getDisplayMedia(options);
+    let video: HTMLVideoElement | undefined;
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      stream.getTracks().forEach(track => track.stop());
+    };
+    try {
+      signal.throwIfAborted(); // The user may close the panel while the OS picker is open.
+      if (!isWindowOnly(stream)) throw new PreviewError('No preview: select one application window, not a tab or screen. This host must report the window type.');
+      video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      signal.addEventListener('abort', stop, { once: true });
+      await waitForFrame(video, stream, signal);
+      signal.throwIfAborted();
+      if (!isWindowOnly(stream) || !stream.active || stream.getVideoTracks()[0].muted) throw new PreviewError('The selected window is no longer available.');
+      const width = video.videoWidth, height = video.videoHeight;
+      const size = previewSize(width, height);
+      if (!size) throw new PreviewError('No window frame was available.');
+      const canvas = document.createElement('canvas');
+      canvas.width = size.width; canvas.height = size.height;
+      const context = canvas.getContext('2d', { alpha: false });
+      if (!context) throw new PreviewError('This host cannot display a preview.');
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      return { canvas, width, height };
+    } finally {
+      signal.removeEventListener('abort', stop);
+      stop();
+      if (video) {
+        video.pause();
+        video.srcObject = null;
+      }
+    }
   } finally {
-    signal.removeEventListener('abort', stop);
-    stop();
-    video.pause();
-    video.srcObject = null;
+    captureInProgress = false;
   }
 }

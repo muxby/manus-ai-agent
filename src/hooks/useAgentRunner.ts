@@ -1,6 +1,9 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { listen, agentIPC } from '../lib/tauri';
 import { getApiKey } from '../store/useSettingsStore';
+import { useTaskQueueStore } from '../store/useTaskQueueStore';
+import { useTranscriptStore } from '../store/useTranscriptStore';
+import { collectSessionHistory, conversationScope, decodeQueuedRun } from '../agent-core/sessionHistory';
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
@@ -133,7 +136,7 @@ export function useAgentRunner() {
     listen('agent:start', async (event: {
       payload: { text: string; sessionId: string };
     }) => {
-      const { text, sessionId } = event.payload;
+      const { text: payload, sessionId } = event.payload;
       if (disposed) return;
       // A native abort releases the run lock immediately. Superseded
       // callbacks must never publish terminal events for a newer session.
@@ -154,6 +157,13 @@ export function useAgentRunner() {
         });
 
         if (!isCurrent()) return;
+        const queued = decodeQueuedRun(payload);
+        if (queued && !useTaskQueueStore.getState().tasks.some(task =>
+          task.id === queued.taskId && task.sessionId === sessionId && task.status === 'running'
+          && task.payload === queued.text)) {
+          throw Error('The queued task no longer matches this session. Please submit it again.');
+        }
+        const text = queued?.text ?? payload;
         const primaryConfig = loadModelConfig();
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
@@ -224,6 +234,15 @@ export function useAgentRunner() {
             timestamp: Date.now(),
           });
         });
+        const scope = queued ? conversationScope(candidateConfigs) : undefined;
+        const history = queued ? collectSessionHistory(
+          useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
+        ) : [];
+        const finalContext = (usedTools: boolean) => ({
+          taskId: queued?.taskId,
+          // Don't replay even the final summary if it can include tool-derived content.
+          conversationScope: usedTools ? undefined : scope,
+        });
         const textOnly = decodeTextOnly(text);
         const plan = selectTeam(textOnly?.objective ?? text, textOnly?.reviewMode);
         if (!plan.objective) throw new Error('Enter a task after the team command.');
@@ -232,9 +251,9 @@ export function useAgentRunner() {
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
           await emitIfCurrent({type:'status_change', status:'thinking', message:'Text only; tools disabled'});
-          const draft = await answerTextOnly(textOnly, plan.objective, provider, ac.signal);
+          const draft = await answerTextOnly(textOnly, plan.objective, provider, ac.signal, history);
           const content = await reviewDraft(plan, draft, provider, ac.signal, emitIfCurrent);
-          await emitIfCurrent({type:'final_answer', content});
+          await emitIfCurrent({type:'final_answer', content, ...finalContext(false)});
           return;
         }
         let heldFinal: Extract<AgentEvent, {type: 'final_answer'}> | undefined;
@@ -242,19 +261,21 @@ export function useAgentRunner() {
         let failedTool: string | undefined;
         const agent = new Agent(provider, globalRegistry, null, (event: AgentEvent) => {
           if (!isCurrent()) return;
+          if (event.type === 'tool_call' || event.type === 'tool_result') usedTools = true;
           if (event.type === 'tool_result') {
-            usedTools = true;
             if (!event.success) failedTool = event.toolName;
           }
-          if (plan.reviewers.length && event.type === 'final_answer') {
+          if (event.type === 'final_answer') {
             // A queue item must not finish until all reviews are finished.
-            heldFinal = event;
+            const final = { ...event, ...finalContext(usedTools) };
+            if (plan.reviewers.length) heldFinal = final;
+            else void agentIPC.emitEvent(final);
           } else {
             void agentIPC.emitEvent(event);
           }
         });
         agentRef.current = agent;
-        await agent.run(plan.primaryTask, { sessionId, signal: ac.signal });
+        await agent.run(plan.primaryTask, { sessionId, signal: ac.signal }, history);
         if (!isCurrent() || !heldFinal) return;
         const final = heldFinal;
         // Never send failed/denied tool attempts into another generation

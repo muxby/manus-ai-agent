@@ -101,3 +101,29 @@ test('hiding the document clears a captured frame without another request', asyn
   await expect(d.getByRole('img')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__windowTest.calls)).toBe(1);
 });
+test('closing and reopening the panel does not open a second pending system picker', async ({ page }) => {
+  const preview = await open(page, { surface: 'window', delay: true });
+  const choose = preview.getByRole('button', { name: 'Choose a window' });
+  await choose.click();
+  await preview.getByRole('button', { name: 'Close preview' }).click();
+  await page.getByRole('button', { name: 'Window preview' }).click();
+
+  await choose.click();
+  const beforeDismissal = await page.evaluate(() => {
+    const fixture = (window as any).__windowTest;
+    fixture.resolve();
+    return fixture.calls;
+  });
+  expect(beforeDismissal).toBe(1);
+  await expect(preview.getByText(/Dismiss the previous system picker/)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).__windowTest.stopped)).toBe(1);
+  await expect(preview.getByRole('img')).toHaveCount(0);
+
+  await choose.click();
+  await page.evaluate(() => (window as any).__windowTest.resolve());
+  await expect(preview.getByRole('img')).toBeVisible();
+  expect(await page.evaluate(() => {
+    const fixture = (window as any).__windowTest;
+    return { calls: fixture.calls, stopped: fixture.stopped };
+  })).toEqual({ calls: 2, stopped: 2 });
+});

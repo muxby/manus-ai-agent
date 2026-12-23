@@ -11,6 +11,7 @@ import { VectorMemory } from './memory/vector';
 import { AgentEvent } from './types';
 import { agentConfigService } from './AgentConfigService';
 import { parseReactStep } from './reactStep';
+import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
 
 export interface ReActStep {
@@ -49,7 +50,9 @@ export class Agent {
   /**
    * Run the ReAct loop.
    */
-  async run(task: string, context: Partial<ToolContext> = {}): Promise<string> {
+  async run(
+    task: string, context: Partial<ToolContext> = {}, history: readonly PriorConversationMessage[] = [],
+  ): Promise<string> {
     this.sessionId = context.sessionId || `session_${Date.now()}`;
     const config = agentConfigService.getConfig(this.sessionId);
     const maxIterations = config.maxIterations;
@@ -117,7 +120,8 @@ export class Agent {
         }
       }
       const fullMessages = [
-        { role: 'system' as const, content: systemPrompt },
+        { role: 'system' as const, content: history.length ? systemPrompt + '\n\n' + PRIOR_CONVERSATION_NOTICE : systemPrompt },
+        ...history,
         ...messages,
       ];
 

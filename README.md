@@ -50,6 +50,8 @@ To verify compilation on a clean Windows runner, a maintainer can open **Actions
 
 To use a model without an API key, see [Local Ollama setup and Windows troubleshooting](docs/local-ollama.md).
 
+Follow-ups can include up to four recent completed chat turns from the same session when using a single unchanged provider endpoint. This works after reload for conversations made by this version. Prior tool runs, tool results, other sessions, and older untagged transcripts are not included. History is not replayed after switching endpoints or when provider fallbacks are configured. The `/text` mode still runs no tools.
+
 ## Project checks
 
 From the root, run `npm.cmd run lint` for TypeScript and `npm.cmd exec -- vitest run` for the unit suite. Browser tests and unit tests are useful but do not verify a physical Windows launch or OS-level permissions. See [GUIDE.md](GUIDE.md#setup--installation) for setup and troubleshooting.

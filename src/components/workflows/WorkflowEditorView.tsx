@@ -1,21 +1,12 @@
-
-
-
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useReducer, useState } from 'react';
 import {
   ReactFlow,
   Background,
   Controls,
   MiniMap,
-  applyNodeChanges,
-  applyEdgeChanges,
-  addEdge,
-  NodeChange,
-  EdgeChange,
-  Edge,
-  Connection,
   Panel,
-  ReactFlowProvider
+  ReactFlowProvider,
+  useReactFlow,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
@@ -23,13 +14,23 @@ import { nodeTypes } from './CustomNodes';
 import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Save, Settings2, Undo2, Redo2 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 
-const initialNodes = [
-  { id: '1', type: 'UserMessage', position: { x: 250, y: 50 }, data: { label: 'Ask for instructions' } },
-  { id: '2', type: 'ToolCall', position: { x: 250, y: 150 }, data: { label: 'Read README.md' } },
-];
-const initialEdges = [
-  { id: 'e1-2', source: '1', target: '2', animated: true },
-];
+import {
+  createHistory, isWorkflowNodeKind, parseDraft, sampleGraph,
+  serializeDraft, WORKFLOW_DRAFT_KEY, workflowReducer,
+} from './workflowDraft';
+import type { WorkflowGraph } from './workflowDraft';
+
+function loadDraft() {
+  try {
+    const raw = window.localStorage.getItem(WORKFLOW_DRAFT_KEY);
+    if (raw === null) return { graph: sampleGraph, saved: null, error: '' };
+    const graph = parseDraft(raw);
+    if (graph) return { graph, saved: serializeDraft(graph), error: '' };
+  } catch {
+    return { graph: sampleGraph, saved: null, error: 'Local storage is unavailable. Showing the sample diagram.' };
+  }
+  return { graph: sampleGraph, saved: null, error: 'Could not read the saved draft. Showing the sample diagram.' };
+}
 
 const Sidebar = () => {
   const onDragStart = (event: React.DragEvent, nodeType: string) => {
@@ -67,44 +68,45 @@ const Sidebar = () => {
 };
 
 const Editor = () => {
-  const [nodes, setNodes] = useState<any[]>(initialNodes);
-  const [edges, setEdges] = useState<any[]>(initialEdges);
-  const { setView } = useAgentStore();
-
-  const onNodesChange = useCallback(
-    (changes: NodeChange[]) => setNodes((nds) => applyNodeChanges(changes, nds) as any),
-    []
-  );
-
-  const onEdgesChange = useCallback(
-    (changes: EdgeChange[]) => setEdges((eds) => applyEdgeChanges(changes, eds)),
-    []
-  );
-
-  const onConnect = useCallback(
-    (params: Connection) => setEdges((eds) => addEdge(params, eds)),
-    []
-  );
+  const [loaded] = useState(loadDraft);
+  const [{ present, past, future }, dispatch] = useReducer(workflowReducer, loaded.graph, createHistory);
+  const [saved, setSaved] = useState(loaded.saved);
+  const [error, setError] = useState(loaded.error);
+  const setView = useAgentStore(state => state.setView);
+  const { screenToFlowPosition } = useReactFlow<WorkflowGraph['nodes'][number], WorkflowGraph['edges'][number]>();
+  const serialized = useMemo(() => serializeDraft(present), [present]);
+  const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
+  const status = error || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
       event.preventDefault();
-
       const type = event.dataTransfer.getData('application/reactflow');
-      if (!type) return;
+      if (!isWorkflowNodeKind(type)) return;
 
-      const position = { x: event.clientX - 300, y: event.clientY - 100 }; // rough offset approximation
-      const newNode = {
-        id: `node_${Date.now()}`,
-        type,
-        position,
-        data: { label: `New ${type}` },
-      };
-
-      setNodes((nds) => nds.concat(newNode as any));
+      const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      dispatch({
+        type: 'add',
+        node: { id: `node_${crypto.randomUUID()}`, type, position, data: { label: `New ${type}` } },
+      });
     },
-    []
+    [screenToFlowPosition],
   );
+
+  const save = () => {
+    try {
+      window.localStorage.setItem(WORKFLOW_DRAFT_KEY, serialized);
+      setSaved(serialized);
+      setError('');
+    } catch {
+      setError('Could not save on this device. Your diagram is still open.');
+    }
+  };
+
+  const close = () => {
+    if (dirty && !window.confirm('Discard unsaved changes to this workflow?')) return;
+    setView('workspace');
+  };
 
   const onDragOver = useCallback((event: React.DragEvent) => {
     event.preventDefault();
@@ -118,20 +120,20 @@ const Editor = () => {
              <Workflow size={20} className="text-accent-teal" />
              <div>
                 <h1 className="text-sm font-bold">Data Extraction Pipeline</h1>
-                <p className="text-[10px] text-text-tertiary">Unsaved changes • Last run 10m ago</p>
+                <p role="status" className="text-[10px] text-text-tertiary">{status}</p>
              </div>
           </div>
           <div className="flex items-center gap-2">
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors" title="Undo"><Undo2 size={16}/></button>
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors" title="Redo"><Redo2 size={16}/></button>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Undo" aria-label="Undo" disabled={!past.length} onClick={() => dispatch({ type: 'undo' })}><Undo2 size={16}/></button>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Redo" aria-label="Redo" disabled={!future.length} onClick={() => dispatch({ type: 'redo' })}><Redo2 size={16}/></button>
              <div className="w-px h-6 bg-border-subtle mx-1" />
-             <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm">
+             <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm" onClick={save}>
                 <Save size={14}/> Save
              </button>
-             <button className="flex items-center gap-2 bg-accent-teal hover:bg-accent-teal/90 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-lg shadow-accent-teal/20">
+             <button className="flex items-center gap-2 bg-accent-teal hover:bg-accent-teal/90 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-lg shadow-accent-teal/20 disabled:opacity-50" disabled title="Workflow execution is not yet available">
                 <Play size={14}/> Run Now
              </button>
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors ml-2" onClick={() => setView('workspace')}>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors ml-2" onClick={close}>
                 Close
              </button>
           </div>
@@ -141,11 +143,14 @@ const Editor = () => {
           <Sidebar />
           <div className="flex-1 h-full" style={{ background: '#0a0a0a' }}>
              <ReactFlow
-               nodes={nodes}
-               edges={edges}
-               onNodesChange={onNodesChange}
-               onEdgesChange={onEdgesChange}
-               onConnect={onConnect}
+               nodes={present.nodes}
+               edges={present.edges}
+               onNodesChange={changes => dispatch({ type: 'nodes', changes })}
+               onEdgesChange={changes => dispatch({ type: 'edges', changes })}
+               onConnect={connection => dispatch({ type: 'connect', connection })}
+               onDelete={({ nodes, edges }) => dispatch({
+                 type: 'delete', nodeIds: nodes.map(node => node.id), edgeIds: edges.map(edge => edge.id),
+               })}
                onDrop={onDrop}
                onDragOver={onDragOver}
                nodeTypes={nodeTypes}
@@ -168,14 +173,7 @@ const Editor = () => {
                    <div className="font-bold border-b border-border-subtle/50 pb-1 mb-1 flex items-center gap-2">
                      <Settings2 size={14}/> Trigger Configuration
                    </div>
-                   <label className="flex items-center justify-between text-[10px]">
-                     Type:
-                     <select className="bg-bg-primary border border-border-subtle rounded outline-none p-0.5">
-                       <option>Manual</option>
-                       <option>Schedule (Cron)</option>
-                       <option>Webhook</option>
-                     </select>
-                   </label>
+                   <p className="text-[10px]">Execution, schedules, and webhooks aren’t available. You can edit and save this diagram locally.</p>
                </Panel>
              </ReactFlow>
           </div>

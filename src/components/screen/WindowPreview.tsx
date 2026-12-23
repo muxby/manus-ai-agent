@@ -40,7 +40,7 @@ export function WindowPreview() {
 
   async function capture() {
     if (busy) return;
-    clear(); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker.');
+    clear(); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
     try {

@@ -47,6 +47,6 @@ jobs:
           npm exec -- playwright test --project=chromium --reporter=line --retries=0
           tests/e2e/composer-tool-loop.spec.ts tests/e2e/permission-prompt.spec.ts tests/e2e/native-window-chrome.spec.ts tests/e2e/header-popovers.spec.ts
           tests/e2e/model-setup.spec.ts tests/e2e/onboarding.spec.ts tests/e2e/composer-attachment-state.spec.ts
-          tests/e2e/workspace-folder.spec.ts tests/e2e/window-preview.spec.ts
+          tests/e2e/workspace-folder.spec.ts tests/e2e/window-preview.spec.ts tests/e2e/session-context.spec.ts tests/e2e/workflow-draft.spec.ts tests/e2e/sidebar-export.spec.ts
         env:
           MANUS_TEST_BASE_URL: http://127.0.0.1:3000

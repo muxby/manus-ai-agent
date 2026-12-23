@@ -25,12 +25,11 @@ import { useFeatureFlags } from '../../store/useFeatureFlags';
 import { useSessionSearch } from '../../hooks/useSessionSearch';
 import { SessionContextMenu } from './SessionContextMenu';
 import { ConfirmDialog, PromptDialog } from '../ui/SessionDialogs';
-import { ExportDialog, ExportFormat } from '../Export/ExportDialog';
-import { ExportService } from '../../agent-core/export';
+import { ExportDialog } from '../Export/ExportDialog';
+import { snapshotTranscript, type TranscriptExport } from '../../lib/sessionTranscriptExport';
+import { useTranscriptStore } from '../../store/useTranscriptStore';
 import { SessionFolders } from './SessionFolders';
 import { SessionFolder } from './SessionFolders';
-import jsPDF from 'jspdf';
-import html2canvas from 'html2canvas';
 
 /** 2481 -> "2.5K", 1_250_000 -> "1.3M". Keeps the footer readout to a fixed width. */
 function formatTokenCount(tokens: number): string {
@@ -142,8 +141,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<AgentSession | null>(null);
 
   // Export state
-  const [exportSession, setExportSession] = useState<AgentSession | null>(null);
-  const [exportPreview, setExportPreview] = useState<Record<ExportFormat, string> | undefined>(undefined);
+  const [exportData, setExportData] = useState<TranscriptExport | null>(null);
 
   const { grouped, filteredCount, totalCount } = useSessionSearch(deferredSearchQuery, {
     favoriteOnly,
@@ -234,7 +232,8 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         break;
       }
       case 'export': {
-        handleExport(session);
+        const messages = useTranscriptStore.getState().messagesBySession;
+        setExportData(snapshotTranscript(session, Object.hasOwn(messages, session.id) ? messages[session.id] : []));
         break;
       }
       case 'delete': {
@@ -244,62 +243,6 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
     }
     setContextMenu(null);
   }, [contextMenu, addSession, toggleSessionFavorite]);
-
-  const handleExport = useCallback((session: AgentSession) => {
-    const mockSessionObj = { id: session.id, title: session.title, status: session.status, created_at: session.timestamp, updated_at: Date.now(), model_id: 'claude-3.5-sonnet', total_tokens: 15320, metadata: { tags: session.tags || [] } };
-    const mockMessages = [
-      { id: '1', session_id: session.id, role: 'user' as const, content: 'Task description', created_at: Date.now() - 60000 },
-      { id: '2', session_id: session.id, role: 'assistant' as const, content: 'Response content.', created_at: Date.now() - 30000 }
-    ];
-
-    setExportPreview({
-      markdown: ExportService.generateMarkdown(mockSessionObj, mockMessages, [], []),
-      html: ExportService.generateHTML(mockSessionObj, mockMessages, [], []),
-      json: ExportService.generateJSON(mockSessionObj, mockMessages, [], []),
-      csv: ExportService.generateCSV([]),
-      pdf: 'PDF preview not supported inline.'
-    });
-    setExportSession(session);
-  }, []);
-
-  const handleConfirmExport = async (format: ExportFormat, options: any) => {
-    if (format === 'pdf' && exportPreview?.html) {
-      const container = document.createElement('div');
-      container.innerHTML = exportPreview.html;
-      container.style.position = 'absolute';
-      container.style.top = '-9999px';
-      container.style.width = '800px';
-      container.style.background = '#0A0A0B';
-      container.style.color = '#D1D5DB';
-      container.style.padding = '20px';
-      document.body.appendChild(container);
-      try {
-        const canvas = await html2canvas(container, { scale: 2 });
-        const imgData = canvas.toDataURL('image/jpeg', 0.95);
-        const pdf = new jsPDF(options.pdfOrientation || 'portrait', 'mm', options.pdfPageSize || 'A4');
-        const pdfWidth = pdf.internal.pageSize.getWidth();
-        const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
-        pdf.addImage(imgData, 'JPEG', 0, 0, pdfWidth, pdfHeight);
-        pdf.save(`${exportSession?.title}_export.pdf`);
-      } finally {
-        document.body.removeChild(container);
-      }
-      return;
-    }
-
-    if (exportPreview) {
-      const content = exportPreview[format];
-      const blob = new Blob([content], { type: format === 'json' ? 'application/json' : format === 'csv' ? 'text/csv' : format === 'html' ? 'text/html' : 'text/plain' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${exportSession?.title}_export.${format}`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    }
-  };
 
   useEffect(() => {
     MemoryMonitor.start();
@@ -642,12 +585,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
       />
 
       {/* Export Dialog */}
-      <ExportDialog
-        isOpen={!!exportSession}
-        onClose={() => setExportSession(null)}
-        onExport={handleConfirmExport}
-        previewData={exportPreview}
-      />
+      {exportData && <ExportDialog data={exportData} onClose={() => setExportData(null)} />}
     </div>
   );
 };

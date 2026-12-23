@@ -10,6 +10,8 @@ export interface TranscriptMessage {
   content: string;
   timestamp: number;
   source?: 'composer' | 'agent' | 'diagnostic';
+  taskId?: string;
+  conversationScope?: string;
 }
 
 export interface TranscriptEvent {
