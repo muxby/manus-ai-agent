@@ -52,6 +52,7 @@ import {
   useTranscriptStore,
 } from '../../store/useTranscriptStore';
 import { TaskQueueItem, useTaskQueueStore } from '../../store/useTaskQueueStore';
+import { useAgentRuntimeStore } from '../../store/useAgentRuntimeStore';
 import { AgentProfile, useAgentProfileStore } from '../../store/useAgentProfileStore';
 import { estimateTokens, useCostStore } from '../../store/useCostStore';
 import { useApprovalStore } from '../../store/useApprovalStore';
@@ -240,7 +241,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   onShowPromptLibrary,
   onShowTemplates,
 }) => {
-  const { sessions, currentSessionId, status, addSession, setCurrentSession, updateSession, updateStatus } = useAgentStore();
+  const { sessions, currentSessionId, addSession, setCurrentSession, updateSession, updateStatus } = useAgentStore();
   const {
     messagesBySession,
     eventsBySession,
@@ -258,6 +259,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     failTask,
     cancelTask,
   } = useTaskQueueStore();
+  const runnerReady = useAgentRuntimeStore(state => state.ready);
   const { profiles, activeProfileId } = useAgentProfileStore();
   const { modelConfig } = useSettingsStore();
   const { addRecord: addCostRecord } = useCostStore();
@@ -359,8 +361,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     refreshFolder(n => n + 1);
   };
   const processedEventCountRef = useRef(0);
+  const processedRunRef = useRef<string | null>(null);
   const activeTaskPayloadRef = useRef('');
-  const activeSessionId = activeRunSessionId || currentSessionId;
+  const activeSessionId = currentSessionId;
+  const viewingOwnRun = activeRunSessionId !== null && activeRunSessionId === currentSessionId;
+  const status = viewingOwnRun ? agentStatus : 'idle';
+  const displayRunning = viewingOwnRun && isRunning;
   const taskAttachments = tasks.filter(task => task.sessionId === currentSessionId
     && (task.status === 'running' || task.status === 'queued'))
     .flatMap(task => attachmentFiles(task.sessionId, task.id).map(file => ({ task, file })));
@@ -415,14 +421,17 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         return;
      }
 
-     if (events.length === processedEventCountRef.current) {
-        return;
+     const lastEvent = events[events.length - 1];
+     if (processedRunRef.current !== lastEvent.runId) {
+       processedRunRef.current = lastEvent.runId;
+       processedEventCountRef.current = 0;
      }
+     if (events.length === processedEventCountRef.current) return;
 
-     const eventSessionId = activeRunSessionId || currentSessionId;
-     if (eventSessionId) {
+     const eventSessionId = activeRunSessionId;
+     if (eventSessionId && eventSessionId === lastEvent.sessionId) {
         const newEvents = events.slice(processedEventCountRef.current);
-        newEvents.forEach((event) => {
+        if (sessions.some(session => session.id === eventSessionId)) newEvents.forEach((event) => {
           const normalizedEvent = normalizeAgentEvent(event, eventSessionId);
           addEvent(eventSessionId, normalizedEvent);
 
@@ -467,11 +476,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         });
 
         processedEventCountRef.current = events.length;
-        const lastEvent = events[events.length - 1];
         if (lastEvent.type === 'final_answer') {
            updateSession(eventSessionId, { status: 'completed', timestamp: Date.now() });
            const updatedEvents = [...(eventsBySession[eventSessionId] || []), normalizeAgentEvent(lastEvent, eventSessionId)];
-           setSummary(eventSessionId, summarizeTranscript(updatedEvents));
+           if (sessions.some(session => session.id === eventSessionId)) setSummary(eventSessionId, summarizeTranscript(updatedEvents));
            if (!events.some((event) => event.type === 'token_usage')) {
              const providerEvent = [...events].reverse().find((candidate) => (
                candidate.type === 'orchestrator_event' &&
@@ -498,7 +506,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         } else if (lastEvent.type === 'error') {
            updateSession(eventSessionId, { status: 'failed', timestamp: Date.now() });
            const updatedEvents = [...(eventsBySession[eventSessionId] || []), normalizeAgentEvent(lastEvent, eventSessionId)];
-           setSummary(eventSessionId, summarizeTranscript(updatedEvents));
+           if (sessions.some(session => session.id === eventSessionId)) setSummary(eventSessionId, summarizeTranscript(updatedEvents));
            if (lastEvent.message === 'Agent was aborted by user.') {
              if (activeTaskId) cancelTask(activeTaskId);
            } else {
@@ -524,8 +532,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     addCostRecord,
     cancelTask,
     completeTask,
-    currentSessionId,
     eventsBySession,
+    sessions,
     failTask,
     modelConfig.model,
     modelConfig.provider,
@@ -594,7 +602,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   };
 
   const runQueuedTask = useCallback((task: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload'>) => {
-     if (isRunning || activeTaskId) return;
+     if (isRunning || activeTaskId || activeTaskPayloadRef.current) return;
+     if (!useAgentStore.getState().sessions.some(session => session.id === task.sessionId)) {
+       failTask(task.id, 'The task’s original session no longer exists.');
+       return;
+     }
 
      activeTaskPayloadRef.current = task.payload;
      setCurrentSession(task.sessionId);
@@ -616,6 +628,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     activeTaskId,
     addEvent,
     executeTask,
+    failTask,
     isRunning,
     setCurrentSession,
     startTask,
@@ -632,7 +645,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     if (nextTask) {
       runQueuedTask(nextTask);
     }
-  }, [activeTaskId, isRunning, runQueuedTask, runnerEnabled, tasks]);
+  }, [activeTaskId, isRunning, runQueuedTask, runnerEnabled, runnerReady, tasks]);
 
   useEffect(() => {
     const sessionIds = new Set([
@@ -670,7 +683,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      const sessionId = currentSessionId || `session_${Date.now()}`;
      const taskPayload = textOnlyTask ?? buildTaskPayload();
      const taskTitle = createSessionTitle(objective);
-     const shouldRunImmediately = runnerEnabled && !isRunning && !activeTaskId;
+     const shouldRunImmediately = runnerReady && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current;
 
      if (!currentSessionId) {
        addSession({
@@ -711,7 +724,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
          sessionId,
          type: 'orchestrator_event',
          label: 'Queue Runner',
-         detail: runnerEnabled ? `Queued behind the active run: ${taskTitle}` : `Queued while auto-run is off: ${taskTitle}`,
+         detail: !runnerEnabled ? `Queued while auto-run is off: ${taskTitle}` :
+           runnerReady ? `Queued behind the active run: ${taskTitle}` : `Queued while the agent starts: ${taskTitle}`,
          timestamp: Date.now(),
        });
      }
@@ -839,17 +853,14 @@ ${objective}` +
   };
 
   const handleAbort = () => {
-    if (activeTaskId) {
-      cancelTask(activeTaskId);
-      setActiveTaskId(null);
-    }
-    if (activeRunSessionId) {
-      updateSession(activeRunSessionId, { status: 'failed', timestamp: Date.now() });
-      setActiveRunSessionId(null);
-    }
-    activeTaskPayloadRef.current = '';
-    abort();
+    // Wait for the cancellation acknowledgement for this exact run before
+    // marking the task cancelled or opening the next queue slot.
+    if (activeTaskId) void abort();
   };
+
+  useEffect(() => {
+    if (activeRunSessionId && !sessions.some(session => session.id === activeRunSessionId)) void abort();
+  }, [activeRunSessionId, sessions, abort]);
 
   const exportCurrentTranscript = async () => {
     if (!activeSessionId) return;
@@ -952,7 +963,7 @@ ${objective}` +
           }`}>
             {status}
           </div>
-          {(status === 'thinking' || status === 'acting') && (
+          {displayRunning && (
             <button
               onClick={handleAbort}
               className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1 text-xs font-bold uppercase tracking-widest text-red-400 transition-colors hover:bg-red-500/20 hover:text-red-300"
@@ -993,7 +1004,7 @@ ${objective}` +
 
       <TaskQueuePanel
         currentSessionId={activeSessionId}
-        onCancelRunningTask={handleAbort}
+        onCancelRunningTask={task => { if (activeTaskId === task.id && activeRunSessionId === task.sessionId) handleAbort(); }}
       />
 
       {activeSessionId && (transcriptEvents.length > 0 || currentSummary) && (
@@ -1001,7 +1012,7 @@ ${objective}` +
       )}
 
       {/* Message Feed */}
-      {mappedMessages.length === 0 && !isRunning ? (
+      {mappedMessages.length === 0 && !displayRunning ? (
         <WorkspaceStartPanel
           onUsePrompt={insertComposerText}
           onShowPromptLibrary={onShowPromptLibrary}
@@ -1014,7 +1025,7 @@ ${objective}` +
         />
       ) : (
         <>
-          {(currentThought || isRunning) && (
+          {displayRunning && (
             <div className="border-b border-border-subtle bg-bg-secondary/40 px-6 py-3">
               <div className="mx-auto flex max-w-4xl items-center gap-3 text-xs text-text-secondary">
                 <Sparkles size={14} className="text-accent-purple shrink-0" />
@@ -1034,7 +1045,7 @@ ${objective}` +
         </>
       )}
 
-      <BreakpointModal events={events} />
+      <BreakpointModal events={viewingOwnRun ? events : []} />
 
       {/* Task Input Area */}
       <div className="p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">

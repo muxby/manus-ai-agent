@@ -2,17 +2,13 @@
 // Prevents additional console window on Windows in release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_lifecycle;
 mod safe_archive;
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, State};
 use chrono::{Datelike, Timelike};
-
-// ─── Global Agent Run State ─────────────────────────────────────────────
-
-static AGENT_RUNNING: AtomicBool = AtomicBool::new(false);
 
 // ─── Database State ───────────────────────────────────────────────────
 
@@ -23,13 +19,13 @@ struct DbState {
 // ─── Agent State ──────────────────────────────────────────────────────
 
 struct AgentState {
-    abort_requested: AtomicBool,
+    runs: Mutex<agent_lifecycle::RunGate>,
 }
 
 impl AgentState {
     fn new() -> Self {
         Self {
-            abort_requested: AtomicBool::new(false),
+            runs: Mutex::new(agent_lifecycle::RunGate::default()),
         }
     }
 }
@@ -153,62 +149,6 @@ fn db_execute(query: String, state: State<DbState>) -> Result<QueryResult, Strin
 fn query_database(query: String, state: State<DbState>) -> Result<String, String> {
     let result = db_execute(query, state)?;
     serde_json::to_string(&result).map_err(|e| e.to_string())
-}
-
-// ─── Shell / Code Execution Commands ────────────────────────────────
-
-#[tauri::command]
-fn execute_command(cmd: String) -> Result<String, String> {
-    let output = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(&cmd)
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if output.status.success() {
-        Ok(stdout)
-    } else {
-        Err(format!("{}\n{}", stdout, stderr))
-    }
-}
-
-#[tauri::command]
-fn execute_python(code: String) -> Result<String, String> {
-    let output = std::process::Command::new("python3")
-        .arg("-c")
-        .arg(&code)
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if output.status.success() {
-        Ok(stdout)
-    } else {
-        Err(format!("{}\n{}", stdout, stderr))
-    }
-}
-
-#[tauri::command]
-fn execute_node(code: String) -> Result<String, String> {
-    let output = std::process::Command::new("node")
-        .arg("-e")
-        .arg(&code)
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    if output.status.success() {
-        Ok(stdout)
-    } else {
-        Err(format!("{}\n{}", stdout, stderr))
-    }
 }
 
 // ─── File System Commands ───────────────────────────────────────────
@@ -768,48 +708,43 @@ fn open_external_url(url: String) -> Result<(), String> {
 // ─── Agent Commands ──────────────────────────────────────────────────
 
 #[tauri::command]
-async fn agent_start(app: AppHandle, text: String, session_id: Option<String>) -> Result<(), String> {
-    // Try to flip from false — if already true, reject (concurrent start blocked)
-    let was_running = AGENT_RUNNING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err();
-
-    if was_running {
-        return Err("Agent is already running".to_string());
-    }
-
-    let sid = session_id.unwrap_or_else(|| format!("session_{}", uuid::Uuid::new_v4()));
-
-    // Emit start event — frontend's useAgentRunner picks this up and runs Agent.run()
-    app.emit("agent:start", serde_json::json!({
+fn agent_start(
+    app: AppHandle, state: State<'_, AgentState>, text: String, session_id: String, run_id: String,
+) -> Result<(), String> {
+    let mut runs = state.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
+    let run = runs.start(run_id, session_id)?;
+    let publish = app.emit("agent:start", serde_json::json!({
         "text": text,
-        "sessionId": sid,
-    })).map_err(|e| {
-        AGENT_RUNNING.store(false, Ordering::SeqCst);
-        e.to_string()
-    })?;
-
+        "sessionId": &run.session_id,
+        "runId": &run.id,
+    }));
+    if let Err(error) = publish {
+        let id = run.id.clone();
+        runs.finish(&id);
+        return Err(error.to_string());
+    }
     Ok(())
 }
 
 #[tauri::command]
-async fn agent_abort(app: AppHandle, state: State<'_, AgentState>) -> Result<(), String> {
-    state.abort_requested.store(true, Ordering::SeqCst);
-    AGENT_RUNNING.store(false, Ordering::SeqCst);
-
-    // Notify frontend of abort so it can update UI state
+fn agent_abort(app: AppHandle, state: State<'_, AgentState>, run_id: String) -> Result<(), String> {
+    let mut runs = state.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
+    let Some(run) = runs.finish(&run_id) else { return Ok(()) };
+    // The mutex keeps publication ordered with the next start. The receiving
+    // frontend still checks both IDs, because delivery can lag behind enqueue.
     app.emit("agent:event", serde_json::json!({
         "type": "error",
         "message": "Agent was aborted by user.",
         "recoverable": true,
-    })).map_err(|e| e.to_string())?;
-
-    Ok(())
+        "runId": run.id,
+        "sessionId": run.session_id,
+    })).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn is_agent_running() -> bool {
-    AGENT_RUNNING.load(Ordering::SeqCst)
+fn is_agent_running(state: State<'_, AgentState>, run_id: Option<String>) -> Result<bool, String> {
+    let runs = state.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
+    Ok(runs.running(run_id.as_deref()))
 }
 
 // ─── Vault Commands (OS Keychain) ───────────────────────────────────
@@ -841,18 +776,19 @@ fn vault_delete(service: String, key: String) -> Result<(), String> {
 // ─── Agent Event Emitter ─────────────────────────────────────────────
 
 #[tauri::command]
-fn emit_agent_event(app: AppHandle, event: serde_json::Value) -> Result<(), String> {
-    // Forward event from frontend runner to all webview listeners
-    app.emit("agent:event", &event).map_err(|e| e.to_string())?;
-
-    // Track terminal states so is_agent_running stays accurate
-    if let Some(et) = event.get("type").and_then(|t| t.as_str()) {
-        if et == "final_answer" || et == "error" {
-            AGENT_RUNNING.store(false, Ordering::SeqCst);
-        }
-    }
-
-    Ok(())
+fn emit_agent_event(
+    app: AppHandle, state: State<'_, AgentState>, run_id: String, event: serde_json::Value,
+) -> Result<(), String> {
+    let mut runs = state.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
+    let Some(run) = runs.lookup(&run_id) else { return Ok(()) };
+    let mut event = event.as_object().ok_or("Invalid agent event.")?.clone();
+    let terminal = matches!(event.get("type").and_then(|t| t.as_str()), Some("final_answer" | "error"));
+    // An in-flight event cannot assign itself to a different transcript.
+    event.insert("runId".into(), serde_json::json!(&run.id));
+    event.insert("sessionId".into(), serde_json::json!(&run.session_id));
+    let publish = app.emit("agent:event", event).map_err(|e| e.to_string());
+    if terminal { runs.finish(&run_id); }
+    publish
 }
 
 // ─── Advanced File Operations ─────────────────────────────────────
@@ -1659,10 +1595,6 @@ fn main() {
             db_init,
             db_execute,
             query_database,
-            // Shell / Code execution
-            execute_command,
-            execute_python,
-            execute_node,
             // File system
             read_file,
             write_file,

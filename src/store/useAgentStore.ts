@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { revokeSessionAttachments } from '../tools/attachments';
+import { revokeWorkspace } from '../tools/workspace';
 
 export interface AgentSession {
   id: string;
@@ -49,6 +50,7 @@ export const useAgentStore = create<AgentState>()(
       })),
       deleteSession: (id) => {
         revokeSessionAttachments(id);
+        revokeWorkspace(id);
         set((state) => ({
           sessions: state.sessions.filter(s => s.id !== id),
           currentSessionId: state.currentSessionId === id ? null : state.currentSessionId,
@@ -60,6 +62,15 @@ export const useAgentStore = create<AgentState>()(
     {
       name: 'manus-agent-store',
       storage: createJSONStorage(() => localStorage),
+      merge: (saved, current) => {
+        const previous = saved as Partial<AgentState> | undefined;
+        return {
+          ...current,
+          sessions: (Array.isArray(previous?.sessions) ? previous.sessions : current.sessions)
+            .map(session => session.status === 'running' ? { ...session, status: 'failed' } : session),
+          currentSessionId: typeof previous?.currentSessionId === 'string' ? previous.currentSessionId : null,
+        };
+      },
       partialize: (state) => ({
         sessions: state.sessions,
         currentSessionId: state.currentSessionId,

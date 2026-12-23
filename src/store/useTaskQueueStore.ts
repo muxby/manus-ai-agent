@@ -140,6 +140,19 @@ export const useTaskQueueStore = create<TaskQueueState>()(
     {
       name: 'manus-task-queue-store',
       storage: createJSONStorage(() => localStorage),
+      // A reloaded app cannot own or resume the previous process’s run.
+      merge: (saved, current) => {
+        const previous = saved as Partial<TaskQueueState> | undefined;
+        const tasks = Array.isArray(previous?.tasks) ? previous.tasks : current.tasks;
+        return {
+          ...current,
+          runnerEnabled: typeof previous?.runnerEnabled === 'boolean' ? previous.runnerEnabled : current.runnerEnabled,
+          tasks: tasks.map(task => task.status === 'running'
+            ? { ...task, status: 'failed', error: 'Task interrupted before this app session started. Rerun manually.',
+                updatedAt: Date.now(), completedAt: Date.now() }
+            : task),
+        };
+      },
     }
   )
 );

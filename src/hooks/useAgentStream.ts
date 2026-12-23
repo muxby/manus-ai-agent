@@ -1,7 +1,6 @@
-
-
-import { useState, useCallback, useEffect } from 'react';
-import { AgentEvent } from '../agent-core/types';
+import { useState, useCallback, useEffect, useRef } from 'react';
+import type { AgentEvent } from '../agent-core/types';
+import { isRunScope, isTerminal, matchesRun, type RunScope, type ScopedAgentEvent } from '../agent-core/runScope';
 import { listen, agentIPC } from '../lib/tauri';
 
 type StreamStatus = 'idle' | 'thinking' | 'acting' | 'waiting';
@@ -9,119 +8,92 @@ type StreamStatus = 'idle' | 'thinking' | 'acting' | 'waiting';
 function deriveStatus(events: AgentEvent[]): StreamStatus {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-
-    if (event.type === 'final_answer' || event.type === 'error') {
-      return 'idle';
-    }
-
-    if (event.type === 'breakpoint_hit') {
-      return 'waiting';
-    }
-
+    if (isTerminal(event)) return 'idle';
+    if (event.type === 'breakpoint_hit') return 'waiting';
     if (event.type === 'status_change') {
-      if (event.status === 'thinking' || event.status === 'acting' || event.status === 'waiting') {
-        return event.status;
-      }
+      if (event.status === 'thinking' || event.status === 'acting' || event.status === 'waiting') return event.status;
       return 'idle';
     }
   }
-
   return 'idle';
 }
 
-export function useAgentStream() {
-  const [events, setEvents] = useState<AgentEvent[]>([]);
-  const [tokensUsed, setTokensUsed] = useState({ prompt: 0, completion: 0 });
+// Omitting an observer session makes the stream own the work it starts. A
+// read-only panel can explicitly opt into events for a single displayed session.
+export function useAgentStream(observerSessionId?: string | null) {
+  const scope = useRef<RunScope | null>(null);
+  const observer = observerSessionId !== undefined;
+  const [events, setEvents] = useState<ScopedAgentEvent[]>([]);
   const [isRunning, setIsRunning] = useState(false);
 
   useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | undefined;
+    if (observer) setEvents([]);
 
-    // Listen to agent:event channel — events stream from useAgentRunner
-    listen('agent:event', (e: { payload: any }) => {
-      const event = e.payload as AgentEvent;
-      setEvents((prev) => [...prev, event]);
-
-      if (event.type === 'status_change') {
-        setIsRunning(event.status === 'thinking' || event.status === 'acting');
-      }
-      if (event.type === 'final_answer' || event.type === 'error') {
+    listen('agent:event', ({ payload }: { payload: unknown }) => {
+      if (disposed) return;
+      if (observer ? !isRunScope(payload) || payload.sessionId !== observerSessionId : !matchesRun(scope.current, payload)) return;
+      const event = payload as ScopedAgentEvent;
+      setEvents(prev => prev.at(-1)?.runId === event.runId ? [...prev, event] : [event]);
+      if (isTerminal(event)) {
+        if (!observer) scope.current = null;
         setIsRunning(false);
-      }
-
-      if (event.type === 'token_usage') {
-        setTokensUsed((prev) => ({
-          prompt: prev.prompt + (event.prompt || 0),
-          completion: prev.completion + (event.completion || 0),
-        }));
-      }
-    }).then((fn) => {
-      unlisten = fn;
+      } else setIsRunning(true);
+    }).then(fn => {
+      if (disposed) fn(); else unlisten = fn;
     });
 
     return () => {
-      if (unlisten) unlisten();
+      disposed = true;
+      unlisten?.();
     };
-  }, []);
+  }, [observer, observerSessionId]);
 
-  const currentThought = [...events]
-    .reverse()
-    .find((e) => e.type === 'thought')?.content as string | undefined;
+  const observed = observer ? events.filter(event => event.sessionId === observerSessionId) : events;
+  const tokensUsed = observed.reduce((tokens, event) => event.type === 'token_usage'
+    ? { prompt: tokens.prompt + (event.prompt || 0), completion: tokens.completion + (event.completion || 0) }
+    : tokens, { prompt: 0, completion: 0 });
+  const currentThought = observed.findLast(event => event.type === 'thought')?.content;
+  const currentToolCall = observed.findLast(event => event.type === 'tool_call');
+  const lastAnswer = observed.findLast(event => event.type === 'final_answer')?.content;
 
-  const currentToolCall = [...events]
-    .reverse()
-    .find((e) => e.type === 'tool_call');
+  const abort = useCallback(async () => {
+    const owned = scope.current;
+    if (!owned || observer) return;
+    try {
+      await agentIPC.abort(owned.runId);
+    } catch {
+      if (!matchesRun(scope.current, owned)) return;
+      setEvents(prev => [...prev, { type: 'status_change', status: 'acting',
+        message: 'Could not confirm cancellation. Try Stop again.', timestamp: Date.now(), ...owned }]);
+    }
+  }, [observer]);
 
-  const status =
-    deriveStatus(events);
-
-  const lastAnswer = [...events]
-    .reverse()
-    .find((e) => e.type === 'final_answer')?.content as string | undefined;
-
-  const abort = useCallback(() => {
-    setIsRunning(false);
-    agentIPC.abort();
-  }, []);
-
-  const executeTask = useCallback(
-    async (message: string, sessionId?: string) => {
-      setEvents([]);
-      setTokensUsed({ prompt: 0, completion: 0 });
-      setIsRunning(true);
-      try {
-        // Rust emits 'agent:start' → useAgentRunner picks it up
-        await agentIPC.start(message, sessionId);
-      } catch (error) {
-        console.error('Agent execution error:', error);
-        setEvents([{
-          type: 'error',
-          message: error instanceof Error ? error.message : 'Agent execution failed to start.',
-          recoverable: true,
-          timestamp: Date.now(),
-        }]);
-        setIsRunning(false);
-      }
-    },
-    []
-  );
-
-  const clear = useCallback(() => {
+  const executeTask = useCallback(async (message: string, sessionId: string) => {
+    if (scope.current || observer) return;
+    const owned = { runId: crypto.randomUUID(), sessionId };
+    scope.current = owned;
     setEvents([]);
-    setTokensUsed({ prompt: 0, completion: 0 });
-    setIsRunning(false);
-  }, []);
+    setIsRunning(true);
+    try {
+      await agentIPC.start(message, owned);
+    } catch (error) {
+      if (!matchesRun(scope.current, owned)) return;
+      scope.current = null;
+      setEvents([{
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Agent execution failed to start.',
+        recoverable: true,
+        timestamp: Date.now(),
+        ...owned,
+      }]);
+      setIsRunning(false);
+    }
+  }, [observer]);
 
   return {
-    events,
-    tokensUsed,
-    currentThought,
-    currentToolCall,
-    status,
-    lastAnswer,
-    isRunning,
-    executeTask,
-    abort,
-    clear,
+    events: observed, tokensUsed, currentThought, currentToolCall,
+    status: deriveStatus(observed), lastAnswer, isRunning, executeTask, abort,
   };
 }

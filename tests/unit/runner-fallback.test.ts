@@ -6,7 +6,8 @@ import { useAgentRunner } from '../../src/hooks/useAgentRunner';
 const mock = vi.hoisted(() => ({
   listeners: new Map<string, (evt: { payload: any }) => any>(),
   cleanup: undefined as undefined | (() => void),
-  events: [] as AgentEvent[],
+  events: [] as (AgentEvent & { runId: string })[],
+  isRunning: vi.fn(),
   provider: vi.fn(),
   getKey: vi.fn(),
   registry: { getAll: () => [], execute: vi.fn() },
@@ -23,7 +24,10 @@ vi.mock('../../src/lib/tauri', () => ({
     mock.listeners.set(key, handler);
     return () => { if (mock.listeners.get(key) === handler) mock.listeners.delete(key); };
   },
-  agentIPC: { emitEvent: async (event: AgentEvent) => { mock.events.push(event); }, abort: vi.fn() },
+  agentIPC: {
+    emitEvent: async (runId: string, event: AgentEvent) => { mock.events.push({ ...event, runId }); },
+    abort: vi.fn(), isRunning: mock.isRunning,
+  },
 }));
 vi.mock('../../src/store/useSettingsStore', () => ({ getApiKey: mock.getKey }));
 vi.mock('../../src/tools/registry', () => ({ globalRegistry: mock.registry }));
@@ -35,8 +39,8 @@ vi.mock('../../src/providers/ProviderRegistry', () => ({
   providerRegistry: { getDefaultModelConfig: () => ({provider: 'openai', model: 'test'}), getProvider: () => ({defaultModel: 'test'}) },
 }));
 
-function start() {
-  return mock.listeners.get('agent:start')!({payload: {text: 'hello', sessionId: 'test'}});
+function start(runId = 'test-run', sessionId = 'test') {
+  return mock.listeners.get('agent:start')!({payload: {text: 'hello', sessionId, runId}});
 }
 function settings(fallbackProviderIds?: string[]) {
   vi.stubGlobal('localStorage', {getItem: () => JSON.stringify({state: {
@@ -53,6 +57,7 @@ describe('agent:start provider selection', () => {
     mock.listeners.clear();
     vi.resetAllMocks();
     mock.getKey.mockResolvedValue('fake');
+    mock.isRunning.mockResolvedValue(true);
     settings(['google']);
     useAgentRunner();
   });
@@ -129,12 +134,47 @@ describe('agent:start provider selection', () => {
   });
   it('a native cancellation does not start the next provider or emit a stale terminal event', async () => {
     mock.provider.mockReturnValueOnce({async *chat() {
-      mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.'}});
+      mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.', sessionId: 'test', runId: 'test-run'}});
       throw new Error('stopped');
     }});
     await start();
     expect(mock.provider).toHaveBeenCalledTimes(1);
     expect(terminals()).toEqual([]);
+  });
+  it('ignores a stale start which was stopped before the local listener could act', async () => {
+    mock.isRunning.mockResolvedValue(false);
+    await start('stale', 'closed');
+    expect(mock.getKey).not.toHaveBeenCalled();
+    expect(mock.provider).not.toHaveBeenCalled();
+    expect(mock.events).toEqual([]);
+  });
+  it('ignores aborts addressed to a previous run or a different session', async () => {
+    let began!: () => void;
+    let release!: () => void;
+    let actualSignal: AbortSignal | undefined;
+    const started = new Promise<void>(resolve => { began = resolve; });
+    mock.provider.mockReturnValueOnce({async *chat(_messages: unknown, options: { signal: AbortSignal }) {
+      actualSignal = options.signal;
+      began();
+      await new Promise<void>(resolve => { release = resolve; });
+      yield { type: 'text', text: 'Final Answer: correct session' };
+    }});
+    const running = start('fresh-run', 'fresh-session');
+    await started;
+    for (const scope of [
+      { runId: 'old-run', sessionId: 'fresh-session' },
+      { runId: 'fresh-run', sessionId: 'other-session' },
+    ]) {
+      mock.listeners.get('agent:event')!({payload: {
+        type: 'error', message: 'Agent was aborted by user.', ...scope,
+      }});
+    }
+    expect(actualSignal?.aborted).toBe(false);
+    release();
+    await running;
+    expect(terminals()).toMatchObject([{
+      type: 'final_answer', content: 'correct session', runId: 'fresh-run',
+    }]);
   });
   it('passes the run abort signal to the in-flight request', async () => {
     let abortSignal: AbortSignal | undefined;
@@ -147,7 +187,7 @@ describe('agent:start provider selection', () => {
     }});
     const run = start();
     await started;
-    mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.'}});
+    mock.listeners.get('agent:event')!({payload: {type: 'error', message: 'Agent was aborted by user.', sessionId: 'test', runId: 'test-run'}});
     await run;
     expect(abortSignal?.aborted).toBe(true);
     expect(mock.provider).toHaveBeenCalledTimes(1);

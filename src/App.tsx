@@ -25,6 +25,10 @@ function AppShell() {
   const { mode } = useThemeStore();
   const { view, setView } = useAgentStore();
   const { onboarding_complete } = useSettingsStore();
+  const [workspaceVisited, setWorkspaceVisited] = useState(false);
+  useEffect(() => {
+    if (onboarding_complete && view === "workspace") setWorkspaceVisited(true);
+  }, [onboarding_complete, view]);
   const [showActivity, setShowActivity] = useState(false);
   const [showPromptLibrary, setShowPromptLibrary] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
@@ -63,13 +67,17 @@ function AppShell() {
   return (
     <>
       <RootLayout>
-        {view === "workspace" && (
-          <WorkspaceLayout
-            composerDraft={composerDraft}
-            onShowActivity={() => setShowActivity(true)}
-            onShowPromptLibrary={() => setShowPromptLibrary(true)}
-            onShowTemplates={() => setShowTemplates(true)}
-          />
+        {/* Keep the session recorder and queue mounted when navigating to
+            Settings or another app screen. Only the display is hidden. */}
+        {(workspaceVisited || (onboarding_complete && view === "workspace")) && (
+          <div hidden={view !== "workspace"} className="h-full min-w-0 flex-1">
+            <WorkspaceLayout
+              composerDraft={composerDraft}
+              onShowActivity={() => setShowActivity(true)}
+              onShowPromptLibrary={() => setShowPromptLibrary(true)}
+              onShowTemplates={() => setShowTemplates(true)}
+            />
+          </div>
         )}
         {view === "settings" && <SettingsView />}
         {view === "plugins" && <PluginManagerView />}

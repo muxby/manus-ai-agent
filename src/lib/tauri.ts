@@ -3,6 +3,8 @@
  * Task 3: Uses SecretManager instead of hardcoded keytar service name
  */
 
+import { isTerminal, type RunScope } from '../agent-core/runScope';
+import type { AgentEvent } from '../agent-core/types';
 import { readNativeMemory } from '../agent-core/os/MemoryMonitor';
 import { backendAdapter } from "../ipclib/BackendAdapter";
 import { secretManager } from "../secrets/SecretManager";
@@ -14,7 +16,7 @@ export { invoke } from "./ipc";
 type EventHandler = (event: any) => void;
 
 const localListeners = new Map<string, Set<EventHandler>>();
-let localAgentRunning = false;
+let localActiveRun: RunScope | null = null;
 
 function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && (
@@ -528,44 +530,44 @@ export const vault = {
 
 // Agent IPC helpers for frontend-to-backend agent control
 export const agentIPC = {
-  start: async (_text: string, _sessionId?: string) => {
+  start: async (text: string, scope: RunScope) => {
     if (isTauriRuntime()) {
-      return invoke('agent_start', { text: _text, sessionId: _sessionId });
+      return invoke('agent_start', { text, ...scope });
     }
-
-    const sessionId = _sessionId || `session_${Date.now()}`;
-    localAgentRunning = true;
-    emitLocalEvent('agent:start', { text: _text, sessionId });
+    if (localActiveRun) throw new Error('Agent is already running');
+    if (!localListeners.get('agent:start')?.size) throw new Error('The agent is not ready. Try again.');
+    localActiveRun = { ...scope };
+    emitLocalEvent('agent:start', { text, ...localActiveRun });
   },
-  abort: async () => {
+  abort: async (runId: string) => {
     if (isTauriRuntime()) {
-      return invoke('agent_abort');
+      return invoke('agent_abort', { runId });
     }
-
-    localAgentRunning = false;
+    if (localActiveRun?.runId !== runId) return;
+    const scope = localActiveRun;
+    localActiveRun = null;
     emitLocalEvent('agent:event', {
       type: 'error',
       message: 'Agent was aborted by user.',
       recoverable: true,
       timestamp: Date.now(),
+      ...scope,
     });
   },
-  isRunning: async () => {
+  isRunning: async (runId?: string) => {
     if (isTauriRuntime()) {
-      return invoke<boolean>('is_agent_running');
+      return invoke<boolean>('is_agent_running', { runId });
     }
-
-    return localAgentRunning;
+    return Boolean(localActiveRun && (runId === undefined || localActiveRun.runId === runId));
   },
-  emitEvent: async (_event: any) => {
+  emitEvent: async (runId: string, event: AgentEvent) => {
     if (isTauriRuntime()) {
-      return invoke('emit_agent_event', { event: _event });
+      return invoke('emit_agent_event', { runId, event });
     }
-
-    if (_event?.type === 'final_answer' || _event?.type === 'error') {
-      localAgentRunning = false;
-    }
-    emitLocalEvent('agent:event', _event);
+    if (localActiveRun?.runId !== runId) return;
+    const scopedEvent = { ...event, ...localActiveRun };
+    if (isTerminal(event)) localActiveRun = null;
+    emitLocalEvent('agent:event', scopedEvent);
   },
 };
 

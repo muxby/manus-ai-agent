@@ -20,7 +20,6 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
   const {
     tasks,
     runnerEnabled,
-    pauseTask,
     resumeTask,
     requeueTask,
     cancelTask,
@@ -33,10 +32,9 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
   const visibleTasks = sessionTasks.slice(0, 5);
 
   const handleCancel = (task: TaskQueueItem) => {
-    cancelTask(task.id);
     if (task.status === 'running') {
       onCancelRunningTask?.(task);
-    }
+    } else cancelTask(task.id);
   };
 
   return (
@@ -95,16 +93,6 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
                 </div>
 
                 <div className="flex items-center gap-1">
-                  {task.status === 'running' && (
-                    <button
-                      onClick={() => pauseTask(task.id)}
-                      className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-amber-300"
-                      title="Pause task"
-                      type="button"
-                    >
-                      <Pause size={13} />
-                    </button>
-                  )}
                   {task.status === 'paused' && (
                     <button
                       onClick={() => resumeTask(task.id)}

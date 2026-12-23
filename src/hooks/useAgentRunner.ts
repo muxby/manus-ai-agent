@@ -11,6 +11,8 @@ import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
 import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
+import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
+import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
 import { providerRegistry } from '../providers/ProviderRegistry';
 import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint } from '../providers/localOllama';
 
@@ -121,12 +123,14 @@ async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: Mod
 export function useAgentRunner() {
   const agentRef = useRef<Agent | null>(null);
   const acRef = useRef<AbortController | null>(null);
+  const scopeRef = useRef<RunScope | null>(null);
 
   const cleanupRun = useCallback(() => {
     acRef.current?.abort();
     agentRef.current?.abort();
     agentRef.current = null;
     acRef.current = null;
+    scopeRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -134,29 +138,45 @@ export function useAgentRunner() {
     let unlisten: (() => void) | undefined;
 
     listen('agent:start', async (event: {
-      payload: { text: string; sessionId: string };
+      payload: { text: string } & RunScope;
     }) => {
-      const { text: payload, sessionId } = event.payload;
-      if (disposed) return;
+      if (disposed || !isRunScope(event.payload)) return;
+      const { text: payload, sessionId, runId } = event.payload;
+      if (scopeRef.current?.runId === runId || !await agentIPC.isRunning(runId) || disposed) return;
       // A native abort releases the run lock immediately. Superseded
       // callbacks must never publish terminal events for a newer session.
       cleanupRun();
       const ac = new AbortController();
       acRef.current = ac;
+      const runScope = { runId, sessionId };
+      scopeRef.current = runScope;
       const isCurrent = () => !disposed && acRef.current === ac && !ac.signal.aborted;
+      let delivery = Promise.resolve();
+      const emitIfCurrent = (event: AgentEvent) => {
+        if (!isCurrent()) return;
+        const entry = { ...event, timestamp: Date.now() };
+        // Finish must not overtake a pending tool/status event for this run.
+        const pending = delivery.then(async () => {
+          if (isCurrent()) await agentIPC.emitEvent(runId, entry);
+        });
+        delivery = pending.catch(() => { /* a terminal publisher reports bridge failures */ });
+        return pending;
+      };
       let rustAbortUnlisten: (() => void) | undefined;
 
       try {
         rustAbortUnlisten = await listen('agent:event', (evt) => {
           if (
-            evt.payload?.type === 'error' &&
-            evt.payload?.message === 'Agent was aborted by user.'
+            matchesRun(runScope, evt.payload) && evt.payload.type === 'error' &&
+            evt.payload.message === 'Agent was aborted by user.'
           ) {
             ac.abort();
           }
         });
 
-        if (!isCurrent()) return;
+        // Stop may have arrived while the asynchronous event listener was
+        // being registered. Recheck the owned bridge scope before any I/O.
+        if (!isCurrent() || !await agentIPC.isRunning(runId) || !isCurrent()) return;
         const queued = decodeQueuedRun(payload);
         if (queued && !useTaskQueueStore.getState().tasks.some(task =>
           task.id === queued.taskId && task.sessionId === sessionId && task.status === 'running'
@@ -189,7 +209,7 @@ export function useAgentRunner() {
 
         if (!isCurrent()) return;
         if (candidateConfigs.length === 0) {
-          await agentIPC.emitEvent({
+          await emitIfCurrent({
             type: 'error',
             message: `No runnable model provider found. Add an API key for ${providerOrder.filter((provider) => provider !== 'ollama').join(', ')} or run Ollama locally.`,
             recoverable: true,
@@ -198,7 +218,7 @@ export function useAgentRunner() {
           return;
         }
 
-        await agentIPC.emitEvent({
+        await emitIfCurrent({
           type: 'status_change',
           status: 'thinking',
           message: 'Selecting model provider',
@@ -234,7 +254,7 @@ export function useAgentRunner() {
             workspaceDestination = undefined;
             attachmentDestination = undefined;
           }
-          await agentIPC.emitEvent({
+          await emitIfCurrent({
             type: 'orchestrator_event',
             eventType: 'task_delegated',
             agentId: 'model-fallback',
@@ -243,7 +263,7 @@ export function useAgentRunner() {
             timestamp: Date.now(),
           });
         }, async (index) => {
-          await agentIPC.emitEvent({
+          await emitIfCurrent({
             type: 'orchestrator_event',
             eventType: 'sub_agent_failed',
             agentId: 'model-fallback',
@@ -263,8 +283,6 @@ export function useAgentRunner() {
         const textOnly = decodeTextOnly(text);
         const plan = selectTeam(textOnly?.objective ?? text, textOnly?.reviewMode);
         if (!plan.objective) throw new Error('Enter a task after the team command.');
-        const emitIfCurrent = (event: AgentEvent) =>
-          isCurrent() ? agentIPC.emitEvent({...event, timestamp: Date.now()}) : undefined;
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
           await emitIfCurrent({type:'status_change', status:'thinking', message:'Text only; tools disabled'});
@@ -274,6 +292,7 @@ export function useAgentRunner() {
           return;
         }
         let heldFinal: Extract<AgentEvent, {type: 'final_answer'}> | undefined;
+        let heldError: Extract<AgentEvent, {type: 'error'}> | undefined;
         let usedTools = false;
         let failedTool: string | undefined;
         const agent = new Agent(provider, globalRegistry, null, (event: AgentEvent) => {
@@ -285,10 +304,11 @@ export function useAgentRunner() {
           if (event.type === 'final_answer') {
             // A queue item must not finish until all reviews are finished.
             const final = { ...event, ...finalContext(usedTools) };
-            if (plan.reviewers.length) heldFinal = final;
-            else void agentIPC.emitEvent(final);
+            heldFinal = final;
+          } else if (event.type === 'error') {
+            heldError = event;
           } else {
-            void agentIPC.emitEvent(event);
+            void emitIfCurrent(event)?.catch(() => { /* bridge failures are handled at the terminal event */ });
           }
         });
         agentRef.current = agent;
@@ -297,18 +317,27 @@ export function useAgentRunner() {
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history);
-        if (!isCurrent() || !heldFinal) return;
+        if (!isCurrent()) return;
+        if (heldError) {
+          await emitIfCurrent(heldError);
+          return;
+        }
+        if (!heldFinal) return;
         const final = heldFinal;
+        if (!plan.reviewers.length) {
+          await emitIfCurrent(final);
+          return;
+        }
         // Never send failed/denied tool attempts into another generation
         // that might reframe them as successful.
         const content = failedTool
           ? final.content + '\n\nAt least one '+failedTool+' attempt did not complete; additional review skipped.'
           : await reviewDraft(plan, final.content, provider, ac.signal,
               emitIfCurrent, usedTools);
-        if (isCurrent()) await agentIPC.emitEvent({...final, content, timestamp: Date.now()});
+        if (isCurrent()) await emitIfCurrent({...final, content, timestamp: Date.now()});
       } catch (err: any) {
         if (!isCurrent()) return;
-        await agentIPC.emitEvent({
+        await emitIfCurrent({
           type: 'error',
           message: err?.message || String(err),
           timestamp: Date.now(),
@@ -319,11 +348,17 @@ export function useAgentRunner() {
       }
     }).then((fn) => {
       if (disposed) fn();
-      else unlisten = fn;
+      else {
+        unlisten = fn;
+        useAgentRuntimeStore.setState({ ready: true });
+      }
+    }).catch(() => {
+      if (!disposed) useAgentRuntimeStore.setState({ ready: false });
     });
 
     return () => {
       disposed = true;
+      useAgentRuntimeStore.setState({ ready: false });
       cleanupRun();
       if (unlisten) unlisten();
     };
@@ -336,8 +371,10 @@ export function useAgentRunner() {
     if (!canStopForPermission(signal)) return;
     // Cancel the exact pending run before asking IPC to release its lock.
     // The signal dismisses the prompt and resolves consent as not granted.
+    const scope = scopeRef.current;
+    if (!scope) return;
     cleanupRun();
-    void agentIPC.abort();
+    void agentIPC.abort(scope.runId).catch(() => { /* bridge already closed */ });
   }, [canStopForPermission, cleanupRun]);
 
   return { canStopForPermission, stopForPermission };

@@ -19,8 +19,8 @@ const LOG_EVENT_TYPES: ReadonlySet<TranscriptEvent['type']> = new Set([
 
 export const ToolOutputPanel: React.FC = () => {
   const [activeTab, setActiveTab] = useState<Tab>('coordination');
-  const { events } = useAgentStream();
   const sessionId = useAgentStore(state => state.currentSessionId);
+  const { events } = useAgentStream(sessionId);
   const sessionEvents = useTranscriptStore(state =>
     (sessionId && state.eventsBySession[sessionId]) || NO_EVENTS);
   const recordedActivity = sessionEvents.filter(event => LOG_EVENT_TYPES.has(event.type));
