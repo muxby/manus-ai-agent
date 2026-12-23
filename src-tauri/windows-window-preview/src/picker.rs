@@ -8,8 +8,10 @@ use windows::Win32::{
         WM_CLOSE, WM_COMMAND, WM_INITDIALOG},
 };
 
-use super::picker_layout::{decode_result, snapshot_result, DialogTemplate, PickerResult,
-    CANCEL_ID, DIALOG_CANCELLED, DIALOG_FAILED, LIST_ID, MAX_CHOICES, SNAPSHOT_ID};
+use super::picker_layout::{decode_result, list_error, snapshot_result, verified_row_tag,
+    DialogTemplate, PickerFailure, PickerResult, CANCEL_ID, DIALOG_APPEND_FAILED, DIALOG_CANCELLED,
+    DIALOG_DEFAULT_FAILED, DIALOG_FAILED, DIALOG_LIST_FAILED, DIALOG_STATE_FAILED, DIALOG_TAG_FAILED,
+    LIST_ID, MAX_CHOICES, SNAPSHOT_ID};
 
 struct UiState {
     labels: Option<Vec<Vec<u16>>>,
@@ -24,7 +26,7 @@ thread_local! {
 }
 
 pub(crate) fn choose_index(owner: HWND, labels: &[String]) -> PickerResult {
-    if !(1..=MAX_CHOICES).contains(&labels.len()) { return PickerResult::Failed; }
+    if !(1..=MAX_CHOICES).contains(&labels.len()) { return PickerResult::Failed(PickerFailure::State); }
     let pending = UiState {
         labels: Some(labels.iter().map(|s| s.encode_utf16().chain([0]).collect()).collect()),
         row_count: labels.len(),
@@ -35,7 +37,7 @@ pub(crate) fn choose_index(owner: HWND, labels: &[String]) -> PickerResult {
         if state.is_some() { return false; }
         *state = Some(pending);
         true
-    }) { return PickerResult::Failed; }
+    }) { return PickerResult::Failed(PickerFailure::State); }
     let template = DialogTemplate::new();
     // SAFETY: standard DWORD-aligned template remains live until the modal
     // exits; only the exact caller-verified foreground Manus HWND owns it.
@@ -52,17 +54,26 @@ fn list_message(list: HWND, message: u32, w: usize, l: isize) -> isize {
     unsafe { SendMessageW(list, message, Some(WPARAM(w)), Some(LPARAM(l))).0 }
 }
 
-fn initialize(dialog: HWND) -> Option<()> {
-    let labels = STATE.with(|state| state.borrow_mut().as_mut()?.labels.take())?;
-    let list = unsafe { GetDlgItem(Some(dialog), i32::from(LIST_ID)).ok()? };
+fn initialize(dialog: HWND) -> Result<(), isize> {
+    let labels = STATE.with(|state| state.borrow_mut().as_mut()?.labels.take())
+        .ok_or(DIALOG_STATE_FAILED)?;
+    let list = unsafe { GetDlgItem(Some(dialog), i32::from(LIST_ID)) }
+        .map_err(|_| DIALOG_LIST_FAILED)?;
     for (row, label) in labels.iter().enumerate() {
-        if list_message(list, LB_ADDSTRING, 0, label.as_ptr() as isize) != row as isize
-            || list_message(list, LB_SETITEMDATA, row, (row + 1) as isize) != 0
-        { return None; }
+        if list_message(list, LB_ADDSTRING, 0, label.as_ptr() as isize) != row as isize {
+            return Err(DIALOG_APPEND_FAILED);
+        }
+        let write = list_message(list, LB_SETITEMDATA, row, (row + 1) as isize);
+        let observed = list_message(list, LB_GETITEMDATA, row, 0);
+        if !verified_row_tag(write, observed, row + 1) { return Err(DIALOG_TAG_FAILED); }
+    }
+    if list_message(list, LB_GETCOUNT, 0, 0) != labels.len() as isize {
+        return Err(DIALOG_APPEND_FAILED);
     }
     list_message(list, LB_SETCURSEL, usize::MAX, 0);
-    if list_message(list, LB_GETCURSEL, 0, 0) != -1 { return None; }
+    if !list_error(list_message(list, LB_GETCURSEL, 0, 0)) { return Err(DIALOG_DEFAULT_FAILED); }
     STATE.with(|state| state.borrow_mut().as_mut().map(|s| s.ready = true))
+        .ok_or(DIALOG_STATE_FAILED)
 }
 
 fn snapshot(dialog: HWND) -> isize {
@@ -70,18 +81,21 @@ fn snapshot(dialog: HWND) -> isize {
         else { return DIALOG_FAILED; };
     let Ok(list) = (unsafe { GetDlgItem(Some(dialog), i32::from(LIST_ID)) }) else { return DIALOG_FAILED; };
     let row = list_message(list, LB_GETCURSEL, 0, 0);
-    if list_message(list, LB_GETCOUNT, 0, 0) != count as isize
-        || (row >= 0 && list_message(list, LB_GETITEMDATA, row as usize, 0) != row.saturating_add(1))
-    { return DIALOG_FAILED; }
+    if list_message(list, LB_GETCOUNT, 0, 0) != count as isize { return DIALOG_FAILED; }
+    if !list_error(row) {
+        if !(0..count as isize).contains(&row)
+            || list_message(list, LB_GETITEMDATA, row as usize, 0) != row + 1
+        { return DIALOG_FAILED; }
+    }
     snapshot_result(row, count)
 }
 
 unsafe extern "system" fn dialog_proc(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> isize {
     let outcome = match message {
-        WM_INITDIALOG => {
-            if initialize(dialog).is_some() { return 1; }
-            DIALOG_FAILED
-        }
+        WM_INITDIALOG => match initialize(dialog) {
+            Ok(()) => return 1,
+            Err(reason) => reason,
+        },
         WM_CLOSE => DIALOG_CANCELLED,
         WM_COMMAND => {
             let id = (w.0 & 0xffff) as u16;

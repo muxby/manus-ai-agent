@@ -188,6 +188,14 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         'catalog-unavailable' = 'Windows could not list application windows for this picker.'
         'catalog-empty' = 'No visible eligible application window is open.'
         'native-dialog-failed' = 'The native window picker could not open.'
+        'native-dialog-creation-failed' = 'Windows could not create the native window picker dialog.'
+        'native-dialog-owner-rejected' = 'Windows rejected the native picker owner window.'
+        'native-list-state-unavailable' = 'The native window picker initialization state was unavailable.'
+        'native-list-control-unavailable' = 'Windows could not create the native window picker list.'
+        'native-list-rows-unavailable' = 'Windows could not initialize the native picker list rows.'
+        'native-list-mapping-invalid' = 'Windows could not verify the native picker list row mapping.'
+        'native-list-default-selection-invalid' = 'Windows could not verify the native picker started without a selection.'
+        'native-list-selection-inconsistent' = 'The native picker selection was inconsistent. Nothing was captured.'
         'native-dialog-missing-result' = 'The picker closed without a result.'
     }
 

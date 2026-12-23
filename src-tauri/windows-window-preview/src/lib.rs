@@ -214,7 +214,7 @@ pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection
         picker_layout::PickerResult::NoSelection => Err("No window was selected. Nothing was captured."),
         picker_layout::PickerResult::Selected(index) => candidates.into_iter().nth(index)
             .map(Selection).map(Some).ok_or(CHANGED),
-        picker_layout::PickerResult::Failed => Err("The native window picker could not open."),
+        picker_layout::PickerResult::Failed(reason) => Err(reason.notice()),
     }
 }
 

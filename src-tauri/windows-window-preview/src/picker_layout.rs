@@ -10,20 +10,68 @@ const INVALID: isize = 3;
 const FIRST_SELECTION: isize = 10;
 pub(crate) const DIALOG_FAILED: isize = INVALID;
 pub(crate) const DIALOG_CANCELLED: isize = CANCELLED;
+pub(crate) const DIALOG_STATE_FAILED: isize = 4;
+pub(crate) const DIALOG_LIST_FAILED: isize = 5;
+pub(crate) const DIALOG_APPEND_FAILED: isize = 6;
+pub(crate) const DIALOG_TAG_FAILED: isize = 7;
+pub(crate) const DIALOG_DEFAULT_FAILED: isize = 8;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PickerFailure {
+    Create,
+    Owner,
+    State,
+    List,
+    Append,
+    ItemTag,
+    DefaultSelection,
+    InconsistentChoice,
+}
+
+impl PickerFailure {
+    // Fixed strings only: no selected or enumerated window metadata, HWND,
+    // or OS payload escapes the native picker when an initialization fails.
+    pub(crate) fn notice(self) -> &'static str {
+        match self {
+            Self::Create => "Windows could not create the native window picker dialog.",
+            Self::Owner => "Windows rejected the native picker owner window.",
+            Self::State => "The native window picker initialization state was unavailable.",
+            Self::List => "Windows could not create the native window picker list.",
+            Self::Append => "Windows could not initialize the native picker list rows.",
+            Self::ItemTag => "Windows could not verify the native picker list row mapping.",
+            Self::DefaultSelection => "Windows could not verify the native picker started without a selection.",
+            Self::InconsistentChoice => "The native picker selection was inconsistent. Nothing was captured.",
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PickerResult {
     Cancelled,
     NoSelection,
     Selected(usize),
-    Failed,
+    Failed(PickerFailure),
+}
+
+// LB_ERR is a signed 32-bit sentinel. Also fail closed if a Win64 control
+// path returns its zero-extended representation.
+pub(crate) fn list_error(value: isize) -> bool {
+    value == -1 || value == u32::MAX as isize
+}
+
+pub(crate) fn verified_row_tag(write: isize, readback: isize, expected: usize) -> bool {
+    // Win32 documents only LB_ERR for a failed LB_SETITEMDATA. In particular,
+    // Windows can return TRUE (1), not zero, on success. Trust the exact tag
+    // observed through LB_GETITEMDATA, never a guessed success value.
+    write >= 0 && !list_error(write) && (1..=MAX_CHOICES).contains(&expected)
+        && readback == expected as isize
 }
 
 pub(crate) fn snapshot_result(row: isize, expected_rows: usize) -> isize {
     if !(1..=MAX_CHOICES).contains(&expected_rows) {
         return INVALID;
     }
-    if row == -1 {
+    if list_error(row) {
         return UNSELECTED;
     }
     if (0..expected_rows as isize).contains(&row) {
@@ -35,7 +83,7 @@ pub(crate) fn snapshot_result(row: isize, expected_rows: usize) -> isize {
 
 pub(crate) fn decode_result(result: isize, expected_rows: usize) -> PickerResult {
     if !(1..=MAX_CHOICES).contains(&expected_rows) {
-        return PickerResult::Failed;
+        return PickerResult::Failed(PickerFailure::State);
     }
     match result {
         CANCELLED => PickerResult::Cancelled,
@@ -43,7 +91,14 @@ pub(crate) fn decode_result(result: isize, expected_rows: usize) -> PickerResult
         _ if (FIRST_SELECTION..FIRST_SELECTION + expected_rows as isize).contains(&result) => {
             PickerResult::Selected((result - FIRST_SELECTION) as usize)
         }
-        _ => PickerResult::Failed,
+        -1 => PickerResult::Failed(PickerFailure::Create),
+        0 => PickerResult::Failed(PickerFailure::Owner),
+        DIALOG_STATE_FAILED => PickerResult::Failed(PickerFailure::State),
+        DIALOG_LIST_FAILED => PickerResult::Failed(PickerFailure::List),
+        DIALOG_APPEND_FAILED => PickerResult::Failed(PickerFailure::Append),
+        DIALOG_TAG_FAILED => PickerResult::Failed(PickerFailure::ItemTag),
+        DIALOG_DEFAULT_FAILED => PickerResult::Failed(PickerFailure::DefaultSelection),
+        _ => PickerResult::Failed(PickerFailure::InconsistentChoice),
     }
 }
 
@@ -134,14 +189,45 @@ mod tests {
         assert_eq!(decode_result(snapshot_result(0, 2), 2), PickerResult::Selected(0));
         assert_eq!(decode_result(snapshot_result(1, 2), 2), PickerResult::Selected(1));
         assert_eq!(decode_result(snapshot_result(19, 20), 20), PickerResult::Selected(19));
+        assert_eq!(decode_result(snapshot_result(u32::MAX as isize, 2), 2), PickerResult::NoSelection);
         for row in [-2, 2, 20, isize::MAX] {
-            assert_eq!(decode_result(snapshot_result(row, 2), 2), PickerResult::Failed);
+            assert_eq!(decode_result(snapshot_result(row, 2), 2), PickerResult::Failed(PickerFailure::InconsistentChoice));
         }
-        for status in [0, -1, 3, 9, 12, isize::MAX] {
-            assert_eq!(decode_result(status, 2), PickerResult::Failed);
+        for status in [3, 9, 12, isize::MAX] {
+            assert_eq!(decode_result(status, 2), PickerResult::Failed(PickerFailure::InconsistentChoice));
         }
-        assert_eq!(decode_result(snapshot_result(0, 21), 21), PickerResult::Failed);
-        assert_eq!(decode_result(DIALOG_CANCELLED, 0), PickerResult::Failed);
+        assert_eq!(decode_result(snapshot_result(0, 21), 21), PickerResult::Failed(PickerFailure::State));
+        assert_eq!(decode_result(DIALOG_CANCELLED, 0), PickerResult::Failed(PickerFailure::State));
+    }
+
+    #[test]
+    fn actual_nonzero_setitemdata_success_requires_exact_readback() {
+        for row_tag in 1..=MAX_CHOICES {
+            for success in [0, 1] {
+                assert!(verified_row_tag(success, row_tag as isize, row_tag));
+                assert!(!verified_row_tag(success, row_tag as isize + 1, row_tag));
+            }
+            for error in [-1, -2, u32::MAX as isize] {
+                assert!(!verified_row_tag(error, row_tag as isize, row_tag));
+            }
+        }
+        assert!(!verified_row_tag(1, -1, 1));
+        assert!(!verified_row_tag(1, 0, 0));
+        assert!(!verified_row_tag(1, 21, 21));
+    }
+
+    #[test]
+    fn native_initialization_errors_have_distinct_sanitized_notices_and_never_select() {
+        let cases = [(-1, PickerFailure::Create), (0, PickerFailure::Owner),
+            (DIALOG_STATE_FAILED, PickerFailure::State), (DIALOG_LIST_FAILED, PickerFailure::List),
+            (DIALOG_APPEND_FAILED, PickerFailure::Append), (DIALOG_TAG_FAILED, PickerFailure::ItemTag),
+            (DIALOG_DEFAULT_FAILED, PickerFailure::DefaultSelection), (DIALOG_FAILED, PickerFailure::InconsistentChoice)];
+        let mut messages = std::collections::HashSet::new();
+        for (code, failure) in cases {
+            let PickerResult::Failed(actual) = decode_result(code, MAX_CHOICES) else { panic!("failure did not fail closed") };
+            assert_eq!(actual, failure);
+            assert!(messages.insert(actual.notice()));
+        }
     }
 
     #[test]
