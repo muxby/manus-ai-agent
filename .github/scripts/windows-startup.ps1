@@ -41,6 +41,89 @@ function Command([uint32]$command) {
   [ManusNativeCaption]::Command($hwnd, [uint32]$app.Id, $command)
 }
 
+function Wait-InstalledMainWindow($process) {
+  # .NET may publish a MainWindowHandle before Wry's native title/UIA
+  # provider is ready. A nonzero HWND is not sufficient to act on it.
+  $diag=[ordered]@{polls=0; observed_candidate=$false; owned=$false; top_level=$false;
+    win32_visible=$false; has_bounds=$false; native_title_exact=$false; uia_probe=$false;
+    uia_pid_exact=$false; uia_handle_exact=$false; uia_title_exact=$false; uia_visible=$false;
+    skip_setup_visible_enabled=$false; consecutive_ready=0; ready=$false; transient_errors=0;
+    ever_candidate=$false; ever_native_identity=$false; ever_exact_uia_identity=$false; ever_actionable_setup=$false}
+  $state=@{last=[IntPtr]::Zero; consecutive=0}
+  $report.window_readiness=$diag
+  $found=Until {
+    $diag.polls=$diag.polls+1
+    $process.Refresh()
+    if ($process.HasExited) { throw 'Installed app exited before its verified window was ready.' }
+    $handle=$process.MainWindowHandle
+    $diag.observed_candidate=$handle -ne [IntPtr]::Zero
+    $diag.ever_candidate=$diag.ever_candidate -or $diag.observed_candidate
+    $native=[ManusNativeCaption]::ProbeStartupIdentity($handle,[uint32]$process.Id)
+    $diag.owned=$native.Owned
+    $diag.top_level=$native.TopLevel
+    $diag.win32_visible=$native.Visible
+    $diag.has_bounds=$native.NormalBounds
+    $diag.native_title_exact=$native.ExactTitle
+    $diag.uia_probe=$false
+    $diag.uia_pid_exact=$false
+    $diag.uia_handle_exact=$false
+    $diag.uia_title_exact=$false
+    $diag.uia_visible=$false
+    $diag.skip_setup_visible_enabled=$false
+    $complete=$false
+    if ($native.Owned -and $native.TopLevel -and $native.Visible -and $native.NormalBounds -and $native.ExactTitle) {
+      $diag.ever_native_identity=$true
+      try {
+        # UIA is scoped to the already-proven app HWND; no other window can
+        # satisfy the predicate, even if it displays the same setup controls.
+        $candidate=[Windows.Automation.AutomationElement]::FromHandle($handle)
+        $info=$candidate.Current
+        $diag.uia_probe=$true
+        $diag.uia_pid_exact=$info.ProcessId -eq $process.Id
+        $diag.uia_handle_exact=([IntPtr]$info.NativeWindowHandle -eq $handle)
+        $diag.uia_title_exact=$info.Name -ceq 'Manus Agent'
+        $diag.uia_visible=-not $info.IsOffscreen
+        if ($diag.uia_pid_exact -and $diag.uia_handle_exact -and $diag.uia_title_exact -and $diag.uia_visible) {
+          $diag.ever_exact_uia_identity=$true
+          $condition=[Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@(
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Skip Setup')
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
+          ))
+          $buttons=$candidate.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+          if ($buttons.Count -eq 1) {
+            $skip=$buttons.Item(0)
+            $diag.skip_setup_visible_enabled=($skip.Current.IsEnabled -and -not $skip.Current.IsOffscreen)
+            $diag.ever_actionable_setup=$diag.ever_actionable_setup -or $diag.skip_setup_visible_enabled
+          }
+          # A candidate can disappear between Win32 identity and UIA reads.
+          $process.Refresh()
+          $complete=$diag.skip_setup_visible_enabled -and -not $process.HasExited -and $process.MainWindowHandle -eq $handle
+        }
+      } catch [Windows.Automation.ElementNotAvailableException] {
+        $diag.transient_errors=$diag.transient_errors+1
+      } catch [Runtime.InteropServices.COMException] {
+        $diag.transient_errors=$diag.transient_errors+1
+      } catch [ArgumentException] {
+        $diag.transient_errors=$diag.transient_errors+1
+      }
+    }
+    if ($complete) {
+      $state.consecutive=if ($state.last -eq $handle) {$state.consecutive+1} else {1}
+      $state.last=$handle
+    } else {
+      $state.consecutive=0
+      $state.last=[IntPtr]::Zero
+    }
+    $diag.consecutive_ready=$state.consecutive
+    if ($state.consecutive -ge 2) {
+      $diag.ready=$true
+      return [PSCustomObject]@{Handle=$handle; Window=$candidate}
+    }
+  } 'exact visible installed Manus HWND and actionable first-run UI' 60
+  Save-Report
+  return $found
+}
+
 function Get-NsisPayloadHash([string]$path) {
   # Tauri CLI 2.10.1 temporarily patches this exact marker before embedding
   # the unsigned executable in NSIS, then restores the standalone binary:
@@ -188,11 +271,9 @@ try {
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--force-renderer-accessibility --disable-background-networking --disable-sync --no-proxy-server'
   }
   $app=Start-Process -FilePath $installedExecutable -WorkingDirectory $tmp -PassThru
-  $hwnd=Until { $app.Refresh(); if ($app.HasExited) { throw 'Installed app exited before creating a window.' }; if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $app.MainWindowHandle } } 'visible native main window' 45
-  $window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
-  if ($window.Current.ProcessId -ne $app.Id -or $window.Current.Name -ne 'Manus Agent' -or $window.Current.IsOffscreen) { throw 'Window is not the visible Manus main HWND.' }
-  $skip=Button $window 'Skip Setup'
-  if ($skip.Current.IsOffscreen -or -not $skip.Current.IsEnabled) { throw 'Skip Setup is not visibly actionable on first launch.' }
+  $readiness=Wait-InstalledMainWindow $app
+  $hwnd=$readiness.Handle
+  $window=$readiness.Window
   $webview=Until { Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='msedgewebview2.exe'" | Select-Object -First 1 } 'actual WebView2 child process'
   $report.webview_runtime=(Get-Item $webview.ExecutablePath).VersionInfo.FileVersion
   if ($env:MANUS_NATIVE_WINDOWS_WORKSPACE -eq 'true') {

@@ -2,6 +2,7 @@
 // No global mouse/keyboard input, no style-bit-only assertions.
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
 public static class ManusNativeCaption {
     [StructLayout(LayoutKind.Sequential)]
@@ -28,6 +29,12 @@ public static class ManusNativeCaption {
     [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect bounds);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, EntryPoint="GetWindowTextLengthW")]
+    private static extern int GetWindowTextLength(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, EntryPoint="GetWindowTextW")]
+    private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);
+
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point point, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -48,6 +55,32 @@ public static class ManusNativeCaption {
             GetWindowThreadProcessId(hwnd, out actualPid) == 0 || actualPid != expectedPid) {
             throw new InvalidOperationException("Window no longer belongs to the installed Manus process.");
         }
+    }
+
+    // Probe only the hosted test process's candidate MainWindowHandle. No
+    // desktop enumeration, no raw title, HWND, PID or coordinates in evidence.
+    public sealed class StartupIdentity {
+        public bool Owned, TopLevel, Visible, NormalBounds, ExactTitle;
+    }
+    public static StartupIdentity ProbeStartupIdentity(IntPtr hwnd, uint expectedPid) {
+        var evidence = new StartupIdentity();
+        uint actualPid;
+        if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out actualPid) == 0 || actualPid != expectedPid)
+            return evidence;
+        evidence.Owned = true;
+        evidence.TopLevel = GetAncestor(hwnd, 2) == hwnd && GetWindow(hwnd, 4) == IntPtr.Zero;
+        evidence.Visible = IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        Rect bounds;
+        evidence.NormalBounds = GetWindowRect(hwnd, out bounds) && bounds.HasArea;
+        int length = GetWindowTextLength(hwnd);
+        // Only the fixed application title is recognized. Other titles are
+        // never retained, rendered or emitted to the diagnostic artifact.
+        if (length == "Manus Agent".Length) {
+            var title = new StringBuilder(length+1);
+            evidence.ExactTitle = GetWindowText(hwnd, title, title.Capacity) == length &&
+                String.Equals(title.ToString(), "Manus Agent", StringComparison.Ordinal);
+        }
+        return evidence;
     }
 
     private static bool Enabled(IntPtr hwnd, uint command) {
