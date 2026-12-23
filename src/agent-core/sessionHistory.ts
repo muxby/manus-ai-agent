@@ -67,7 +67,7 @@ export function collectSessionHistory(
   const transcript = messagesBySession[sessionId];
   const current = transcript.findIndex(message => message.role === 'user'
     && message.source === 'composer' && message.taskId === taskId);
-  if (current < 0) return [];
+  if (current < 0 || transcript[current].privateNoteTask) return [];
 
   // Queueing a second objective during a run may put its user message in the
   // transcript before the preceding assistant answer. Pair by exact task ID,
@@ -82,9 +82,9 @@ export function collectSessionHistory(
   let bytes = 0;
   for (let i = current - 1; i >= 0 && result.length < MAX_TURNS * 2; i--) {
     const message = transcript[i];
-    if (message.role !== 'user' || message.source !== 'composer' || !message.taskId) continue;
+    if (message.role !== 'user' || message.source !== 'composer' || !message.taskId || message.privateNoteTask) continue;
     const reply = completed.get(message.taskId);
-    if (reply?.conversationScope !== scope || !reply.content.trim() || !message.content.trim()) continue;
+    if (reply?.privateNoteTask || reply?.conversationScope !== scope || !reply.content.trim() || !message.content.trim()) continue;
     const question = boundedExcerpt(message.content);
     const answer = boundedExcerpt(reply.content);
     const nextBytes = question.bytes + answer.bytes;

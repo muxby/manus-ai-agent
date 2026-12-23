@@ -65,3 +65,102 @@ test('the workspace prompts for a tool and honors Deny and Allow once', async ({
   await expect(page.locator('body')).toHaveAttribute('data-test-permission-result', 'false');
   await expect(prompt).toBeHidden();
 });
+
+test('native permission modal traps keyboard focus, denies on Escape, and restores the original draft',async({page})=>{
+  const url=process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000',origin=new URL(url).origin;
+  const unexpected:string[]=[];
+  await page.route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url()).origin;
+    if(target===origin && ['GET','HEAD'].includes(request.method())) return route.continue();
+    unexpected.push(target); return route.abort();
+  });
+  await page.addInitScript(()=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:['tip1','tip2','tip3']}})));
+  await page.goto(url);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  await composer.fill('Unsubmitted synthetic draft.');
+  await composer.focus();
+  const moduleUrl='/src/agent-core/security/permissions.ts';
+  await expect.poll(async()=>page.evaluate(async moduleUrl=>{
+    const {permissionManager}=await import(moduleUrl);
+    return permissionManager.listenerCount('request');
+  },moduleUrl)).toBeGreaterThan(0);
+  await page.evaluate(async moduleUrl=>{
+    const {permissionManager}=await import(moduleUrl);
+    document.body.dataset.first='pending';document.body.dataset.second='pending';
+    void permissionManager.checkPermission('FirstFixture','test:keyboard-one','Check first synthetic action',
+      undefined,true,{kind:'utility',content:JSON.stringify({text:'synthetic '+ 'preview '.repeat(120)})})
+      .then((granted:boolean)=>{document.body.dataset.first=String(granted);});
+    void permissionManager.checkPermission('SecondFixture','test:keyboard-two','Check second synthetic action',undefined,true)
+      .then((granted:boolean)=>{document.body.dataset.second=String(granted);});
+  },moduleUrl);
+  const body=page.locator('body'),dialog=page.getByRole('dialog',{name:'Permission Required'});
+  const heading=dialog.getByRole('heading',{name:'Permission Required'});
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate(node=>node instanceof HTMLDialogElement && node.open && node.matches(':modal'))).toBe(true);
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(body).toHaveAttribute('data-first','pending');
+  // Underlying focus and shortcuts cannot jump away from the true modal.
+  await page.evaluate(()=>document.querySelector<HTMLElement>('[aria-label="Application settings"]')?.focus());
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Control+k');
+  await expect(page.getByPlaceholder('What do you want to do?')).toHaveCount(0);
+  await page.keyboard.press('Tab');
+  const preview=dialog.getByLabel('Exact utility input');
+  await expect(preview).toBeFocused();
+  await page.keyboard.press('Tab');
+  const allow=dialog.getByRole('button',{name:/^Allow once/}),deny=dialog.getByRole('button',{name:/^Deny/});
+  await expect(allow).toBeFocused();
+  await page.keyboard.press('Tab');await expect(deny).toBeFocused();
+  await page.keyboard.press('Tab');await expect(preview).toBeFocused();
+  await page.keyboard.press('Shift+Tab');await expect(deny).toBeFocused();
+  await expect(body).toHaveAttribute('data-first','pending');
+  await page.keyboard.press('Escape');
+  await expect(body).toHaveAttribute('data-first','false');
+  await expect(dialog.getByText('Check second synthetic action',{exact:true})).toBeVisible();
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(body).toHaveAttribute('data-second','pending');
+  await page.keyboard.press('Tab');await expect(allow).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(body).toHaveAttribute('data-second','true');
+  await expect(dialog).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue('Unsubmitted synthetic draft.');
+  expect(unexpected).toEqual([]);
+});
+
+test('a host unable to open the native permission modal never grants the request',async({page})=>{
+  const url=process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000',origin=new URL(url).origin;
+  await page.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+  await page.addInitScript(()=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[]}})));
+  await page.goto(url);
+  await expect(page.getByPlaceholder('Describe your next objective...')).toBeVisible();
+  const moduleUrl='/src/agent-core/security/permissions.ts';
+  await expect.poll(()=>page.evaluate(async moduleUrl=>{
+    const {permissionManager}=await import(moduleUrl);return permissionManager.listenerCount('request');
+  },moduleUrl)).toBeGreaterThan(0);
+  await page.evaluate(async moduleUrl=>{
+    const {permissionManager}=await import(moduleUrl);
+    const original=HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal=function(){throw new DOMException('Synthetic dialog failure','InvalidStateError');};
+    document.body.dataset.failClosed='pending';
+    void permissionManager.checkPermission('HostFixture','test:dialog-unavailable','Synthetic unavailable host',undefined,true)
+      .then((granted:boolean)=>{document.body.dataset.failClosed=String(granted);})
+      .finally(()=>{HTMLDialogElement.prototype.showModal=original;});
+  },moduleUrl);
+  await expect(page.locator('body')).toHaveAttribute('data-fail-closed','false');
+  const dialog=page.getByRole('dialog',{name:'Permission Required'});
+  await expect(dialog).toHaveCount(0);
+  // A host closing a visible modal without an explicit action must also deny.
+  await page.evaluate(async moduleUrl=>{
+    const {permissionManager}=await import(moduleUrl);
+    document.body.dataset.closed='pending';
+    void permissionManager.checkPermission('CloseFixture','test:unexpected-close','Synthetic native close',undefined,true)
+      .then((granted:boolean)=>{document.body.dataset.closed=String(granted);});
+  },moduleUrl);
+  await expect(dialog).toBeVisible();
+  await dialog.evaluate((node:HTMLDialogElement)=>node.close());
+  await expect(page.locator('body')).toHaveAttribute('data-closed','false');
+  await expect(dialog).toHaveCount(0);
+});

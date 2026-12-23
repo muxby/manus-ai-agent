@@ -1,3 +1,5 @@
+import { MAX_TEXT_DIGEST_BYTES } from '../../lib/localTextDigest';
+import { MAX_FLAT_JSON_BYTES } from '../../lib/localFlatJsonSchema';
 import { MAX_BASE64_CHARS, MAX_BASE64_TEXT_BYTES, MAX_COLOR_CHARS, MAX_INTEGER_CHARS } from '../../lib/localConversions';
 import { Tool, ToolContext, ToolResult } from '../types';
 import { invoke, util } from '../../lib/tauri';
@@ -188,27 +190,31 @@ export const Base64DecodeTool: Tool = {
 export const TextHashTool: Tool = {
   name: 'Utility.textHash',
   description:
-    'Compute a cryptographic hash of a text string. ' +
-    'Supports MD5, SHA-1, and SHA-256. Use for integrity verification or deduplication.',
+    'Compute SHA-256 of exactly the supplied Unicode text encoded as UTF-8 (up to 4 KiB). ' +
+    'Returns the real digest as 64 lowercase hexadecimal characters. Whitespace and line endings are preserved; no normalization. ' +
+    'Use only for nonsecret text integrity checks. Do not supply passwords, keys or tokens; task input and output may appear in the session and configured model.',
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      content: { type: 'string', description: 'Text content to hash' },
-      algorithm: { type: 'string', description: 'Hash algorithm: md5, sha1, or sha256 (default: sha256)' },
+      content: { type: 'string', maxLength: MAX_TEXT_DIGEST_BYTES, description: 'Exact nonsecret Unicode text (up to 4,096 UTF-8 bytes)' },
+      algorithm: { type: 'string', maxLength: 6, enum:['sha256'], description: 'Only sha256 is supported (the default)' },
     },
     required: ['content'],
   },
-  requiresConfirmation: false,
+  requiresConfirmation: true,
   isDestructive: false,
-  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+  async execute(input: {content:string;algorithm?:string}, context: ToolContext): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const algo = input.algorithm || 'sha256';
-      const result = await util.textHash(input.content, algo as any);
+      context.signal.throwIfAborted();
+      const result = await util.textHash(input.content, input.algorithm);
+      context.signal.throwIfAborted();
       return { success: true, output: result, duration_ms: Date.now() - startTime };
-    } catch (e: any) {
-      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    } catch (error) {
+      return { success: false, output: null, error: context.signal.aborted ? 'Tool execution cancelled.' :
+        error instanceof Error ? error.message : 'SHA-256 failed; no digest was produced.', duration_ms: Date.now() - startTime };
     }
   },
 };
@@ -581,27 +587,31 @@ export const ReadFileLinesTool: Tool = {
 export const JsonSchemaValidateTool: Tool = {
   name: 'Utility.jsonSchemaValidate',
   description:
-    'Validate a JSON document against a JSON Schema. ' +
-    'Checks structural compatibility: object vs array types, required fields, and field presence. ' +
-    'Returns validation result with any missing fields listed.',
+    'Validate one supplied JSON document against a limited flat, closed object schema: type object, properties, required, additionalProperties false. ' +
+    'Fields may use string, literal safe integer, boolean or null types, typed enum, string length or integer min/max. No nested schemas, references, regex, floating point, or remote access. ' +
+    'Each input is at most 4 KiB of Unicode JSON. Returns valid and issue codes; malformed/unsupported inputs fail rather than claiming validity. Use nonsecret input.',
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      schemaStr: { type: 'string', description: 'JSON Schema as a string' },
-      dataStr: { type: 'string', description: 'JSON data to validate against the schema' },
+      schemaStr: { type: 'string', maxLength:MAX_FLAT_JSON_BYTES, description: 'Restricted flat closed-object JSON Schema as JSON text' },
+      dataStr: { type: 'string', maxLength:MAX_FLAT_JSON_BYTES, description: 'JSON document as text' },
     },
     required: ['schemaStr', 'dataStr'],
   },
-  requiresConfirmation: false,
+  requiresConfirmation: true,
   isDestructive: false,
-  async execute(input: any, context: ToolContext): Promise<ToolResult> {
+  async execute(input: {schemaStr:string;dataStr:string}, context: ToolContext): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const result = await util.jsonSchemaValidate(input.schemaStr, input.dataStr);
+      context.signal.throwIfAborted();
+      const result = await util.jsonSchemaValidate(input.dataStr,input.schemaStr);
+      context.signal.throwIfAborted();
       return { success: true, output: result, duration_ms: Date.now() - startTime };
-    } catch (e: any) {
-      return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
+    } catch (error) {
+      return { success: false, output: null, error: context.signal.aborted?'Tool execution cancelled.':
+        error instanceof Error?error.message:'Flat JSON validation failed.', duration_ms: Date.now() - startTime };
     }
   },
 };

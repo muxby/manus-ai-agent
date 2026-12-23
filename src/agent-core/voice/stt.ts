@@ -6,34 +6,78 @@ const MAX_FRAMES = SAMPLE_RATE * MAX_SECONDS;
 const MAX_MIC_SETUP_MS = 15_000;
 const workletUrl = new URL('./pcm-capture.js?no-inline', import.meta.url).href;
 
+export type VoiceAvailability = {available:true} | {available:false; reason:string};
+
+// Passive host capability check only: no microphone permission, device
+// enumeration, AudioContext creation or network request.
+export function voiceCaptureAvailability(): VoiceAvailability {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || window.isSecureContext === false)
+    return {available:false,reason:'Microphone dictation requires a supported secure app window.'};
+  if (typeof navigator.mediaDevices?.getUserMedia !== 'function' ||
+      typeof window.AudioContext !== 'function' || typeof window.AudioWorkletNode !== 'function')
+    return {available:false,reason:'Microphone recording APIs are not available in this app window.'};
+  return {available:true};
+}
+
+export class SpeechServiceError extends Error {
+  constructor(readonly code: 'loading'|'not-ready'|'denied'|'unreachable'|'invalid'|'too-large'|'no-text', message: string) {
+    super(message);
+    this.name='SpeechServiceError';
+  }
+}
+const invalidResponse = () => new SpeechServiceError('invalid','The local speech service returned an invalid response.');
 async function localJson(path: '/health' | '/inference', init: RequestInit, limit: number): Promise<Record<string, unknown>> {
-  const response = await fetch(VOICE_ORIGIN + path, {
-    ...init, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
-  });
-  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
-    throw new Error(response.status === 503 ? 'The speech model is still loading.' : 'The local speech service did not return a valid result.');
+  init.signal?.throwIfAborted();
+  let response: Response;
+  try {
+    response = await fetch(VOICE_ORIGIN + path, {
+      ...init, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
+    });
+  } catch {
+    init.signal?.throwIfAborted();
+    throw new SpeechServiceError('unreachable','Could not reach the fixed local speech endpoint. Redirects are blocked.');
+  }
+  if (!response.ok || response.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase() !== 'application/json') {
+    void response.body?.cancel().catch(()=>{});
+    if (response.status===503) throw new SpeechServiceError('loading','The speech model is still loading. Check again when ready.');
+    if (response.status===401 || response.status===403)
+      throw new SpeechServiceError('denied','The local speech service denied the request. Check its local Origin policy.');
+    throw invalidResponse();
+  }
+  if (Number(response.headers.get('content-length'))>limit) {
+    void response.body?.cancel().catch(()=>{});
+    throw new SpeechServiceError('too-large','Local speech response is too large.');
   }
   const reader = response.body?.getReader();
-  if (!reader) throw new Error('The speech service returned an empty response.');
-  const decoder = new TextDecoder();
+  if (!reader) throw invalidResponse();
+  const decoder = new TextDecoder('utf-8',{fatal:true});
   let text = '', bytes = 0;
   try {
     for (;;) {
+      init.signal?.throwIfAborted();
       const part = await reader.read();
+      init.signal?.throwIfAborted();
       if (part.done) break;
-      bytes += part.value.length;
-      if (bytes > limit) { await reader.cancel(); throw new Error('Local speech response is too large.'); }
+      bytes += part.value.byteLength;
+      if (bytes > limit) throw new SpeechServiceError('too-large','Local speech response is too large.');
       text += decoder.decode(part.value, { stream: true });
     }
     const parsed: unknown = JSON.parse(text + decoder.decode());
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid speech response.');
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw invalidResponse();
     return parsed as Record<string, unknown>;
-  } finally { reader.releaseLock(); }
+  } catch(error) {
+    init.signal?.throwIfAborted();
+    // Never surface raw parser errors or untrusted service response fragments.
+    throw error instanceof SpeechServiceError ? error : invalidResponse();
+  } finally {
+    void reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
 }
 
 export async function checkSpeechService(signal: AbortSignal): Promise<void> {
   const result = await localJson('/health', { method: 'GET', signal }, 1024);
-  if (result?.status !== 'ok') throw new Error('Start whisper-server with a loaded model first.');
+  if (result?.status !== 'ok') throw new SpeechServiceError('not-ready','Start whisper-server with a loaded model first.');
 }
 
 export async function transcribeLocally(wav: Blob, signal: AbortSignal): Promise<string> {
@@ -42,7 +86,9 @@ export async function transcribeLocally(wav: Blob, signal: AbortSignal): Promise
   body.append('response_format', 'json');
   const result = await localJson('/inference', { method: 'POST', body, signal }, 32_768);
   const text = typeof result?.text === 'string' ? result.text.trim() : '';
-  if (!text || text.length > 8_192) throw new Error('No usable speech was recognized. Try recording again.');
+  if (!text || text.length > 8_192 ||
+      /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(text))
+    throw new SpeechServiceError('no-text','No usable speech was recognized. Try recording again.');
   return text;
 }
 
@@ -75,8 +121,8 @@ export class VoiceRecorder {
   private stopPendingStart?: () => void;
 
   async start(onLimit: () => void): Promise<void> {
-    if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode)
-      throw new Error('Microphone recording is not supported in this app window.');
+    const availability=voiceCaptureAvailability();
+    if (availability.available===false) throw new Error(availability.reason);
     if (this.cancelled || this.stopPendingStart || this.ctx) throw new Error('Cannot start this recording.');
     let deadline!: ReturnType<typeof setTimeout>;
     const interrupted = new Promise<never>((_, reject) => {

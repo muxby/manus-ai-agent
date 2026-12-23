@@ -43,7 +43,8 @@ export const MemoryStorageSettings: React.FC<{ searchQuery: string }> = ({ searc
         <h3 className="font-semibold text-sm text-text-primary">Manual memory notes</h3>
         <p className="text-xs text-text-tertiary leading-relaxed">
           Notes are stored in this local app or browser profile, shared across its sessions, and searchable in Operations Center.
-          They are not encrypted here, not included in saved chat exports, and not available to the agent. Copy a note into a task yourself only when you want to share it.
+          They are not encrypted here or included in saved chat exports unless you share their text in a task.
+          Attach a note explicitly from the composer to make it available to a selected local Ollama model after one-time approval. No automatic retrieval is enabled.
           Do not put passwords or other secrets here. Removing a note is not secure erasure.
         </p>
         <label className="block space-y-1 text-xs text-text-secondary">Memory title

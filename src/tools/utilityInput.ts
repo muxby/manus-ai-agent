@@ -1,13 +1,15 @@
 import type { Tool } from './types';
+import {prepareFlatSchema,requireFlatJsonText} from '../lib/localFlatJsonSchema';
+import {textDigestBytes} from '../lib/localTextDigest';
 import {
   Base64DecodeTool, Base64EncodeTool, ColorConvertTool, GenerateRandomFloatTool, GenerateRandomIntTool,
-  HtmlToTextTool, NumberBaseConvertTool, PrettyJsonTool, SlugifyTool, TextDiffTool, TextTruncateTool,
+  HtmlToTextTool, JsonSchemaValidateTool, NumberBaseConvertTool, PrettyJsonTool, SlugifyTool, TextDiffTool, TextHashTool, TextTruncateTool,
   UrlParseTool, ValidateJsonTool, WordCountTool,
 } from './utilities';
 
 export const defaultUtilities: readonly Tool[] = [
-  WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool,
-  TextDiffTool, TextTruncateTool, HtmlToTextTool, NumberBaseConvertTool, ColorConvertTool, UrlParseTool,
+  WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool, JsonSchemaValidateTool, Base64EncodeTool, Base64DecodeTool,
+  TextHashTool, TextDiffTool, TextTruncateTool, HtmlToTextTool, NumberBaseConvertTool, ColorConvertTool, UrlParseTool,
   GenerateRandomIntTool, GenerateRandomFloatTool,
 ];
 
@@ -55,6 +57,14 @@ export function prepareUtilityInput(tool: Tool, value: unknown): Prepared | unde
     if (typeof item === 'number' && (item < field.minimum || item > field.maximum))
       return invalid(key + ' is outside the allowed range');
     snapshot[key] = Object.is(item, -0) ? 0 : item as string | number | boolean;
+  }
+  if (tool === JsonSchemaValidateTool) {
+    try {prepareFlatSchema(snapshot.schemaStr); requireFlatJsonText(snapshot.dataStr);}
+    catch {return invalid('use a supported bounded flat object schema and JSON data text');}
+  }
+  if (tool === TextHashTool) {
+    try { textDigestBytes(snapshot.content); }
+    catch { return invalid('content must be valid Unicode text of at most 4,096 UTF-8 bytes'); }
   }
   if (tool === GenerateRandomIntTool || tool === GenerateRandomFloatTool) {
     const min = Number(snapshot.min ?? 0);

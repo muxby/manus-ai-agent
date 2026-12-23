@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { revokeAttachmentFiles } from '../tools/attachments';
+import { revokeTaskMemoryNote } from '../tools/memoryNotes';
 
 export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -16,6 +17,7 @@ export interface TaskQueueItem {
   completedAt?: number;
   error?: string;
   profileId?: string;
+  requiresLocalNote?: boolean; // No note ID, title or text is stored in this queue.
   attempts: number;
 }
 
@@ -25,6 +27,7 @@ interface EnqueueTaskInput {
   title: string;
   payload: string;
   profileId?: string;
+  requiresLocalNote?: boolean;
 }
 
 interface TaskQueueState {
@@ -53,6 +56,10 @@ function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQue
     const task = tasks.find(item => item.id === id);
     if (task) revokeAttachmentFiles(task.sessionId, id);
   }
+  if (updates.status && updates.status !== 'running') {
+    const task = tasks.find(item => item.id === id);
+    if (task) revokeTaskMemoryNote(task.sessionId, id);
+  }
   return tasks.map((task) =>
     task.id === id
       ? {
@@ -77,17 +84,17 @@ export const useTaskQueueStore = create<TaskQueueState>()(
           title: input.title,
           payload: input.payload,
           profileId: input.profileId,
+          requiresLocalNote: input.requiresLocalNote === true ? true : undefined,
           status: 'queued',
           createdAt: Date.now(),
           updatedAt: Date.now(),
           attempts: 0,
         };
-        set((state) => ({
-          tasks: [
-            task,
-            ...state.tasks.filter((task) => task.id !== id),
-          ].slice(0, 100),
-        }));
+        set((state) => {
+          const replaced = state.tasks.find(item => item.id === id);
+          if (replaced) revokeTaskMemoryNote(replaced.sessionId, id);
+          return { tasks: [task, ...state.tasks.filter(item => item.id !== id)].slice(0, 100) };
+        });
         return id;
       },
       startTask: (id) =>

@@ -6,6 +6,7 @@ repo="$(pwd -P)"
 w="$(mktemp -d "$RUNNER_TEMP/manus-linux-qwen.XXXXXX")"
 report="$repo/native-smoke-evidence/linux-qwen.json"
 team_report="$repo/native-smoke-evidence/linux-qwen-team.json"
+note_report="$repo/native-smoke-evidence/linux-qwen-notes.json"
 mkdir -p "$(dirname "$report")" "$w/home" "$w/model" "$w/runtime" "$w/xdg"
 chmod 700 "$w/home" "$w/xdg"
 sha="$(git rev-parse HEAD)"
@@ -14,8 +15,15 @@ team=${MANUS_NATIVE_QWEN_TEAM:-false}
 [[ "$team" == true || "$team" == false ]]
 if [[ "$team" == true ]]; then
   [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]
-  jq -e '.action == "opened" and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223" or .pull_request.head.ref == "manus-sprint-native-validated-20261223" or .pull_request.head.ref == "manus-sprint-native-grounded-20261223" or .pull_request.head.ref == "manus-sprint-native-release-20261223" or .pull_request.head.ref == "manus-sprint-next-features-20261223" or .pull_request.head.ref == "manus-sprint-independent-features-20261223")' "$GITHUB_EVENT_PATH" >/dev/null
+  jq -e '(.action == "opened" or (.action == "synchronize" and (.pull_request.head.ref == "manus-sprint-native-note-qwen-20261223" or .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224"))) and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223" or .pull_request.head.ref == "manus-sprint-native-validated-20261223" or .pull_request.head.ref == "manus-sprint-native-grounded-20261223" or .pull_request.head.ref == "manus-sprint-native-release-20261223" or .pull_request.head.ref == "manus-sprint-next-features-20261223" or .pull_request.head.ref == "manus-sprint-independent-features-20261223" or (.pull_request.head.ref == "manus-sprint-native-note-qwen-20261223" or .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224"))' "$GITHUB_EVENT_PATH" >/dev/null
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[],cases:[]}' > "$team_report"
+fi
+notes=${MANUS_NATIVE_QWEN_NOTES:-false}
+[[ "$notes" == true || "$notes" == false ]]
+if [[ "$notes" == true ]]; then
+  [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]
+  jq -e '(.action == "opened" or (.action == "synchronize" and (.pull_request.head.ref == "manus-sprint-native-note-qwen-20261223" or .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224"))) and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-note-qwen-20261223" or .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224")' "$GITHUB_EVENT_PATH" >/dev/null
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[]}' > "$note_report"
 fi
 stage() { jq --arg s "$1" '.stage=$s' "$report" > "$w/report" && mv "$w/report" "$report"; }
 stop_stage_server() { if [[ -n "${server_pid:-}" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true; server_pid=; fi; }
@@ -37,6 +45,7 @@ stamp_package() {
 }
 stamp_package "$report"
 if [[ "$team" == true ]]; then stamp_package "$team_report"; fi
+if [[ "$notes" == true ]]; then stamp_package "$note_report"; fi
 
 stage provider-download
 # Official version-qualified CPU-capable binary; no install script or GPU libraries needed.
@@ -82,4 +91,8 @@ team_rc=0
 if [[ "$team" == true ]]; then
   run_suite team "$team_report" || team_rc=$?
 fi
-if ((core_rc != 0 || team_rc != 0)); then exit 1; fi
+notes_rc=0
+if [[ "$notes" == true ]]; then
+  run_suite notes "$note_report" || notes_rc=$?
+fi
+if ((core_rc != 0 || team_rc != 0 || notes_rc != 0)); then exit 1; fi

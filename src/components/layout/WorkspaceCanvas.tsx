@@ -47,6 +47,7 @@ import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import {
+  buildSessionIndexContent,
   createTranscriptMessage,
   normalizeAgentEvent,
   summarizeTranscript,
@@ -58,6 +59,8 @@ import { AgentProfile, useAgentProfileStore } from '../../store/useAgentProfileS
 import { estimateTokens, useCostStore } from '../../store/useCostStore';
 import { useApprovalStore } from '../../store/useApprovalStore';
 import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
+import { eligibleMemoryNote, isCurrentMemoryNote, memoryNoteDraftMatchesSelection, memoryNoteUnavailable,
+  revokeTaskMemoryNote, stageMemoryNote, taskMemoryNote, type MemoryNoteDraft } from '../../tools/memoryNotes';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { MessageFeed, TokenUsageDashboard, MessageSearch, PinnedMessages } from '../MessageFeed';
 import { BreakpointModal } from '../AgentCoordination';
@@ -268,6 +271,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const { addRecord: addCostRecord } = useCostStore();
   const { addRequest: addApprovalRequest } = useApprovalStore();
   const upsertIndexDocument = useWorkspaceIndexStore((state) => state.upsertDocument);
+  const noteDocuments = useWorkspaceIndexStore(state => state.documents);
+  const availableNotes = noteDocuments.filter(eligibleMemoryNote);
   const { flags } = useFeatureFlags();
   const [inputValue, setInputValue] = useState(() => {
     try {
@@ -282,6 +287,23 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     owner: currentSessionId, files: [], notice: '',
   });
   const [, refreshAttachmentAccess] = useState(0);
+  const [noteDraft, setNoteDraft] = useState<MemoryNoteDraft>();
+  const noteDraftRef = useRef<MemoryNoteDraft | undefined>(undefined);
+  const noteSelectRef = useRef<HTMLSelectElement>(null);
+  const [notePickerRevision, setNotePickerRevision] = useState(0);
+  const setMemoryNoteDraft = useCallback((next: MemoryNoteDraft | undefined) => {
+    noteDraftRef.current = next;
+    setNoteDraft(next);
+  }, []);
+  const clearNoteDraft = useCallback(() => {
+    setMemoryNoteDraft(undefined);
+    // Replace the actual control on clear/submit. Native WebViews must not
+    // retain an old option selection when the same note is attached again.
+    setNotePickerRevision(previous => previous + 1);
+  }, [setMemoryNoteDraft]);
+  const selectedNote = noteDraft && noteDraft.owner === currentSessionId ? noteDraft.note : undefined;
+  const validNote = selectedNote && isCurrentMemoryNote(selectedNote);
+  const [noteNotice, setNoteNotice] = useState('');
   const attachedFiles = attachmentDraft.owner === currentSessionId ? attachmentDraft.files : [];
   const attachmentNotice = attachmentDraft.owner === currentSessionId ? attachmentDraft.notice : '';
   const updateAttachmentSelection = useCallback((selection: File[]) => {
@@ -297,7 +319,16 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   useEffect(() => {
     setAttachmentDraft(previous => previous.owner === currentSessionId
       ? previous : { owner: currentSessionId, files: [], notice: '' });
-  }, [currentSessionId]);
+    if (noteDraftRef.current && noteDraftRef.current.owner !== currentSessionId) clearNoteDraft();
+    setNoteNotice('');
+  }, [currentSessionId, clearNoteDraft]);
+  const updateNoteSelection = (control: HTMLSelectElement) => {
+    // Ignore detached controls and events delivered after a session switch.
+    if (control !== noteSelectRef.current || useAgentStore.getState().currentSessionId !== currentSessionId) return;
+    const note = useWorkspaceIndexStore.getState().documents.find(item => item.id === control.value && eligibleMemoryNote(item));
+    setMemoryNoteDraft(note ? {owner:currentSessionId,note} : undefined);
+    setNoteNotice('');
+  };
   const [showBriefPreview, setShowBriefPreview] = useState(false);
   // Collapsed by default; remembered so users who live in the options keep them open.
   const [showComposerOptions, setShowComposerOptions] = useState(() => {
@@ -334,7 +365,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const { session, messages: persistedMessages } = useSession(currentSessionId || '');
   const { events, tokensUsed, currentThought, status: agentStatus, isRunning, executeTask, abort } = useAgentStream();
   // File references belong to the selected File objects, not to the persisted, editable draft.
-  const objective = inputValue.trim() || (attachedFiles.length ? 'Review the attached file references.' : '');
+  const objective = inputValue.trim() || (selectedNote ? 'Review the selected memory note.' : attachedFiles.length ? 'Review the attached file references.' : '');
   const wordCount = inputValue.trim() ? inputValue.trim().split(/\s+/).length : 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -414,6 +445,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const taskAttachments = tasks.filter(task => task.sessionId === currentSessionId
     && (task.status === 'running' || task.status === 'queued'))
     .flatMap(task => attachmentFiles(task.sessionId, task.id).map(file => ({ task, file })));
+  const taskNotes = tasks.filter(task => task.sessionId === currentSessionId
+    && (task.status === 'running' || task.status === 'queued') && task.requiresLocalNote === true)
+    .flatMap(task => { const note = taskMemoryNote(task.sessionId, task.id); return note ? [{task,note}] : []; });
   const transcriptMessages = activeSessionId ? messagesBySession[activeSessionId] || [] : [];
   const transcriptEvents = activeSessionId ? eventsBySession[activeSessionId] || [] : [];
   const currentSummary = activeSessionId ? summariesBySession[activeSessionId] : undefined;
@@ -492,6 +526,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 ...createTranscriptMessage('assistant', event.content, 'agent'),
                 taskId: event.taskId,
                 conversationScope: event.conversationScope,
+                privateNoteTask: event.privateNoteTask,
               }
             );
           } else if (event.type === 'error' && event.code === 'permission_denied') {
@@ -713,11 +748,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       if (messages.length === 0 && timelineEvents.length === 0 && !summary) return;
 
-      const content = [
-        summary ? `Summary: ${summary}` : '',
-        ...messages.map((message) => `${message.role}: ${message.content}`),
-        ...timelineEvents.map((event) => `${event.label}: ${event.detail}`),
-      ].filter(Boolean).join('\n');
+      const content = buildSessionIndexContent(summary, messages, timelineEvents);
 
       upsertIndexDocument({
         id: `session:${sessionId}`,
@@ -730,10 +761,20 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, [eventsBySession, messagesBySession, sessions, summariesBySession, upsertIndexDocument]);
 
   const handleSend = () => {
+     if (!memoryNoteDraftMatchesSelection(useAgentStore.getState().currentSessionId, currentSessionId,
+       noteDraftRef.current, selectedNote, noteSelectRef.current?.value ?? '')) {
+       setNoteNotice('The note selection is not ready. Select the note again or remove it before sending.');
+       return;
+     }
      if (!objective) return;
+     const noteForRun = !textOnlyTask ? selectedNote : undefined;
+     if (noteForRun && (!isCurrentMemoryNote(noteForRun) || modelConfig.provider !== 'ollama')) {
+       setNoteNotice(modelConfig.provider !== 'ollama' ? 'Select a local Ollama model or remove the note.' : memoryNoteUnavailable);
+       return;
+     }
      const sessionId = currentSessionId || `session_${Date.now()}`;
      const taskPayload = textOnlyTask ?? encodeComposerBrief(buildTaskBrief());
-     const taskTitle = createSessionTitle(objective);
+     const taskTitle = noteForRun ? 'Selected memory note task' : createSessionTitle(objective);
      const shouldRunImmediately = runnerReady && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current;
 
      if (!currentSessionId) {
@@ -757,10 +798,17 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        title: taskTitle,
        payload: taskPayload,
        profileId: activeProfile?.id,
+       requiresLocalNote: !!noteForRun,
      });
+     if (noteForRun && !stageMemoryNote(sessionId, taskId, noteForRun)) {
+       failTask(taskId, memoryNoteUnavailable);
+       setNoteNotice(memoryNoteUnavailable);
+       return;
+     }
      if (!textOnlyTask && attachedFiles.length) stageAttachmentFiles(sessionId, taskId, attachedFiles);
-     addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId });
-     rememberObjective(objective);
+     addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId,
+       privateNoteTask: noteForRun ? true : undefined });
+     if (!noteForRun) rememberObjective(objective);
 
      if (shouldRunImmediately) {
        runQueuedTask({
@@ -783,6 +831,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
      setInputValue('');
      setAttachmentDraft({ owner: sessionId, files: [], notice: '' });
+     clearNoteDraft();
+     setNoteNotice('');
      setShowBriefPreview(false);
   };
 
@@ -846,7 +896,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       modeLine,
       'Enabled context:',
       ...contextLines,
-      folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files.' : '',
+      folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files. With local Ollama, Workspace.readLines can read an exact line range after one-time approval.' : '',
       outputFolder ? 'A desktop output folder is selected. For a requested new .txt file only, propose Workspace.createText with its simple name and text. It requires explicit approvals and cannot overwrite an existing file.' : '',
       attachedFiles.length > 0 ? 'Attached references:' : '',
       ...fileLines,
@@ -856,12 +906,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     return { objective, context, reviewMode };
   };
 
-  const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0);
+  const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
   const currentBrief = !objective ? '' : textOnlyTask
     ? `Text-only request (tools disabled)
 User objective:
 ${objective}` +
-      (attachedFiles.length ? '\n\nAttachment contents will not be available in this request.' : '')
+      (attachedFiles.length || selectedNote ? '\n\nAttachment contents will not be available in this request.' : '')
     : renderComposerBrief(buildTaskBrief());
 
   const rememberObjective = (text: string) => {
@@ -906,6 +956,8 @@ ${objective}` +
   const clearComposer = () => {
     setInputValue('');
     setAttachmentDraft({ owner: currentSessionId, files: [], notice: '' });
+    clearNoteDraft();
+    setNoteNotice('');
     setShowBriefPreview(false);
   };
 
@@ -1286,7 +1338,7 @@ ${objective}` +
                       </div>
                       <button
                         onClick={clearComposer}
-                        disabled={!inputValue.trim() && attachedFiles.length === 0}
+                        disabled={!inputValue.trim() && attachedFiles.length === 0 && !selectedNote}
                         className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-red-400/30 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
                         type="button"
                       >
@@ -1328,6 +1380,32 @@ ${objective}` +
               </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
               {outputNotice && <span role="status">{outputNotice}</span>}
             </div>
+            {(availableNotes.length > 0 || selectedNote) && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+              <label className="flex min-w-0 items-center gap-2">Attach a memory note
+                <select key={`${currentSessionId ?? 'draft'}:${notePickerRevision}`} ref={noteSelectRef}
+                  aria-label="Attach a memory note" disabled={modelConfig.provider !== 'ollama'}
+                  className="max-w-[15rem] min-w-0 rounded border border-border-subtle bg-bg-primary px-2 py-1"
+                  value={validNote ? selectedNote?.id ?? '' : ''}
+                  onInput={event => updateNoteSelection(event.currentTarget)}
+                  onChange={event => updateNoteSelection(event.currentTarget)}>
+                  <option value="">No note selected</option>
+                  {availableNotes.map(note => <option key={note.id} value={note.id}>{note.title}</option>)}
+                </select>
+              </label>
+              {selectedNote && <button type="button" className="underline" onClick={() => {clearNoteDraft();setNoteNotice('');}}>Remove selected note</button>}
+              <span>{textOnlyTask ? 'Text-only mode does not read notes.' : modelConfig.provider !== 'ollama'
+                ? 'Local Ollama is required.' : 'Only an approved read can share this note with local Ollama.'}</span>
+              {selectedNote && !validNote && <span role="status">The selected note changed. Select it again or remove it.</span>}
+            </div>}
+            {noteNotice && <p role="status" className="text-xs text-text-tertiary">{noteNotice}</p>}
+            {taskNotes.length > 0 && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+              <span>Memory notes selected for queued or running tasks:</span>
+              {taskNotes.map(({task,note}) => <button key={task.id} type="button" className="underline hover:text-red-300"
+                title="Revoke this task's note selection; text already shared cannot be recalled"
+                onClick={() => {revokeTaskMemoryNote(task.sessionId,task.id,note.reference);refreshAttachmentAccess(n => n + 1);}}>
+                Revoke note: {note.title}
+              </button>)}
+            </div>}
             {attachmentNotice && <p role="status" className="text-xs text-text-tertiary">{attachmentNotice}</p>}
             {attachedFiles.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
