@@ -7,6 +7,7 @@ import { collectSessionHistory, conversationScope, decodeQueuedRun } from '../ag
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
+import { planAgentTask } from '../agent-core/composerBrief';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
@@ -186,6 +187,11 @@ export function useAgentRunner() {
           throw Error('The queued task no longer matches this session. Please submit it again.');
         }
         const text = queued?.text ?? payload;
+        const textOnly = decodeTextOnly(text);
+        const plan = textOnly
+          ? selectTeam(textOnly.objective, { composerMode: textOnly.reviewMode })
+          : planAgentTask(text, queued ? 'verified-composer-queue' : 'direct');
+        if (!plan.objective) throw new Error('Enter a task after the team command.');
         const primaryConfig = loadModelConfig();
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
@@ -282,11 +288,6 @@ export function useAgentRunner() {
           // Don't replay even the final summary if it can include tool-derived content.
           conversationScope: usedTools ? undefined : scope,
         });
-        const textOnly = decodeTextOnly(text);
-        const plan = textOnly
-          ? selectTeam(textOnly.objective, { composerMode: textOnly.reviewMode })
-          : selectTeam(text, { allowCommandBrief: Boolean(queued) });
-        if (!plan.objective) throw new Error('Enter a task after the team command.');
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
           await emitIfCurrent({type:'status_change', status:'thinking', message:'Text only; tools disabled'});

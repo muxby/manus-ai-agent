@@ -4,7 +4,7 @@
 import { ModelConfig, Message, StreamChunk } from '../types';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
-import { GoogleGenAI } from '@google/genai';
+import { streamGemini } from './geminiStream';
 import { readOllamaResponse } from './ollamaStream';
 import { cloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint';
 import { localOllamaEndpoint } from '../../providers/localOllama';
@@ -113,35 +113,17 @@ export class OllamaProvider implements ModelProvider {
 }
 
 export class GoogleProvider implements ModelProvider {
-  private client: GoogleGenAI;
-  private model: string;
+  private readonly key: string;
+  private readonly base: string;
+  private readonly model: string;
 
   constructor(config: ModelConfig) {
-    this.client = new GoogleGenAI({
-      apiKey: config.apiKey || '',
-      httpOptions: { baseUrl: cloudCredentialEndpoint('google',config.baseUrl) },
-    } as any);
+    this.base = cloudCredentialEndpoint('google', config.baseUrl);
+    this.key = config.apiKey || '';
     this.model = config.model || 'gemini-2.0-flash-exp';
   }
-
-  async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
-    const systemInstruction = messages.find((message) => message.role === 'system')?.content;
-    const contents = messages
-      .filter((message) => message.role !== 'system')
-      .map((message) => `${message.role}: ${message.content}`)
-      .join('\n\n');
-
-    const stream = await this.client.models.generateContentStream({
-      model: this.model,
-      contents,
-      config: { systemInstruction, abortSignal: options?.signal, stopSequences: options?.stop },
-    } as any);
-
-    for await (const chunk of stream as any) {
-      if (chunk.text) {
-        yield { type: 'text', text: chunk.text };
-      }
-    }
+  chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
+    return streamGemini(this.key, this.base, this.model, messages, options?.stop, options?.signal);
   }
 }
 

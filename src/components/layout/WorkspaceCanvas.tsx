@@ -66,6 +66,7 @@ import { TaskQueuePanel } from '../agent/TaskQueuePanel';
 import { AgentProfileSelector } from '../agent/AgentProfileSelector';
 import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
 import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
+import { encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
 import { composerTextOnly } from '../../agent-core/textOnly';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
@@ -718,7 +719,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const handleSend = () => {
      if (!objective) return;
      const sessionId = currentSessionId || `session_${Date.now()}`;
-     const taskPayload = textOnlyTask ?? buildTaskPayload();
+     const taskPayload = textOnlyTask ?? encodeComposerBrief(buildTaskBrief());
      const taskTitle = createSessionTitle(objective);
      const shouldRunImmediately = runnerReady && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current;
 
@@ -818,7 +819,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     e.target.value = '';
   };
 
-  const buildTaskPayload = () => {
+  const buildTaskBrief = (): ComposerBrief => {
     const modeLine = `Mode: ${selectedMode.label} - ${selectedMode.instruction}`;
     const profileLine = activeProfile
       ? `Agent profile: ${activeProfile.name} - ${activeProfile.instructions}`
@@ -826,7 +827,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const contextLines = selectedContext.map(option => `- ${option.label}: ${option.instruction}`);
     const fileLines = attachedFiles.map(file => `- ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`);
 
-    return [
+    const context = [
       'Manus command brief',
       profileLine,
       modeLine,
@@ -837,10 +838,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       attachedFiles.length > 0 ? 'Attached references:' : '',
       ...fileLines,
       attachedFiles.length > 0 ? 'Use Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.' : '',
-      '',
-      'User objective:',
-      objective,
     ].filter(Boolean).join('\n');
+    const reviewMode = selectedMode.id === 'review' ? 'Review' : selectedMode.id === 'research' ? 'Research' : undefined;
+    return { objective, context, reviewMode };
   };
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0);
@@ -849,7 +849,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 User objective:
 ${objective}` +
       (attachedFiles.length ? '\n\nAttachment contents will not be available in this request.' : '')
-    : buildTaskPayload();
+    : renderComposerBrief(buildTaskBrief());
 
   const rememberObjective = (text: string) => {
     const item: RecentObjective = {

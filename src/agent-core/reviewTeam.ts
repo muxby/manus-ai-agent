@@ -12,14 +12,10 @@ const DESCRIPTION: Record<Reviewer,string> = {
 
 export const REVIEW_TEAM_DIRECTIVE = /^\/(solo|review|panel)(?=\s|$)/i;
 
-export function selectTeam(task: string, { composerMode, allowCommandBrief = false }: { composerMode?: 'Review' | 'Research'; allowCommandBrief?: boolean } = {}): TeamPlan {
-  const boundary = '\nUser objective:\n';
-  const end = allowCommandBrief && task.startsWith('Manus command brief\n') ? task.indexOf(boundary) : -1;
-  const prefix = end < 0 ? '' : task.slice(0, end + boundary.length);
-  const text = task.slice(prefix.length).trim();
+export function selectTeam(task: string, { composerMode }: { composerMode?: 'Review' | 'Research' } = {}): TeamPlan {
+  const text = task.trim();
   const directive = text.match(REVIEW_TEAM_DIRECTIVE);
   const objective = (directive ? text.slice(directive[0].length) : text).trim();
-  const mode = composerMode ?? prefix.match(/^Mode: (Review|Research) - /m)?.[1];
   // Only classify the actual objective or explicit UI mode, never the default
   // composer boilerplate ("source comparison", "review", "checks" etc.).
   const intent = objective.slice(0, 180);
@@ -27,8 +23,8 @@ export function selectTeam(task: string, { composerMode, allowCommandBrief = fal
   const one = /^(?:please\s+)?(?:review|critique|proofread|double[- ]check)\b/i.test(intent);
   const level = directive
     ? ({solo:0,review:1,panel:2}[directive[1].toLowerCase()] ?? 0)
-    : two || mode === 'Research' ? 2 : one || mode === 'Review' ? 1 : 0;
-  return { objective, primaryTask: directive ? prefix + objective : task,
+    : two || composerMode === 'Research' ? 2 : one || composerMode === 'Review' ? 1 : 0;
+  return { objective, primaryTask: directive ? objective : task,
     reviewers: !objective || level === 0 ? [] : level === 1 ? ['reviewer'] : ['reviewer','alternative'] };
 }
 
