@@ -4,6 +4,7 @@
 
 mod agent_lifecycle;
 mod credential_scope;
+mod native_window_preview;
 mod safe_archive;
 mod scoped_text;
 mod workspace_origin;
@@ -1641,6 +1642,8 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            native_window_preview::capture_native_window_preview,
+            native_window_preview::native_window_preview_state,
             // Database
             db_init,
             db_execute,

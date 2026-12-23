@@ -127,7 +127,9 @@ test('real local WASM recognizes visible English only when requested; output is 
   page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
   await preview.getByRole('button', { name: 'Read English text locally' }).click();
   try {
-    await expect(recognized).toHaveText(text, { timeout: 18_000 });
+    await expect(recognized).toHaveValue(text, { timeout: 18_000 });
+    await expect(recognized).toHaveJSProperty('readOnly', true);
+    await expect(recognized).not.toBeEditable();
   } catch (error) {
     const status = await preview.getByRole('status').allTextContents();
     throw new Error(`Local OCR fixture failed: ${JSON.stringify({navigations, status, ocrAssets})}`, {cause:error});
