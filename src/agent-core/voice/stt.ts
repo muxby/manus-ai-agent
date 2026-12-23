@@ -3,6 +3,7 @@ export const VOICE_ORIGIN = 'http://127.0.0.1:8178';
 export const MAX_SECONDS = 30;
 const SAMPLE_RATE = 16_000;
 const MAX_FRAMES = SAMPLE_RATE * MAX_SECONDS;
+const MAX_MIC_SETUP_MS = 15_000;
 const workletUrl = new URL('./pcm-capture.js?no-inline', import.meta.url).href;
 
 async function localJson(path: '/health' | '/inference', init: RequestInit, limit: number): Promise<Record<string, unknown>> {
@@ -71,33 +72,57 @@ export class VoiceRecorder {
   private chunks: Float32Array[] = [];
   private count = 0;
   private cancelled = false;
+  private stopPendingStart?: () => void;
 
   async start(onLimit: () => void): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode)
       throw new Error('Microphone recording is not supported in this app window.');
+    if (this.cancelled || this.stopPendingStart || this.ctx) throw new Error('Cannot start this recording.');
+    let deadline!: ReturnType<typeof setTimeout>;
+    const interrupted = new Promise<never>((_, reject) => {
+      this.stopPendingStart = () => reject(new DOMException('Recording cancelled.', 'AbortError'));
+      // Once the browser grants a track, resume/worklet setup can still hang.
+      // Bound the whole pending setup; the normal record timer starts later.
+      deadline = setTimeout(() => reject(new Error('Microphone setup took too long. Try recording again.')), MAX_MIC_SETUP_MS);
+    });
     try {
-      const ctx = this.ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
-      // Initiate resume during the explicit Record gesture, before the permission prompt.
-      const resumed = ctx.resume();
-      void resumed.catch(() => {});
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
-      if (this.cancelled) { stream.getTracks().forEach(t => t.stop()); throw new Error('Recording cancelled.'); }
-      this.stream = stream;
-      await resumed;
-      await ctx.audioWorklet.addModule(workletUrl);
-      if (this.cancelled) throw new Error('Recording cancelled.');
-      if (ctx.sampleRate !== SAMPLE_RATE) throw new Error('This device cannot capture the required 16 kHz audio.');
-      const node = this.node = new AudioWorkletNode(ctx, 'manus-local-dictation', { channelCount: 1, channelCountMode: 'explicit' });
-      node.port.onmessage = ({ data }) => {
-        if (this.cancelled || !(data instanceof Float32Array)) return;
-        const len = Math.min(MAX_FRAMES - this.count, data.length);
-        if (len <= 0) return;
-        this.chunks.push(data.subarray(0, len)); this.count += len;
-        if (this.count === MAX_FRAMES) onLimit();
-      };
-      ctx.createMediaStreamSource(stream).connect(node);
-      node.connect(ctx.destination); // The worklet only copies its input to the message port; its output is silence.
-    } catch (error) { this.cancel(); throw error; }
+      await Promise.race([this.initializeCapture(onLimit), interrupted]);
+    } catch (error) {
+      this.cancel();
+      throw error;
+    } finally {
+      clearTimeout(deadline);
+      this.stopPendingStart = undefined;
+    }
+  }
+
+  private async initializeCapture(onLimit: () => void): Promise<void> {
+    const ctx = this.ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+    // Initiate resume during the explicit Record gesture, before the permission prompt.
+    const resumed = ctx.resume();
+    void resumed.catch(() => {});
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+    if (this.cancelled) {
+      // getUserMedia can resolve even after we timed out or closed the UI.
+      stream.getTracks().forEach(track => track.stop());
+      throw new DOMException('Recording cancelled.', 'AbortError');
+    }
+    this.stream = stream;
+    await resumed;
+    if (this.cancelled) throw new DOMException('Recording cancelled.', 'AbortError');
+    await ctx.audioWorklet.addModule(workletUrl);
+    if (this.cancelled) throw new DOMException('Recording cancelled.', 'AbortError');
+    if (ctx.sampleRate !== SAMPLE_RATE) throw new Error('This device cannot capture the required 16 kHz audio.');
+    const node = this.node = new AudioWorkletNode(ctx, 'manus-local-dictation', { channelCount: 1, channelCountMode: 'explicit' });
+    node.port.onmessage = ({ data }) => {
+      if (this.cancelled || !(data instanceof Float32Array)) return;
+      const len = Math.min(MAX_FRAMES - this.count, data.length);
+      if (len <= 0) return;
+      this.chunks.push(data.subarray(0, len)); this.count += len;
+      if (this.count === MAX_FRAMES) onLimit();
+    };
+    ctx.createMediaStreamSource(stream).connect(node);
+    node.connect(ctx.destination); // The worklet only copies its input to the message port; its output is silence.
   }
 
   stop(): Blob {
@@ -107,6 +132,7 @@ export class VoiceRecorder {
 
   cancel(): void {
     this.cancelled = true;
+    const interrupt = this.stopPendingStart; this.stopPendingStart = undefined; interrupt?.();
     this.stream?.getTracks().forEach(track => track.stop()); this.stream = undefined;
     if (this.node) { this.node.port.onmessage = null; this.node.port.close(); this.node.disconnect(); this.node = undefined; }
     if (this.ctx && this.ctx.state !== 'closed') void this.ctx.close().catch(() => {});

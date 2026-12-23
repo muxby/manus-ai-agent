@@ -10,9 +10,9 @@ import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
-import { AgentEvent, ModelConfig } from '../agent-core/types';
+import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
 import { providerRegistry } from '../providers/ProviderRegistry';
-import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT } from '../providers/localOllama';
+import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint } from '../providers/localOllama';
 
 type ProviderId = ModelConfig['provider'];
 
@@ -218,17 +218,20 @@ export function useAgentRunner() {
         // After a response begins createRunProvider pins that provider for this
         // run, including all follow-up observations. Identify it in consent.
         let attachmentDestination: string | undefined;
+        let workspaceDestination: WorkspaceDestination | undefined;
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
           const { provider, model, baseUrl } = candidateConfigs[index];
           try {
-            const url = new URL(baseUrl ?? '');
-            // Raw attachment content is local-only in this release. The
-            // Ollama transport also refuses redirects after consent.
-            const localDestination = provider === 'ollama' && ['http:', 'https:'].includes(url.protocol)
-              && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
-            attachmentDestination = localDestination && !url.username && !url.password
-              ? `${provider}/${model} (${url.origin})` : undefined;
+            const endpoint = providerAccessPoint(baseUrl ?? '', provider);
+            workspaceDestination = endpoint ? {provider, model, endpoint} : undefined;
+            // Raw attachment content remains local-only. The Ollama transport
+            // also refuses redirects after consent.
+            attachmentDestination = provider === 'ollama' && workspaceDestination
+              ? `${provider}/${model} (${new URL(endpoint).origin})` : undefined;
           } catch {
+            // Reject file transfer if the destination is malformed or could
+            // disclose credentials. Text outside file tools is unaffected.
+            workspaceDestination = undefined;
             attachmentDestination = undefined;
           }
           await agentIPC.emitEvent({
@@ -292,6 +295,7 @@ export function useAgentRunner() {
         await agent.run(plan.primaryTask, {
           sessionId, signal: ac.signal, attachmentTaskId: queued?.taskId,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
+          workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history);
         if (!isCurrent() || !heldFinal) return;
         const final = heldFinal;

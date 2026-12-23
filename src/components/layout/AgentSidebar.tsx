@@ -244,22 +244,6 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
     setContextMenu(null);
   }, [contextMenu, addSession, toggleSessionFavorite]);
 
-  useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      const isTyping = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable;
-      if (isTyping) return;
-
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
-        event.preventDefault();
-        handleNewSession();
-      }
-    };
-
-    window.addEventListener('keydown', handleShortcut);
-    return () => window.removeEventListener('keydown', handleShortcut);
-  }, [handleNewSession]);
-
   const parentRef = useRef<HTMLDivElement>(null);
 
   const rowVirtualizer = useVirtualizer({
@@ -283,7 +267,6 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         >
           <Plus size={16} />
           <span className="text-sm">New Session</span>
-          <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded opacity-60 ml-1">Ctrl+N</span>
         </button>
 
         <div className="relative group">

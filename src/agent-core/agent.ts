@@ -67,6 +67,7 @@ export class Agent {
       sessionId: this.sessionId,
       attachmentTaskId: context.attachmentTaskId,
       attachmentDestination: context.attachmentDestination,
+      workspaceDestination: context.workspaceDestination,
       workingDirectory: context.workingDirectory || sandboxConfigService.getWorkingDirectory(this.sessionId),
       onProgress: (msg) =>
         this.emit({ type: 'status_change', status: 'acting', message: msg }),

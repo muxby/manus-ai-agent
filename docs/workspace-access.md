@@ -1,6 +1,6 @@
 # Reading a selected workspace
 
-In the composer, select **Choose workspace folder** and pick a small folder containing the files you want the agent to use. Ask, for example, “Read notes.txt in the selected workspace and tell me its first sentence.” Approve the file read only if you want the configured model to receive its text. Tool results can appear in the session transcript; disconnecting a folder does not delete already-shared results.
+In the composer, select **Choose workspace folder** and pick a small folder containing the files you want the agent to use. Ask, for example, “Read notes.txt in the selected workspace and tell me its first sentence.” The prompt identifies the actual provider, model, and endpoint that would receive the text. Approve the read only if you want that recipient to receive it. Remembered approvals are tied to that exact destination; switching from a local model to a cloud provider or changing the endpoint requires a new approval. Tool results can appear in the session transcript; disconnecting a folder does not delete already-shared results.
 
 The normal agent can list eligible **relative** file names with `Workspace.listFiles` and read text with `Workspace.readText`. The folder picker supplies read-only File objects; no operating-system path is constructed or passed to a shell. It is a selection, not a disk index or a live file watcher. Choose the folder again to refresh the selection after files change.
 

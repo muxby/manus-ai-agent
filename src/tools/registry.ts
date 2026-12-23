@@ -4,6 +4,7 @@
  */
 
 import { Tool, ToolCategory, ToolContext, ToolResult } from './types';
+import type { WorkspaceDestination } from '../agent-core/types';
 import { WriteBlackboardTool, ReadBlackboardTool } from './system/blackboard';
 import {
   ReadFileTool, WriteFileTool, ListDirectoryTool, SearchFilesTool,
@@ -29,6 +30,10 @@ export class PermissionDeniedError extends Error {
     super(message);
     this.name = 'PermissionDeniedError';
   }
+}
+
+function destinationKey(target: WorkspaceDestination | undefined): string | undefined {
+  return target ? JSON.stringify([target.provider, target.model, target.endpoint]) : undefined;
 }
 
 export class ToolRegistry {
@@ -152,7 +157,7 @@ export class ToolRegistry {
     }));
   }
 
-  async checkPermissionsSafe(tool: Tool, input: any, signal?: AbortSignal, workspaceId?: string): Promise<boolean> {
+  async checkPermissionsSafe(tool: Tool, input: any, signal?: AbortSignal, workspaceId?: string, destination?: WorkspaceDestination): Promise<boolean> {
     const categoryName = workspaceId ? `workspace:${workspaceId}:${tool.name}` :
       tool.category === 'FileSystem' && tool.isDestructive ? 'filesystem:write'
       : tool.category === 'FileSystem' ? 'filesystem:read'
@@ -168,9 +173,13 @@ export class ToolRegistry {
       if (input.command) actionDesc += `: ${String(input.command).slice(0, 80)}`;
     }
 
-    if (workspaceId) actionDesc += tool.name === 'Workspace.readText'
-      ? '. The text will be sent to your configured model and may appear in the session transcript.'
-      : '. Selected file names will be sent to your configured model.';
+    if (workspaceId) {
+      if (!destination) return false;
+      const label = `${destination.provider}/${destination.model} (${destination.endpoint})`;
+      actionDesc += tool.name === 'Workspace.readText'
+        ? `. The text will be sent to ${label} and may appear in the session transcript.`
+        : `. Selected file names will be sent to ${label}.`;
+    }
     return permissionManager.checkPermission(tool.name, categoryName, actionDesc, signal);
   }
 
@@ -216,10 +225,17 @@ export class ToolRegistry {
       (typeof (input as { path?: unknown } | null)?.path !== 'string' || !workspace.files.has((input as { path: string }).path))) {
       return { success: false, output: null, error: 'File is not in this selected workspace.', duration_ms: 0 };
     }
-    // A remembered read approval applies only to this file in this grant, not
-    // every file in the directory, nor a subsequently selected directory.
-    const permissionScope = workspace && (tool.name === 'Workspace.readText'
-      ? JSON.stringify([workspace.id, (input as { path: string }).path]) : workspace.id);
+    const workspaceDestination = workspace ? context.workspaceDestination?.() : undefined;
+    const approvedDestination = destinationKey(workspaceDestination);
+    if (workspace && !approvedDestination) {
+      return { success: false, output: null, error: 'The selected model destination could not be verified for workspace access.', duration_ms: 0 };
+    }
+    // A remembered approval applies to this selection and exact recipient, not
+    // a different provider, model, custom API path, file, or later directory.
+    const permissionScope = workspace && JSON.stringify([workspace.id,
+      tool.name === 'Workspace.readText' ? (input as {path: string}).path : null, approvedDestination]);
+    const workspaceChanged = () => workspace &&
+      (workspace !== getWorkspace(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
     await auditService.writeLog({
       session_id: sessionId,
       event_type: 'tool_execution_start',
@@ -239,12 +255,12 @@ export class ToolRegistry {
         isGranted = await permissionManager.checkPermission(tool.name, 'workflow:word-count',
           'count words in this workflow’s text locally. No text is sent to a model.', context.signal, true);
       } else {
-        isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope);
+        isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope, workspaceDestination);
       }
       if (context.signal.aborted) throw new Error(cancelled.error);
       if (attachment && (attachment !== findAttachment(input, context)
         || attachmentDestination !== context.attachmentDestination?.())) throw new Error('Attachment access changed. Select it again.');
-      if (workspace && workspace !== getWorkspace(sessionId)) throw new Error('Workspace selection changed. Request access again.');
+      if (workspaceChanged()) throw new Error('Workspace selection or model destination changed. Request access again.');
       if (!isGranted) {
         throw new PermissionDeniedError(`Permission denied for ${tool.name}`);
       }
@@ -280,9 +296,16 @@ export class ToolRegistry {
         details: { duration_ms },
       });
 
-      if (attachment && attachment !== findAttachment(input, context)) {
-        return context.signal.aborted ? cancelled : { success: false, output: null,
-          error: 'Attachment access changed. Select it again.', duration_ms };
+      // The audit write above can yield to a cancel, disconnect, or folder
+      // replacement. Recheck grants immediately before handing any output back
+      // to the model, not just before the File read.
+      if (context.signal.aborted) return cancelled;
+      if (workspaceChanged()) {
+        return { success: false, output: null, error: 'Workspace selection or model destination changed. Request access again.', duration_ms };
+      }
+      if (attachment && (attachment !== findAttachment(input, context)
+        || attachmentDestination !== context.attachmentDestination?.())) {
+        return { success: false, output: null, error: 'Attachment access changed. Select it again.', duration_ms };
       }
       return { ...result, duration_ms };
     } catch (e: any) {

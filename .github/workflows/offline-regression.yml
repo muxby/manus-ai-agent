@@ -48,6 +48,6 @@ jobs:
           tests/e2e/composer-tool-loop.spec.ts tests/e2e/permission-prompt.spec.ts tests/e2e/native-window-chrome.spec.ts tests/e2e/header-popovers.spec.ts
           tests/e2e/model-setup.spec.ts tests/e2e/onboarding.spec.ts tests/e2e/composer-attachment-state.spec.ts
           tests/e2e/workspace-folder.spec.ts tests/e2e/window-preview.spec.ts tests/e2e/session-context.spec.ts tests/e2e/attachment-read.spec.ts tests/e2e/workflow-draft.spec.ts tests/e2e/sidebar-export.spec.ts
-          tests/e2e/recorded-metrics.spec.ts tests/e2e/workflow-run.spec.ts tests/e2e/local-mcp.spec.ts tests/e2e/about-updates.spec.ts tests/e2e/local-voice.spec.ts tests/e2e/default-tool-catalog.spec.ts tests/e2e/plugin-inventory.spec.ts
+          tests/e2e/recorded-metrics.spec.ts tests/e2e/workflow-run.spec.ts tests/e2e/local-mcp.spec.ts tests/e2e/about-updates.spec.ts tests/e2e/local-voice.spec.ts tests/e2e/default-tool-catalog.spec.ts tests/e2e/plugin-inventory.spec.ts tests/e2e/app-shortcuts.spec.ts tests/e2e/literal-settings-search.spec.ts
         env:
           MANUS_TEST_BASE_URL: http://127.0.0.1:3000

@@ -71,10 +71,17 @@ export interface ToolResult {
   duration_ms: number;
 }
 
+export interface WorkspaceDestination {
+  readonly provider: string;
+  readonly model: string;
+  readonly endpoint: string;
+}
+
 export interface ToolContext {
   sessionId: string;
   attachmentTaskId?: string;
   attachmentDestination?: () => string | undefined;
+  workspaceDestination?: () => WorkspaceDestination | undefined;
   workingDirectory: string;
   onProgress: (message: string) => void;
   signal: AbortSignal;
