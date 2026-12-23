@@ -331,27 +331,16 @@ SQLite via `rusqlite` in Rust, accessed via IPC from frontend. DB path: `%APPDAT
 
 ## Setup & Installation
 
-### Prerequisites
+Use the [Windows quick start](README.md#windows-quick-start) for the required Node, Rust/MSVC, C++ Build Tools and WebView2 setup. For other operating systems, use the [Tauri 2 system prerequisites](https://v2.tauri.app/start/prerequisites/). Do not install a separate global Tauri CLI.
 
-- **Node.js** 18+
-- **Rust** (latest stable) — install via [rustup.rs](https://rustup.rs)
-- **Tauri CLI v2**:
-  ```bash
-  npm install -D @tauri-apps/cli
-  # Or: cargo install tauri-cli
-  ```
+From the project root, install the exact dependency tree and check the project's [Tauri CLI](https://v2.tauri.app/reference/cli/):
 
-### Install Dependencies
-
-```bash
-npm install
+```powershell
+npm.cmd ci --ignore-scripts
+npm.cmd run tauri -- --version
 ```
 
-### Build the Rust Backend
-
-```bash
-cd src-tauri && cargo build
-```
+Use `npm` instead of `npm.cmd` on macOS or Linux. The script-free install does not compile optional Node-native modules. Desktop compilation uses Rust dependencies locked in `src-tauri/Cargo.lock`; it is separate from a frontend build.
 
 ---
 
@@ -381,31 +370,23 @@ Settings → AI Models → select provider and model. Models are configured per-
 
 ## Running
 
-### Development
+### Choose a mode
 
-```bash
-# Start Tauri dev build (Rust + Vite)
-npm run tauri dev
+- Browser preview: `npm.cmd run dev`, then visit http://127.0.0.1:1420.
+- Desktop development: `npm.cmd run tauri:dev`. It starts its own Vite server, so stop any separately running preview first.
+- Web assets only: `npm.cmd run build`.
+- Native release executable, without an installer: `npm.cmd run tauri:build -- --no-bundle -- --locked`. Unless `CARGO_TARGET_DIR` is overridden locally, look under `src-tauri/target/release/`. Compiling an executable does not prove that it launches or that native commands work on the desktop.
 
-# Or just the frontend (no Rust)
-npm run dev
+### Quality checks
+
+```powershell
+npm.cmd run lint
+npm.cmd exec -- vitest run
+npm.cmd exec -- playwright install chromium
+npm.cmd exec -- playwright test
 ```
 
-### Production Build
-
-```bash
-npm run tauri build
-```
-
-Output: `.exe` (Windows), `.app` (macOS), or Linux binary in `src-tauri/target/release/`.
-
-### Quality Checks
-
-```bash
-npm run lint     # TypeScript type check
-npx vitest       # Unit tests
-npx playwright test   # E2E tests (requires dev server running)
-```
+The Playwright config starts a local test server. The browser cannot exercise a real Tauri window, OS keychain, or system cursor. Test those separately with a disposable local workspace.
 
 ---
 
@@ -427,7 +408,7 @@ npx playwright test   # E2E tests (requires dev server running)
 | Feature | Status |
 |---|---|
 | Browser automation (`src/tools/browser/`) | Empty stub — no CDP/Puppeteer |
-| Computer use tools (mouse/keyboard) | Simulated only |
+| Computer use | Native movement and keyboard wrappers exist; screen recognition is unavailable and Find and Click is disabled. |
 | MCP client (stdio transport) | Stubbed — no real process spawning |
 | MCP client (HTTP/SSE transport) | Stubbed |
 | Google provider | Declared but not implemented |
@@ -458,13 +439,13 @@ npx playwright test   # E2E tests (requires dev server running)
 
 ### Rust build fails
 
-1. Ensure Rust is installed: `rustc --version`
-2. Update Rust: `rustup update`
-3. Install Tauri dependencies: `npm run tauri build` will auto-install needed system libs
+1. Check the active Rust toolchain: `rustc --version` and `rustup show active-toolchain` (use MSVC on Windows).
+2. Install any missing [platform prerequisites](https://v2.tauri.app/start/prerequisites/); the app does not install system libraries.
+3. Reopen your terminal, rerun the project CLI version check and retry the native command from the repository root.
 
 ### File operations fail
 
-File tools are sandboxed. Default allowed paths: `$HOME` and `/tmp`. If a file operation fails, the path may be outside the sandbox. Custom sandbox roots can be configured in `src/tools/filesystem/index.ts`.
+Check the selected workspace, the requested path, the OS user’s permissions, and the approval dialog. Native commands run with your OS permissions: the existence of a UI prompt or a path setting does not establish complete native confinement.
 
 ### Database locked
 
