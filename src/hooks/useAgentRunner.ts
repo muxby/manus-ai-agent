@@ -3,6 +3,7 @@ import { listen, agentIPC } from '../lib/tauri';
 import { getApiKey } from '../store/useSettingsStore';
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
+import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
 import { AgentEvent, ModelConfig } from '../agent-core/types';
@@ -198,11 +199,35 @@ export function useAgentRunner() {
             timestamp: Date.now(),
           });
         });
+        const plan = selectTeam(text);
+        if (!plan.objective) throw new Error('Enter a task after the team command.');
+        let heldFinal: Extract<AgentEvent, {type: 'final_answer'}> | undefined;
+        let usedTools = false;
+        let failedTool: string | undefined;
         const agent = new Agent(provider, globalRegistry, null, (event: AgentEvent) => {
-          if (isCurrent()) void agentIPC.emitEvent(event);
+          if (!isCurrent()) return;
+          if (event.type === 'tool_result') {
+            usedTools = true;
+            if (!event.success) failedTool = event.toolName;
+          }
+          if (plan.reviewers.length && event.type === 'final_answer') {
+            // A queue item must not finish until all reviews are finished.
+            heldFinal = event;
+          } else {
+            void agentIPC.emitEvent(event);
+          }
         });
         agentRef.current = agent;
-        await agent.run(text, { sessionId, signal: ac.signal });
+        await agent.run(plan.primaryTask, { sessionId, signal: ac.signal });
+        if (!isCurrent() || !heldFinal) return;
+        const final = heldFinal;
+        // Never send failed/denied tool attempts into another generation
+        // that might reframe them as successful.
+        const content = failedTool
+          ? final.content + '\n\nAt least one '+failedTool+' attempt did not complete; additional review skipped.'
+          : await reviewDraft(plan, final.content, provider, ac.signal,
+              e => isCurrent() ? agentIPC.emitEvent({...e, timestamp: Date.now()}) : undefined, usedTools);
+        if (isCurrent()) await agentIPC.emitEvent({...final, content, timestamp: Date.now()});
       } catch (err: any) {
         if (!isCurrent()) return;
         await agentIPC.emitEvent({

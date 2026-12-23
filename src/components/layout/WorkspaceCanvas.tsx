@@ -38,6 +38,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import {
@@ -306,6 +307,32 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const { events, tokensUsed, currentThought, status: agentStatus, isRunning, executeTask, abort } = useAgentStream();
   const wordCount = inputValue.trim() ? inputValue.trim().split(/\s+/).length : 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const [folderFeedback, setFolderFeedback] = useState('');
+  const [, refreshFolder] = useState(0);
+  const folder = getWorkspace(currentSessionId);
+  const chooseFolder = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files;
+    if (!files?.length) return;
+    const id = currentSessionId || crypto.randomUUID();
+    try {
+      selectWorkspace(id, files);
+      if (!currentSessionId) {
+        addSession({ id, title: 'Workspace session', status: 'idle', timestamp: Date.now() });
+        setCurrentSession(id);
+      }
+      setEnabledContext(prev => prev.includes('workspace') ? prev : [...prev, 'workspace']);
+      setFolderFeedback('');
+      refreshFolder(n => n + 1);
+    } catch (error) {
+      setFolderFeedback(error instanceof Error ? error.message : 'Could not select folder.');
+    } finally { event.target.value = ''; }
+  };
+  const forgetFolder = () => {
+    if (currentSessionId) revokeWorkspace(currentSessionId);
+    setFolderFeedback('');
+    refreshFolder(n => n + 1);
+  };
   const processedEventCountRef = useRef(0);
   const activeTaskPayloadRef = useRef('');
   const activeSessionId = activeRunSessionId || currentSessionId;
@@ -679,11 +706,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const selectedContext = CONTEXT_OPTIONS.filter(option => enabledContext.includes(option.id));
 
   const applyAgentProfile = (profile: AgentProfile) => {
+    if (profile.defaultContext.length && !profile.defaultContext.includes('workspace')) forgetFolder();
     setActiveMode(profile.defaultMode);
     setEnabledContext(profile.defaultContext.length > 0 ? profile.defaultContext : ['workspace']);
   };
 
   const toggleContext = (id: string) => {
+    if (id === 'workspace' && enabledContext.includes(id) && enabledContext.length > 1) forgetFolder();
     setEnabledContext(prev => {
       if (prev.includes(id)) {
         return prev.length === 1 ? prev : prev.filter(item => item !== id);
@@ -719,6 +748,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       modeLine,
       'Enabled context:',
       ...contextLines,
+      folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files.' : '',
       attachedFiles.length > 0 ? 'Attached references:' : '',
       ...fileLines,
       '',
@@ -1144,6 +1174,20 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
               )}
             </AnimatePresence>
 
+            <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+              <input ref={folderInputRef} aria-label="Select workspace folder" type="file" multiple
+                {...{ webkitdirectory: '' }} className="hidden" onChange={chooseFolder} />
+              <button type="button" className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary"
+                onClick={() => folderInputRef.current?.click()}
+                title="Select one folder for read-only access in this session. Approved reads may send file text to your configured model.">
+                <FolderOpen size={14} />{folder ? 'Change workspace folder' : 'Choose workspace folder'}
+              </button>
+              {folder && <>
+                <span>{folder.label} · {folder.files.size} eligible text {folder.files.size === 1 ? 'file' : 'files'} · read only</span>
+                <button type="button" className="underline" onClick={forgetFolder}>Disconnect folder</button>
+              </>}
+              {folderFeedback && <span role="status">{folderFeedback}</span>}
+            </div>
             {attachedFiles.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
                 {attachedFiles.map((file, index) => (
