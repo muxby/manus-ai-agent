@@ -1,7 +1,7 @@
 
 import React, { useRef, useEffect } from 'react';
-import { Send, Paperclip, Mic } from 'lucide-react';
-import { useAgentStore } from '../../store/useAgentStore';
+import { Send, Paperclip } from 'lucide-react';
+import { VoiceInputButton } from '../voice/VoiceInputButton';
 
 interface TaskInputBarProps {
   onSubmit: (message: string, files?: File[]) => void;
@@ -52,13 +52,7 @@ export const TaskInputBar: React.FC<TaskInputBarProps> = ({ onSubmit, isLoading 
           >
             <Paperclip size={20} />
           </button>
-          <button
-            type="button"
-            className="p-2 hover:bg-hover-strong rounded transition"
-            title="Voice input"
-          >
-            <Mic size={20} />
-          </button>
+          <VoiceInputButton onTranscription={text => setMessage(prev => prev + (prev.trim() ? ' ' : '') + text)} />
           <button
             type="submit"
             disabled={isLoading || !message.trim()}

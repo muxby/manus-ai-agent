@@ -1,211 +1,116 @@
+// Manual dictation only. Audio never goes through an AI provider or a configured HTTP proxy in Manus.
+export const VOICE_ORIGIN = 'http://127.0.0.1:8178';
+export const MAX_SECONDS = 30;
+const SAMPLE_RATE = 16_000;
+const MAX_FRAMES = SAMPLE_RATE * MAX_SECONDS;
+const workletUrl = new URL('./pcm-capture.js?no-inline', import.meta.url).href;
 
-
-
-export interface TranscriptionResult {
-  text: string;
-  confidence?: number;
-  language?: string;
-}
-
-export interface STTBackend {
-  start(): Promise<void>;
-  stop(): Promise<TranscriptionResult>;
-  isReady(): boolean;
-  onAudioData(pcm: Float32Array): void;
-}
-
-// Worklet code to capture PCM
-const workletCode = `
-  class PCMProcessor extends AudioWorkletProcessor {
-    process(inputs, outputs, parameters) {
-      const input = inputs[0];
-      if (input.length > 0) {
-        const channelData = input[0];
-        // Send PCM data back to main thread
-        this.port.postMessage(channelData);
-      }
-      return true;
+async function localJson(path: '/health' | '/inference', init: RequestInit, limit: number): Promise<Record<string, unknown>> {
+  const response = await fetch(VOICE_ORIGIN + path, {
+    ...init, redirect: 'error', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
+  });
+  if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) {
+    throw new Error(response.status === 503 ? 'The speech model is still loading.' : 'The local speech service did not return a valid result.');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('The speech service returned an empty response.');
+  const decoder = new TextDecoder();
+  let text = '', bytes = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      bytes += part.value.length;
+      if (bytes > limit) { await reader.cancel(); throw new Error('Local speech response is too large.'); }
+      text += decoder.decode(part.value, { stream: true });
     }
-  }
-  registerProcessor('pcm-processor', PCMProcessor);
-`;
-
-export class LocalWhisperBackend implements STTBackend {
-  private transcriber: any = null;
-  private audioChunks: Float32Array[] = [];
-
-  constructor() {
-    this.init();
-  }
-
-  private async init() {
-    // Mocked out to prevent crash
-    this.transcriber = "mocked";
-  }
-
-  isReady() {
-    return this.transcriber !== null;
-  }
-
-  async start() {
-    this.audioChunks = [];
-  }
-
-  onAudioData(pcm: Float32Array) {
-    this.audioChunks.push(new Float32Array(pcm));
-  }
-
-  async stop(): Promise<TranscriptionResult> {
-    if (!this.transcriber) throw new Error('Local Whisper not ready');
-    // Return dummy text
-    return { text: "Voice transcription mocked locally.", confidence: 1 };
-  }
+    const parsed: unknown = JSON.parse(text + decoder.decode());
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid speech response.');
+    return parsed as Record<string, unknown>;
+  } finally { reader.releaseLock(); }
 }
 
+export async function checkSpeechService(signal: AbortSignal): Promise<void> {
+  const result = await localJson('/health', { method: 'GET', signal }, 1024);
+  if (result?.status !== 'ok') throw new Error('Start whisper-server with a loaded model first.');
+}
 
-export class WhisperAPIBackend implements STTBackend {
+export async function transcribeLocally(wav: Blob, signal: AbortSignal): Promise<string> {
+  const body = new FormData();
+  body.append('file', wav, 'dictation.wav');
+  body.append('response_format', 'json');
+  const result = await localJson('/inference', { method: 'POST', body, signal }, 32_768);
+  const text = typeof result?.text === 'string' ? result.text.trim() : '';
+  if (!text || text.length > 8_192) throw new Error('No usable speech was recognized. Try recording again.');
+  return text;
+}
+
+function encodeWav(chunks: Float32Array[], frames: number): Blob {
+  if (frames < SAMPLE_RATE / 4) throw new Error('The recording was too short. Try again.');
+  const bytes = new ArrayBuffer(44 + frames * 2), v = new DataView(bytes);
+  const word = (at: number, word: string) => { for (let i = 0; i < word.length; i++) v.setUint8(at + i, word.charCodeAt(i)); };
+  word(0, 'RIFF'); v.setUint32(4, 36 + frames * 2, true); word(8, 'WAVE'); word(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, SAMPLE_RATE, true); v.setUint32(28, SAMPLE_RATE * 2, true); v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true); word(36, 'data'); v.setUint32(40, frames * 2, true);
+  let index = 44, power = 0;
+  for (const chunk of chunks) for (const sample of chunk) {
+    const value = Math.max(-1, Math.min(1, sample));
+    power += value * value;
+    v.setInt16(index, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+    index += 2;
+  }
+  if (Math.sqrt(power / frames) < 0.0002) throw new Error('No audible input was recorded. Check your microphone.');
+  return new Blob([bytes], { type: 'audio/wav' });
+}
+
+export class VoiceRecorder {
+  private ctx?: AudioContext;
+  private stream?: MediaStream;
+  private node?: AudioWorkletNode;
   private chunks: Float32Array[] = [];
+  private count = 0;
+  private cancelled = false;
 
-  isReady() {
-    return true; // API is always ready
+  async start(onLimit: () => void): Promise<void> {
+    if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode)
+      throw new Error('Microphone recording is not supported in this app window.');
+    try {
+      const ctx = this.ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+      // Initiate resume during the explicit Record gesture, before the permission prompt.
+      const resumed = ctx.resume();
+      void resumed.catch(() => {});
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+      if (this.cancelled) { stream.getTracks().forEach(t => t.stop()); throw new Error('Recording cancelled.'); }
+      this.stream = stream;
+      await resumed;
+      await ctx.audioWorklet.addModule(workletUrl);
+      if (this.cancelled) throw new Error('Recording cancelled.');
+      if (ctx.sampleRate !== SAMPLE_RATE) throw new Error('This device cannot capture the required 16 kHz audio.');
+      const node = this.node = new AudioWorkletNode(ctx, 'manus-local-dictation', { channelCount: 1, channelCountMode: 'explicit' });
+      node.port.onmessage = ({ data }) => {
+        if (this.cancelled || !(data instanceof Float32Array)) return;
+        const len = Math.min(MAX_FRAMES - this.count, data.length);
+        if (len <= 0) return;
+        this.chunks.push(data.subarray(0, len)); this.count += len;
+        if (this.count === MAX_FRAMES) onLimit();
+      };
+      ctx.createMediaStreamSource(stream).connect(node);
+      node.connect(ctx.destination); // The worklet only copies its input to the message port; its output is silence.
+    } catch (error) { this.cancel(); throw error; }
   }
 
-  async start() {
-    this.chunks = [];
+  stop(): Blob {
+    try { return encodeWav(this.chunks, this.count); }
+    finally { this.cancel(); }
   }
 
-  onAudioData(pcm: Float32Array) {
-    this.chunks.push(new Float32Array(pcm));
-  }
-
-  async stop(): Promise<TranscriptionResult> {
-    const totalLength = this.chunks.reduce((acc, chunk) => acc + chunk.length, 0);
-    const audioData = new Float32Array(totalLength);
-    let offset = 0;
-    for (const chunk of this.chunks) {
-      audioData.set(chunk, offset);
-      offset += chunk.length;
-    }
-
-    const wavBlob = this.encodeWAV(audioData, 16000);
-    const file = new File([wavBlob], 'audio.wav', { type: 'audio/wav' });
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('model', 'whisper-1');
-
-    const result = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${(import.meta as any).env?.VITE_OPENAI_API_KEY || ''}` // Ensure you have OPENAI_API_KEY set or handled elsewhere
-      },
-      body: formData
-    });
-
-    if (!result.ok) {
-       console.warn('Whisper API failed, falling back...');
-       throw new Error('API request failed');
-    }
-
-    const json = await result.json();
-    return { text: json.text, confidence: 1, language: json.language };
-  }
-
-  private encodeWAV(samples: Float32Array, sampleRate: number): Blob {
-    const buffer = new ArrayBuffer(44 + samples.length * 2);
-    const view = new DataView(buffer);
-
-    const writeString = (v: DataView, offset: number, string: string) => {
-      for (let i = 0; i < string.length; i++) {
-        v.setUint8(offset + i, string.charCodeAt(i));
-      }
-    };
-
-    writeString(view, 0, 'RIFF');
-    view.setUint32(4, 36 + samples.length * 2, true);
-    writeString(view, 8, 'WAVE');
-    writeString(view, 12, 'fmt ');
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    writeString(view, 36, 'data');
-    view.setUint32(40, samples.length * 2, true);
-
-    let offset = 44;
-    for (let i = 0; i < samples.length; i++, offset += 2) {
-      let s = Math.max(-1, Math.min(1, samples[i]));
-      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
-    }
-
-    return new Blob([view], { type: 'audio/wav' });
+  cancel(): void {
+    this.cancelled = true;
+    this.stream?.getTracks().forEach(track => track.stop()); this.stream = undefined;
+    if (this.node) { this.node.port.onmessage = null; this.node.port.close(); this.node.disconnect(); this.node = undefined; }
+    if (this.ctx && this.ctx.state !== 'closed') void this.ctx.close().catch(() => {});
+    this.ctx = undefined;
+    this.chunks = []; this.count = 0;
   }
 }
-
-export class SpeechToText {
-  private backend: STTBackend;
-  private audioCtx: AudioContext | null = null;
-  private mediaStream: MediaStream | null = null;
-  private workletNode: AudioWorkletNode | null = null;
-  public analyserNode: AnalyserNode | null = null;
-
-  constructor() {
-    // Determine backend - use local for now, could switch based on settings
-    this.backend = new LocalWhisperBackend();
-  }
-
-  isSupported(): boolean {
-    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
-  }
-
-  async startRecording() {
-    if (!this.backend.isReady()) {
-      console.log('Backend not ready yet');
-    }
-
-    this.audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
-
-    const blob = new Blob([workletCode], { type: 'application/javascript' });
-    const url = URL.createObjectURL(blob);
-    await this.audioCtx.audioWorklet.addModule(url);
-
-    this.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const source = this.audioCtx.createMediaStreamSource(this.mediaStream);
-
-    this.analyserNode = this.audioCtx.createAnalyser();
-    this.analyserNode.fftSize = 256;
-    source.connect(this.analyserNode);
-
-    this.workletNode = new AudioWorkletNode(this.audioCtx, 'pcm-processor');
-    this.workletNode.port.onmessage = (e) => {
-      this.backend.onAudioData(e.data);
-    };
-
-    source.connect(this.workletNode);
-    this.workletNode.connect(this.audioCtx.destination); // Required for worklet to process
-
-    await this.backend.start();
-  }
-
-  async stopRecording(): Promise<TranscriptionResult> {
-    if (this.mediaStream) {
-      this.mediaStream.getTracks().forEach(t => t.stop());
-    }
-    if (this.workletNode) {
-      this.workletNode.disconnect();
-    }
-    if (this.analyserNode) {
-      this.analyserNode.disconnect();
-    }
-    if (this.audioCtx) {
-      await this.audioCtx.close();
-    }
-
-    return await this.backend.stop();
-  }
-}
-
-export const stt = new SpeechToText();
-
