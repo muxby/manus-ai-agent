@@ -64,6 +64,12 @@ In the desktop app, choose **Choose output folder** in the composer and select a
 
 **Disconnect output folder** or reloading the app clears the selection. Text-only mode does not offer this tool. Browser mode remains read-only because its folder API does not provide the same exclusive creation guarantee.
 
+## Local text workflows
+
+Open **Workflows**. The sample counts words. For a richer workflow, draw one chain from **Text input** through **Normalize whitespace** and/or **Create slug**, with an optional **Word count** at the end. For example, `Text input → Normalize whitespace → Create slug` turns a pasted heading into a URL-friendly slug.
+
+**Run Now** starts the chain. Each step requires its own one-time approval; denying or stopping a later step discards the final output. The editor accepts up to six steps after the input, with no branching or cycles. These tools run locally and do not call a model, shell, or external service. **Save** stores the diagram on this device only, not the submitted text or result. Diagram-only nodes, schedules, and webhooks do not execute.
+
 ## Project checks
 
 From the root, run `npm.cmd run lint` for TypeScript and `npm.cmd exec -- vitest run` for the unit suite. Browser tests and unit tests are useful but do not verify a physical Windows launch or OS-level permissions. See [GUIDE.md](GUIDE.md#setup--installation) for setup and troubleshooting.

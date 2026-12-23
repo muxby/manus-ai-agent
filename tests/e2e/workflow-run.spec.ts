@@ -12,7 +12,7 @@ test('a manual local workflow counts real words only after its scoped approval',
   await page.getByRole('button', { name: /skip setup/i }).click();
   await page.getByRole('button', { name: 'Workflows', exact: true }).click();
 
-  const input = page.getByLabel('Text to count', { exact: true });
+  const input = page.getByLabel('Input text', { exact: true });
   const run = page.getByRole('button', { name: 'Run Now', exact: true });
   const prompt = page.getByRole('dialog', { name: 'Permission Required', exact: true });
   await expect(run).toBeDisabled();
@@ -74,7 +74,7 @@ test('an unsupported step is visible but prevents execution before permission is
   await page.goto(url);
   await page.getByRole('button', { name: /skip setup/i }).click();
   await page.getByRole('button', { name: 'Workflows', exact: true }).click();
-  await page.getByLabel('Text to count', { exact: true }).fill('test input');
+  await page.getByLabel('Input text', { exact: true }).fill('test input');
   const run = page.getByRole('button', { name: 'Run Now', exact: true });
   await expect(run).toBeEnabled();
   await page.getByText('Loop', { exact: true }).dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 220, y: 100 } });
@@ -83,4 +83,74 @@ test('an unsupported step is visible but prevents execution before permission is
   await expect(page.getByRole('dialog', { name: 'Permission Required', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(run).toBeEnabled();
+});
+
+test('a saved local text chain runs in order, stops on a denied step, and needs fresh consent to rerun', async ({ page }) => {
+  const external: string[] = [];
+  const posts: string[] = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await page.route('**/*', route => {
+    const origin = new URL(route.request().url()).origin;
+    if (origin === new URL(url).origin) return route.continue();
+    external.push(route.request().url());
+    return route.abort();
+  });
+  await page.addInitScript(() => {
+    if (localStorage.getItem('manus-workflow-draft') !== null) return;
+    // Open a previously saved diagram, not a simulated runner or result.
+    localStorage.setItem('manus-workflow-draft', JSON.stringify({
+      version: 1,
+      nodes: [
+        { id: 'c', type: 'CreateSlug', data: { label: 'Create slug' }, position: { x: 250, y: 260 } },
+        { id: 'a', type: 'UserMessage', data: { label: 'Text input' }, position: { x: 250, y: 50 } },
+        { id: 'b', type: 'NormalizeWhitespace', data: { label: 'Normalize whitespace' }, position: { x: 250, y: 155 } },
+      ],
+      edges: [{ id: 'e2', source: 'b', target: 'c' }, { id: 'e1', source: 'a', target: 'b' }],
+    }));
+  });
+  await page.goto(url);
+  await page.getByRole('button', { name: /skip setup/i }).click();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  const canvas = page.getByTestId('rf__wrapper');
+  for (const name of ['Text input', 'Normalize whitespace', 'Create slug']) {
+    await expect(canvas.locator('.react-flow__node').getByText(name, { exact: true })).toBeVisible();
+  }
+  const input = page.getByLabel('Input text', { exact: true });
+  const run = page.getByRole('button', { name: 'Run Now', exact: true });
+  const prompt = page.getByRole('dialog', { name: 'Permission Required', exact: true });
+  const output = page.getByLabel('Final text', { exact: true });
+  const approve = () => prompt.getByRole('button', { name: /^Allow once/ }).click();
+  const checkStep = async (index: number, label: string, tool: string) => {
+    await expect(page.getByText(`Step ${index} of 2: ${label}. Waiting for approval or a result.`)).toBeVisible();
+    await expect(prompt.getByText(tool, { exact: true })).toBeVisible();
+    await expect(prompt.getByRole('button', { name: /^Allow always/ })).toHaveCount(0);
+    await expect(output).toHaveCount(0);
+  };
+  await input.fill(' \t Field notes   for\n Tuesday! ');
+  await run.click();
+  await checkStep(1, 'Normalize whitespace', 'Workflow.normalizeWhitespace');
+  await approve();
+  await checkStep(2, 'Create slug', 'Utility.slugify');
+  await prompt.getByRole('button', { name: /^Deny/ }).click();
+  await expect(page.getByText(/Step 2 \(Create slug\) was denied/)).toBeVisible();
+  await expect(output).toHaveCount(0);
+
+  await run.click();
+  await checkStep(1, 'Normalize whitespace', 'Workflow.normalizeWhitespace');
+  await approve();
+  await checkStep(2, 'Create slug', 'Utility.slugify');
+  await approve();
+  await expect(output).toHaveText('field-notes-for-tuesday');
+
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const saved = await page.evaluate(() => localStorage.getItem('manus-workflow-draft'));
+  expect(saved).not.toContain('field-notes-for-tuesday');
+  expect(saved).not.toContain('Field notes');
+  await page.reload();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  await expect(canvas.locator('.react-flow__node').getByText('Create slug', { exact: true })).toBeVisible();
+  await expect(input).toHaveValue('');
+  await expect(output).toHaveCount(0);
+  expect(posts).toEqual([]);
+  expect(external).toEqual([]);
 });

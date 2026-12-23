@@ -2,7 +2,7 @@ import { addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react';
 import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/react';
 
 export const WORKFLOW_DRAFT_KEY = 'manus-workflow-draft';
-const kinds = ['UserMessage', 'ToolCall', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
+const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'CreateSlug', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
 type WorkflowNode = Node<{ label: string }, WorkflowNodeKind>;
 export type WorkflowGraph = { nodes: WorkflowNode[]; edges: Edge[] };

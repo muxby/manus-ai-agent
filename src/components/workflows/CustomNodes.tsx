@@ -3,7 +3,7 @@
 
 import React from 'react';
 import { Handle, Position } from '@xyflow/react';
-import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow } from 'lucide-react';
+import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, AlignLeft, Link2 } from 'lucide-react';
 
 const BaseNode: React.FC<{
   title: string;
@@ -11,7 +11,9 @@ const BaseNode: React.FC<{
   colorClass: string;
   isDiamond?: boolean;
   isCircular?: boolean;
-}> = ({ title, icon: Icon, colorClass, isDiamond, isCircular }) => {
+  isStart?: boolean;
+  isEnd?: boolean;
+}> = ({ title, icon: Icon, colorClass, isDiamond, isCircular, isStart, isEnd }) => {
   if (isDiamond) {
     return (
       <div className={`relative w-24 h-24 flex items-center justify-center rotate-45 border-2 ${colorClass} bg-bg-secondary shadow-lg rounded-sm`}>
@@ -35,23 +37,31 @@ const BaseNode: React.FC<{
   }
 
   return (
-    <div className={`min-w-[150px] px-4 py-3 rounded-xl border-l-4 ${colorClass} bg-bg-secondary shadow-lg border border-y-border-subtle border-r-border-subtle relative`}>
-      <Handle type="target" position={Position.Top} className="opacity-0 group-hover:opacity-100" />
+    <div className={`group min-w-[150px] px-4 py-3 rounded-xl border-l-4 ${colorClass} bg-bg-secondary shadow-lg border border-y-border-subtle border-r-border-subtle relative`}>
+      {!isStart && <Handle type="target" position={Position.Top} className="opacity-60 group-hover:opacity-100" />}
       <div className="flex items-center gap-2 font-semibold text-xs text-text-primary">
         <Icon size={14} className="opacity-70" />
         {title}
       </div>
-      <Handle type="source" position={Position.Bottom} className="opacity-0 group-hover:opacity-100" />
+      {!isEnd && <Handle type="source" position={Position.Bottom} className="opacity-60 group-hover:opacity-100" />}
     </div>
   );
 };
 
 export const UserMessageNode: React.FC = () => (
-  <BaseNode title="Text input" icon={MessageSquare} colorClass="border-l-blue-500" />
+  <BaseNode title="Text input" icon={MessageSquare} colorClass="border-l-blue-500" isStart />
 );
 
 export const ToolCallNode: React.FC = () => (
-  <BaseNode title="Word count" icon={Terminal} colorClass="border-l-purple-500" />
+  <BaseNode title="Word count" icon={Terminal} colorClass="border-l-purple-500" isEnd />
+);
+
+export const NormalizeWhitespaceNode = () => (
+  <BaseNode title="Normalize whitespace" icon={AlignLeft} colorClass="border-l-accent-teal" />
+);
+
+export const CreateSlugNode = () => (
+  <BaseNode title="Create slug" icon={Link2} colorClass="border-l-pink-500" />
 );
 
 export const ConditionNode: React.FC<any> = ({ data }) => (
@@ -73,6 +83,8 @@ export const SubWorkflowNode: React.FC<any> = ({ data }) => (
 export const nodeTypes = {
   UserMessage: UserMessageNode,
   ToolCall: ToolCallNode,
+  NormalizeWhitespace: NormalizeWhitespaceNode,
+  CreateSlug: CreateSlugNode,
   Condition: ConditionNode,
   Loop: LoopNode,
   Parallel: ParallelNode,

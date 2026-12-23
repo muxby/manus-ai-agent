@@ -12,6 +12,7 @@ vi.mock('../../src/lib/ipc', () => ({invoke: host.invoke}));
 import { permissionManager } from '../../src/agent-core/security/permissions';
 import { chooseOutputFolder, disconnectOutputFolder, newTextProposal } from '../../src/tools/workspace/output';
 import { globalRegistry } from '../../src/tools/registry';
+import { auditService } from '../../src/agent-core/security/audit';
 
 const id = '58ff1a55-c6e8-4dcf-8f90-7a6060453f66';
 const sessionId = 'selected-output-session';
@@ -69,6 +70,41 @@ describe('workspace output frontend gate (desktop IPC fixture)', () => {
     await expect(create()).resolves.toMatchObject({success:false,errorCode:'permission_denied'});
     expect(deny).toHaveBeenCalledOnce();
     expect(host.invoke.mock.calls.map(call=>call[0])).toEqual(['workspace_pick_output']);
+  });
+
+  it('keeps manual workflow tools and native output approval in separate capability paths', async () => {
+    await chooseOutputFolder(sessionId);
+    const granted = responses({ granted: true, scope: 'once' });
+    const toolNames = globalRegistry.getAll().map(tool => tool.name);
+    expect(toolNames).toContain('Workspace.createText');
+    expect(toolNames).not.toContain('Workflow.normalizeWhitespace');
+
+    // A valid native selection/run plus a valid output proposal cannot enter
+    // through the manual workflow route.
+    await expect(globalRegistry.execute('Workspace.createText', { name: 'fixture.txt', text },
+      ctx(), 'interactive-text-workflow')).resolves.toMatchObject({ success: false, error: 'Unsupported workflow tool.' });
+    await expect(globalRegistry.execute('Workflow.normalizeWhitespace', { text }, ctx()))
+      .resolves.toMatchObject({ success: false });
+    expect(granted).not.toHaveBeenCalled();
+    expect(host.invoke.mock.calls.map(call => call[0])).toEqual(['workspace_pick_output']);
+
+    await expect(globalRegistry.execute('Workflow.normalizeWhitespace', { text: ' test   words ' },
+      ctx(), 'interactive-text-workflow')).resolves.toMatchObject({ success: true, output: 'test words' });
+    expect(granted.mock.calls[0][0]).toMatchObject({ category: 'workflow:normalize-whitespace', onceOnly: true });
+    expect(granted.mock.calls[0][0].preview).toBeUndefined();
+    expect(host.invoke.mock.calls.map(call => call[0])).toEqual(['workspace_pick_output']);
+
+    await expect(create()).resolves.toMatchObject({ success: true, output: { name: 'fixture.txt' } });
+    expect(granted.mock.calls[1][0]).toMatchObject({
+      category: 'workspace:new-text', onceOnly: true, preview: { target: '/sandbox/selected/fixture.txt', content: text },
+    });
+    expect(host.invoke.mock.calls.map(call => call[0])).toEqual(['workspace_pick_output', 'workspace_create_new_text']);
+    const logs = await auditService.getLogs();
+    expect(logs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tool_name: 'Workflow.normalizeWhitespace', actor: 'manual-workflow', success: true }),
+      expect.objectContaining({ tool_name: 'Workspace.createText', actor: 'agent', success: true }),
+    ]));
+    expect(JSON.stringify(logs)).not.toContain('test words');
   });
 
   it('uses only the immutable approved preview and waits for a native receipt', async () => {

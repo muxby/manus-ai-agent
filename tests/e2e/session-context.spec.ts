@@ -88,11 +88,21 @@ test('reloaded same-session follow-up receives chat only, no unrelated sessions 
   expect(JSON.stringify(wire)).not.toContain('Count the words');
   expect(JSON.stringify(wire)).not.toContain('Observation:');
 
-  await page.getByRole('button',{name:/New Session.*Ctrl/i}).click();
-  const templates = page.getByRole('heading',{name:'Session Templates'});
-  if (await templates.isVisible()) await page.getByRole('button',{name:/Content Writing Write blog/}).click();
+  const sessionId = () => page.evaluate((): string | null =>
+    JSON.parse(localStorage.getItem('manus-agent-store') ?? '{}').state?.currentSessionId ?? null);
+  const originalSession = await sessionId();
+  expect(originalSession).toBeTruthy();
+  await page.getByRole('button',{name:'New Session',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Session Templates',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:/^Content Writing Write blog/}).click();
+  await expect.poll(async () => {
+    const selected = await sessionId();
+    return !!selected && selected !== originalSession;
+  }).toBe(true);
+  const wireBeforeSeparate = requests.length;
   await submit('/text What was the earlier note code?');
   await expect(page.getByText('Earlier note unavailable.',{exact:true}).first()).toBeVisible();
+  expect(requests).toHaveLength(wireBeforeSeparate + 1);
   const separate = requests.at(-1)!;
   expect(separate.map(message => message.role)).toEqual(['system','user']);
   expect(JSON.stringify(separate)).not.toContain(code);

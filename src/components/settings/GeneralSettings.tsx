@@ -1,174 +1,60 @@
-
-
-
-import React, { useEffect, useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
+import { FolderOpen, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
+import { useAgentStore } from '../../store/useAgentStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { useThemeStore, type ThemeMode } from '../../store/useThemeStore';
+import { getWorkspace, subscribeWorkspace } from '../../tools/workspace';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
-import { Monitor, Moon, Sun, FolderOpen, RotateCcw } from 'lucide-react';
-import { invoke } from '../../lib/tauri';
 
-export const GeneralSettings: React.FC<{ searchQuery: string }> = ({ searchQuery }) => {
-  const [theme, setTheme] = useState<'system' | 'light' | 'dark'>('system');
-  const [workingDir, setWorkingDir] = useState('~/Documents/Manus');
-  const [startupAction, setStartupAction] = useState('restore');
-  const [autosave, setAutosave] = useState('5');
-  const [language, setLanguage] = useState('en-US');
+const options = [
+  {id:'theme', text:'App theme appearance colors dark light system operating system'},
+  {id:'workingdir', text:'Default working directory workspace folder read-only selection files permission'},
+  {id:'startup', text:'Startup behavior restore open workspace previous selected session'},
+  {id:'autosave', text:'Auto-save interval minutes backup frequency session history persistence'},
+  {id:'language', text:'Language locale display English translation'},
+  {id:'reset', text:'Reset appearance theme to original default dark'},
+];
 
-  // Load actual theme
-  useEffect(() => {
-    if (theme === 'dark') document.documentElement.classList.add('dark');
-    else if (theme === 'light') document.documentElement.classList.remove('dark');
-    else {
-      if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-         document.documentElement.classList.add('dark');
-      } else {
-         document.documentElement.classList.remove('dark');
-      }
-    }
-  }, [theme]);
-
-  const items = [
-    { id: 'theme', text: 'App Theme Dark Light System mode appearance color' },
-    { id: 'workingdir', text: 'Default Working Directory Path Folder workspace where files are saved' },
-    { id: 'startup', text: 'Startup Behavior open last session new session home screen' },
-    { id: 'autosave', text: 'Auto-save Interval minutes backup frequency' },
-    { id: 'language', text: 'Language Locale selector english spanish en-us' },
-    { id: 'reset', text: 'Reset to Defaults clear settings restore' },
-  ];
-
-  const matches = useSettingsFilter(items, searchQuery);
-  const isVisible = matches.size > 0;
-
-  const handlePickDirectory = async () => {
-     // Trigger tauri open dialog
-     try {
-       const selected = await invoke('plugin:dialog|open', { directory: true, multiple: false });
-       if (selected) {
-         setWorkingDir(selected as string);
-       }
-     } catch (err) {
-       console.error("Failed to pick directory", err);
-       // Simple fallback for environments without dialogue plugin
-       setWorkingDir('/Custom/Path');
-     }
-  };
-
-  const handleReset = () => {
-    if (confirm('Are you sure you want to reset all settings to their defaults?')) {
-      alert('Settings reset to defaults.');
-    }
-  };
-
-  return (
-    <SettingsSection title="General" isVisible={isVisible}>
-      <SettingRow
-        title="App Theme"
-        description="Choose your preferred color theme or sync with your operating system."
-        isMatch={matches.has('theme')} searchQuery={searchQuery}
-      >
-        <div className="flex bg-bg-tertiary p-1 rounded-lg border border-border-subtle w-full">
-          {(['system', 'light', 'dark'] as const).map(t => (
-            <button
-              key={t}
-              onClick={() => setTheme(t)}
-              className={`flex-1 flex items-center justify-center gap-2 py-1.5 px-3 rounded-md text-xs font-semibold capitalize transition-all ${theme === t ? 'bg-bg-primary shadow-sm text-text-primary' : 'text-text-tertiary hover:text-text-secondary'}`}
-            >
-              {t === 'system' && <Monitor size={14} />}
-              {t === 'light' && <Sun size={14} />}
-              {t === 'dark' && <Moon size={14} />}
-              {t}
-            </button>
-          ))}
-        </div>
-      </SettingRow>
-
-      <SettingRow
-        title="Default Working Directory"
-        description="The default folder where new sessions save their generated files and artifacts."
-        isMatch={matches.has('workingdir')} searchQuery={searchQuery}
-      >
-        <div className="flex items-center gap-2 w-full">
-          <div className="flex-1 overflow-hidden">
-            <input
-              type="text"
-              value={workingDir}
-              readOnly
-              className="w-full bg-bg-tertiary border border-border-subtle rounded-lg py-1.5 px-3 text-xs text-text-secondary outline-none truncate font-mono"
-            />
-          </div>
-          <button
-            onClick={handlePickDirectory}
-            className="p-1.5 hover:bg-bg-tertiary rounded border border-transparent hover:border-border-subtle transition-all text-text-tertiary shrink-0"
-          >
-            <FolderOpen size={16} />
-          </button>
-        </div>
-      </SettingRow>
-
-      <SettingRow
-        title="Startup Behavior"
-        description="What should happen when you launch the application."
-        isMatch={matches.has('startup')} searchQuery={searchQuery}
-      >
-        <select
-          value={startupAction}
-          onChange={e => setStartupAction(e.target.value)}
-          className="w-full bg-bg-tertiary border border-border-subtle rounded-lg py-1.5 px-3 text-sm text-text-primary outline-none focus:border-accent-purple/40 hover:bg-bg-secondary cursor-pointer transition-colors"
-        >
-          <option value="restore">Open last session</option>
-          <option value="new">Start new session</option>
-          <option value="home">Show home screen</option>
-        </select>
-      </SettingRow>
-
-      <SettingRow
-        title="Auto-save Interval"
-        description="How often to automatically save the session state to the database."
-        isMatch={matches.has('autosave')} searchQuery={searchQuery}
-      >
-        <select
-          value={autosave}
-          onChange={e => setAutosave(e.target.value)}
-          className="w-full bg-bg-tertiary border border-border-subtle rounded-lg py-1.5 px-3 text-sm text-text-primary outline-none focus:border-accent-purple/40 hover:bg-bg-secondary cursor-pointer transition-colors"
-        >
-          <option value="1">Every 1 minute</option>
-          <option value="5">Every 5 minutes</option>
-          <option value="15">Every 15 minutes</option>
-          <option value="off">Off (Manual only)</option>
-        </select>
-      </SettingRow>
-
-      <SettingRow
-        title="Language"
-        description="Select the UI display language."
-        isMatch={matches.has('language')} searchQuery={searchQuery}
-      >
-        <select
-          value={language}
-          onChange={e => setLanguage(e.target.value)}
-          className="w-full bg-bg-tertiary border border-border-subtle rounded-lg py-1.5 px-3 text-sm text-text-primary outline-none focus:border-accent-purple/40 hover:bg-bg-secondary cursor-pointer transition-colors"
-        >
-          <option value="en-US">English (US)</option>
-          <option value="es-ES">Spanish</option>
-          <option value="fr-FR">French</option>
-          <option value="zh-CN">Chinese (Simplified)</option>
-        </select>
-      </SettingRow>
-
-      <SettingRow
-        title="Factory Reset"
-        description="Reset all settings and preferences back to their original defaults. Does not delete memory or sessions."
-        isMatch={matches.has('reset')} searchQuery={searchQuery}
-      >
-        <button
-          onClick={handleReset}
-          className="flex items-center justify-center gap-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 font-semibold py-2 px-4 rounded-lg transition-colors border border-red-500/20 w-full"
-        >
-          <RotateCcw size={14} />
-          <span className="text-sm">Reset to Defaults</span>
-        </button>
-      </SettingRow>
-
-    </SettingsSection>
-  );
-};
-
+export function GeneralSettings({ searchQuery }: { searchQuery: string }) {
+  const matches = useSettingsFilter(options, searchQuery);
+  const mode = useThemeStore(s => s.mode), setMode = useThemeStore(s => s.setMode);
+  const setView = useAgentStore(s => s.setView), sessionId = useAgentStore(s => s.currentSessionId);
+  const onboarded = useSettingsStore(s => s.onboarding_complete);
+  const [problem, setProblem] = useState('');
+  const folderLabel = useSyncExternalStore(subscribeWorkspace, () => getWorkspace(sessionId)?.label);
+  function chooseTheme(value: ThemeMode) {
+    setProblem('');
+    try { setMode(value); } catch { setProblem('This theme preference could not be saved on this device.'); }
+  }
+  const textClass = 'text-sm font-medium text-text-secondary';
+  const buttonClass = 'flex w-full items-center justify-center gap-2 rounded-lg border border-border-subtle bg-bg-tertiary px-4 py-2 text-sm font-medium text-text-secondary hover:bg-bg-secondary disabled:cursor-default disabled:opacity-50';
+  return <SettingsSection title="General" isVisible={matches.size>0}>
+    <SettingRow title="App Theme" description="Choose a fixed theme or follow the operating system. This is the same preference as the theme buttons in the app header."
+      isMatch={matches.has('theme')} searchQuery={searchQuery}>
+      <div role="group" aria-label="App theme" className="flex w-full rounded-lg border border-border-subtle bg-bg-tertiary p-1">
+        {([{value:'system',label:'System',Icon:Monitor},{value:'light',label:'Light',Icon:Sun},{value:'dark',label:'Dark',Icon:Moon}] as const).map(({value,label,Icon}) =>
+          <button type="button" key={value} aria-pressed={mode===value} onClick={()=>chooseTheme(value)}
+            className={'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-1.5 text-xs font-semibold transition-all '+(mode===value?'bg-bg-primary text-text-primary shadow-sm':'text-text-tertiary hover:text-text-secondary')}>
+            <Icon size={14}/>{label}</button>)}
+      </div>
+    </SettingRow>
+    {problem && <p role="alert" className="text-xs text-amber-400">{problem}</p>}
+    <SettingRow title="Workspace Folder" description="There is no global default folder. In the workspace, open Options, then choose a folder for read access in the current session. Opening the workspace alone does not grant access."
+      isMatch={matches.has('workingdir')} searchQuery={searchQuery}>
+      <div className="w-full space-y-2">
+        <p className="break-words text-xs text-text-tertiary">{folderLabel ? 'Selected for this session: '+folderLabel : 'No read folder is selected for this session.'}</p>
+        <button type="button" className={buttonClass} onClick={()=>setView(onboarded?'workspace':'onboarding')}><FolderOpen size={14}/>{onboarded?'Open workspace':'Return to setup'}</button>
+      </div>
+    </SettingRow>
+    <SettingRow title="Startup Behavior" description="After setup, the app opens the workspace with the last selected session, if one is saved. A different startup screen cannot be configured here."
+      isMatch={matches.has('startup')} searchQuery={searchQuery}><span className={textClass}>Workspace</span></SettingRow>
+    <SettingRow title="Session Saving" description="The app saves session and transcript changes locally. There is no configurable backup timer or manual-only mode."
+      isMatch={matches.has('autosave')} searchQuery={searchQuery}><span className={textClass}>On change</span></SettingRow>
+    <SettingRow title="Display Language" description="The interface is in English. Additional interface translations are not available in this build."
+      isMatch={matches.has('language')} searchQuery={searchQuery}><span className={textClass}>English</span></SettingRow>
+    <SettingRow title="Restore Default Theme" description="Restore Dark as the theme mode. This does not reset other preferences, access approvals, or sessions."
+      isMatch={matches.has('reset')} searchQuery={searchQuery}>
+      <button type="button" className={buttonClass} disabled={mode==='dark'} onClick={()=>chooseTheme('dark')}><RotateCcw size={14}/>Restore dark theme</button>
+    </SettingRow>
+  </SettingsSection>;
+}

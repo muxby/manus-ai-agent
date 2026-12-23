@@ -5,9 +5,18 @@
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const maxBytes = 64 * 1024;
 const maxToolsShown = 40;
+const maxSchemaBytes = 8 * 1024;
+const maxSchemaDepth = 16;
+const maxSchemaValues = 2048;
 const localHosts = ['127.0.0.1', 'localhost', '[::1]'];
 
-export interface MCPToolPreview { name: string; description?: string }
+export type MCPSchemaPreview = { json: string } | { unavailable: 'size' | 'invalid' };
+export interface MCPToolPreview {
+  name: string;
+  description?: string;
+  inputSchema: MCPSchemaPreview;
+  outputSchema?: MCPSchemaPreview;
+}
 export interface MCPDiscovery {
   serverName: string;
   protocolVersion: string;
@@ -19,6 +28,33 @@ type ObjectValue = Record<string, unknown>;
 
 function object(value: unknown): ObjectValue | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : undefined;
+}
+
+// Keep untrusted formatting characters from reversing or disguising nearby labels.
+function visibleText(value: string): string {
+  return value.replace(/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e-\u200f\u202a-\u202e\u2066-\u2069]/g,
+    char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+function schemaPreview(value: unknown): MCPSchemaPreview {
+  if (object(value)?.type !== 'object') return { unavailable:'invalid' };
+  const pending = [{ value, depth:0 }];
+  let count = 0;
+  // Bound recursion and the cost of pretty-printing before serializing received data.
+  while (pending.length) {
+    const item = pending.pop()!;
+    if (item.depth > maxSchemaDepth) return { unavailable:'size' };
+    if (++count > maxSchemaValues) return { unavailable:'size' };
+    if (typeof item.value === 'number' && !Number.isFinite(item.value)) return { unavailable:'invalid' };
+    if (item.value && typeof item.value === 'object') {
+      const children: unknown[] = Array.isArray(item.value) ? item.value : Object.values(item.value);
+      if (count + pending.length + children.length > maxSchemaValues) return { unavailable:'size' };
+      for (const child of children) pending.push({ value:child, depth:item.depth + 1 });
+    }
+  }
+  // This is never compiled/evaluated, including any $ref or media URL in the schema.
+  const json = visibleText(JSON.stringify(value, null, 2));
+  return new TextEncoder().encode(json).length > maxSchemaBytes ? { unavailable:'size' } : { json };
 }
 
 export function localMCPEndpoint(value: string): string {
@@ -167,7 +203,7 @@ export async function discoverLocalMCP(value: string, signal?: AbortSignal): Pro
     void ready.body?.cancel().catch(() => {});
     if (ready.status !== 202) throw Error('The server did not accept the MCP initialized notification.');
     const adverts = object(capabilities.tools);
-    const common = {serverName: info.name.trim().slice(0, 80), protocolVersion: version};
+    const common = {serverName: visibleText(info.name.trim().slice(0, 80)), protocolVersion: version};
     if (!adverts) return {...common, tools:[], hasMoreTools:false, advertisesTools:false};
     const list = await rpcBody(await post('tools/list', {id:2, params:{}}), 2);
     if (!Array.isArray(list.tools)) throw Error('The server did not return an MCP tools list.');
@@ -177,7 +213,12 @@ export async function discoverLocalMCP(value: string, signal?: AbortSignal): Pro
           !object(tool.inputSchema) || object(tool.inputSchema)?.type !== 'object') {
         throw Error('The server returned invalid MCP tool metadata.');
       }
-      return {name:tool.name, description:typeof tool.description === 'string' ? tool.description.slice(0, 240) : undefined};
+      return {
+        name:visibleText(tool.name),
+        description:typeof tool.description === 'string' ? visibleText(tool.description.slice(0, 240)) : undefined,
+        inputSchema:schemaPreview(tool.inputSchema),
+        outputSchema:tool.outputSchema === undefined ? undefined : schemaPreview(tool.outputSchema),
+      };
     });
     return {...common, tools, advertisesTools:true,
       hasMoreTools:list.tools.length > maxToolsShown || typeof list.nextCursor === 'string'};
