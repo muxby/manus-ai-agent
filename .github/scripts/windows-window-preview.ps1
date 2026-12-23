@@ -349,6 +349,14 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     function PreviewPress([IntPtr]$dialog, [bool]$confirm) {
         [ManusWindowPreviewSmokeNative]::ActivatePreviewButton($app.Id,$owner,$dialog,$confirm)
     }
+    function PreviewIsOwnedUiaPath($node, $ancestor, $walker, [int]$limit) {
+        for ($depth=0; $depth -le $limit; $depth++) {
+            if ($null -eq $node -or $node.Current.ProcessId -ne $app.Id) { return $false }
+            if ($node.Equals($ancestor)) { return $true }
+            $node = $walker.GetParent($node)
+        }
+        return $false
+    }
     function PreviewSelectTarget([IntPtr]$dialog) {
         if (-not [ManusWindowPreviewSmokeNative]::IsPreviewDialog($app.Id,$owner,$dialog)) {
             throw 'The native task dialog is not owned by the exact Manus window.'
@@ -357,12 +365,12 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if ($null -eq $element -or $element.Current.ProcessId -ne $app.Id) {
             throw 'UI Automation could not verify the owned native radio belongs to Manus.'
         }
-        $attempt = [ordered]@{outcome='reading-owned-uia'; visited=0; radios=0; fixture_labels=0; fixture_radios=0}
+        $attempt = [ordered]@{outcome='reading-owned-uia'; visited=0; radios=0; fixture_labels=0; fixture_radios=0; selectable_owned=0}
         $report.capture_radio_paths += $attempt
         $walker = [Windows.Automation.TreeWalker]::RawViewWalker
         $pending = New-Object 'System.Collections.Generic.Queue[object]'
         $pending.Enqueue($element)
-        $radioMatches = @()
+        $fixtureMatches = @()
         while ($pending.Count -gt 0) {
             $parent = $pending.Dequeue()
             $child = $walker.GetFirstChild($parent)
@@ -374,46 +382,76 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
                 $attempt.visited++
                 if ($child.Current.ProcessId -eq $app.Id) {
                     $fixtureLabel = [ManusWindowPreviewSmokeNative]::IsFixtureRadioLabel($child.Current.Name)
-                    if ($fixtureLabel) { $attempt.fixture_labels++ }
+                    if ($fixtureLabel) {
+                        $attempt.fixture_labels++
+                        $fixtureMatches += $child
+                    }
                     if ($child.Current.ControlType -eq [Windows.Automation.ControlType]::RadioButton) {
                         $attempt.radios++
-                        if ($fixtureLabel -and $child.Current.IsEnabled -and -not $child.Current.IsOffscreen) {
-                            $radioMatches += $child
-                        }
+                        if ($fixtureLabel) { $attempt.fixture_radios++ }
                     }
                     $pending.Enqueue($child)
                 }
                 $child = $walker.GetNextSibling($child)
             }
         }
-        $attempt.fixture_radios = $radioMatches.Count
-        if ($radioMatches.Count -gt 1) {
-            $attempt.outcome = 'uia-radio-target-ambiguous'
-            throw 'More than one UI Automation radio matched the disposable target.'
+        if ($fixtureMatches.Count -gt 1) {
+            $attempt.outcome = 'uia-fixture-label-ambiguous'
+            throw 'More than one owned UI Automation element matched the disposable target label.'
         }
-        if ($radioMatches.Count -eq 1) {
-            $target = $radioMatches[0]
-            $selection = $null
-            if ($target.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
-                $inDialog = $false
-                $ancestor = $target
-                for ($depth=0; $depth -lt 12; $depth++) {
-                    $ancestor = $walker.GetParent($ancestor)
-                    if ($null -eq $ancestor -or $ancestor.Current.ProcessId -ne $app.Id) { break }
-                    if ($ancestor.Equals($element)) { $inDialog = $true; break }
+        if ($fixtureMatches.Count -eq 1) {
+            # On Server 2025 the published label can be a text/presentation
+            # node, not RadioButton. That node alone grants no input action.
+            $anchor = $fixtureMatches[0]
+            $attempt.anchor_is_text = $anchor.Current.ControlType -eq [Windows.Automation.ControlType]::Text
+            $node = $anchor
+            $choices = @()
+            for ($depth=0; $depth -le 3; $depth++) {
+                if ($null -eq $node -or $node.Equals($element) -or
+                    $node.Current.ProcessId -ne $app.Id -or -not $node.Current.IsEnabled -or
+                    $node.Current.IsOffscreen) { break }
+                $name = $node.Current.Name
+                if ($name -and -not [ManusWindowPreviewSmokeNative]::IsFixtureRadioLabel($name)) { break }
+                $selection = $null
+                if ($node.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+                    $attempt.selectable_owned++
+                    $container = $selection.Current.SelectionContainer
+                    if (PreviewIsOwnedUiaPath $container $element $walker 12) {
+                        $choices += [pscustomobject]@{target=$node; pattern=$selection; depth=$depth}
+                    }
                 }
-                if (-not $inDialog -or -not [ManusWindowPreviewSmokeNative]::IsPreviewDialog($app.Id,$owner,$dialog) -or
-                    $target.Current.ProcessId -ne $app.Id -or -not $target.Current.IsEnabled -or
-                    $target.Current.IsOffscreen -or
-                    -not [ManusWindowPreviewSmokeNative]::IsFixtureRadioLabel($target.Current.Name)) {
-                    $attempt.outcome = 'uia-radio-target-changed'
-                    throw 'The owned native UI Automation radio changed before selection.'
+                $node = $walker.GetParent($node)
+            }
+            $attempt.verified_containers = $choices.Count
+            if ($choices.Count -gt 1) {
+                $attempt.outcome = 'uia-selection-owner-ambiguous'
+                throw 'More than one eligible owned selection item covered the disposable target label.'
+            }
+            if ($choices.Count -eq 1) {
+                $choice = $choices[0]
+                $target = $choice.target
+                $selection = $choice.pattern
+                if (-not [ManusWindowPreviewSmokeNative]::IsPreviewDialog($app.Id,$owner,$dialog) -or
+                    -not (PreviewIsOwnedUiaPath $anchor $target $walker 3) -or
+                    -not (PreviewIsOwnedUiaPath $target $element $walker 12) -or
+                    -not (PreviewIsOwnedUiaPath $selection.Current.SelectionContainer $element $walker 12) -or
+                    -not [ManusWindowPreviewSmokeNative]::IsFixtureRadioLabel($anchor.Current.Name) -or
+                    -not $target.Current.IsEnabled -or $target.Current.IsOffscreen -or
+                    ($target.Current.Name -and -not [ManusWindowPreviewSmokeNative]::IsFixtureRadioLabel($target.Current.Name))) {
+                    $attempt.outcome = 'uia-selection-owner-changed'
+                    throw 'The owned fixture label or its selection item changed before selection.'
                 }
+                $attempt.selection_depth = $choice.depth
                 $selection.Select()
-                [void](Until { $selection.Current.IsSelected } 'selected native UIA radio for the disposable target' 6)
-                $attempt.outcome = 'verified-uia-radio'
+                [void](Until {
+                    [ManusWindowPreviewSmokeNative]::IsPreviewDialog($app.Id,$owner,$dialog) -and
+                        (PreviewIsOwnedUiaPath $anchor $target $walker 3) -and $selection.Current.IsSelected
+                } 'selected native UI Automation item for the exact disposable target' 6)
+                $attempt.outcome = 'verified-uia-selection-item'
                 return
             }
+            $attempt.uia_block = if ($attempt.selectable_owned -eq 0) { 'no-selection-item-pattern' }
+                else { 'selection-container-not-owned' }
         }
         $nativeProof = [ManusWindowPreviewSmokeNative]::SelectVerifiedFixtureRadio($app.Id,$owner,$dialog)
         $attempt.native_children = $nativeProof.OwnedChildCount
@@ -421,6 +459,11 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         $attempt.native_styled_radios = $nativeProof.StyledRadioCount
         $attempt.native_readable_labels = $nativeProof.ReadableLabelCount
         $attempt.native_fixture_matches = $nativeProof.FixtureMatchCount
+        $attempt.native_outcome = $nativeProof.Outcome
+        if ($nativeProof.Outcome -cne 'verified-native-radio' -and $attempt.uia_block) {
+            $attempt.outcome = $attempt.uia_block
+            throw ('Not verified: exact owned fixture label has no verifiable selection owner (' + $attempt.uia_block + ').')
+        }
         $attempt.outcome = $nativeProof.Outcome
         if ($nativeProof.Outcome -cne 'verified-native-radio') {
             throw ('Not verified: disposable target radio could not be selected (' + $nativeProof.Outcome + ').')
