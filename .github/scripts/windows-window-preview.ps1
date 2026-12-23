@@ -5,13 +5,14 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows') { throw 'Preview smoke is only for a disposable hosted Windows VM.' }
 
-Add-Type -TypeDefinition @'
+Add-Type -ReferencedAssemblies @('System.dll','Accessibility.dll') -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using Accessibility;
 
 public static class ManusWindowPreviewSmokeNative {
     [StructLayout(LayoutKind.Sequential)]
@@ -41,6 +42,15 @@ public static class ManusWindowPreviewSmokeNative {
     private static extern IntPtr SendGetTextTimeout(
         IntPtr hwnd, uint message, IntPtr wparam, [Out] StringBuilder output,
         uint flags, uint milliseconds, out UIntPtr result);
+
+    // Use the standard MSAA object exposed for this exact native ListBox
+    // when the hosted UIA client proxy has no List/Selection semantics.
+    [DllImport("oleacc.dll", ExactSpelling=true)]
+    private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint objectId, ref Guid interfaceId,
+        [MarshalAs(UnmanagedType.Interface)] out IAccessible accessible);
+    [DllImport("oleacc.dll", ExactSpelling=true)]
+    private static extern int WindowFromAccessibleObject(
+        [MarshalAs(UnmanagedType.Interface)] IAccessible accessible, out IntPtr hwnd);
 
     private static string Text(IntPtr hwnd) {
         var text = new StringBuilder(260);
@@ -141,6 +151,172 @@ public static class ManusWindowPreviewSmokeNative {
             RegexOptions.CultureInvariant);
     }
 
+    // Read-only, bounded standard ListBox queries. The exact app-owned
+    // picker holds an immutable catalogue during its modal lifetime.
+    private static IntPtr VerifiedSingleList(int appPid, IntPtr owner, IntPtr dialog) {
+        if (!IsForegroundPreviewDialog(appPid, owner, dialog))
+            throw new InvalidOperationException("The native list no longer belongs to the foreground picker.");
+        IntPtr list = VerifiedDialogControl(appPid, owner, dialog, 2001);
+        int style = GetWindowLong(list, -16 /* GWL_STYLE */);
+        // No sorted/owner-drawn/multi/extended/no-data/no-selection list.
+        // Its rows have string labels and one explicit selection.
+        if ((style & 0x683a) != 0 || (style & 1 /* LBS_NOTIFY */) == 0)
+            throw new InvalidOperationException("The owned picker is not a standard single-selection list.");
+        return list;
+    }
+
+    private static int ListRead(IntPtr list, uint message, int row) {
+        if (message != 0x018b /* LB_GETCOUNT */ && message != 0x0188 /* LB_GETCURSEL */ &&
+            message != 0x018a /* LB_GETTEXTLEN */ && message != 0x0199 /* LB_GETITEMDATA */)
+            throw new InvalidOperationException("Only read-only native list state queries are supported.");
+        UIntPtr result;
+        if (SendMessageTimeoutW(list, message, new IntPtr(row), IntPtr.Zero,
+            0x0002 /* SMTO_ABORTIFHUNG */ | 0x0020 /* SMTO_ERRORONEXIT */, 250, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("The exact native list did not answer a bounded state query.");
+        ulong value = result.ToUInt64();
+        if (value == UInt64.MaxValue || value == UInt32.MaxValue) return -1; // LB_ERR
+        if (value > Int32.MaxValue) throw new InvalidOperationException("The exact native list state was invalid.");
+        return (int)value;
+    }
+
+    private static int ListCount(IntPtr list) {
+        int count = ListRead(list, 0x018b /* LB_GETCOUNT */, 0);
+        if (count < 1 || count > 20)
+            throw new InvalidOperationException("The native list extent was not verified.");
+        return count;
+    }
+
+    private static int ListSelection(IntPtr list, int count) {
+        int selection = ListRead(list, 0x0188 /* LB_GETCURSEL */, 0);
+        if (selection < -1 || selection >= count)
+            throw new InvalidOperationException("The native list selection was outside its verified extent.");
+        return selection;
+    }
+
+    private static string ListLabel(IntPtr list, int row) {
+        const int capacity = 260;
+        int chars = ListRead(list, 0x018a /* LB_GETTEXTLEN */, row);
+        if (chars < 1 || chars >= capacity)
+            throw new InvalidOperationException("The native list label extent was not verified.");
+        var label = new StringBuilder(capacity);
+        UIntPtr length;
+        // System message below WM_USER; standard string list, not owner-drawn.
+        if (SendGetTextTimeout(list, 0x0189 /* LB_GETTEXT */, new IntPtr(row), label,
+            0x0002 | 0x0020, 250, out length) == IntPtr.Zero ||
+            length.ToUInt64() != (ulong)chars || label.Length != chars)
+            throw new InvalidOperationException("The exact native list label did not match its measured extent.");
+        if (ListRead(list, 0x0199 /* LB_GETITEMDATA */, row) != row + 1)
+            throw new InvalidOperationException("The native list item did not retain its verified immutable row tag.");
+        return label.ToString();
+    }
+
+    private static int UniqueNativeFixtureRow(IntPtr list, int count) {
+        int row = -1;
+        for (int index = 0; index < count; index++) {
+            if (!IsFixtureListLabel(ListLabel(list, index))) continue;
+            if (row != -1)
+                throw new InvalidOperationException("The bounded native list contained ambiguous fixture labels.");
+            row = index;
+        }
+        if (row == -1)
+            throw new InvalidOperationException("The bounded native list contained no exact disposable target label.");
+        return row;
+    }
+
+    public static bool VerifyNativeSelection(int appPid, IntPtr owner, IntPtr dialog, bool selectedTarget) {
+        IntPtr list = VerifiedSingleList(appPid, owner, dialog);
+        int count = ListCount(list);
+        int actual = ListSelection(list, count);
+        if (!selectedTarget) return actual == -1;
+        int fixtureRow = UniqueNativeFixtureRow(list, count);
+        // No setter, index guess, global input or cursor manipulation.
+        return actual == fixtureRow && VerifiedSingleList(appPid, owner, dialog) == list
+            && ListSelection(list, ListCount(list)) == actual;
+    }
+
+    public static bool VerifyUnselectedNativeFixture(int appPid, IntPtr owner, IntPtr dialog) {
+        IntPtr list = VerifiedSingleList(appPid, owner, dialog);
+        int count = ListCount(list);
+        UniqueNativeFixtureRow(list, count);
+        return VerifiedSingleList(appPid, owner, dialog) == list && ListSelection(list, ListCount(list)) == -1;
+    }
+
+    private static bool HasRole(IAccessible accessible, int child, int expected) {
+        object role = accessible.accRole[child];
+        return role is int && (int)role == expected;
+    }
+
+    private static bool SelectableItem(IAccessible accessible, int child, bool selected) {
+        object stateValue = accessible.accState[child];
+        if (!(stateValue is int)) return false;
+        int state = (int)stateValue;
+        return (state & 0x00200000 /* STATE_SYSTEM_SELECTABLE */) != 0
+            && (state & 0x03008001 /* not multi/extended selectable, invisible or unavailable */) == 0
+            && ((state & 2 /* STATE_SYSTEM_SELECTED */) != 0) == selected;
+    }
+
+    public static string VerifyMsaaFixtureSelection(int appPid, IntPtr owner, IntPtr dialog, bool choose) {
+        IAccessible accessible = null;
+        try {
+            IntPtr list = VerifiedSingleList(appPid, owner, dialog);
+            int count = ListCount(list);
+            int fixtureRow = UniqueNativeFixtureRow(list, count);
+            string fixtureLabel = ListLabel(list, fixtureRow);
+            Guid iid = typeof(IAccessible).GUID;
+            // OBJID_CLIENT; never ask for a desktop/cursor/caret object.
+            if (AccessibleObjectFromWindow(list, unchecked((uint)-4), ref iid, out accessible) != 0 ||
+                accessible == null) return "msaa-client-unavailable";
+            IntPtr source;
+            if (WindowFromAccessibleObject(accessible, out source) != 0 || source != list)
+                return "msaa-client-owner-mismatch";
+            if (!HasRole(accessible, 0, 0x21 /* ROLE_SYSTEM_LIST */)) return "msaa-list-role-unavailable";
+            if (accessible.accChildCount != count) return "msaa-list-extent-mismatch";
+            int fixtureChild = -1;
+            for (int child = 1; child <= count; child++) {
+                // The standard ListBox exposes simple child elements. A
+                // candidate must have the actual ListItem role and exact
+                // same full fixture label as the read-only native row.
+                if (!HasRole(accessible, child, 0x22 /* ROLE_SYSTEM_LISTITEM */))
+                    return "msaa-listitem-role-unavailable";
+                if (!String.Equals(accessible.accName[child], fixtureLabel, StringComparison.Ordinal)) continue;
+                if (fixtureChild != -1) return "msaa-fixture-ambiguous";
+                fixtureChild = child;
+            }
+            // MSAA standard ListBox uses one-based child IDs. Require exact
+            // full labels and a consistent native row mapping, not a guess.
+            if (fixtureChild != fixtureRow + 1) return "msaa-native-row-mismatch";
+            int prior = ListSelection(list, count);
+            if (choose) {
+                if (prior != -1 || accessible.accSelection != null ||
+                    !SelectableItem(accessible, fixtureChild, false))
+                    return "msaa-unselected-state-mismatch";
+                if (VerifiedSingleList(appPid, owner, dialog) != list ||
+                    !String.Equals(ListLabel(list, fixtureRow), fixtureLabel, StringComparison.Ordinal) ||
+                    !String.Equals(accessible.accName[fixtureChild], fixtureLabel, StringComparison.Ordinal) ||
+                    !HasRole(accessible, fixtureChild, 0x22))
+                    return "msaa-fixture-changed";
+                // Real documented accessibility selection on the exact
+                // owned fixture row. No direct LB_SETCURSEL, pointer,
+                // keyboard, guessed index, focus stealing or confirm.
+                accessible.accSelect(2 /* SELFLAG_TAKESELECTION */, fixtureChild);
+            }
+            // Independently require the native list, MSAA selection and
+            // item-selected state to agree before the separate confirmation.
+            object selection = accessible.accSelection;
+            if (!(selection is int) || (int)selection != fixtureChild ||
+                !SelectableItem(accessible, fixtureChild, true) ||
+                VerifiedSingleList(appPid, owner, dialog) != list ||
+                ListSelection(list, ListCount(list)) != fixtureRow ||
+                !String.Equals(ListLabel(list, fixtureRow), fixtureLabel, StringComparison.Ordinal))
+                return "msaa-native-selection-mismatch";
+            return "verified-msaa-fixture-selection";
+        } catch (COMException) {
+            return "msaa-com-operation-failed";
+        } finally {
+            if (accessible != null && Marshal.IsComObject(accessible)) Marshal.ReleaseComObject(accessible);
+        }
+    }
+
     public static bool DecoyCoversTarget(IntPtr target, IntPtr decoy) {
         RECT a; RECT b;
         return IsWindowVisible(target) && IsWindowVisible(decoy)
@@ -212,7 +388,7 @@ function Find-PreviewName($root, [string]$name) {
 
 function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     $report.capture_status = 'running'
-    $report.capture_method = 'owned standard Win32 list and buttons via UIA; real WGC snapshot; packaged local English OCR'
+    $report.capture_method = 'owned standard Win32 list via UIA or MSAA, native state readback and consent button; real WGC snapshot; packaged local English OCR'
     $report.capture_picker_attempts = @()
     $report.capture_button_paths = @()
     $report.capture_list_paths = @()
@@ -286,15 +462,6 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
             }
         } 'owned native consent dialog (or explicit unsupported result)' 14
     }
-    function PreviewOwnedControl([IntPtr]$dialog, [int]$id) {
-        $handle = [ManusWindowPreviewSmokeNative]::VerifiedDialogControl($app.Id,$owner,$dialog,$id)
-        $control = [Windows.Automation.AutomationElement]::FromHandle($handle)
-        if ($null -eq $control -or $control.Current.ProcessId -ne $app.Id -or
-            -not $control.Current.IsEnabled -or $control.Current.IsOffscreen) {
-            throw 'UI Automation could not verify the visible native picker control.'
-        }
-        $control
-    }
     function PreviewPress([IntPtr]$dialog, [ValidateSet('cancel','no-selection','selected-window','closed-target')][string]$case) {
         $confirm = $case -cne 'cancel'
         $name = if ($confirm) { 'Take one snapshot' } else { 'Cancel' }
@@ -328,20 +495,12 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
             # Independently verify the exact empty/selected state again, just
             # before real confirmation. The native button fallback cannot
             # select an item, mutate the list, or bypass this fixture proof.
-            $list = PreviewList $dialog
-            $selected = @((PreviewSelection $list).Current.GetSelection())
             if ($case -ceq 'no-selection') {
-                if ($selected.Count -ne 0) { throw 'The picker was not empty at confirmation.' }
+                if (-not [ManusWindowPreviewSmokeNative]::VerifyNativeSelection($app.Id,$owner,$dialog,$false)) {
+                    throw 'The exact native picker was not empty at confirmation.'
+                }
             } else {
-                if ($selected.Count -ne 1 -or $selected[0].Current.ProcessId -ne $app.Id -or
-                    -not [ManusWindowPreviewSmokeNative]::IsFixtureListLabel($selected[0].Current.Name)) {
-                    throw 'The exact disposable target was not the sole selection at confirmation.'
-                }
-                $item = $selected[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
-                if (-not $item.Current.IsSelected -or $null -eq $item.Current.SelectionContainer -or
-                    -not $item.Current.SelectionContainer.Equals($list)) {
-                    throw 'The selected fixture was not owned by this verified standard list.'
-                }
+                PreviewVerifyTarget $dialog
             }
             $attempt.selection_rechecked = $true
         }
@@ -360,30 +519,72 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         }
     }
     function PreviewList([IntPtr]$dialog) {
-        $list = PreviewOwnedControl $dialog 2001
-        $pattern = $null
-        $attempt = [ordered]@{native_list_verified=$true;
-            uia_type_match=($list.Current.ControlType -eq [Windows.Automation.ControlType]::List);
-            uia_selection_pattern=$list.TryGetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern,[ref]$pattern)}
+        $handle = [ManusWindowPreviewSmokeNative]::VerifiedDialogControl($app.Id,$owner,$dialog,2001)
+        $list = [Windows.Automation.AutomationElement]::FromHandle($handle)
+        $attempt = [ordered]@{native_list_verified=$true; uia_present=($null -ne $list);
+            uia_type_match=$false; uia_selection_pattern=$false; outcome='checking-accessibility-provider'}
         $report.capture_list_paths += $attempt
-        if (-not $attempt.uia_type_match) {
-            throw 'The picker window list did not expose a standard accessible List.'
+        $pattern = $null
+        if ($null -ne $list) {
+            if ($list.Current.ProcessId -ne $app.Id -or -not $list.Current.IsEnabled -or $list.Current.IsOffscreen) {
+                throw 'UI Automation disagreed with the exact visible owned native list.'
+            }
+            $attempt.uia_type_match = $list.Current.ControlType.Id -eq ([Windows.Automation.ControlType]::List).Id
+            $attempt.uia_selection_pattern = $list.TryGetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern,[ref]$pattern)
         }
-        if (-not $attempt.uia_selection_pattern) {
-            throw 'The verified native list did not expose a SelectionPattern.'
+        if ($attempt.uia_type_match -and $attempt.uia_selection_pattern) {
+            $attempt.outcome = 'verified-uia-list'
+            return $list
         }
-        $list
+        $attempt.outcome = 'uia-list-provider-unavailable'
+        return $null
     }
     function PreviewSelection($list) {
         $pattern = $list.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
         if ($pattern.Current.CanSelectMultiple) { throw 'The native picker list allowed multiple selections.' }
         $pattern
     }
-    function PreviewSelectTarget([IntPtr]$dialog) {
+    function PreviewMsaaFixture([IntPtr]$dialog, [bool]$choose) {
+        $attempt = [ordered]@{native_list_verified=$true; msaa_action=([string]$choose); outcome='checking-msaa-list'}
+        $report.capture_list_paths += $attempt
+        $attempt.outcome = [ManusWindowPreviewSmokeNative]::VerifyMsaaFixtureSelection($app.Id,$owner,$dialog,$choose)
+        if ($attempt.outcome -cne 'verified-msaa-fixture-selection') {
+            throw ('The standard MSAA fixture selection could not be verified: ' + $attempt.outcome)
+        }
+    }
+    function PreviewVerifyTarget([IntPtr]$dialog) {
+        if (-not [ManusWindowPreviewSmokeNative]::VerifyNativeSelection($app.Id,$owner,$dialog,$true)) {
+            throw 'The verified native list did not select the sole disposable target.'
+        }
         $list = PreviewList $dialog
+        if ($null -eq $list) {
+            PreviewMsaaFixture $dialog $false
+            return
+        }
+        $selected = @((PreviewSelection $list).Current.GetSelection())
+        if ($selected.Count -ne 1 -or $selected[0].Current.ProcessId -ne $app.Id -or
+            -not [ManusWindowPreviewSmokeNative]::IsFixtureListLabel($selected[0].Current.Name)) {
+            throw 'The exact disposable target was not the sole UIA selection.'
+        }
+        $action = $selected[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+        if (-not $action.Current.IsSelected -or $null -eq $action.Current.SelectionContainer -or
+            -not $action.Current.SelectionContainer.Equals($list)) {
+            throw 'The selected fixture was not owned by this verified standard list.'
+        }
+    }
+    function PreviewSelectTarget([IntPtr]$dialog) {
+        if (-not [ManusWindowPreviewSmokeNative]::VerifyUnselectedNativeFixture($app.Id,$owner,$dialog)) {
+            throw 'The actual native disposable fixture was not uniquely available without a prior selection.'
+        }
+        $list = PreviewList $dialog
+        if ($null -eq $list) {
+            PreviewMsaaFixture $dialog $true
+            PreviewVerifyTarget $dialog
+            return
+        }
         $selection = PreviewSelection $list
         if (@($selection.Current.GetSelection()).Count -ne 0) {
-            throw 'The native picker preselected a window before explicit choice.'
+            throw 'UIA reported a preselected window before explicit choice.'
         }
         $condition = [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -408,6 +609,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
             $selected = @($selection.Current.GetSelection())
             $action.Current.IsSelected -and $selected.Count -eq 1 -and $selected[0].Equals($item)
         } 'exactly one selected disposable window in the standard native list' 6)
+        PreviewVerifyTarget $dialog
     }
     function PreviewNoFrame {
         if ((Find-PreviewName $root $imageName) -or (Find-PreviewName $root $recognizedName)) {
@@ -436,9 +638,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         Passed 'WGC cancellation did not create an image or text'
 
         $dialog = PreviewDialog 'no-selection'
-        $emptyList = PreviewList $dialog
-        $emptySelection = PreviewSelection $emptyList
-        if (@($emptySelection.Current.GetSelection()).Count -ne 0) {
+        if (-not [ManusWindowPreviewSmokeNative]::VerifyNativeSelection($app.Id,$owner,$dialog,$false)) {
             throw 'The native picker opened with an implicit window selection.'
         }
         PreviewPress $dialog 'no-selection'
