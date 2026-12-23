@@ -15,6 +15,21 @@ test('the workspace prompts for a tool and honors Deny and Allow once', async ({
   await page.goto(appUrl);
   await expect(page.getByText('Manus Command Deck')).toBeVisible();
 
+  const moduleUrl = '/src/agent-core/security/permissions.ts';
+  // The workspace shell can paint before the overlay effect subscribes.
+  // Trigger the test-only request only once the real handler is ready.
+  await expect.poll(async () => {
+    try {
+      return await page.evaluate(async (url) => {
+        const { permissionManager } = await import(url);
+        return permissionManager.listenerCount('request');
+      }, moduleUrl);
+    } catch {
+      // The dev server may reload once during dependency optimization.
+      return 0;
+    }
+  }).toBeGreaterThan(0);
+
   const requestPermission = (cancel: boolean = false) => page.evaluate(async ({ moduleUrl, cancel }) => {
     const { permissionManager } = await import(moduleUrl);
     document.body.dataset.testPermissionResult = 'pending';
@@ -23,7 +38,7 @@ test('the workspace prompts for a tool and honors Deny and Allow once', async ({
     if (cancel) document.body.addEventListener('cancel-test-permission', () => controller.abort(), { once: true });
     void permissionManager.checkPermission('ExampleTool', 'test:example', 'Read a sample note', controller.signal)
       .then((granted: boolean) => { document.body.dataset.testPermissionResult = String(granted); });
-  }, { moduleUrl: '/src/agent-core/security/permissions.ts', cancel });
+  }, { moduleUrl, cancel });
 
   const prompt = page.getByRole('heading', { name: 'Permission Required', exact: true });
   await requestPermission();

@@ -22,4 +22,7 @@ jobs:
           node-version: '24'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run lint
-      - run: npm exec -- vitest run
+      - name: Run offline tests and generated stream cases
+        run: npm exec -- vitest run
+        env:
+          MANUS_STREAM_CAMPAIGN: "1"

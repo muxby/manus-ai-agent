@@ -16,3 +16,12 @@ Generated cases exercise specific code paths. They do not represent separate
 native desktop sessions, live model calls, or comprehensive app coverage.
 The Chromium composer tests separately exercise approval, denial, and model
 response repair through the actual browser UI with a fixture model.
+
+Run `MANUS_STREAM_CAMPAIGN=1 npm exec -- vitest run` (PowerShell:
+`$env:MANUS_STREAM_CAMPAIGN = "1"; npm.cmd exec -- vitest run`) to enable
+the same extended suite used by GitHub Actions. The Ollama decoder matrix adds 131,072 streams across valid replies, truncated
+replies, unexpected data after the final record, and invalid UTF-8. Each
+scenario varies record layout and byte boundaries, including boundaries inside
+multibyte characters. The focused decoder tests also cover maximum record size,
+stream cleanup, and completion timeout. Together the two matrices generate
+233,472 distinct offline cases without credentials or network calls.
