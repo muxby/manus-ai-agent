@@ -9,6 +9,8 @@ The workspace includes chat, task history, settings and a visual workflow editor
 
 **Safety and limits:** run unfamiliar workflows only in a disposable workspace without sensitive data. Native commands run with the current OS user's permissions. The UI approval dialog is not an OS sandbox. The tool audit log is in memory, not an immutable record. Cursor wrappers exist, but screenshot-based detection and automatic clicking are unavailable. Automatic application updates are not configured.
 
+For independent text checks, see [Task-sized review teams](docs/review-teams.md): direct tasks use no helper, review tasks use one, and comparisons can use two.
+
 ## Tech Stack
 
 | Component | Technology |

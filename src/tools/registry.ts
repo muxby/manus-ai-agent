@@ -16,6 +16,7 @@ import {
 import { ExecutePythonTool, ExecuteNodeTool, ExecuteBashTool } from './code';
 import { WebSearchTool, FetchDocumentTool, KnowledgeSearchTool } from './knowledge';
 import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool, TextHashTool, TextDiffTool, WordCountTool, SlugifyTool, TextTruncateTool, DetectLanguageTool, HtmlToTextTool, NumberBaseConvertTool, CronNextFireTool, ColorConvertTool, UrlParseTool, UrlShortenTool, FileHashTool, ReadFileLinesTool, JsonSchemaValidateTool, GenerateRandomIntTool, GenerateRandomFloatTool } from './utilities';
+import { getWorkspace, workspaceTools } from './workspace';
 import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
 import { auditService } from '../agent-core/security/audit';
@@ -30,7 +31,17 @@ export class PermissionDeniedError extends Error {
 export class ToolRegistry {
   private tools: Map<string, Tool> = new Map();
 
-  constructor() {
+  constructor(private readonly agentOnly = true) {
+    if (agentOnly) {
+      // Only capabilities backed by real, scoped implementations reach a model.
+      // Legacy raw paths, shell commands, network and desktop APIs are not a sandbox.
+      for (const tool of [
+        ...workspaceTools, WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool,
+        Base64EncodeTool, Base64DecodeTool, TextDiffTool, TextTruncateTool, HtmlToTextTool,
+        NumberBaseConvertTool, ColorConvertTool, UrlParseTool, GenerateRandomIntTool, GenerateRandomFloatTool,
+      ]) this.register(tool);
+      return;
+    }
     // System tools
     this.register(new WriteBlackboardTool());
     this.register(new ReadBlackboardTool());
@@ -110,7 +121,7 @@ export class ToolRegistry {
   getByName(name: string): Tool | undefined {
     // Check local registry first
     const local = this.tools.get(name);
-    if (local) return local;
+    if (local || this.agentOnly) return local;
 
     // Fall back to tool discovery service for dynamically loaded tools
     return toolDiscovery.getTool(name);
@@ -123,6 +134,7 @@ export class ToolRegistry {
   getAll(): Tool[] {
     // Registered tools also populate discovery; do not repeat their schemas
     // in every model prompt. Preserve local instances, matching getByName.
+    if (this.agentOnly) return Array.from(this.tools.values());
     return [
       ...this.tools.values(),
       ...toolDiscovery.getAllBuiltins().filter(tool => !this.tools.has(tool.name)),
@@ -137,8 +149,8 @@ export class ToolRegistry {
     }));
   }
 
-  async checkPermissionsSafe(tool: Tool, input: any, signal?: AbortSignal): Promise<boolean> {
-    const categoryName =
+  async checkPermissionsSafe(tool: Tool, input: any, signal?: AbortSignal, workspaceId?: string): Promise<boolean> {
+    const categoryName = workspaceId ? `workspace:${workspaceId}:${tool.name}` :
       tool.category === 'FileSystem' && tool.isDestructive ? 'filesystem:write'
       : tool.category === 'FileSystem' ? 'filesystem:read'
       : tool.category === 'Code' ? 'code:execution'
@@ -153,6 +165,9 @@ export class ToolRegistry {
       if (input.command) actionDesc += `: ${String(input.command).slice(0, 80)}`;
     }
 
+    if (workspaceId) actionDesc += tool.name === 'Workspace.readText'
+      ? '. The text will be sent to your configured model and may appear in the session transcript.'
+      : '. Selected file names will be sent to your configured model.';
     return permissionManager.checkPermission(tool.name, categoryName, actionDesc, signal);
   }
 
@@ -167,6 +182,18 @@ export class ToolRegistry {
 
     const sessionId = context.sessionId || 'default';
 
+    const workspace = tool.name.startsWith('Workspace.') ? getWorkspace(sessionId) : undefined;
+    if (tool.name.startsWith('Workspace.') && !workspace) {
+      return { success: false, output: null, error: 'Choose a workspace folder in this session first.', duration_ms: 0 };
+    }
+    if (workspace && tool.name === 'Workspace.readText' &&
+      (typeof (input as { path?: unknown } | null)?.path !== 'string' || !workspace.files.has((input as { path: string }).path))) {
+      return { success: false, output: null, error: 'File is not in this selected workspace.', duration_ms: 0 };
+    }
+    // A remembered read approval applies only to this file in this grant, not
+    // every file in the directory, nor a subsequently selected directory.
+    const permissionScope = workspace && (tool.name === 'Workspace.readText'
+      ? JSON.stringify([workspace.id, (input as { path: string }).path]) : workspace.id);
     await auditService.writeLog({
       session_id: sessionId,
       event_type: 'tool_execution_start',
@@ -175,8 +202,9 @@ export class ToolRegistry {
     });
 
     try {
-      const isGranted = await this.checkPermissionsSafe(tool, input, context.signal);
+      const isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope);
       if (context.signal.aborted) throw new Error(cancelled.error);
+      if (workspace && workspace !== getWorkspace(sessionId)) throw new Error('Workspace selection changed. Request access again.');
       if (!isGranted) {
         throw new PermissionDeniedError(`Permission denied for ${tool.name}`);
       }
