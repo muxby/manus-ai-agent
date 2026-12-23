@@ -11,6 +11,7 @@ import { planAgentTask } from '../agent-core/composerBrief';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
+import { bindMemoryNote, memoryNoteNotRead, memoryNoteUnavailable, redactNoteTaskEvent } from '../tools/memoryNotes';
 import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
@@ -153,9 +154,10 @@ export function useAgentRunner() {
       scopeRef.current = runScope;
       const isCurrent = () => !disposed && acRef.current === ac && !ac.signal.aborted;
       let delivery = Promise.resolve();
+      let noteScopedRun = false;
       const emitIfCurrent = (event: AgentEvent) => {
         if (!isCurrent()) return;
-        const entry = { ...event, timestamp: Date.now() };
+        const entry = { ...(noteScopedRun ? redactNoteTaskEvent(event) : event), timestamp: Date.now() };
         // Finish must not overtake a pending tool/status event for this run.
         const pending = delivery.then(async () => {
           if (isCurrent()) await agentIPC.emitEvent(runId, entry);
@@ -179,11 +181,13 @@ export function useAgentRunner() {
         // being registered. Recheck the owned bridge scope before any I/O.
         if (!isCurrent() || !await agentIPC.isRunning(runId) || !isCurrent()) return;
         const queued = decodeQueuedRun(payload);
-        if (queued && !useTaskQueueStore.getState().tasks.some(task =>
+        const queueItem = queued ? useTaskQueueStore.getState().tasks.find(task =>
           task.id === queued.taskId && task.sessionId === sessionId && task.status === 'running'
-          && task.payload === queued.text)) {
+          && task.payload === queued.text) : undefined;
+        if (queued && !queueItem) {
           throw Error('The queued task no longer matches this session. Please submit it again.');
         }
+        noteScopedRun = queueItem?.requiresLocalNote === true;
         const text = queued?.text ?? payload;
         const textOnly = decodeTextOnly(text);
         const plan = textOnly
@@ -191,6 +195,14 @@ export function useAgentRunner() {
           : planAgentTask(text, queued ? 'verified-composer-queue' : 'direct');
         if (!plan.objective) throw new Error('Enter a task after the team command.');
         const primaryConfig = loadModelConfig();
+        const noteTaskId = queueItem?.requiresLocalNote === true ? queueItem.id : undefined;
+        // A queued note task never falls back to cloud or silently loses its
+        // explicit selection on reload, revision, cancellation or retry.
+        if (noteTaskId && (textOnly || primaryConfig.provider !== 'ollama')) {
+          throw Error('A selected memory note requires local Ollama with tools enabled. Submit a new task.');
+        }
+        const noteReference = noteTaskId ? bindMemoryNote(sessionId, noteTaskId, runId) : undefined;
+        if (noteTaskId && !noteReference) throw Error(memoryNoteUnavailable);
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
@@ -278,13 +290,13 @@ export function useAgentRunner() {
           });
         });
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
-        const history = queued ? collectSessionHistory(
+        const history = queued && !noteTaskId ? collectSessionHistory(
           useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
         ) : [];
         const finalContext = (usedTools: boolean) => ({
           taskId: queued?.taskId,
           // Don't replay even the final summary if it can include tool-derived content.
-          conversationScope: usedTools ? undefined : scope,
+          conversationScope: usedTools || noteTaskId ? undefined : scope,
         });
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
@@ -315,8 +327,11 @@ export function useAgentRunner() {
           }
         });
         agentRef.current = agent;
-        await agent.run(plan.primaryTask, {
-          sessionId, runId, signal: ac.signal, attachmentTaskId: queued?.taskId,
+        const primaryTask = noteReference
+          ? plan.primaryTask + '\n\nOne memory note was explicitly selected for this task. First request consent using Memory.readNote with the exact opaque reference ID: ' + JSON.stringify(noteReference) + '. Ask for one-time permission via the tool; do not guess the text.'
+          : plan.primaryTask;
+        await agent.run(primaryTask, {
+          sessionId, runId, signal: ac.signal, attachmentTaskId: queued?.taskId, memoryNoteTaskId:noteTaskId,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history, plan.objective);
@@ -327,7 +342,7 @@ export function useAgentRunner() {
         }
         if (!heldFinal) return;
         const final = heldFinal;
-        if (!plan.reviewers.length) {
+        if (!plan.reviewers.length || noteTaskId) {
           await emitIfCurrent(final);
           return;
         }
@@ -342,7 +357,10 @@ export function useAgentRunner() {
         if (!isCurrent()) return;
         await emitIfCurrent({
           type: 'error',
-          message: err?.message || String(err),
+          message: noteScopedRun
+            ? err?.message === memoryNoteUnavailable || err?.message === memoryNoteNotRead ? err.message
+              : 'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.'
+            : err?.message || String(err),
           timestamp: Date.now(),
         });
       } finally {

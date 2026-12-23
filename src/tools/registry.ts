@@ -17,15 +17,16 @@ import {
 import { ExecutePythonTool, ExecuteNodeTool, ExecuteBashTool } from './code';
 import { WebSearchTool, FetchDocumentTool, KnowledgeSearchTool } from './knowledge';
 import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool, TextHashTool, TextDiffTool, WordCountTool, SlugifyTool, TextTruncateTool, DetectLanguageTool, HtmlToTextTool, NumberBaseConvertTool, CronNextFireTool, ColorConvertTool, UrlParseTool, UrlShortenTool, FileHashTool, ReadFileLinesTool, JsonSchemaValidateTool, GenerateRandomIntTool, GenerateRandomFloatTool } from './utilities';
-import { getWorkspace, workspaceTools } from './workspace';
+import { getWorkspace, workspaceTools, ReadWorkspaceLinesTool, prepareWorkspaceLines, workspaceLinesCurrent, readApprovedWorkspaceLines } from './workspace';
 import { commitNewText, CreateWorkspaceTextTool, getOutputFolder, newTextProposal, outputTarget } from './workspace/output';
 import { findAttachment, ReadAttachmentTool } from './attachments';
+import { findMemoryNote, memoryNoteRecipient, memoryNoteUnavailable, readApprovedMemoryNote, ReadMemoryNoteTool } from './memoryNotes';
 import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
 import { auditService } from '../agent-core/security/audit';
 
 import { defaultUtilities, prepareUtilityInput } from './utilityInput';
-import { getWorkflowTextTool, MAX_WORKFLOW_INPUT } from './workflowTextTools';
+import { getWorkflowTextTool, prepareWorkflowTextInput, MAX_WORKFLOW_INPUT } from './workflowTextTools';
 
 export { MAX_WORKFLOW_INPUT };
 
@@ -48,7 +49,7 @@ export class ToolRegistry {
       // Only capabilities backed by real, scoped implementations reach a model.
       // Legacy raw paths, shell commands, network and desktop APIs are not a sandbox.
       for (const tool of [
-        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ...defaultUtilities,
+        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ReadMemoryNoteTool, ...defaultUtilities,
       ]) this.register(tool);
       return;
     }
@@ -199,11 +200,11 @@ export class ToolRegistry {
       if (!workflow) {
         return { success: false, output: null, error: 'Unsupported workflow tool.', duration_ms: 0 };
       }
-      if (!input || typeof input !== 'object' || Object.keys(input).length !== 1 ||
-          !Object.hasOwn(input, 'text') || !('text' in input) || typeof input.text !== 'string' ||
-          input.text.length > MAX_WORKFLOW_INPUT) {
+      const snapshot = prepareWorkflowTextInput(name, input);
+      if (!snapshot) {
         return { success: false, output: null, error: 'Invalid workflow text.', duration_ms: 0 };
       }
+      input = snapshot;
     }
     if (!tool) {
       return { success: false, output: null, error: `Tool "${name}" not found. Available: ${Array.from(this.tools.keys()).join(', ')}`, duration_ms: 0 };
@@ -228,6 +229,14 @@ export class ToolRegistry {
           ? 'No matching attachment is available for this task. Select it again.'
           : 'Attachment content is available only when using local Ollama.', duration_ms: 0 };
     }
+    const note = tool === ReadMemoryNoteTool ? findMemoryNote(input, context) : undefined;
+    const noteRecipient = note ? memoryNoteRecipient(context) : undefined;
+    if (tool === ReadMemoryNoteTool && (!note || !noteRecipient)) {
+      return { success:false, output:null, error: !note ? memoryNoteUnavailable
+        : 'Memory notes may only be read by the selected local Ollama model.', duration_ms:0 };
+    }
+    const noteChanged = () => note &&
+      (note !== findMemoryNote(input, context) || noteRecipient !== memoryNoteRecipient(context));
     const isNewText = tool === CreateWorkspaceTextTool;
     const outputFolder = isNewText ? getOutputFolder(sessionId) : undefined;
     const proposal = outputFolder ? newTextProposal(input) : undefined;
@@ -246,6 +255,11 @@ export class ToolRegistry {
       (typeof (input as { path?: unknown } | null)?.path !== 'string' || !workspace.files.has((input as { path: string }).path))) {
       return { success: false, output: null, error: 'File is not in this selected workspace.', duration_ms: 0 };
     }
+    const lineRead = tool === ReadWorkspaceLinesTool ? prepareWorkspaceLines(input,context) : undefined;
+    if(tool === ReadWorkspaceLinesTool && !lineRead) {
+      return {success:false,output:null,error:'Choose local Ollama and an exact selected workspace file with a valid 1–100 line range.',duration_ms:0};
+    }
+    if(lineRead)input=lineRead.input;
     const workspaceDestination = workspace || outputFolder ? context.workspaceDestination?.() : undefined;
     const approvedDestination = destinationKey(workspaceDestination);
     if ((workspace || outputFolder) && !approvedDestination) {
@@ -256,7 +270,8 @@ export class ToolRegistry {
     const permissionScope = workspace && JSON.stringify([workspace.id,
       tool.name === 'Workspace.readText' ? (input as {path: string}).path : null, approvedDestination]);
     const workspaceChanged = () => workspace &&
-      (workspace !== getWorkspace(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
+      (workspace !== getWorkspace(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()) ||
+       (lineRead !== undefined && !workspaceLinesCurrent(lineRead,context)));
     const outputChanged = () => outputFolder &&
       (outputFolder !== getOutputFolder(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
     await auditService.writeLog({
@@ -268,7 +283,17 @@ export class ToolRegistry {
 
     try {
       let isGranted: boolean;
-      if (attachment) {
+      if(lineRead){
+        if(!workspaceLinesCurrent(lineRead,context))throw Error('Workspace line selection or local recipient changed. Request access again.');
+        isGranted=await permissionManager.checkPermission(tool.name,'workspace:read-lines',
+          `Read lines ${lineRead.input.startLine}–${lineRead.input.endLine} of “${lineRead.input.path}” and send the text to ${lineRead.recipient}. It may appear in this session’s transcript. Allow once only.`,
+          context.signal,true,{kind:'utility',content:lineRead.jsonPreview});
+      } else if (note && noteRecipient) {
+        if (noteChanged()) throw Error(memoryNoteUnavailable);
+        isGranted = await permissionManager.checkPermission(tool.name, 'memory-note:read',
+          `Read the selected memory note “${note.title}” and send its text to ${noteRecipient}. It may appear in this session’s transcript. Allow once only.`,
+          context.signal, true, {kind:'note',content:note.text});
+      } else if (attachment) {
         isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
           `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript`,
           context.signal, true);
@@ -290,6 +315,7 @@ export class ToolRegistry {
       if (context.signal.aborted) throw new Error(cancelled.error);
       if (attachment && (attachment !== findAttachment(input, context)
         || attachmentDestination !== context.attachmentDestination?.())) throw new Error('Attachment access changed. Select it again.');
+      if (noteChanged()) throw new Error(memoryNoteUnavailable);
       if (workspaceChanged()) throw new Error('Workspace selection or model destination changed. Request access again.');
       if (outputChanged()) throw new Error('Output folder or model destination changed. Request access again.');
       if (!isGranted) {
@@ -315,9 +341,13 @@ export class ToolRegistry {
 
     const startTime = Date.now();
     try {
-      const result = outputFolder && proposal
-        ? await commitNewText(outputFolder, proposal, context)
-        : await tool.execute(input, context);
+      const result = lineRead
+        ? await readApprovedWorkspaceLines(lineRead,context)
+        : note && noteRecipient
+        ? readApprovedMemoryNote(note, input, context, noteRecipient)
+        : outputFolder && proposal
+          ? await commitNewText(outputFolder, proposal, context)
+          : await tool.execute(input, context);
       const duration_ms = Date.now() - startTime;
 
       await auditService.writeLog({
@@ -333,6 +363,9 @@ export class ToolRegistry {
       // replacement. Recheck grants immediately before handing any output back
       // to the model, not just before the File read.
       if (context.signal.aborted) return cancelled;
+      if (noteChanged()) {
+        return { success:false, output:null, error:memoryNoteUnavailable, duration_ms };
+      }
       if (workspaceChanged()) {
         return { success: false, output: null, error: 'Workspace selection or model destination changed. Request access again.', duration_ms };
       }

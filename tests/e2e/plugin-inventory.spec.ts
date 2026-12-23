@@ -63,3 +63,64 @@ test('invalid, oversize and unreadable local saves do not claim a plugin exists'
   await expect(page.getByText('No manifests saved on this device.')).toBeVisible();
   expect(await page.evaluate(k=>localStorage.getItem(k),key)).toBeNull(); expect(network).toEqual([]);
 });
+
+test('edit saved metadata → cancel, validation, update and reload without source mutation',async({page})=>{
+  const network = await open(page);
+  const file=fixture({...manifest,entryPoint:'unused.js',homepage:'https://fixture.invalid/never-loaded'});
+  await choose(page,file);
+  await page.getByRole('button',{name:'Save metadata'}).click();
+  const edit=()=>page.getByRole('button',{name:'Edit metadata for '+manifest.name+' '+manifest.version,exact:true}).click();
+  await edit();
+  const form=page.getByRole('form',{name:'Edit saved metadata'});
+  await expect(form).toBeVisible();
+  await form.getByLabel('Name',{exact:true}).fill('Discarded draft');
+  await form.getByRole('button',{name:'Cancel edit'}).click();
+  await expect(form).toHaveCount(0);
+  expect(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!),key)).toEqual({version:1,entries:[manifest]});
+  await edit();
+  await form.getByLabel('Version',{exact:true}).fill('latest');
+  await form.getByRole('button',{name:'Update saved metadata'}).click();
+  await expect(page.getByRole('alert')).toContainText('semantic version');
+  expect(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!),key)).toEqual({version:1,entries:[manifest]});
+  const updated={name:'Renamed local reference',version:'2.1.0',description:'Only the saved reference changed.'};
+  await form.getByLabel('Name',{exact:true}).fill(updated.name);
+  await form.getByLabel('Version',{exact:true}).fill(updated.version);
+  await form.getByLabel('Description',{exact:true}).fill(updated.description);
+  await form.getByRole('button',{name:'Update saved metadata'}).click();
+  await expect(form).toHaveCount(0);
+  await expect(page.getByText('Saved metadata updated on this device. The original file was not changed.')).toBeVisible();
+  await page.reload(); await page.getByRole('button',{name:'Plugins',exact:true}).click();
+  await expect(page.getByRole('listitem').filter({hasText:updated.name})).toContainText(updated.description);
+  expect(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!),key)).toEqual({version:1,entries:[updated]});
+  // Reopening the same untouched source fixture previews its original metadata.
+  await choose(page,file);
+  await expect(page.getByLabel('Manifest preview')).toContainText(manifest.description);
+  await expect(page.getByLabel('Manifest preview')).toContainText(manifest.name);
+  await page.getByRole('button',{name:'Discard preview'}).click();
+  await page.getByRole('button',{name:'Remove metadata for '+updated.name+' '+updated.version}).click();
+  await expect(page.getByText('No manifests saved on this device.')).toBeVisible();
+  expect(network).toEqual([]);
+});
+
+test('saved metadata edit cannot overwrite duplicates or newer records',async({page})=>{
+  const network=await open(page);
+  const other={...manifest,version:'2.0.0'};
+  for(const row of [manifest,other]) {await choose(page,fixture(row));await page.getByRole('button',{name:'Save metadata'}).click();}
+  await page.getByRole('button',{name:'Edit metadata for '+manifest.name+' '+manifest.version,exact:true}).click();
+  const form=page.getByRole('form',{name:'Edit saved metadata'});
+  await form.getByLabel('Version',{exact:true}).fill(other.version);
+  await form.getByRole('button',{name:'Update saved metadata'}).click();
+  await expect(page.getByRole('alert')).toContainText('already saved');
+  const fresh={...manifest,description:'Updated from another view'};
+  await form.getByLabel('Version',{exact:true}).fill(manifest.version);
+  // Simulate a different window modifying this record after the form was opened.
+  await page.evaluate(({key,entries})=>localStorage.setItem(key,JSON.stringify({version:1,entries})),{key,entries:[fresh,other]});
+  await form.getByLabel('Description',{exact:true}).fill('Stale overwrite');
+  await form.getByRole('button',{name:'Update saved metadata'}).click();
+  await expect(page.getByRole('alert')).toContainText('changed or was removed');
+  expect(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!),key)).toEqual({version:1,entries:[fresh,other]});
+  await form.getByRole('button',{name:'Cancel edit'}).click();
+  await page.reload(); await page.getByRole('button',{name:'Plugins',exact:true}).click();
+  await expect(page.getByText(fresh.description,{exact:true})).toBeVisible();
+  expect(network).toEqual([]);
+});

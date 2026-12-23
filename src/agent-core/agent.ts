@@ -18,6 +18,7 @@ import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralA
 import { pureCallKey } from './pureObservation';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 import { attachmentFiles, ReadAttachmentTool } from '../tools/attachments';
+import { activeMemoryNote, memoryNoteNotRead, memoryNoteRecipient, memoryNoteUnavailable, ReadMemoryNoteTool, redactNoteTaskEvent } from '../tools/memoryNotes';
 import { CreateWorkspaceTextTool, getOutputFolder } from '../tools/workspace/output';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
 
@@ -39,6 +40,7 @@ export class Agent {
   private onEvent: (event: AgentEvent) => void;
   private _abortCtrl: { controller: AbortController; signal: AbortSignal } | null = null;
   private sessionId: string = '';
+  private noteScopeActive = false;
 
   constructor(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -61,6 +63,26 @@ export class Agent {
     task: string, context: Partial<ToolContext> = {}, history: readonly PriorConversationMessage[] = [],
     objective: string = task,
   ): Promise<string> {
+    if (this.noteScopeActive || (context.memoryNoteTaskId && this._abortCtrl)) {
+      throw Error('A task with private note access is already running on this agent.');
+    }
+    if (!context.memoryNoteTaskId) return this.runInternal(task, context, history, objective);
+    // A private note gets isolated working memory, including on exceptions.
+    const privateMemory = new WorkingMemory();
+    this.memory = privateMemory;
+    this.noteScopeActive = true;
+    try {
+      return await this.runInternal(task, context, [], objective);
+    } finally {
+      privateMemory.clear();
+      this.noteScopeActive = false;
+      this._abortCtrl = null;
+    }
+  }
+
+  private async runInternal(
+    task: string, context: Partial<ToolContext>, history: readonly PriorConversationMessage[], objective: string,
+  ): Promise<string> {
     this.sessionId = context.sessionId || `session_${Date.now()}`;
     const config = agentConfigService.getConfig(this.sessionId);
     const maxIterations = config.maxIterations;
@@ -74,6 +96,7 @@ export class Agent {
       sessionId: this.sessionId,
       runId: context.runId,
       attachmentTaskId: context.attachmentTaskId,
+      memoryNoteTaskId: context.memoryNoteTaskId,
       attachmentDestination: context.attachmentDestination,
       workspaceDestination: context.workspaceDestination,
       workingDirectory: context.workingDirectory || sandboxConfigService.getWorkingDirectory(this.sessionId),
@@ -89,7 +112,7 @@ export class Agent {
 
     // Retrieve relevant memories
     let memories: any[] = [];
-    if (this.vectorMemory) {
+    if (this.vectorMemory && !toolContext.memoryNoteTaskId) {
       try {
         memories = await this.vectorMemory.retrieve(task, 5);
       } catch {
@@ -99,6 +122,7 @@ export class Agent {
 
     const available = this.registry.getAll().filter(tool =>
       (tool !== ReadAttachmentTool || attachmentFiles(this.sessionId, toolContext.attachmentTaskId).length > 0)
+      && (tool !== ReadMemoryNoteTool || !!activeMemoryNote(toolContext))
       && (tool !== CreateWorkspaceTextTool || (!!toolContext.runId && !!getOutputFolder(this.sessionId)))
       && (!workspaceTools.includes(tool) || !!getWorkspace(this.sessionId)));
     const byName = new Map(available.map(tool => [tool.name, tool]));
@@ -106,7 +130,10 @@ export class Agent {
     // Only a leading, unquoted imperative naming an available tool qualifies.
     // This helps the model propose a step; it never grants permission or supplies arguments.
     const explicitName = /^\s*(?:please[ \t]+)?(?:use|call|run)[ \t]+([A-Za-z][\w.-]*)(?=[ \t]+(?:on|with|to|for)\b)/i.exec(objective)?.[1];
-    let firstTool = explicitName ? byName.get(explicitName) : undefined;
+    // Explicit attachment asks the model to propose the note read first, not
+    // to automatically retrieve any text; the registry still requires approval.
+    let firstTool = toolContext.memoryNoteTaskId ? byName.get(ReadMemoryNoteTool.name)
+      : explicitName ? byName.get(explicitName) : undefined;
     // A complete literal JSON argument object is a precise request, not model-
     // inferred data. Clearly malformed explicit JSON fails before any provider/tool request.
     let literalArgs: ReturnType<typeof literalUtilityArguments>;
@@ -114,9 +141,11 @@ export class Agent {
     catch (error) { this._abortCtrl = null; throw error; }
     const systemPrompt = buildSystemPrompt(available, memories, null);
     const firstPrompt = firstTool ? buildSystemPrompt([firstTool], memories, null) +
-      '\nThe user named the first tool. To request it, return two lines: Action: ' + firstTool.name +
+      (toolContext.memoryNoteTaskId ? '\nThe user selected a private note. Ask for its read permission first by returning two lines: Action: '
+        : '\nThe user named the first tool. To request it, return two lines: Action: ') + firstTool.name +
       ' and Action Input: followed by a JSON object matching its schema. Copy only the requested data, not the instructions, into its arguments. Do not invent missing arguments. The application requests approval and supplies the result.' : undefined;
     let report: ReportValue | undefined;
+    let approvedNoteRecipient: string | undefined;
     let consecutiveFailures = 0;
     let rejectedSteps = 0;
     let pendingRepair: string | undefined;
@@ -131,6 +160,12 @@ export class Agent {
         this.emit({ type: 'error', message: 'Agent aborted by user' });
         this._abortCtrl = null;
         return 'Agent execution was aborted.';
+      }
+      // Do not replay an approved note observation after its selection ends.
+      if (toolContext.memoryNoteTaskId && (!activeMemoryNote(toolContext)
+        || (approvedNoteRecipient !== undefined && memoryNoteRecipient(toolContext) !== approvedNoteRecipient))) {
+        this._abortCtrl = null;
+        throw Error(memoryNoteUnavailable);
       }
 
       this.emit({ type: 'status_change', status: 'thinking', iteration });
@@ -186,6 +221,11 @@ export class Agent {
         return 'Agent execution was aborted.';
       }
 
+      if (toolContext.memoryNoteTaskId && (!activeMemoryNote(toolContext)
+        || (approvedNoteRecipient !== undefined && memoryNoteRecipient(toolContext) !== approvedNoteRecipient))) {
+        this._abortCtrl = null;
+        throw Error(memoryNoteUnavailable);
+      }
       let step: ParsedReactStep;
       if (report) {
         const verdict = checkReport(report, responseText);
@@ -195,14 +235,22 @@ export class Agent {
         } else if (verdict.kind === 'continue') {
           // No task text, tool proposal or consent is inferred from this choice.
           // Restore the original full context on the next ordinary agent step.
-          report = undefined;
+          if (!report.retry && iteration + 2 < maxIterations) {
+            // A tiny model can misread the old action format as additional work.
+            // Ask once for confirmation. A repeated null (or prior repair) is
+            // honored, not silently converted to the observed scalar.
+            report.retry = 'continuation';
+            this.emit({type:'status_change',status:'thinking',message:'Confirming whether the observed result completes the task.',iteration});
+          } else {
+            report = undefined;
+          }
           continue;
         } else {
-          if (report.retried || iteration + 1 >= maxIterations) {
+          if (report.retry || iteration + 1 >= maxIterations) {
             this._abortCtrl = null;
             throw Error('The model did not accurately report the observed tool result. No final answer was produced.');
           }
-          report.retried = true;
+          report.retry = 'mismatch';
           this.emit({type:'self_correction',originalError:'Unverified model report discarded.',iteration});
           continue;
         }
@@ -240,6 +288,10 @@ export class Agent {
       repairRequiresAction = false;
 
       if (step.kind === 'final') {
+        if (toolContext.memoryNoteTaskId && !approvedNoteRecipient) {
+          this._abortCtrl = null;
+          throw Error(memoryNoteNotRead);
+        }
         if (firstTool) {
           this._abortCtrl = null;
           throw Error('The requested tool (' + firstTool.name + ') did not complete. No result was verified. Check the required inputs and try again.');
@@ -248,7 +300,7 @@ export class Agent {
         this.emit({ type: 'final_answer', content: step.finalAnswer, iteration });
         this.memory.add({ role: 'assistant', content: step.finalAnswer });
 
-        if (this.vectorMemory) {
+        if (this.vectorMemory && !toolContext.memoryNoteTaskId) {
           try {
             await this.vectorMemory.storeMemory(
               `Task: ${task}\nAnswer: ${step.finalAnswer}`,
@@ -288,6 +340,7 @@ export class Agent {
         });
 
         this.emit({ type: 'status_change', status: 'acting' });
+        const recipientBeforeRead = step.action === ReadMemoryNoteTool.name ? memoryNoteRecipient(toolContext) : undefined;
         let result: ToolResult;
         try {
           result = await this.registry.execute(step.action, step.actionInput, toolContext);
@@ -297,6 +350,14 @@ export class Agent {
         if (activeSignal.aborted) {
           this._abortCtrl = null;
           activeSignal.throwIfAborted();
+        }
+
+        if (result.success && step.action === ReadMemoryNoteTool.name) {
+          if (!recipientBeforeRead || memoryNoteRecipient(toolContext) !== recipientBeforeRead || !activeMemoryNote(toolContext)) {
+            this._abortCtrl = null;
+            throw Error(memoryNoteUnavailable);
+          }
+          approvedNoteRecipient = recipientBeforeRead;
         }
 
         const observation = result.success
@@ -372,7 +433,7 @@ export class Agent {
   }
 
   private emit(event: AgentEvent) {
-    this.onEvent(event);
+    this.onEvent(this.noteScopeActive ? redactNoteTaskEvent(event) : event);
   }
 
   getMemory(): WorkingMemory {

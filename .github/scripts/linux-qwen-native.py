@@ -2,6 +2,7 @@
 Only visible UI is driven. Read-only transcript inspection cross-checks actual tool results.
 """
 import json
+import os
 import pathlib
 import re
 import socket
@@ -21,9 +22,10 @@ w, binary, report_path = map(pathlib.Path, sys.argv[1:4])
 digest = sys.argv[4]
 suite = sys.argv[5]
 private = pathlib.Path(sys.argv[6])
-if suite not in ("core", "team") or private.resolve() != (w/suite).resolve():
+if suite not in ("core", "team", "notes") or private.resolve() != (w/suite).resolve():
     raise RuntimeError("Wrong private native Qwen acceptance suite")
 team_ok = True
+note_tap = None
 r = json.loads(report_path.read_text())
 r.update(status="running", method="packaged Tauri + WebKitGTK; real local Ollama; private Xvfb/DBus and loopback-only network")
 processes, logs, driver = [], [], None
@@ -37,10 +39,10 @@ def check(label):
     save()
     print("PASS:", label, flush=True)
 
-def server(args, logfile):
+def server(args, logfile, env=None):
     handle = (private / logfile).open("wb")
     logs.append(handle)
-    p = subprocess.Popen(args, stdout=handle, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(args, stdout=handle, stderr=subprocess.STDOUT, env=env)
     processes.append(p)
     return p
 
@@ -434,8 +436,17 @@ def failure_state():
 try:
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("Runtime must have only loopback networking")
-    ollama=server([str(w/"runtime/bin/ollama"), "serve"], "ollama.log")
-    ready("Ollama", ollama, "/api/version", 11434)
+    # Leave the established core/team provider path unchanged. The independent
+    # note suite needs metadata-only observation of actual synthetic requests,
+    # so its app connects to a bounded loopback forwarding tap, not a mock model.
+    backend=11436 if suite=="notes" else 11434
+    ollama=server([str(w/"runtime/bin/ollama"), "serve"], "ollama.log",
+                  env={**os.environ, "OLLAMA_HOST":f"127.0.0.1:{backend}"} if suite=="notes" else None)
+    ready("Ollama", ollama, "/api/version", backend)
+    if suite=="notes":
+        from linux_qwen_notes import NoteTap
+        note_tap=NoteTap(upstream=backend)
+        note_tap.start()
     origin="tauri://localhost"
     preflight=urllib.request.Request("http://127.0.0.1:11434/api/chat", method="OPTIONS",
         headers={"Origin":origin,"Access-Control-Request-Method":"POST","Access-Control-Request-Headers":"content-type"})
@@ -515,6 +526,14 @@ try:
         }
         check("fresh exact-input prompt; denial prevented the result and stopped the task" if fidelity
               else "unexpected input rejected using Deny; no execution or final answer (input fidelity not verified)")
+    elif suite == "notes":
+        from linux_qwen_notes import run_note_smoke
+        run_note_smoke(note_tap, r, save, driver, btn, visible, wait, submit, transcript, chat_count)
+        # Actual Ollama completed requests must match all app requests observed
+        # at the tap, including successful post-consent inference.
+        wait(lambda: chat_count()==note_tap.count(), 20)
+        if note_tap.violation or not note_tap.summary()["approved_exact_note_observation"]:
+            raise RuntimeError("Selected-note real-model observation gate failed")
     else:
         from linux_qwen_team import run_team_smoke
         cases_path = private / "team-cases.json"
@@ -536,6 +555,8 @@ try:
         if after != 0 or records_after != 0:
             raise RuntimeError("Additional local model HTTP record after denial")
         check("no additional completed or failed local model HTTP request record after denial")
+    if note_tap is not None and (note_tap.violation or note_tap.count()!=chat_count()):
+        raise RuntimeError("Unexpected model request after note acceptance closed")
     r["status"]="passed" if team_ok else "failed"
 except BaseException as e:
     r["status"]="failed"
@@ -548,10 +569,14 @@ except BaseException as e:
     print("FAIL after:",r["failed_after"],type(e).__name__,flush=True)
     raise
 finally:
+    if note_tap is not None:
+        r["note_request_evidence"]=note_tap.summary()
     save()
     if driver is not None:
         try: driver.quit()
         except Exception: pass
+    if note_tap is not None:
+        note_tap.close()
     for p in reversed(processes):
         if p.poll() is None:
             p.terminate()

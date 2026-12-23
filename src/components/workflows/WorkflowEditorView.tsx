@@ -11,6 +11,7 @@ import {
 import '@xyflow/react/dist/style.css';
 
 import { nodeTypes } from './CustomNodes';
+import { WorkflowTransferDialog } from './WorkflowTransferDialog';
 import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Save, Settings2, Undo2, Redo2, AlignLeft, Link2 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 
@@ -46,6 +47,7 @@ const Sidebar = () => {
     { type: 'UserMessage', label: 'Text input', icon: MessageSquare, color: 'text-blue-500' },
     { type: 'NormalizeWhitespace', label: 'Normalize whitespace', icon: AlignLeft, color: 'text-accent-teal' },
     { type: 'CreateSlug', label: 'Create slug', icon: Link2, color: 'text-pink-500' },
+    { type: 'JoinText', label: 'Join text', icon: Link2, color: 'text-accent-teal' },
     { type: 'ToolCall', label: 'Word count', icon: Terminal, color: 'text-purple-500' },
     { type: 'Condition', label: 'Condition', icon: GitBranch, color: 'text-amber-500', diagramOnly: true },
     { type: 'Loop', label: 'Loop', icon: Repeat, color: 'text-accent-teal', diagramOnly: true },
@@ -81,6 +83,8 @@ const Editor = () => {
   const [error, setError] = useState(loaded.error);
   const [textInput, setTextInput] = useState('');
   const [running, setRunning] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [fitAfterImport, setFitAfterImport] = useState(false);
   const [progress, setProgress] = useState<{ step: number; total: number; label: string } | null>(null);
   const [lastRun, setLastRun] = useState<{
     diagram: string;
@@ -93,7 +97,15 @@ const Editor = () => {
     activeRun.current = null;
   }, []);
   const setView = useAgentStore(state => state.setView);
-  const { screenToFlowPosition } = useReactFlow<WorkflowGraph['nodes'][number], WorkflowGraph['edges'][number]>();
+  const { screenToFlowPosition, fitView } = useReactFlow<WorkflowGraph['nodes'][number], WorkflowGraph['edges'][number]>();
+  useEffect(() => {
+    if (!fitAfterImport) return;
+    const frame = requestAnimationFrame(() => {
+      void fitView();
+      setFitAfterImport(false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [fitAfterImport, present, fitView]);
   const serialized = useMemo(() => serializeDraft(present), [present]);
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
@@ -127,7 +139,7 @@ const Editor = () => {
   };
 
   const run = async () => {
-    if (activeRun.current || !canRun) return;
+    if (activeRun.current || transferOpen || !canRun) return;
     setLastRun(null);
     const job = startTextWorkflow(present, textInput, setProgress);
     activeRun.current = job;
@@ -138,6 +150,17 @@ const Editor = () => {
     setRunning(false);
     setProgress(null);
     setLastRun({ diagram: serialized, submittedText: textInput, outcome });
+  };
+
+  const importDiagram = (graph: WorkflowGraph) => {
+    if (activeRun.current) return;
+    dispatch({ type: 'replace', graph });
+    setTextInput('');
+    setLastRun(null);
+    setProgress(null);
+    setError('');
+    setTransferOpen(false);
+    setFitAfterImport(true);
   };
 
   const close = () => {
@@ -164,6 +187,8 @@ const Editor = () => {
              <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Undo" aria-label="Undo" disabled={running || !past.length} onClick={() => dispatch({ type: 'undo' })}><Undo2 size={16}/></button>
              <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Redo" aria-label="Redo" disabled={running || !future.length} onClick={() => dispatch({ type: 'redo' })}><Redo2 size={16}/></button>
              <div className="w-px h-6 bg-border-subtle mx-1" />
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary text-xs font-semibold disabled:opacity-50"
+               disabled={running} onClick={() => setTransferOpen(true)}>Transfer diagram</button>
              <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm" onClick={save}>
                 <Save size={14}/> Save
              </button>
@@ -214,7 +239,7 @@ const Editor = () => {
                      <Settings2 size={14}/> Manual workflow
                    </div>
                    <p id="workflow-run-requirements" className="text-[10px]">
-                     {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} local steps. Fork text into branches with one parent per step. Word count ends its branch. Steps run one-by-one with approval; no AI model is used.`}
+                     {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} local steps. Fork text into branches; only Join text may receive two parents, one at First and one at Second. A join inserts one line break. Word count ends its branch. Steps run one-by-one with approval; no AI model is used.`}
                    </p>
                    <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>
                    <textarea
@@ -258,6 +283,7 @@ const Editor = () => {
              </ReactFlow>
           </div>
        </div>
+       {transferOpen && <WorkflowTransferDialog graph={present} onImport={importDiagram} onClose={() => setTransferOpen(false)} />}
     </div>
   );
 };

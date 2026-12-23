@@ -72,10 +72,36 @@ export function saveManifest(storage: Storage, candidate: ManifestMetadata): Man
   return next;
 }
 
-export function forgetManifest(storage: Storage, entry: ManifestMetadata): ManifestMetadata[] {
+function sameStoredMetadata(a: ManifestMetadata, b: ManifestMetadata): boolean {
+  return a.name === b.name && a.version === b.version && a.description === b.description;
+}
+
+// Optimistic comparison with the entry the user actually saw. A stale edit
+// must not overwrite a newer record created in another window.
+export function updateManifest(storage: Storage, original: ManifestMetadata, candidate: ManifestMetadata): ManifestMetadata[] {
+  const expected = metadata(original), entry = metadata(candidate);
   const entries = loadInventory(storage);
-  const next = entries.filter(x => !sameManifest(x, entry));
-  if (next.length === entries.length) throw new Error('The entry is no longer saved.');
+  const index = entries.findIndex(x => sameManifest(x, expected));
+  if (index < 0 || !sameStoredMetadata(entries[index], expected)) {
+    throw new Error('Saved metadata changed or was removed. Cancel edit and reopen the latest entry.');
+  }
+  if (entries.some((x,i) => i !== index && sameManifest(x, entry))) {
+    throw new Error('This name and version are already saved. Choose a different name or version.');
+  }
+  const next = entries.map((x,i) => i === index ? entry : x);
+  // Neither the original manifest nor any executable plugin is touched.
+  storage.setItem(PLUGIN_INVENTORY_KEY, JSON.stringify({version:1, entries:next}));
+  return next;
+}
+
+export function forgetManifest(storage: Storage, original: ManifestMetadata): ManifestMetadata[] {
+  const expected = metadata(original);
+  const entries = loadInventory(storage);
+  const index = entries.findIndex(x => sameManifest(x, expected));
+  if (index < 0 || !sameStoredMetadata(entries[index], expected)) {
+    throw new Error('Saved metadata changed or was removed. Review the latest entry before removing it.');
+  }
+  const next = entries.filter((_,i) => i !== index);
   if (next.length) storage.setItem(PLUGIN_INVENTORY_KEY, JSON.stringify({version: 1, entries: next}));
   else storage.removeItem(PLUGIN_INVENTORY_KEY);
   return next;

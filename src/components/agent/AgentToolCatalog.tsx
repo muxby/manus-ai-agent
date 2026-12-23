@@ -9,10 +9,22 @@ import { getOutputFolder, subscribeOutputFolder } from '../../tools/workspace/ou
 import type { Tool } from '../../tools/types';
 
 function describeAccess(tool: Tool, hasWorkspace: boolean, hasOutput: boolean, isLocalModel: boolean) {
+  if (tool.name === 'Memory.readNote') return {
+    state: isLocalModel ? 'Explicit task note only' : 'Select local Ollama for notes',
+    detail: 'Select one note in the composer. Exact text and recipient require one-time approval; edits or revocation end access.',
+    ready: false,
+  };
+
   if (tool.name === 'Attachments.readText') return {
     state: isLocalModel ? 'Task-scoped attachment' : 'Local Ollama required',
     detail: 'Attach a supported text file to a task. With local Ollama, each read needs one-time approval for that file and model.',
     ready: false,
+  };
+
+  if (tool.name === 'Workspace.readLines') return {
+    state: !isLocalModel ? 'Select local Ollama for line reads' : hasWorkspace ? 'Selected file lines' : 'Choose a folder for line reads',
+    detail: 'Selected file only, an exact 1–100 line range, one-time approval for that local model, and bounded text output.',
+    ready: hasWorkspace && isLocalModel,
   };
 
   if (tool.name === 'Workspace.listFiles' || tool.name === 'Workspace.readText') return {

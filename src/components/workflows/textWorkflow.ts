@@ -9,10 +9,11 @@ const toolNames = {
   NormalizeWhitespace: 'Workflow.normalizeWhitespace',
   CreateSlug: 'Utility.slugify',
   ToolCall: 'Utility.wordCount',
+  JoinText: 'Workflow.joinText',
 } as const;
 
 type TransformKind = keyof typeof toolNames;
-type Step = { id: string; parent: string; name: (typeof toolNames)[TransformKind]; label: string };
+type Step = { id: string; parents: readonly string[]; name: (typeof toolNames)[TransformKind]; label: string };
 type Plan = { root: string; steps: readonly Step[]; leaves: readonly string[]; problem?: never }
   | { steps?: never; problem: string };
 
@@ -20,64 +21,88 @@ function isTransform(kind: unknown): kind is TransformKind {
   return typeof kind === 'string' && Object.hasOwn(toolNames, kind);
 }
 
-const wiringProblem = 'Connect every step from Text input with exactly one parent and one arrow per connection. Joins and cycles are not supported.';
+const wiringProblem = 'Connect every step from Text input: exactly one parent per ordinary step, one arrow per input, and no cycles. Join text needs distinct First and Second parents.';
 
 function compileTextWorkflow(graph: WorkflowGraph): Plan {
-  // Reject large shapes before visiting their nodes or checking their wiring.
   if (graph.nodes.length > MAX_WORKFLOW_STEPS + 1) {
     return { problem: 'Use at most ' + MAX_WORKFLOW_STEPS + ' steps after Text input.' };
   }
   if (graph.nodes.some(node => node.type !== 'UserMessage' && !isTransform(node.type))) {
-    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Create slug, and Word count can run.' };
+    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Create slug, Join text, and Word count can run.' };
   }
   const starts = graph.nodes.filter(node => node.type === 'UserMessage');
-  if (starts.length !== 1 || graph.nodes.length < 2) {
-    return { problem: 'Use exactly one Text input and at least one text step.' };
-  }
+  if (starts.length !== 1 || graph.nodes.length < 2) return { problem: 'Use exactly one Text input and at least one text step.' };
   const start = starts[0];
   if (graph.nodes.some(node => typeof node.id !== 'string' || !node.id || node.id.length > 128)) {
     return { problem: 'Every step needs a valid ID.' };
   }
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
-  if (byId.size !== graph.nodes.length || graph.edges.length !== graph.nodes.length - 1) return { problem: wiringProblem };
-  const parents = new Map<string, string>();
+  const joinCount = graph.nodes.filter(node => node.type === 'JoinText').length;
+  if (byId.size !== graph.nodes.length || graph.edges.length !== graph.nodes.length - 1 + joinCount) return { problem: wiringProblem };
+  const parents = new Map<string, Map<string, string>>();
   const children = new Map<string, string[]>();
   const edgeIds = new Set<string>();
   for (const edge of graph.edges) {
     if (typeof edge.id !== 'string' || !edge.id || edge.id.length > 128 || edgeIds.has(edge.id) ||
         !byId.has(edge.source) || !byId.has(edge.target) || edge.target === start.id ||
-        edge.source === edge.target || parents.has(edge.target) ||
-        edge.sourceHandle != null || edge.targetHandle != null) {
+        edge.source === edge.target || edge.sourceHandle != null) return { problem: wiringProblem };
+    if (byId.get(edge.source)?.type === 'ToolCall') return { problem: 'Word count must be the last step of its branch.' };
+    const joining = byId.get(edge.target)?.type === 'JoinText';
+    if (joining ? edge.targetHandle !== 'first' && edge.targetHandle !== 'second' : edge.targetHandle != null) {
       return { problem: wiringProblem };
     }
+    const port = joining ? edge.targetHandle! : 'input';
+    const inputPorts = parents.get(edge.target) ?? new Map<string, string>();
+    if (inputPorts.has(port) || [...inputPorts.values()].includes(edge.source)) return { problem: wiringProblem };
     edgeIds.add(edge.id);
-    if (byId.get(edge.source)?.type === 'ToolCall') return { problem: 'Word count must be the last step of its branch.' };
-    parents.set(edge.target, edge.source);
+    inputPorts.set(port, edge.source);
+    parents.set(edge.target, inputPorts);
     const list = children.get(edge.source) ?? [];
     list.push(edge.target);
     children.set(edge.source, list);
   }
-  // Sequential topological order. Every non-root node has exactly one parent.
-  // Ready sibling steps are sorted by stable IDs, not their rendered position,
-  // the order of a saved edge array, or the order approval requests resolve.
-  const visited = new Set([start.id]);
-  const ready = [...(children.get(start.id) ?? [])].sort();
+
+  // Each port is required before any operation is offered for approval.
+  // Explicit port order is data order, not drawing or execution order.
+  const orderedParents = new Map<string, readonly string[]>();
+  for (const node of graph.nodes) {
+    if (node.id === start.id) continue;
+    const inputs = parents.get(node.id);
+    const wanted = node.type === 'JoinText' ? ['first', 'second'] : ['input'];
+    if (!inputs || inputs.size !== wanted.length || wanted.some(port => !inputs.has(port))) return { problem: wiringProblem };
+    orderedParents.set(node.id, wanted.map(port => inputs.get(port)!));
+  }
+
+  // Sequential Kahn traversal; ready steps sort by stable ID. Joining
+  // becomes ready only after *both* distinct upstream steps complete.
+  const pending = new Map([...orderedParents].map(([id, list]) => [id, list.length]));
+  const visited = new Set<string>();
+  const ready = [start.id];
   const steps: Step[] = [];
   const leaves: string[] = [];
   while (ready.length) {
     const id = ready.shift()!;
-    const parent = parents.get(id);
-    if (visited.has(id) || !parent || !visited.has(parent)) return { problem: wiringProblem };
+    if (visited.has(id) || (id !== start.id && pending.get(id) !== 0)) return { problem: wiringProblem };
     visited.add(id);
-    const kind = byId.get(id)?.type;
-    if (!isTransform(kind)) return { problem: wiringProblem };
-    const name = toolNames[kind];
-    const tool = getWorkflowTextTool(name);
-    if (!tool) return { problem: 'This build does not include one of the workflow tools.' };
-    steps.push({ id, parent, name, label: tool.label });
-    const next = children.get(id);
-    if (!next?.length) leaves.push(id);
-    else { ready.push(...next); ready.sort(); }
+    const next = children.get(id) ?? [];
+    if (id !== start.id) {
+      const inputs = orderedParents.get(id)!;
+      if (inputs.some(parent => !visited.has(parent))) return { problem: wiringProblem };
+      const kind = byId.get(id)?.type;
+      if (!isTransform(kind)) return { problem: wiringProblem };
+      const name = toolNames[kind];
+      const tool = getWorkflowTextTool(name);
+      if (!tool) return { problem: 'This build does not include one of the workflow tools.' };
+      steps.push({ id, parents: inputs, name, label: tool.label });
+      if (!next.length) leaves.push(id);
+    }
+    for (const child of next) {
+      const remaining = pending.get(child);
+      if (!remaining || visited.has(child)) return { problem: wiringProblem };
+      pending.set(child, remaining - 1);
+      if (remaining === 1) ready.push(child);
+    }
+    ready.sort();
   }
   return visited.size === graph.nodes.length ? { root: start.id, steps, leaves } : { problem: wiringProblem };
 }
@@ -133,10 +158,24 @@ export function startTextWorkflow(
     try {
       for (const [index, step] of steps.entries()) {
         if (signal.aborted) return { status: 'cancelled' };
-        const input = values.get(step.parent);
-        if (!input || input.status !== 'text') return { status: 'failed', message: 'A branch dependency is missing text.' };
+        const first = values.get(step.parents[0]);
+        if (!first || first.status !== 'text') return { status: 'failed', message: 'A branch dependency is missing text.' };
+        let input: { text: string } | { first: string; second: string };
+        if (step.name === 'Workflow.joinText') {
+          const second = values.get(step.parents[1]);
+          if (step.parents.length !== 2 || !second || second.status !== 'text') {
+            return { status: 'failed', message: 'Join text needs both approved text dependencies.' };
+          }
+          if (first.output.length + 1 + second.output.length > MAX_WORKFLOW_INPUT) {
+            return { status: 'failed', message: 'Join text would exceed the workflow text limit.' };
+          }
+          input = { first: first.output, second: second.output };
+        } else {
+          if (step.parents.length !== 1) return { status: 'failed', message: 'A text step needs exactly one parent.' };
+          input = { text: first.output };
+        }
         onStep({ step: index + 1, total: steps.length, label: step.label });
-        const result = await globalRegistry.execute(step.name, { text: input.output }, {
+        const result = await globalRegistry.execute(step.name, input, {
           sessionId: 'local-text-workflow',
           workingDirectory: '',
           onProgress: () => {},
@@ -151,13 +190,16 @@ export function startTextWorkflow(
         let value: Value;
         if (step.name === 'Utility.wordCount') {
           if (typeof result.output !== 'number' || !Number.isSafeInteger(result.output) ||
-              result.output < 0 || result.output > input.output.length) {
+              result.output < 0 || result.output > first.output.length) {
             return { status: 'failed', message: 'Word count returned an invalid result.' };
           }
           value = { status: 'done', words: result.output };
         } else {
           if (typeof result.output !== 'string' || result.output.length > MAX_WORKFLOW_INPUT) {
             return { status: 'failed', message: 'Step ' + (index + 1) + ' (' + step.label + ') returned invalid or oversized text.' };
+          }
+          if ('first' in input && result.output !== input.first + '\n' + input.second) {
+            return { status: 'failed', message: 'Join text returned an unexpected ordered result.' };
           }
           value = { status: 'text', output: result.output };
         }

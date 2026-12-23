@@ -87,3 +87,83 @@ test('local note CRUD survives reload without fake storage, model access or unre
   expect(withoutSessionRefresh(after)).toEqual(withoutSessionRefresh(preserved));
   expect(external).toEqual([]);
 });
+
+for (const decision of ['allow','deny'] as const) {
+  test(`selected memory note reaches only explicit local consent: ${decision}`,async({page})=>{
+    const noteTitle='NOTE-TITLE-PRIVATE-02',storedId='memory:stored-private-identity';
+    const requests: Array<Array<{role:string;content:string}>>=[];
+    let reference='';
+    await page.addInitScript(({provider,noteTitle,storedId,privateText})=>{
+      localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+        modelConfig:{provider:'ollama',model:'memory-fixture',baseUrl:provider,maxTokens:256,temperature:0},providerAccessPoints:{ollama:provider}}}));
+      localStorage.setItem('manus-workspace-index',JSON.stringify({version:0,state:{documents:[
+        {id:storedId,source:'memory',title:noteTitle,content:privateText,updatedAt:1},
+        {id:'memory:unselected',source:'memory',title:'Other note',content:'UNSELECTED-NOTE-SECRET',updatedAt:1},
+      ]}}));
+    },{provider,noteTitle,storedId,privateText});
+    await page.route('**/*',async route=>{
+      const req=route.request(),u=new URL(req.url());
+      if(u.origin===origin)return route.continue();
+      if(u.origin!==provider)return route.abort();
+      const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+      if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+      if(req.method()==='GET'&&u.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'memory-fixture'}]}});
+      if(req.method()!=='POST'||u.pathname!=='/api/chat')return route.abort();
+      const messages=req.postDataJSON().messages;requests.push(messages);
+      const last=messages.at(-1).content;
+      let answer='Final Answer: Ordinary follow-up.';
+      if(last.startsWith('Observation:'))answer='Final Answer: Selected note verified. '+privateText;
+      else if(messages[0].content.includes('**Memory.readNote**')) {
+        reference=/exact opaque reference ID: "([a-f0-9-]{36})"/.exec(last)?.[1] || '';
+        if(!reference)return route.abort();
+        answer='Action: Memory.readNote\nAction Input: '+JSON.stringify({id:reference});
+      }
+      return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+        JSON.stringify({done:false,message:{content:answer}})+'\n'+JSON.stringify({done:true})+'\n'});
+    });
+    await page.goto(url);
+    await page.getByLabel('Attach a memory note').selectOption(storedId);
+    const composer=page.getByPlaceholder('Describe your next objective...');
+    await composer.fill('Use the attached note to verify its text.');
+    await composer.press('Enter');
+    const dialog=page.getByRole('dialog',{name:'Permission Required'});
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(/Read the selected memory note/)).toContainText(noteTitle);
+    await expect(dialog.getByText(/Read the selected memory note/)).toContainText('ollama/memory-fixture ('+provider+')');
+    expect(await dialog.getByLabel('Exact memory note text').textContent()).toBe(privateText);
+    await expect(dialog.getByRole('button',{name:/Allow always|Allow this session/})).toHaveCount(0);
+    expect(requests).toHaveLength(1);
+    expect(reference).not.toBe(storedId);
+    expect(JSON.stringify(requests)).not.toContain(noteTitle);
+    expect(JSON.stringify(requests)).not.toContain('MEMORY-PRIVATE-FIXTURE');
+    expect(JSON.stringify(requests)).not.toContain(storedId);
+    if(decision==='deny'){
+      await dialog.getByRole('button',{name:/^Deny/}).click();
+      await expect(page.getByText(/Permission not granted for Memory.readNote/).first()).toBeVisible();
+      expect(requests).toHaveLength(1);
+      return;
+    }
+    await dialog.getByRole('button',{name:/^Allow once/}).click();
+    await expect(page.getByText('Selected note verified. '+privateText,{exact:true}).first()).toBeVisible();
+    expect(requests).toHaveLength(2);
+    expect(JSON.parse(requests[1].at(-1)!.content.replace(/^Observation: /,''))).toMatchObject({title:noteTitle,text:privateText});
+    expect(JSON.stringify(requests)).not.toContain('UNSELECTED-NOTE-SECRET');
+    await expect.poll(()=>page.evaluate(()=>Object.values(JSON.parse(localStorage.getItem('manus-transcript-store')!).state.messagesBySession).flat()
+      .filter((message:any)=>message.role==='assistant' && message.privateNoteTask===true).length)).toBe(1);
+    const transcript=await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-transcript-store')!).state);
+    expect(JSON.stringify(transcript.messagesBySession)).toContain('MEMORY-PRIVATE-FIXTURE');
+    expect(JSON.stringify(transcript.eventsBySession)).not.toContain('MEMORY-PRIVATE-FIXTURE');
+    expect(JSON.stringify(transcript.summariesBySession)).not.toContain('MEMORY-PRIVATE-FIXTURE');
+    expect(JSON.stringify(transcript.eventsBySession)).not.toContain(reference);
+    const readIndex=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-workspace-index')!).state.documents
+      .filter((document:any)=>document.source==='session'));
+    await expect.poll(async()=>JSON.stringify(await readIndex())).toContain('Private note-task answer kept in the conversation.');
+    const sessionIndex=await readIndex();
+    expect(JSON.stringify(sessionIndex)).not.toContain('MEMORY-PRIVATE-FIXTURE');
+    await composer.fill('Reply with an ordinary greeting.');
+    await composer.press('Enter');
+    await expect(page.getByText('Ordinary follow-up.',{exact:true}).first()).toBeVisible();
+    expect(requests).toHaveLength(3);
+    for(const hidden of ['MEMORY-PRIVATE-FIXTURE',noteTitle,storedId,reference,'**Memory.readNote**'])expect(JSON.stringify(requests[2])).not.toContain(hidden);
+  });
+}

@@ -1,0 +1,209 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Agent } from '../../src/agent-core/agent';
+import { collectSessionHistory, conversationScope } from '../../src/agent-core/sessionHistory';
+import { buildSessionIndexContent, normalizeAgentEvent, summarizeTranscript, type TranscriptMessage } from '../../src/store/useTranscriptStore';
+import { useWorkspaceIndexStore } from '../../src/store/useWorkspaceIndexStore';
+import { useTaskQueueStore } from '../../src/store/useTaskQueueStore';
+import { activeMemoryNote, bindMemoryNote, eligibleMemoryNote, findMemoryNote, memoryNoteRecipient,
+  ReadMemoryNoteTool, redactNoteTaskEvent, revokeTaskMemoryNote, stageMemoryNote, taskMemoryNote } from '../../src/tools/memoryNotes';
+import { globalRegistry } from '../../src/tools/registry';
+import { permissionManager, type PermissionRequest, type PermissionResponse } from '../../src/agent-core/security/permissions';
+import { auditService } from '../../src/agent-core/security/audit';
+import type { AgentEvent, Message, ToolContext, WorkspaceDestination } from '../../src/agent-core/types';
+
+const sessionId='memory-test-session', taskId='memory-test-task', runId='memory-test-run';
+const body='SYNTHETIC-NOTE-723 · اردو';
+const title='Selected note';
+const local: WorkspaceDestination={provider:'ollama',model:'fixture',endpoint:'http://127.0.0.1:11434'};
+const context=(changes:Partial<ToolContext>={}):ToolContext=>({
+  sessionId, runId, memoryNoteTaskId:taskId, signal:new AbortController().signal, workingDirectory:'',
+  onProgress(){}, workspaceDestination:()=>local, ...changes,
+});
+function stage() {
+  const store=useWorkspaceIndexStore.getState();
+  const noteId=store.saveMemoryNote(title,body);
+  const note=useWorkspaceIndexStore.getState().documents.find(item=>item.id===noteId)!;
+  expect(stageMemoryNote(sessionId,taskId,note)).toBe(true);
+  const id=bindMemoryNote(sessionId,taskId,runId)!;
+  expect(id).not.toBe(noteId);
+  return {note,id};
+}
+const request=(id:string, ctx=context())=>globalRegistry.execute('Memory.readNote',{id},ctx);
+beforeEach(()=>{
+  useWorkspaceIndexStore.setState({documents:[]});
+  useTaskQueueStore.setState({tasks:[]});
+});
+afterEach(()=>{
+  revokeTaskMemoryNote(sessionId,taskId);
+  permissionManager.removeAllListeners('request');vi.restoreAllMocks();
+});
+describe('explicit memory-note capability',()=>{
+  it('binds only the exact task, run and revision; stored ID is never a capability',async()=>{
+    const {note,id}=stage();
+    expect(taskMemoryNote(sessionId,taskId)).toEqual({reference:id,title});
+    expect(findMemoryNote({id:note.id},context())).toBeUndefined();
+    for(const overrides of [{sessionId:'other'},{runId:'other'},{memoryNoteTaskId:'other'},{memoryNoteTaskId:undefined}]){
+      expect(findMemoryNote({id},context(overrides))).toBeUndefined();
+    }
+    expect(bindMemoryNote(sessionId,taskId,'new-run')).toBeUndefined();
+    expect(findMemoryNote({id,extra:'unexpected'},context())).toBeUndefined();
+    expect((await ReadMemoryNoteTool.execute({id},context())).success).toBe(false);
+    expect(eligibleMemoryNote({...note,title:'ambiguous\u202e'})).toBe(false);
+    expect(eligibleMemoryNote({...note,content:'🌿'.repeat(1025)})).toBe(false);
+    expect(eligibleMemoryNote({...note,source:'file'})).toBe(false);
+    useWorkspaceIndexStore.getState().saveMemoryNote(title,body,note.id); // even identical edit makes a new revision
+    expect(activeMemoryNote(context())).toBeUndefined();
+  });
+
+  it('approves exact note preview and pinned recipient once without logging its private payload',async()=>{
+    const {id}=stage();
+    const seen:PermissionRequest[]=[];
+    permissionManager.on('request',(r,respond)=>{
+      seen.push(r);
+      respond({scope:'once',granted:seen.length===2});
+    });
+    await expect(request(id)).resolves.toMatchObject({success:false,output:null,errorCode:'permission_denied'});
+    await expect(request(id)).resolves.toMatchObject({success:true,output:{title,text:body}});
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toMatchObject({onceOnly:true,preview:{kind:'note',content:body},category:'memory-note:read'});
+    expect(seen[1].actionDescription).toContain(title);
+    expect(seen[1].actionDescription).toContain('ollama/fixture (http://127.0.0.1:11434)');
+    expect(JSON.stringify(await auditService.getLogs())).not.toContain(body);
+    expect(redactNoteTaskEvent({type:'tool_result',toolName:'Memory.readNote',success:true,output:body,durationMs:1})).not.toHaveProperty('output',body);
+    expect(JSON.stringify(redactNoteTaskEvent({type:'tool_call',toolName:'Memory.readNote',input:{id}}))).not.toContain(id);
+    expect(JSON.stringify(redactNoteTaskEvent({type:'thought',content:body}))).not.toContain(body);
+  });
+
+  it.each(['edit','delete','revoke','endpoint','provider','model'] as const)(
+    'discards the read if %s changes during consent',async(change)=>{
+      const {note,id}=stage();
+      let recipient=local;
+      const ctx=context({workspaceDestination:()=>recipient});
+      permissionManager.on('request',(_r,respond)=>{
+        if(change==='edit')useWorkspaceIndexStore.getState().saveMemoryNote(title,'edited',note.id);
+        if(change==='delete')useWorkspaceIndexStore.getState().removeMemoryNote(note.id);
+        if(change==='revoke')revokeTaskMemoryNote(sessionId,taskId,id);
+        if(change==='endpoint')recipient={...local,endpoint:'http://127.0.0.1:11435'};
+        if(change==='provider')recipient={...local,provider:'openai',endpoint:'https://remote.invalid'};
+        if(change==='model')recipient={...local,model:'other'};
+        respond({scope:'once',granted:true});
+      });
+      await expect(request(id,ctx)).resolves.toMatchObject({success:false,output:null});
+      expect(JSON.stringify(await auditService.getLogs())).not.toContain(body);
+  });
+
+  it('blocks a remote endpoint, wrong reference and stale recipient before showing consent',async()=>{
+    const {id}=stage();
+    const prompt=vi.fn();permissionManager.on('request',prompt);
+    for(const destination of [
+      {...local,endpoint:'https://remote.invalid'},
+      {...local,provider:'openai'},
+      {...local,endpoint:'http://127.0.0.1:11434/api/chat'},
+    ]){
+      const ctx=context({workspaceDestination:()=>destination});
+      expect(memoryNoteRecipient(ctx)).toBeUndefined();
+      await expect(request(id,ctx)).resolves.toMatchObject({success:false,output:null});
+    }
+    await expect(request('unknown')).resolves.toMatchObject({success:false,output:null});
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it('rechecks selection after the final asynchronous audit and before exposing note data',async()=>{
+    const {id}=stage();
+    permissionManager.on('request',(_r:PermissionRequest,respond:(r:PermissionResponse)=>void)=>respond({granted:true,scope:'once'}));
+    const writer=auditService.writeLog.bind(auditService);
+    vi.spyOn(auditService,'writeLog').mockImplementation(async entry=>{
+      if(entry.event_type==='tool_execution_end')revokeTaskMemoryNote(sessionId,taskId,id);
+      return writer(entry);
+    });
+    await expect(request(id)).resolves.toMatchObject({success:false,output:null});
+  });
+
+  it('cannot finish a selected-note task without a verified approved read',async()=>{
+    stage();
+    const events:AgentEvent[]=[];
+    const chat=vi.fn(async function*(){yield {type:'text' as const,text:'Final Answer: I read the selected note.'};});
+    const agent=new Agent({chat},globalRegistry,null,event=>events.push(event));
+    await expect(agent.run('Review my selected note.',context())).rejects.toThrow(/not read with approval/);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(events.some(event=>event.type==='final_answer')).toBe(false);
+    expect(agent.getMemory().length).toBe(0);
+  });
+
+  it('shows only the authorized final answer and cannot reuse its working memory in another run',async()=>{
+    const {id}=stage();
+    const events:AgentEvent[]=[];
+    const messages:Message[][]=[];
+    const replies=['Action: Memory.readNote\nAction Input: '+JSON.stringify({id}),
+      'Final Answer: Verified '+body,'Final Answer: Ordinary follow-up.'];
+    const chat=vi.fn(async function*(incoming:Message[]){
+      messages.push(incoming);
+      yield {type:'text' as const,text:replies.shift()!};
+    });
+    permissionManager.on('request',(_r,respond)=>respond({scope:'once',granted:true}));
+    const agent=new Agent({chat},globalRegistry,null,event=>events.push(event));
+    expect(await agent.run('Review my selected note.',context(),[{role:'user',content:'UNRELATED-PRIOR-HISTORY'}])).toBe('Verified '+body);
+    expect(JSON.stringify(messages[0])).not.toContain('UNRELATED-PRIOR-HISTORY');
+    expect(messages[1].at(-1)?.content).toContain(body);
+    expect(events.filter(e=>e.type==='tool_result')[0]).toMatchObject({output:'Private note-task result withheld from activity log.'});
+    const final=events.find(e=>e.type==='final_answer');
+    expect(final).toMatchObject({content:'Verified '+body,privateNoteTask:true,conversationScope:undefined});
+    expect(agent.getMemory().length).toBe(0);
+    await agent.run('Ordinary follow-up.',context({memoryNoteTaskId:undefined,runId:'ordinary'}));
+    expect(JSON.stringify(messages[2])).not.toContain(body);
+    expect(JSON.stringify(messages[2])).not.toContain(id);
+  });
+
+  it('stops before replaying the approved observation if its recipient changes',async()=>{
+    const {id}=stage();
+    let recipient=local;
+    const events:AgentEvent[]=[];
+    const chat=vi.fn(async function*(){
+      yield {type:'text' as const,text:'Action: Memory.readNote\nAction Input: '+JSON.stringify({id})};
+    });
+    permissionManager.on('request',(_r,respond)=>respond({scope:'once',granted:true}));
+    const agent=new Agent({chat},globalRegistry,null,event=>{
+      events.push(event);
+      if(event.type==='tool_result' && event.success)recipient={...local,endpoint:'http://127.0.0.1:11435'};
+    });
+    await expect(agent.run('Review my selected note.',context({workspaceDestination:()=>recipient}))).rejects.toThrow(/no longer available/);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(events.some(e=>e.type==='final_answer')).toBe(false);
+    expect(agent.getMemory().length).toBe(0);
+  });
+
+  it('keeps private note chat visible but out of summary, session index and future history',()=>{
+    const scope=conversationScope([{provider:'ollama',model:'fixture',baseUrl:local.endpoint}])!;
+    const message=(role:'user'|'assistant',content:string,taskId:string,priv?:true):TranscriptMessage=>({
+      id:role+taskId,role,content,taskId,source:role==='user'?'composer':'agent',timestamp:1,
+      conversationScope:scope,privateNoteTask:priv,
+    });
+    const chat=[message('user','Normal task','ordinary'),message('assistant','Normal answer','ordinary'),
+      message('user','Private selected-note objective','note',true),message('assistant',body,'note',true),
+      message('user','Follow up','next')];
+    const event=normalizeAgentEvent({type:'final_answer',content:body,privateNoteTask:true},sessionId);
+    const summary=summarizeTranscript([event]);
+    expect(chat[3].content).toBe(body); // explicit user-visible answer is preserved
+    expect(event.detail).not.toContain(body);
+    expect(summary).not.toContain(body);
+    const index=buildSessionIndexContent(body,chat,[event]);
+    expect(index).toContain('Normal answer');
+    expect(index).not.toContain(body);
+    expect(index).not.toContain('Private selected-note objective');
+    const history=collectSessionHistory({[sessionId]:chat},sessionId,'next',scope);
+    expect(history).toEqual([{role:'user',content:'Normal task'},{role:'assistant',content:'Normal answer'}]);
+    expect(collectSessionHistory({[sessionId]:chat},sessionId,'note',scope)).toEqual([]);
+  });
+
+  it('persists no note body or reference in the queue and invalidates pause/retry',()=>{
+    useTaskQueueStore.getState().enqueueTask({id:taskId,sessionId,title:'Generic objective',payload:'Read selected note',requiresLocalNote:true});
+    const {id,note}=stage();
+    const stored=JSON.stringify(useTaskQueueStore.getState().tasks);
+    for(const hidden of [id,note.id,note.title,note.content])expect(stored).not.toContain(hidden);
+    useTaskQueueStore.getState().startTask(taskId);
+    useTaskQueueStore.getState().pauseTask(taskId);
+    useTaskQueueStore.getState().resumeTask(taskId);
+    expect(taskMemoryNote(sessionId,taskId)).toBeUndefined();
+    expect(bindMemoryNote(sessionId,taskId,'next-run')).toBeUndefined();
+  });
+});

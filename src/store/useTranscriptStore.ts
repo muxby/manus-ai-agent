@@ -12,6 +12,7 @@ export interface TranscriptMessage {
   source?: 'composer' | 'agent' | 'diagnostic';
   taskId?: string;
   conversationScope?: string;
+  privateNoteTask?: true;
 }
 
 export interface TranscriptEvent {
@@ -23,6 +24,7 @@ export interface TranscriptEvent {
   timestamp: number;
   status?: string;
   success?: boolean;
+  privateNoteTask?: true;
 }
 
 interface TranscriptState {
@@ -105,7 +107,8 @@ export function normalizeAgentEvent(event: AgentEvent, sessionId: string): Trans
         sessionId,
         type: event.type,
         label: 'Final Answer',
-        detail: event.content,
+        detail: event.privateNoteTask ? 'Private note-task answer kept in the conversation.' : event.content,
+        privateNoteTask: event.privateNoteTask,
         timestamp,
       };
     case 'error':
@@ -180,7 +183,8 @@ export function summarizeTranscript(events: TranscriptEvent[]): string {
   const toolCalls = events.filter((event) => event.type === 'tool_call').length;
 
   if (finalAnswer) {
-    return `Completed with ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}. ${finalAnswer.detail.slice(0, 220)}`;
+    const summary = finalAnswer.privateNoteTask ? 'Private note-task answer kept in the conversation.' : finalAnswer.detail.slice(0, 220);
+    return `Completed with ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}. ${summary}`;
   }
 
   if (errors > 0) {
@@ -188,6 +192,18 @@ export function summarizeTranscript(events: TranscriptEvent[]): string {
   }
 
   return `Captured ${events.length} event${events.length === 1 ? '' : 's'} with ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}.`;
+}
+
+export function buildSessionIndexContent(
+  summary: string | undefined, messages: readonly TranscriptMessage[], events: readonly TranscriptEvent[],
+): string {
+  const latestAnswer = [...events].reverse().find(event => event.type === 'final_answer');
+  const safeSummary = latestAnswer?.privateNoteTask ? summarizeTranscript([...events]) : summary;
+  return [
+    safeSummary ? `Summary: ${safeSummary}` : '',
+    ...messages.filter(message => !message.privateNoteTask).map(message => `${message.role}: ${message.content}`),
+    ...events.filter(event => !event.privateNoteTask).map(event => `${event.label}: ${event.detail}`),
+  ].filter(Boolean).join('\n');
 }
 
 export const useTranscriptStore = create<TranscriptState>()(

@@ -1,6 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Server, Plus, Trash2 } from 'lucide-react';
 import { SettingsSection, useSettingsFilter } from './SharedUI';
+import { ManualMCPCall } from './ManualMCPCall';
+import type {ManualManifest} from '../../agent-core/mcp/ManualToolContract';
 import { discoverLocalMCP, localMCPEndpoint, type MCPDiscovery, type MCPSchemaPreview } from '../../agent-core/mcp';
 
 const storageKey = 'manus-local-mcp-v1';
@@ -51,19 +53,44 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
   const [name, setName] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [formError, setFormError] = useState('');
+  const [manual,setManual]=useState<{manifest:ManualManifest; signal:AbortSignal}>();
+  const manualLease=useRef<AbortController|null>(null);
   const [running, setRunning] = useState<string>();
   const [results, setResults] = useState<Map<string,Outcome>>(() => new Map());
   const pending = useRef<AbortController | null>(null);
   const visible = useSettingsFilter(filterItems, searchQuery).size > 0;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible) {
       pending.current?.abort();
       pending.current = null;
       setRunning(undefined);
+      setManual(undefined);
     }
-    return () => { pending.current?.abort();pending.current = null; };
+    // A second view of the same profile can remove or replace the saved
+    // endpoint. Never let previously approved UI state outlive that change.
+    const invalidate = (event: StorageEvent) => {
+      if(event.key !== storageKey && event.key !== null)return;
+      pending.current?.abort();pending.current=null;
+      manualLease.current?.abort();manualLease.current=null;
+      setManual(undefined);setRunning(undefined);setResults(new Map());
+      setSaved(readSaved());
+    };
+    window.addEventListener('storage',invalidate);
+    return () => {
+      window.removeEventListener('storage',invalidate);
+      pending.current?.abort();pending.current=null;
+      manualLease.current?.abort();manualLease.current=null;
+    };
   }, [visible]);
 
+  function selectManual(manifest?:ManualManifest) {
+    // Revoke synchronously before changing the visible selection; an in-flight
+    // recheck must never reach tools/call after this selection is replaced.
+    manualLease.current?.abort();manualLease.current=null;
+    if(!manifest){setManual(undefined);return;}
+    const lease=new AbortController();manualLease.current=lease;
+    setManual({manifest,signal:lease.signal});
+  }
   function persist(next: SavedServer[]) {
     try {
       localStorage.setItem(storageKey, JSON.stringify(next));
@@ -89,10 +116,12 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
   }
   function remove(address: string) {
     if (!persist(saved.filter(server => server.endpoint !== address))) return;
+    if(manual?.manifest.endpoint===address)selectManual();
     setResults(old => { const next=new Map(old); next.delete(address);return next; });
   }
   async function discover(address: string) {
     if (pending.current) return;
+    selectManual();
     const controller = new AbortController();
     pending.current = controller;
     setRunning(address);
@@ -125,7 +154,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
     <SettingsSection title="MCP Servers" isVisible={visible}>
       <div className="rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-secondary">
         Discover tools and inspect their schemas from a local Streamable HTTP MCP server you already started. Saving a server does not contact it.
-        Discovery does not run tools or make them available to the agent. Remote servers, authentication and command-line servers are not supported here.
+        Discovery does not run tools or make them available to the agent. Qualifying contracts can be prepared for a separate, explicitly approved manual call. Remote servers, authentication and command-line servers are not supported here.
       </div>
       <div className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
         {saved.length === 0 && <p className="px-4 py-6 text-sm text-text-tertiary">No MCP servers configured.</p>}
@@ -165,10 +194,14 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
                         <SchemaPreview title="Output schema" schema={tool.outputSchema} />
                       </div>
                     </details>
+                    {tool.manual && <button type="button" disabled={!!running || manual?.manifest===tool.manual} className={actionClass+' mt-2'} onClick={()=>selectManual(tool.manual)}>
+                      Prepare manual call
+                    </button>}
+                    {manual && manual.manifest===tool.manual && <ManualMCPCall key={tool.name} manifest={manual.manifest} selectionSignal={manual.signal} onClose={()=>selectManual()} />}
                   </li>)}
                 </ul>
                 {report.hasMoreTools && <p>Showing a limited preview from the first page.</p>}
-                <p>No tools were run or added to the agent.</p>
+                <p>{report.tools.some(tool=>tool.manual) ? 'Discovery did not run any tools. Manual calls never add tools to the agent.' : 'No tools were run or added to the agent.'}</p>
               </div>}
             </li>;
           })}

@@ -1,7 +1,9 @@
-/** Read-only discovery for an unauthenticated, explicitly selected local MCP server.
+/** Local discovery and isolated, explicitly user-approved manual MCP requests.
  * Streamable HTTP lifecycle: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle
  * Transport: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
  */
+import {manualManifest,manualMCPEndpoint,stillSameManualContract,type ManualManifest,type ManualProposal} from './ManualToolContract';
+
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const maxBytes = 64 * 1024;
 const maxToolsShown = 40;
@@ -16,6 +18,7 @@ export interface MCPToolPreview {
   description?: string;
   inputSchema: MCPSchemaPreview;
   outputSchema?: MCPSchemaPreview;
+  manual?: ManualManifest;
 }
 export interface MCPDiscovery {
   serverName: string;
@@ -25,6 +28,30 @@ export interface MCPDiscovery {
   advertisesTools: boolean;
 }
 type ObjectValue = Record<string, unknown>;
+export type MCPManualResult = Readonly<{resultJson:string; isError:boolean}>;
+const consumedManualProposals = new WeakSet<ManualProposal>();
+
+function manualResult(result:ObjectValue):MCPManualResult {
+  if (!Array.isArray(result.content) || (result.isError!==undefined && typeof result.isError!=='boolean')) {
+    throw Error('The server did not return a valid MCP tool result.');
+  }
+  const pending=[{value:result as unknown,depth:0}];
+  let count=0;
+  while(pending.length) {
+    const {value,depth}=pending.pop()!;
+    if(depth>16 || ++count>2048)throw Error('Tool result is too large or deeply nested.');
+    if(typeof value==='number' && !Number.isFinite(value))throw Error('Invalid number in tool result.');
+    if(value && typeof value==='object') {
+      const children=Array.isArray(value)?value:Object.values(value);
+      if(count+pending.length+children.length>2048)throw Error('Tool result is too large or deeply nested.');
+      for(const child of children)pending.push({value:child,depth:depth+1});
+    }
+  }
+  const resultJson=JSON.stringify(result,null,2).replace(/[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu,
+    c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+  if(new TextEncoder().encode(resultJson).length>16*1024)throw Error('Tool result exceeded the 16 KiB display limit.');
+  return Object.freeze({resultJson,isError:result.isError===true});
+}
 
 function object(value: unknown): ObjectValue | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as ObjectValue : undefined;
@@ -141,17 +168,40 @@ async function rpcBody(response: Response, id: number): Promise<ObjectValue> {
 }
 
 export async function discoverLocalMCP(value: string, signal?: AbortSignal): Promise<MCPDiscovery> {
-  const endpoint = localMCPEndpoint(value);
+  const result=await exchangeLocalMCP(value,signal);
+  if(!('tools' in result))throw Error('Invalid discovery result.');
+  return result;
+}
+
+/** Called only by the explicit manual Settings approval button. Never register this
+ * in the agent or workflow tool registry. Each validated proposal is single-use,
+ * and execution re-negotiates the exact contract in the actual call session. */
+export async function executeManualMCP(proposal:ManualProposal,signal?:AbortSignal):Promise<MCPManualResult> {
+  if(!proposal || !stillSameManualContract(proposal,proposal.manifest) || consumedManualProposals.has(proposal)) {
+    throw Error('This proposal is not current or was already used. Prepare and approve a new preview.');
+  }
+  consumedManualProposals.add(proposal);
+  const endpoint=manualMCPEndpoint(proposal.manifest.endpoint);
+  const result=await exchangeLocalMCP(endpoint,signal,proposal);
+  if(!('resultJson' in result))throw Error('The manual tool did not run.');
+  return result;
+}
+
+async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:ManualProposal):Promise<MCPDiscovery|MCPManualResult> {
+  const endpoint = proposal ? manualMCPEndpoint(value) : localMCPEndpoint(value);
   const deadline = AbortSignal.timeout(8000);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let version = '';
   let session: string | undefined;
-  async function post(method: 'initialize' | 'notifications/initialized' | 'tools/list', body: ObjectValue) {
+  let dispatched = false;
+  async function post(method: 'initialize' | 'notifications/initialized' | 'tools/list' | 'tools/call', body: ObjectValue) {
     const headers = new Headers({Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json'});
     if (version) headers.set('MCP-Protocol-Version', version);
     if (session) headers.set('MCP-Session-Id', session);
     let response: Response;
     try {
+      requestSignal.throwIfAborted();
+      if(method==='tools/call')dispatched=true;
       response = await fetch(endpoint, {
         method: 'POST', body: JSON.stringify({jsonrpc:'2.0', method, ...body}),
         headers, signal:requestSignal, credentials:'omit', redirect:'error', referrerPolicy:'no-referrer',
@@ -175,12 +225,13 @@ export async function discoverLocalMCP(value: string, signal?: AbortSignal): Pro
   try {
     return await runDiscovery();
   } catch (error) {
+    if(dispatched)throw Error('No confirmed tool result. The server may already have run the call; no retry was sent.');
     signal?.throwIfAborted();
     if (deadline.aborted) throw Error('The local MCP discovery timed out.');
     throw error;
   }
 
-  async function runDiscovery(): Promise<MCPDiscovery> {
+  async function runDiscovery(): Promise<MCPDiscovery|MCPManualResult> {
     const initialize = await post('initialize', {id:1, params:{
       protocolVersion:versions[0], capabilities:{}, clientInfo:{name:'Manus discovery', version:'0.1.0'},
     }});
@@ -204,16 +255,31 @@ export async function discoverLocalMCP(value: string, signal?: AbortSignal): Pro
     if (ready.status !== 202) throw Error('The server did not accept the MCP initialized notification.');
     const adverts = object(capabilities.tools);
     const common = {serverName: visibleText(info.name.trim().slice(0, 80)), protocolVersion: version};
-    if (!adverts) return {...common, tools:[], hasMoreTools:false, advertisesTools:false};
+    if (!adverts) {
+      if(proposal)throw Error('The selected MCP tool is no longer advertised. Nothing was called.');
+      return {...common, tools:[], hasMoreTools:false, advertisesTools:false};
+    }
     const list = await rpcBody(await post('tools/list', {id:2, params:{}}), 2);
     if (!Array.isArray(list.tools)) throw Error('The server did not return an MCP tools list.');
+    if(proposal) {
+      let current:ManualManifest;
+      try {current=manualManifest(endpoint,version,info,list,proposal.manifest.toolName);}
+      catch {throw Error('The selected MCP contract changed or is no longer supported. Nothing was called.');}
+      if(!stillSameManualContract(proposal,current))throw Error('The selected MCP contract changed. Nothing was called.');
+      requestSignal.throwIfAborted();
+      return manualResult(await rpcBody(await post('tools/call',{id:3,params:proposal.params}),3));
+    }
     const tools = list.tools.slice(0,maxToolsShown).map(value => {
       const tool = object(value);
       if (typeof tool?.name !== 'string' || !tool.name.trim() || tool.name.length > 128 ||
           !object(tool.inputSchema) || object(tool.inputSchema)?.type !== 'object') {
         throw Error('The server returned invalid MCP tool metadata.');
       }
+      let manual:ManualManifest | undefined;
+      try {manual=manualManifest(endpoint,version,info,list,tool.name);}
+      catch { /* unsupported, inspect only */ }
       return {
+        ...(manual ? {manual}:{}),
         name:visibleText(tool.name),
         description:typeof tool.description === 'string' ? visibleText(tool.description.slice(0, 240)) : undefined,
         inputSchema:schemaPreview(tool.inputSchema),

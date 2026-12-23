@@ -22,7 +22,7 @@ import { AboutSettings } from './AboutSettings';
 import { HealthDashboardSettings } from './HealthDashboard';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 
-const PrivacySettings: React.FC<{searchQuery: string}> = () => <div className="p-6 text-text-secondary">Privacy settings coming soon.</div>;
+import { PrivacySettings } from './PrivacySettings';
 
 export type SettingsCategory = 'setup' | 'general' | 'models' | 'apikeys' | 'tools' | 'mcp' | 'storage' | 'shortcuts' | 'privacy' | 'audit' | 'about' | 'health';
 
@@ -255,7 +255,7 @@ export const SettingsView: React.FC = () => {
                 {(activeCategory === 'storage' || searchQuery) && <MemoryStorageSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'shortcuts' || searchQuery) && <KeyboardShortcutsSettings searchQuery={searchQuery} />}
 
-                {(activeCategory === 'privacy' || searchQuery) && <PrivacySettings searchQuery={searchQuery} />}
+                {(activeCategory === 'privacy' || searchQuery) && <PrivacySettings searchQuery={searchQuery} onOpenCategory={(category)=>{setActiveCategory(category);setSearchQuery('');document.getElementById('settings-content-area')?.scrollTo(0,0);}} />}
                 {(activeCategory === 'about' || searchQuery) && <AboutSettings searchQuery={searchQuery} />}
               </>
             )}

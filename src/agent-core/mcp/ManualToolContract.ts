@@ -1,4 +1,4 @@
-/** Validation-only contract for a future user-controlled local MCP call.
+/** Validation-only contract for a user-controlled local MCP call.
  * Never contacts a server, resolves references, registers tools or invokes a model.
  * This recognizes a deliberately restricted subset, not arbitrary JSON Schema.
  */
@@ -33,7 +33,7 @@ export type ManualProposal = Readonly<{
 }>;
 
 // Only module-created immutable validated objects can become proposals.
-// The future transport must also bind one to its current ephemeral session.
+// The manual transport binds a proposal to its fresh ephemeral call session.
 const fingerprints = new WeakMap<ManualManifest, string>();
 const proposals = new WeakSet<ManualProposal>();
 
@@ -237,7 +237,7 @@ export function prepareManualProposal(manifest:ManualManifest,value:unknown):Man
   return proposal;
 }
 
-/** Contract comparison only; the eventual session controller must separately
+/** Contract comparison only; the session controller must separately
  * check lifecycle/generation, expiry, latest user selection and fresh consent. */
 export function stillSameManualContract(proposal:ManualProposal,fresh:ManualManifest):boolean {
   return proposals.has(proposal) && fingerprints.has(fresh) &&
