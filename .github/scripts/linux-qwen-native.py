@@ -215,16 +215,22 @@ def result(baseline, pattern, *, count_report=False):
         return False
     wait(find, 125)
 
-def action(baseline, allow, expected_text):
+def action(baseline, allow, expected_text, *, reject_unexpected_input=False):
+    if allow and reject_unexpected_input:
+        raise RuntimeError("Alternate arguments can only be rejected, never approved")
     attempt["expected_word_count_text"] = expected_text
     attempt["approval_dialog_observed"] = False
     attempt["approval_preview_observed"] = False
     attempt["approval_preview_matches_fixture"] = False
+    attempt["approval_preview_matches_proposal"] = False
     attempt["approval_click_completed"] = False
 
     def first_matching_proposal():
         dialogs = driver.find_elements(By.CSS_SELECTOR, '[role="dialog"][aria-modal="true"]')
-        dialog = next((candidate for candidate in dialogs if candidate.is_displayed()), None)
+        dialogs = [candidate for candidate in dialogs if candidate.is_displayed()]
+        if len(dialogs) > 1:
+            raise RuntimeError("Ambiguous approval dialogs; nothing was clicked")
+        dialog = dialogs[0] if dialogs else None
         if dialog is not None:
             attempt["approval_dialog_observed"] = True
         events = transcript()["events"][baseline[1]:]
@@ -233,11 +239,13 @@ def action(baseline, allow, expected_text):
         if any(e.get("type") in ("error", "final_answer") for e in events):
             raise RuntimeError("Task ended before offering the required word-count approval")
         calls = [event for event in events if event.get("type") == "tool_call"]
-        if len(calls) > 1 or (calls and word_count_input(calls[0]) != expected_text):
+        actual = word_count_input(calls[0]) if calls else None
+        if len(calls) > 1 or (calls and (actual is None or (actual != expected_text and not reject_unexpected_input))):
             raise RuntimeError("Unexpected tool or argument before approval; nothing was approved")
         if dialog is None or not calls:
             return None
-        if dialog.find_element(By.TAG_NAME, "strong").text != "Execute tool Utility.wordCount":
+        if (dialog.get_attribute("aria-labelledby") != "permission-required-title" or
+            dialog.find_element(By.TAG_NAME, "strong").text != "Execute tool Utility.wordCount"):
             raise RuntimeError("Unexpected approval dialog; nothing was approved")
         previews = dialog.find_elements(By.CSS_SELECTOR, 'pre[aria-label="Exact utility input"]')
         attempt["approval_preview_observed"] = len(previews) == 1 and previews[0].is_displayed()
@@ -248,19 +256,32 @@ def action(baseline, allow, expected_text):
         except (TypeError, ValueError):
             shown = None
         attempt["approval_preview_matches_fixture"] = shown == {"text": expected_text}
-        if not attempt["approval_preview_matches_fixture"]:
-            raise RuntimeError("Visible utility input differs from the expected fixture; nothing was approved")
-        return dialog
+        attempt["approval_preview_matches_proposal"] = shown == {"text": actual}
+        if not attempt["approval_preview_matches_proposal"]:
+            raise RuntimeError("Visible utility input differs from the exact live proposal; nothing was approved")
+        return dialog, actual
 
-    dialog = wait(first_matching_proposal, 125)
+    dialog, actual = wait(first_matching_proposal, 125)
+    if not allow:
+        wait(lambda: chat_count() > attempt["chats"], 15)
+        time.sleep(.5)
+        attempt["completed_chats_before_denial"] = chat_count()
+        attempt["chat_http_records_before_denial"] = chat_http_record_count()
     label = "Allow once" if allow else "Deny"
     dialog.find_element(By.XPATH, f".//button[span[normalize-space(.)='{label}']]").click()
     attempt["approval_click_completed"] = True
+    return actual
 
 def chat_count():
     # Ollama's own completed /api/chat access records; no direct requests to that route by this test.
     log=(private / "ollama.log").read_text(errors="replace")
     return len(re.findall(r'\|\s*200\s*\|[^\n]+\bPOST\s+"/api/chat"', log))
+
+def chat_http_record_count():
+    # Include failures as well as HTTP 200s; publish only aggregate counts.
+    log=(private / "ollama.log").read_text(errors="replace")
+    return len(re.findall(r'\|\s*[1-5][0-9][0-9]\s*\|[^\n]+\bPOST\s+"/api/chat"', log))
+
 
 def is_exact_word_count_result(event):
     return (event.get("type") == "tool_result" and event.get("label") == "Result: Utility.wordCount"
@@ -339,6 +360,24 @@ def passed_word_count_trace(events, expected_text):
             and steps[2].get("type") == "final_answer")
 
 
+DENIED_TOOL_MESSAGE = "Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped."
+
+
+def passed_denied_word_count_trace(events, messages, actual_input):
+    steps = [event for event in events if event.get("type") in ("tool_call", "tool_result", "error", "final_answer")]
+    system = [message for message in messages if message.get("role") == "system" and message.get("source") == "diagnostic"]
+    return (len(steps) == 3 and steps[0].get("type") == "tool_call"
+            and word_count_input(steps[0]) == actual_input
+            and steps[1].get("type") == "tool_result"
+            and steps[1].get("label") == "Result: Utility.wordCount"
+            and steps[1].get("success") is False
+            and steps[1].get("detail") == "Error: Permission denied for Utility.wordCount"
+            and steps[2].get("type") == "error"
+            and steps[2].get("detail") == DENIED_TOOL_MESSAGE
+            and not any(message.get("role") == "assistant" for message in messages)
+            and len(system) == 1 and system[0].get("content") == DENIED_TOOL_MESSAGE)
+
+
 def failure_state():
     # Emit only fixed labels, counts and booleans. Do not include model replies,
     # error messages, task text, markup, endpoint values or raw service logs.
@@ -383,7 +422,7 @@ def failure_state():
                 dialogs = driver.find_elements(By.CSS_SELECTOR, '[role="dialog"][aria-modal="true"]')
                 info.update(word_count_evidence(events, any(dialog.is_displayed() for dialog in dialogs)))
                 info.update(word_count_phase_evidence(events, attempt.get("expected_word_count_text")))
-                for flag in ("approval_dialog_observed", "approval_preview_observed", "approval_preview_matches_fixture", "approval_click_completed"):
+                for flag in ("approval_dialog_observed", "approval_preview_observed", "approval_preview_matches_fixture", "approval_preview_matches_proposal", "approval_click_completed"):
                     info[flag] = bool(attempt.get(flag))
             if attempt["stage"]=="direct-answer":
                 info["expected_number_present_in_reply"]=any(
@@ -457,12 +496,25 @@ try:
         check("one-time approval, exactly one real tool result 7, and visible model report of 7")
         deny_text = "silver fox crosses river."
         denied=submit("Use Utility.wordCount to count the words in: " + deny_text + " " + suffix, "deny")
-        action(denied, False, deny_text)
-        visible("//*[normalize-space(text())='Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.']",45)
-        de=transcript()["events"][denied[1]:]
-        assert any(e["type"]=="tool_result" and e["success"] is False for e in de)
-        assert not any(e["type"]=="tool_result" and e["success"] for e in de)
-        check("next task prompted again; denial blocked the tool and showed truthful terminal output")
+        denied_input = action(denied, False, deny_text, reject_unexpected_input=True)
+        visible("//*[normalize-space(text())='%s']" % DENIED_TOOL_MESSAGE,45)
+        denied_snapshot = transcript()
+        de = denied_snapshot["events"][denied[1]:]
+        if not passed_denied_word_count_trace(de, denied_snapshot["msgs"][denied[0]:], denied_input):
+            raise RuntimeError("Expected precisely one denied proposal, no success, and a visible truthful terminal denial")
+        fidelity = denied_input == deny_text
+        r["deny_evidence"] = {
+            "case": "exact-fixture-denied" if fidelity else "unexpected-argument-denied",
+            "input_fidelity": fidelity,
+            "visible_input_matches_live_proposal": bool(attempt["approval_preview_matches_proposal"]),
+            "deny_click_completed": bool(attempt["approval_click_completed"]),
+            "successful_tool_results": sum(event.get("type") == "tool_result" and event.get("success") is True for event in de),
+            "truthful_terminal_denial": True,
+            "completed_chats_before_denial": attempt["completed_chats_before_denial"],
+            "chat_http_records_before_denial": attempt["chat_http_records_before_denial"],
+        }
+        check("fresh exact-input prompt; denial prevented the result and stopped the task" if fidelity
+              else "unexpected input rejected using Deny; no execution or final answer (input fidelity not verified)")
     else:
         from linux_qwen_team import run_team_smoke
         cases_path = private / "team-cases.json"
@@ -476,6 +528,14 @@ try:
     wait(lambda:not pathlib.Path(f"/proc/{pid}").exists(),15)
     r["completed_local_chat_requests"]=chat_count()
     check("closing the isolated session terminated the native application")
+    if suite == "core":
+        after = r["completed_local_chat_requests"] - r["deny_evidence"]["completed_chats_before_denial"]
+        records_after = chat_http_record_count() - r["deny_evidence"]["chat_http_records_before_denial"]
+        r["deny_evidence"]["completed_local_chats_after_denial"] = after
+        r["deny_evidence"]["chat_http_records_after_denial"] = records_after
+        if after != 0 or records_after != 0:
+            raise RuntimeError("Additional local model HTTP record after denial")
+        check("no additional completed or failed local model HTTP request record after denial")
     r["status"]="passed" if team_ok else "failed"
 except BaseException as e:
     r["status"]="failed"
