@@ -134,6 +134,10 @@ try {
   Press (Button $window 'Save Ollama Local access point')
   [void](Element $window 'Saved access point.' ([Windows.Automation.ControlType]::Text) 'local access point saved without credential')
   Passed 'Manage Endpoints opens working editor and saves local access point without key'
+  if ($env:MANUS_NATIVE_WINDOWS_WORKSPACE -eq 'true') {
+    # Only an explicitly selected owned draft gate runs this experimental suite.
+    & (Join-Path $PSScriptRoot 'windows-workspace-smoke.ps1') -OwnerPid $app.Id -InstalledExe $installedExecutable -Work $tmp
+  }
   [void](Caption 'Close after setup' 5 0xF060 20)
   Command 0xF060
   if (-not $app.WaitForExit(12000) -or $app.ExitCode -ne 0) { throw 'Caption Close did not cleanly exit the actual app.' }

@@ -2,9 +2,11 @@
 param(
     [Parameter(Mandatory)][ValidateRange(1, 2147483647)][int]$OwnerPid,
     [Parameter(Mandatory)][string]$InstalledExe,
-    [Parameter(Mandatory)][ValidateSet('pick', 'yes', 'no', 'assert-none')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('pick', 'pick-read', 'yes', 'no', 'assert-none')][string]$Action,
     [string]$Target,
-    [string]$Text
+    [string]$Text,
+    [ValidateSet('none','absent','baseline')][string]$ExpectedFileState = 'none',
+    [string]$BaselineBase64 = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
@@ -83,21 +85,23 @@ function Invoke-OwnedButton($Dialog, [string]$Name) {
     $pattern.Invoke()
 }
 if ($Action -eq 'assert-none') {
-    if ((Find-Window $pick) -or (Find-Window $confirm)) { throw 'Unexpected owned Manus dialog.' }
+    if ((Find-Window $pick) -or (Find-Window $confirm) -or (Find-Window 'Select Folder')) { throw 'Unexpected owned Manus dialog.' }
     exit 0
 }
 
 $Target = [System.IO.Path]::GetFullPath($Target)
 $runnerTemp = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
-$folder = if ($Action -eq 'pick') { $Target } else { [System.IO.Path]::GetDirectoryName($Target) }
+$folder = if ($Action -in @('pick','pick-read')) { $Target } else { [System.IO.Path]::GetDirectoryName($Target) }
 if (-not $folder.StartsWith($runnerTemp, $cmp) -or
     (Split-Path -Path $folder -Leaf) -cnotmatch '^manus-workspace-output-[a-z0-9_]+$' -or
     -not (Test-Path -LiteralPath $folder -PathType Container) -or
     ((Get-Item -LiteralPath $folder).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw 'Native test target was outside its disposable runner folder.'
 }
-if ($Action -eq 'pick') {
-    $dialog = Owned-Dialog $pick
+if ($Action -in @('pick','pick-read')) {
+    # The WebView2 HTML directory chooser is a distinct native dialog. Only
+    # operate on a matching, proven app-owned HWND. Unknown variants fail.
+    $dialog = Owned-Dialog $(if ($Action -eq 'pick') { $pick } else { 'Select Folder' })
     # The standard Common Item Dialog's file-name Edit control. Refuse if the
     # known automation selector is absent instead of sending keys to a window.
     $editCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
@@ -131,4 +135,15 @@ foreach ($node in $textNodes) {
     if ($matchesText) { $matched = $true }
 }
 if (-not $matched) { throw 'Native confirmation did not show the expected exact destination and text.' }
+# Check at the actual OS consent boundary, not merely before opening it.
+if ($ExpectedFileState -eq 'absent' -and (Test-Path -LiteralPath $Target)) {
+    throw 'The target appeared before native consent.'
+}
+if ($ExpectedFileState -eq 'baseline') {
+    if (-not (Test-Path -LiteralPath $Target -PathType Leaf) -or
+        ((Get-Item -LiteralPath $Target).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($Target)) -cne $BaselineBase64) {
+        throw 'The existing target changed before native consent.'
+    }
+}
 Invoke-OwnedButton $dialog $(if ($Action -eq 'yes') { 'Yes' } else { 'No' })
