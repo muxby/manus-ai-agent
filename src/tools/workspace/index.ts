@@ -8,7 +8,7 @@ const MAX_TEXT = 4096;
 const PAGE = 25;
 const textFile = /\.(txt|md|markdown|csv|json|yaml|yml|toml|log|ts|tsx|js|jsx|css|html|rs|py|java|c|cpp|h|sql)$/i;
 const excluded = /^(?:node_modules|target|dist|build|vendor|coverage|credentials?(?:\..*)?|secrets?(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?)$/i;
-const validPart = (s: string) => s.length > 0 && s.length <= 255 && !s.startsWith('.') && !/[\\/:\x00-\x1f\x7f]/.test(s) && !excluded.test(s);
+const validPart = (s: string) => s.length > 0 && s.length <= 255 && !s.startsWith('.') && !/[\\/:\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\uD800-\uDFFF]/u.test(s) && !excluded.test(s);
 
 interface Grant { readonly id: string; readonly sessionId: string; readonly label: string; readonly files: ReadonlyMap<string, File> }
 let grant: Grant | undefined;
@@ -36,7 +36,8 @@ export function selectWorkspace(sessionId: string, selection: ArrayLike<File>) {
   for (const file of Array.from(selection)) {
     const parts = file.webkitRelativePath.split('/');
     const root = parts.shift()!;
-    if (!validPart(root) || !parts.length || (label && root !== label)) throw Error('Select one folder with the folder picker.');
+    if (!validPart(root)) throw Error('Choose a visible workspace folder with a valid Unicode name and no control or directional formatting characters.');
+    if (!parts.length || (label && root !== label)) throw Error('Select one folder with the folder picker.');
     label = root;
     const path = parts.join('/');
     if (parts.length > 20 || path.length > 512 || !parts.every(validPart) || parts.at(-1) !== file.name ||

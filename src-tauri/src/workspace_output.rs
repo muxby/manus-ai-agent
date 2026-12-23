@@ -3,7 +3,7 @@ use crate::{
     AgentState,
     scoped_text::{native_message_text, OutputDirectory, Proposal},
     workspace_origin::trusted_origin,
-    workspace_scope::{consent_path, WorkspaceWriteScope},
+    workspace_scope::{consent_folder_path, consent_path, WorkspaceWriteScope},
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
@@ -127,13 +127,13 @@ pub async fn workspace_pick_output(
         check_main(&window)?;
         let directory = OutputDirectory::open_selected(&path)
             .map_err(|error| if error.kind() == std::io::ErrorKind::InvalidInput {
-                "Choose a folder with a Unicode path and no control or directional formatting characters."
+                "Choose a shorter output folder with a valid Unicode path and no control or directional formatting characters."
             } else {
                 "Could not open that output folder."
             })?;
         let result = FolderSelection {
             id: Uuid::new_v4().to_string(),
-            target: consent_path(directory.display_path())?.to_owned(),
+            target: consent_folder_path(directory.display_path())?.to_owned(),
         };
         let mut selection = state.0.selection.lock().map_err(|_| "Output folder unavailable.")?;
         if state.0.generation.load(Ordering::SeqCst) != generation {

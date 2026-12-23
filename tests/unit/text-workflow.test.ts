@@ -14,6 +14,14 @@ function chain(...types: WorkflowNodeKind[]): WorkflowGraph {
   })) };
 }
 
+
+function forkedTextGraph(): WorkflowGraph {
+  const graph = chain('NormalizeWhitespace', 'CreateSlug', 'ToolCall', 'ToolCall', 'NormalizeWhitespace');
+  graph.edges = [['0','1'], ['1','2'], ['1','3'], ['2','4'], ['0','5']]
+    .map(([source, target]) => ({ id: source + target, source, target }));
+  return graph;
+}
+
 describe('manual local workflow preflight', () => {
   it('accepts the exact text-to-word-count graph', () => {
     expect(validateTextWorkflow(sampleGraph)).toBeNull();
@@ -40,17 +48,22 @@ describe('manual local workflow preflight', () => {
       .toMatch(/at most 6/);
   });
 
-  it('rejects a branch, unreachable cycle, missing endpoint, duplicated step, and mid-chain count', () => {
-    const valid = chain('NormalizeWhitespace', 'CreateSlug', 'ToolCall');
+  it('allows forks but rejects joins, unreachable cycles, missing endpoints, duplicates and non-leaf counts', () => {
+    const valid = chain('NormalizeWhitespace', 'CreateSlug', 'NormalizeWhitespace');
     const edge = (source: string, target: string) => ({ id: source + target, source, target });
     for (const edges of [
-      [edge('0', '1'), edge('1', '2'), edge('1', '3')], // branch
+      [edge('0','1'), edge('0','2'), edge('1','2')], // two parents and unreachable node
       [edge('0', '1'), edge('2', '3'), edge('3', '2')], // disconnected cycle
       [edge('0', '1'), edge('1', '2'), edge('2', 'not-a-step')], // dangling
-    ]) expect(validateTextWorkflow({ ...valid, edges })).toMatch(/one chain/);
+    ]) expect(validateTextWorkflow({ ...valid, edges })).toMatch(/one parent/);
 
+    expect(validateTextWorkflow(forkedTextGraph())).toBeNull();
+    const bogusHandle = valid.edges.map(edge => ({ ...edge, targetHandle: 'nonexistent' }));
+    expect(validateTextWorkflow({ ...valid, edges: bogusHandle })).toMatch(/one parent/);
+    const duplicateEdges = valid.edges.map(edge => ({ ...edge, id: 'duplicate' }));
+    expect(validateTextWorkflow({ ...valid, edges: duplicateEdges })).toMatch(/one parent/);
     const duplicate = [valid.nodes[0], valid.nodes[1], valid.nodes[1], valid.nodes[3]];
-    expect(validateTextWorkflow({ ...valid, nodes: duplicate })).toMatch(/one chain/);
+    expect(validateTextWorkflow({ ...valid, nodes: duplicate })).toMatch(/one parent/);
     expect(validateTextWorkflow(chain('NormalizeWhitespace', 'ToolCall', 'CreateSlug'))).toMatch(/last step/);
   });
 
@@ -155,6 +168,54 @@ describe('manual workflow and attachment permission boundaries', () => {
     run.stop();
     await expect(run.outcome).resolves.toEqual({ status: 'cancelled' });
     expect(pending.mock.calls.map(([request]) => request.toolName)).toEqual(['Workflow.normalizeWhitespace','Utility.slugify']);
+  });
+
+  it('forks inputs by parent, uses stable dependency order, and returns only fully approved leaves', async () => {
+    const requests: string[] = [];
+    onRequest((request, respond) => {
+      expect(request.onceOnly).toBe(true);
+      requests.push(request.toolName);
+      respond({ granted: true, scope: 'once' });
+    });
+    const graph = forkedTextGraph();
+    graph.nodes.reverse();
+    graph.edges.reverse();
+    const expected = { status: 'branches', outputs: [
+      { step: 3, label: 'Word count', status: 'done', words: 3 },
+      { step: 4, label: 'Word count', status: 'done', words: 1 },
+      { step: 5, label: 'Normalize whitespace', status: 'text', output: 'Bright Day Ahead' },
+    ] };
+    const task = startTextWorkflow(graph, ' \n Bright Day    Ahead \t ', ({step}) => {
+      if (step === 1) graph.edges = []; // The started plan owns an immutable snapshot.
+    });
+    await expect(task.outcome).resolves.toEqual(expected);
+    await expect(startTextWorkflow(forkedTextGraph(), 'Bright Day Ahead').outcome).resolves.toEqual(expected);
+    const order = ['Workflow.normalizeWhitespace', 'Utility.slugify', 'Utility.wordCount',
+      'Utility.wordCount', 'Workflow.normalizeWhitespace'];
+    expect(requests).toEqual([...order, ...order]);
+  });
+
+  it('discards every branch result if a later sibling is denied or stopped', async () => {
+    const graph = forkedTextGraph();
+    let seen = 0;
+    const deny = vi.fn((_request: PermissionRequest, respond: (response: PermissionResponse) => void) => {
+      respond({ granted: ++seen < 4, scope: 'once' }); // One leaf already computed in memory.
+    });
+    onRequest(deny);
+    const outcome = await startTextWorkflow(graph, 'Bright Day Ahead').outcome;
+    expect(outcome).toEqual({ status: 'failed', message: expect.stringContaining('Step 4 (Word count) was denied') });
+    expect(deny).toHaveBeenCalledTimes(4);
+    permissionManager.off('request', deny);
+    seen = 0;
+    const pending = vi.fn((_request: PermissionRequest, respond: (response: PermissionResponse) => void) => {
+      if (++seen < 4) respond({ granted: true, scope: 'once' });
+    });
+    onRequest(pending);
+    const run = startTextWorkflow(graph, 'Bright Day Ahead');
+    await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(4));
+    run.stop();
+    await expect(run.outcome).resolves.toEqual({ status: 'cancelled' });
+    expect(pending).toHaveBeenCalledTimes(4);
   });
 
   it('stops if a step reports oversized output before a later step can run', async () => {

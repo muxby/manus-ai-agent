@@ -36,6 +36,19 @@ describe('explicit read-only workspace capability', () => {
       expect((await read.execute({path},ctx())).success).toBe(false);
     }
   });
+  it('does not expose ambiguous folder labels or relative names', async () => {
+    const controls = ['\u0085','\u061c','\u200e','\u200f','\u2028','\u2029','\u202e','\u2066','\u2069','\uD800'];
+    for (const c of controls) {
+      expect(() => selectWorkspace('workspace-a',[picked(`root${c}/note.txt`)])).toThrow();
+    }
+    selectWorkspace('workspace-a',[
+      picked('Café 🌿/کراچی/100%.txt', 'ordinary text'),
+      ...controls.flatMap(c => [picked(`Café 🌿/draft${c}.txt`),picked(`Café 🌿/dir${c}/note.txt`)]),
+    ]);
+    expect(getWorkspace('workspace-a')?.label).toBe('Café 🌿');
+    expect((await list.execute({},ctx())).output).toEqual({paths:['کراچی/100%.txt'],nextOffset:null});
+    expect((await read.execute({path:'کراچی/100%.txt'},ctx())).success).toBe(true);
+  });
   it('isolates sessions, revokes on replacing a selection, and forgets on disconnect', async () => {
     selectWorkspace('workspace-a',[picked('a/a.txt')]);
     expect((await list.execute({},ctx('workspace-b'))).success).toBe(false);

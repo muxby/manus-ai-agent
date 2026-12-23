@@ -80,6 +80,8 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
   const {
     documents,
     upsertDocument,
+    saveMemoryNote,
+    removeMemoryNote,
     removeDocument,
     clearIndex,
     search: searchWorkspaceIndex,
@@ -218,19 +220,14 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
   };
 
   const addMemory = () => {
-    const content = memoryContent.trim();
-    if (!content) return;
-    const title = memoryTitle.trim() || content.slice(0, 48);
-    upsertDocument({
-      id: `memory:${Date.now()}`,
-      source: 'memory',
-      title,
-      content,
-      sessionId: activeSessionId || undefined,
-    });
-    setMemoryTitle('');
-    setMemoryContent('');
-    setIndexStatus('Memory added.');
+    try {
+      saveMemoryNote(memoryTitle, memoryContent);
+      setMemoryTitle('');
+      setMemoryContent('');
+      setIndexStatus('Memory added.');
+    } catch (error) {
+      setIndexStatus(error instanceof Error ? error.message : 'Could not save the memory note.');
+    }
   };
 
   return (
@@ -454,13 +451,13 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
 
               <div className="flex items-center justify-end">
                 <button
-                  onClick={clearIndex}
-                  disabled={visibleDocuments.length === 0}
+                  onClick={() => { if (window.confirm('Clear saved file and session search records? Manual memory notes will remain.')) clearIndex(); }}
+                  disabled={!visibleDocuments.some(document => document.source !== 'memory')}
                   className="flex items-center gap-1.5 rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-text-tertiary hover:bg-bg-tertiary disabled:cursor-not-allowed disabled:opacity-40"
                   type="button"
                 >
                   <Trash2 size={13} />
-                  Clear Index
+                  Clear file & session index
                 </button>
               </div>
 
@@ -475,7 +472,11 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
                       <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-text-tertiary">{document.path || document.content}</p>
                     </div>
                     <button
-                      onClick={() => removeDocument(document.id)}
+                      onClick={() => {
+                        if (document.source === 'memory') {
+                          if (window.confirm('Remove this saved memory note from the local profile?')) removeMemoryNote(document.id);
+                        } else removeDocument(document.id);
+                      }}
                       className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-red-400"
                       type="button"
                       title="Remove document"

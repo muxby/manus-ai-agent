@@ -154,3 +154,50 @@ test('a saved local text chain runs in order, stops on a denied step, and needs 
   expect(posts).toEqual([]);
   expect(external).toEqual([]);
 });
+
+test('a saved local fork keeps separate parent values and never publishes partial leaves', async ({ page }) => {
+  const posts: string[] = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort());
+  await page.addInitScript(() => {
+    if (localStorage.getItem('manus-workflow-draft') !== null) return;
+    const nodes = ['UserMessage', 'NormalizeWhitespace', 'CreateSlug', 'ToolCall', 'ToolCall']
+      .map((type, index) => ({ id: String(index), type, data: { label: type }, position: { x: 100 + 125 * (index % 2), y: 70 + 100 * index } }));
+    const edges = [['0','1'], ['1','2'], ['1','3'], ['2','4']].map(([source,target]) => ({id:source+target,source,target}));
+    localStorage.setItem('manus-workflow-draft', JSON.stringify({ version: 1, nodes, edges }));
+  });
+  await page.goto(url);
+  await page.getByRole('button', { name: /skip setup/i }).click();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  const input = page.getByLabel('Input text', { exact: true });
+  const run = page.getByRole('button', { name: 'Run Now', exact: true });
+  const prompt = page.getByRole('dialog', { name: 'Permission Required', exact: true });
+  const results = page.getByLabel('Final branch results', { exact: true });
+  await input.fill('Field notes  Tuesday');
+  const labels = ['Normalize whitespace', 'Create slug', 'Word count', 'Word count'];
+  const tools = ['Workflow.normalizeWhitespace','Utility.slugify','Utility.wordCount','Utility.wordCount'];
+  for (const denial of [true, false]) {
+    await run.click();
+    for (let i=0; i<labels.length; i++) {
+      await expect(page.getByText('Step ' + (i+1) + ' of 4: ' + labels[i] + '. Waiting for approval or a result.')).toBeVisible();
+      await expect(prompt.getByText(tools[i], { exact: true })).toBeVisible();
+      await expect(prompt.getByRole('button', { name: /^Allow always/ })).toHaveCount(0);
+      await expect(results).toHaveCount(0);
+      await prompt.getByRole('button', { name: denial && i === 3 ? /^Deny/ : /^Allow once/ }).click();
+    }
+    if (denial) {
+      await expect(page.getByText(/Step 4 \(Word count\) was denied/)).toBeVisible();
+      await expect(results).toHaveCount(0);
+    } else {
+      await expect(results.locator('section').nth(0)).toHaveText(/Step 3: Word count.*Word count: 3/);
+      await expect(results.locator('section').nth(1)).toHaveText(/Step 4: Word count.*Word count: 1/);
+    }
+  }
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft'))).not.toContain('Field notes');
+  await page.reload();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  await expect(input).toHaveValue('');
+  await expect(results).toHaveCount(0);
+  expect(posts).toEqual([]);
+});

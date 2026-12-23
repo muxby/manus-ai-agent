@@ -41,7 +41,7 @@ import type { LucideIcon } from 'lucide-react';
 import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
 import { isTauri } from '@tauri-apps/api/core';
-import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder } from '../../tools/workspace/output';
+import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -348,11 +348,17 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const pickOutput = async () => {
     const owner = currentSessionId;
     const sessionId = owner || crypto.randomUUID();
+    const replacedSelection = Boolean(getOutputFolder(owner));
     setChoosingOutput(true);
     setOutputNotice('');
     try {
       const selected = await chooseOutputFolder(sessionId);
-      if (!selected) return;
+      if (!selected) {
+        if (useAgentStore.getState().currentSessionId === owner) {
+          setOutputNotice(outputFolderCancelNotice(replacedSelection));
+        }
+        return;
+      }
       if (useAgentStore.getState().currentSessionId !== owner) {
         await disconnectOutputFolder(sessionId);
         return;
@@ -1311,6 +1317,7 @@ ${objective}` +
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               {desktopOutput ? <>
                 <button type="button" disabled={choosingOutput} onClick={() => void pickOutput()}
+                  title={outputFolder ? 'Changing folders disconnects the previous output folder, even if you cancel.' : 'Choose a folder for new text files only.'}
                   className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50">
                   <FolderOpen size={14} />{outputFolder ? 'Change output folder' : 'Choose output folder'}
                 </button>
