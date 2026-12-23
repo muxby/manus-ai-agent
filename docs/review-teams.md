@@ -28,3 +28,8 @@ returns the primary answer instead.
 
 Cancellation applies to the primary, active review, and synthesis. Reviewers
 cannot read additional files, run commands, call tools, or create more agents.
+
+For a text-only task, begin with `/text` or add a separate sentence such as
+“No tools.” Only the task text goes to the chosen model; workspace context,
+attachments, and tool access are excluded. A text-only request can still use
+one or more text reviewers (for example `/text /review`).

@@ -10,14 +10,14 @@ const DESCRIPTION: Record<Reviewer,string> = {
   alternative: 'Consider another approach and the tradeoffs. Give a short independent assessment.',
 };
 
-export function selectTeam(task: string): TeamPlan {
+export function selectTeam(task: string, composerMode?: 'Review' | 'Research'): TeamPlan {
   const boundary = '\nUser objective:\n';
   const end = task.startsWith('Manus command brief\n') ? task.indexOf(boundary) : -1;
   const prefix = end < 0 ? '' : task.slice(0, end + boundary.length);
   const text = task.slice(prefix.length).trim();
   const directive = text.match(/^\/(solo|review|panel)\b\s*/i);
   const objective = (directive ? text.slice(directive[0].length) : text).trim();
-  const mode = prefix.match(/^Mode: (Review|Research) - /m)?.[1];
+  const mode = composerMode ?? prefix.match(/^Mode: (Review|Research) - /m)?.[1];
   // Only classify the actual objective or explicit UI mode, never the default
   // composer boilerplate ("source comparison", "review", "checks" etc.).
   const intent = objective.slice(0, 180);

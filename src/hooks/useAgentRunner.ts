@@ -3,6 +3,7 @@ import { listen, agentIPC } from '../lib/tauri';
 import { getApiKey } from '../store/useSettingsStore';
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
+import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
@@ -199,8 +200,19 @@ export function useAgentRunner() {
             timestamp: Date.now(),
           });
         });
-        const plan = selectTeam(text);
+        const textOnly = decodeTextOnly(text);
+        const plan = selectTeam(textOnly?.objective ?? text, textOnly?.reviewMode);
         if (!plan.objective) throw new Error('Enter a task after the team command.');
+        const emitIfCurrent = (event: AgentEvent) =>
+          isCurrent() ? agentIPC.emitEvent({...event, timestamp: Date.now()}) : undefined;
+        if (textOnly) {
+          // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
+          await emitIfCurrent({type:'status_change', status:'thinking', message:'Text only; tools disabled'});
+          const draft = await answerTextOnly(textOnly, plan.objective, provider, ac.signal);
+          const content = await reviewDraft(plan, draft, provider, ac.signal, emitIfCurrent);
+          await emitIfCurrent({type:'final_answer', content});
+          return;
+        }
         let heldFinal: Extract<AgentEvent, {type: 'final_answer'}> | undefined;
         let usedTools = false;
         let failedTool: string | undefined;
@@ -226,7 +238,7 @@ export function useAgentRunner() {
         const content = failedTool
           ? final.content + '\n\nAt least one '+failedTool+' attempt did not complete; additional review skipped.'
           : await reviewDraft(plan, final.content, provider, ac.signal,
-              e => isCurrent() ? agentIPC.emitEvent({...e, timestamp: Date.now()}) : undefined, usedTools);
+              emitIfCurrent, usedTools);
         if (isCurrent()) await agentIPC.emitEvent({...final, content, timestamp: Date.now()});
       } catch (err: any) {
         if (!isCurrent()) return;

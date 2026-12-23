@@ -60,6 +60,7 @@ import { RunTimeline } from '../agent/RunTimeline';
 import { TaskQueuePanel } from '../agent/TaskQueuePanel';
 import { AgentProfileSelector } from '../agent/AgentProfileSelector';
 import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
+import { composerTextOnly } from '../../agent-core/textOnly';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
 import { VoiceInputButton } from '../voice/VoiceInputButton';
@@ -305,6 +306,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }>>([]);
   const { session, messages: persistedMessages } = useSession(currentSessionId || '');
   const { events, tokensUsed, currentThought, status: agentStatus, isRunning, executeTask, abort } = useAgentStream();
+  // File references belong to the selected File objects, not to the persisted, editable draft.
+  const objective = inputValue.trim() || (attachedFiles.length ? 'Review the attached file references.' : '');
   const wordCount = inputValue.trim() ? inputValue.trim().split(/\s+/).length : 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -632,10 +635,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, [eventsBySession, messagesBySession, sessions, summariesBySession, upsertIndexDocument]);
 
   const handleSend = () => {
-     if (!inputValue.trim()) return;
-     const objective = inputValue.trim();
+     if (!objective) return;
      const sessionId = currentSessionId || `session_${Date.now()}`;
-     const taskPayload = buildTaskPayload();
+     const taskPayload = textOnlyTask ?? buildTaskPayload();
      const taskTitle = createSessionTitle(objective);
      const shouldRunImmediately = runnerEnabled && !isRunning && !activeTaskId;
 
@@ -725,12 +727,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
     setAttachedFiles(prev => [...prev, ...files]);
-    setInputValue(prev => {
-      const label = files.length === 1
-        ? `[Attached File: ${files[0].name}]`
-        : `[Attached ${files.length} Files: ${files.map(file => file.name).join(', ')}]`;
-      return prev.trim() ? `${prev.trimEnd()}\n${label}` : label;
-    });
     e.target.value = '';
   };
 
@@ -753,11 +749,17 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       ...fileLines,
       '',
       'User objective:',
-      inputValue.trim(),
+      objective,
     ].filter(Boolean).join('\n');
   };
 
-  const currentBrief = inputValue.trim() ? buildTaskPayload() : '';
+  const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0);
+  const currentBrief = !objective ? '' : textOnlyTask
+    ? `Text-only request (tools disabled)
+User objective:
+${objective}` +
+      (attachedFiles.length ? '\n\nAttachment contents will not be available in this request.' : '')
+    : buildTaskPayload();
 
   const rememberObjective = (text: string) => {
     const item: RecentObjective = {
@@ -1020,7 +1022,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             )}
          </AnimatePresence>
         <div className="glass rounded-2xl p-4 shadow-2xl relative overflow-hidden group/input border-border-subtle focus-within:border-accent-purple/40 transition-all duration-300">
-          <div className="absolute inset-0 bg-[linear-gradient(135deg,rgba(124,58,237,0.14),rgba(13,148,136,0.09),rgba(245,158,11,0.08))] opacity-0 group-focus-within/input:opacity-100 transition-opacity" />
+          <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[linear-gradient(135deg,rgba(124,58,237,0.14),rgba(13,148,136,0.09),rgba(245,158,11,0.08))] opacity-0 group-focus-within/input:opacity-100 transition-opacity" />
 
           <input
             ref={fileInputRef}
@@ -1130,7 +1132,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         </button>
                         <button
                           onClick={() => setShowBriefPreview(true)}
-                          disabled={!inputValue.trim()}
+                          disabled={!objective}
                           className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
                           type="button"
                         >
@@ -1139,7 +1141,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                         </button>
                         <button
                           onClick={copyBrief}
-                          disabled={!inputValue.trim()}
+                          disabled={!objective}
                           className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
                           type="button"
                         >
@@ -1248,9 +1250,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 />
                 <button
                   onClick={handleSend}
+                  disabled={!objective}
+                  aria-label="Send objective"
                   type="button"
                   className={`p-2.5 rounded-xl transition-all ${
-                    inputValue.trim()
+                    objective
                       ? 'bg-accent-purple text-white shadow-lg shadow-accent-purple/20'
                       : 'text-text-tertiary hover:bg-hover-overlay'
                   }`}
@@ -1314,7 +1318,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 </button>
                 <button
                   onClick={handleSend}
-                  disabled={!inputValue.trim()}
+                  disabled={!objective}
                   className="flex items-center gap-2 rounded-lg bg-accent-purple px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent-purple/20 disabled:cursor-not-allowed disabled:opacity-50"
                   type="button"
                 >
