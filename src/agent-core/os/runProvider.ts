@@ -11,14 +11,14 @@ export interface ProviderCandidate {
 // observations with another provider after a response has started.
 export function createRunProvider(
   candidates: ProviderCandidate[],
-  signal: AbortSignal,
+  runSignal: AbortSignal,
   onAttempt: (index: number) => Promise<void>,
   onFailure: (index: number) => Promise<void>,
 ): ModelProvider {
   let selected: ModelProvider | undefined;
   let selectedLabel: string | undefined;
 
-  async function* read(provider: ModelProvider, messages: Message[], options?: ChatOptions) {
+  async function* read(provider: ModelProvider, messages: Message[], signal: AbortSignal, options?: ChatOptions) {
     let hasText = false;
     for await (const chunk of provider.chat(messages, { ...options, signal })) {
       signal.throwIfAborted();
@@ -32,10 +32,12 @@ export function createRunProvider(
 
   return {
     async *chat(messages, options): AsyncGenerator<StreamChunk> {
+      const signal = options?.signal && options.signal !== runSignal
+        ? AbortSignal.any([runSignal, options.signal]) : runSignal;
       signal.throwIfAborted();
       if (selected) {
         try {
-          yield* read(selected, messages, options);
+          yield* read(selected, messages, signal, options);
         } catch {
           signal.throwIfAborted();
           throw new Error(`${selectedLabel} stopped responding. The task was not restarted.`);
@@ -50,7 +52,7 @@ export function createRunProvider(
           await candidate.prepare?.();
           signal.throwIfAborted();
           const provider = candidate.create();
-          for await (const chunk of read(provider, messages, options)) {
+          for await (const chunk of read(provider, messages, signal, options)) {
             if (chunk.type === 'text' && chunk.text) {
               selected = provider;
               selectedLabel = candidate.label;

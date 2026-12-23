@@ -113,13 +113,37 @@ def submit(task, stage):
     btn("Send objective").click()
     return len(t["msgs"]), len(t["events"])
 
-def result(baseline, pattern):
-    attempt["pattern"]=pattern
+WORD_COUNT_FINAL = (
+    r"\A(?:(?:the )?(?:word count|count|number of words|result|answer)\s*(?:is|:)\s*"
+    r"|(?:the |this )?(?:given |provided |supplied )?(?:text|sentence|phrase|input)\s+(?:contains|has)\s+"
+    r"|there (?:are|is)\s+|i counted\s+)?(?:exactly\s+)?(?:7|seven)"
+    r"(?:\s+words?(?:\s+in\s+(?:total|(?:the |this )?(?:given |provided |supplied )?(?:text|sentence|phrase|input)))?)?[.!]?\Z"
+)
+
+
+def plain_count_reply(content):
+    return " ".join(content.strip().replace("**", "").strip(chr(96)).split())
+
+
+def count_reply_visible(content):
+    replies = driver.find_elements(By.CSS_SELECTOR, "[data-index] .prose")
+    return bool(replies) and replies[-1].is_displayed() and " ".join(replies[-1].text.split()) == content
+
+
+def result(baseline, pattern, *, count_report=False):
+    attempt["pattern"] = pattern
+    attempt["count_report"] = count_report
+
     def find():
         for msg in transcript()["msgs"][baseline[0]:]:
-            if msg["role"] == "assistant" and re.search(pattern, msg["content"], re.I):
-                # The user-visible transcript, not just a hidden store, must show the answer.
-                if msg["content"].strip() in driver.find_element(By.TAG_NAME, "body").text:
+            if msg["role"] != "assistant":
+                continue
+            answer = plain_count_reply(msg["content"]) if count_report else msg["content"]
+            if re.search(pattern, answer, re.I):
+                if count_report:
+                    if count_reply_visible(answer):
+                        return True
+                elif answer.strip() in driver.find_element(By.TAG_NAME, "body").text:
                     return True
         return False
     wait(find, 125)
@@ -137,6 +161,50 @@ def chat_count():
     # Ollama's own completed /api/chat access records; no direct requests to that route by this test.
     log=(w / "ollama.log").read_text(errors="replace")
     return len(re.findall(r'\|\s*200\s*\|[^\n]+\bPOST\s+"/api/chat"', log))
+
+def is_exact_word_count_result(event):
+    return (event.get("type") == "tool_result" and event.get("label") == "Result: Utility.wordCount"
+            and event.get("success") is True and event.get("detail") == "7")
+
+
+def word_count_input(event):
+    if not event or event.get("label") != "Tool: Utility.wordCount":
+        return None
+    try:
+        detail = json.loads(event.get("detail", ""))
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(detail, dict) or set(detail) != {"text"} or not isinstance(detail["text"], str):
+        return None
+    return detail["text"]
+
+
+def word_count_evidence(events, approval_visible):
+    exact = next((i for i, event in enumerate(events) if is_exact_word_count_result(event)), None)
+    initial, later = None, None
+    if exact is not None:
+        initial = next((event for event in reversed(events[:exact]) if event.get("type") == "tool_call"), None)
+        later = next((event for event in events[exact+1:] if event.get("type") == "tool_call"), None)
+    first_input = word_count_input(initial)
+    later_input = word_count_input(later)
+    comparable = first_input is not None and later_input is not None
+    return {
+        "word_count_has_exact_result": exact is not None,
+        "followup_proposal_after_exact_result": later is not None,
+        "pending_followup_approval": later is not None and approval_visible,
+        "followup_tool_is_word_count": bool(later and later.get("label") == "Tool: Utility.wordCount"),
+        "followup_input_comparable": comparable,
+        "followup_same_input": comparable and first_input == later_input,
+    }
+
+
+def passed_word_count_trace(events):
+    steps = [event for event in events if event.get("type") in ("tool_call", "tool_result", "error", "final_answer")]
+    return (len(steps) == 3 and steps[0].get("type") == "tool_call"
+            and steps[0].get("label") == "Tool: Utility.wordCount"
+            and is_exact_word_count_result(steps[1])
+            and steps[2].get("type") == "final_answer")
+
 
 def failure_state():
     # Emit only fixed labels, counts and booleans. Do not include model replies,
@@ -165,10 +233,18 @@ def failure_state():
                                       for k in ("status_change","final_answer","error","tool_call","tool_result")})
             pat=attempt.get("pattern")
             if pat is not None:
-                matches=[m.strip() for m in finals if re.search(pat,m,re.I)]
-                body=driver.find_element(By.TAG_NAME,"body").text
+                if attempt.get("count_report"):
+                    matches = [plain_count_reply(m) for m in finals]
+                    matches = [m for m in matches if re.search(pat,m,re.I)]
+                    info["matching_reply_in_visible_ui"] = any(count_reply_visible(m) for m in matches)
+                else:
+                    matches=[m.strip() for m in finals if re.search(pat,m,re.I)]
+                    body=driver.find_element(By.TAG_NAME,"body").text
+                    info["matching_reply_in_visible_ui"]=any(m in body for m in matches)
                 info["expected_format_in_transcript"]=bool(matches)
-                info["matching_reply_in_visible_ui"]=any(m in body for m in matches)
+            if attempt["stage"]=="allow-once":
+                dialogs = driver.find_elements(By.CSS_SELECTOR, '[role="dialog"][aria-modal="true"]')
+                info.update(word_count_evidence(events, any(dialog.is_displayed() for dialog in dialogs)))
             if attempt["stage"]=="direct-answer":
                 info["expected_number_present_in_reply"]=any(
                     re.search(r"\b(?:42|forty[\s-]+two)\b",m,re.I) is not None for m in finals)
@@ -231,11 +307,12 @@ try:
     suffix="Use exactly one Action and JSON Action Input first. Wait for the actual tool observation before the Final Answer."
     baseline=submit("Use Utility.wordCount on this text: copper hummingbird flies over seven green hills. " + suffix, "allow-once")
     action(baseline,True)
-    result(baseline,r'\b(?:7|seven)\b')
+    result(baseline, WORD_COUNT_FINAL, count_report=True)
     events=transcript()["events"][baseline[1]:]
-    assert any(e["type"]=="tool_result" and e["label"]=="Result: Utility.wordCount" and e["success"] and e["detail"]=="7" for e in events)
+    if not passed_word_count_trace(events):
+        raise RuntimeError("Expected one approved word-count call, exact result 7, and one subsequent final answer")
     wait(lambda: chat_count()>=3)
-    check("one-time approval, exact successful tool result 7, and visible model answer")
+    check("one-time approval, exactly one real tool result 7, and visible model report of 7")
     denied=submit("Use Utility.wordCount to count the words in: silver fox crosses river. " + suffix, "deny")
     action(denied,False)
     visible("//*[normalize-space(text())='Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.']",45)

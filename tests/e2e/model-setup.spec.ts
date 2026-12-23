@@ -95,12 +95,13 @@ test('local setup surfaces connection errors and Manage Endpoints preserves a cu
 test('a missing or disconnected primary Ollama model cannot start inference or reach a cloud fallback', async ({ page }) => {
   const appUrl = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
   const calls: {method: string; url: string}[] = [];
+  const probe = {method:'GET', url:'http://localhost:11434/api/tags'};
   let reachable = true;
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.origin === new URL(appUrl).origin) return route.continue();
     calls.push({method: route.request().method(), url: url.href});
-    if (url.href === 'http://localhost:11434/api/tags' && reachable) {
+    if (url.href === probe.url && route.request().method() === probe.method && reachable) {
       return route.fulfill({json: {models: [{name: 'different:1b'}]}});
     }
     return route.abort();
@@ -118,15 +119,23 @@ test('a missing or disconnected primary Ollama model cannot start inference or r
   await input.fill('/text Answer using the selected model');
   await input.press('Enter');
   await expect(page.getByText(/Ollama is reachable, but qwen2.5:1.5b is not installed/).first()).toBeVisible();
-  expect(calls).toEqual([{method:'GET', url:'http://localhost:11434/api/tags'}]);
+  expect(calls, 'The first submit only checks its selected local model').toEqual([probe]);
 
   reachable = false;
   await page.getByRole('button', {name: /^settings/i}).click();
+  await expect(page.getByRole('heading', {name:'Settings', exact:true})).toBeVisible();
+  expect(calls, 'Opening Settings does not check Ollama').toEqual([probe]);
+  await page.getByPlaceholder('Search settings...').fill('keyboard shortcut');
+  await expect(page.getByRole('heading', {name:'Keyboard Shortcuts', exact:true})).toBeVisible();
+  expect(calls, 'Searching an unrelated setting does not check a hidden model row').toEqual([probe]);
   await page.getByRole('button', {name: 'AI Models', exact: true}).click();
   await expect(page.getByRole('status').filter({hasText: 'Ollama is unavailable at http://localhost:11434'})).toBeVisible();
+  expect(calls, 'Opening the visible AI Models row checks Ollama exactly once').toEqual([probe, probe]);
   await page.getByRole('button', {name: 'Back to workspace'}).click();
+  await expect(input).toBeVisible();
+  expect(calls, 'Leaving Settings does not issue another probe').toEqual([probe, probe]);
   await input.fill('/text Retry without another provider');
   await input.press('Enter');
   await expect(page.getByText(/Ollama is unavailable at http:\/\/localhost:11434/).first()).toBeVisible();
-  expect(calls).toEqual(Array.from({length: 3}, () => ({method:'GET', url:'http://localhost:11434/api/tags'})));
+  expect(calls, 'Neither submit may run inference or contact a cloud fallback').toEqual([probe, probe, probe]);
 });

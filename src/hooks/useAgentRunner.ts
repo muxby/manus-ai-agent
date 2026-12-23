@@ -16,6 +16,7 @@ import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
 import { providerRegistry } from '../providers/ProviderRegistry';
 import { cloudCredentialEndpoint } from '../providers/cloudCredentialEndpoint';
+import { isRuntimeProvider, requireRuntimeProvider } from '../providers/runtimeProviders';
 import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint } from '../providers/localOllama';
 
 type ProviderId = ModelConfig['provider'];
@@ -27,31 +28,27 @@ interface PersistedSettingsState {
 }
 
 const FALLBACK_PROVIDERS: ProviderId[] = [];
-const VALID_PROVIDERS: ProviderId[] = ['openai', 'anthropic', 'google', 'ollama'];
 
 function readSettingsState(): PersistedSettingsState {
   try {
     const stored = localStorage.getItem('ai-agent-settings');
-    const parsed = stored ? JSON.parse(stored) : null;
-    return parsed?.state || {};
+    if (stored === null) return {};
+    const parsed = JSON.parse(stored);
+    if (!parsed?.state || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) throw Error();
+    return parsed.state;
   } catch {
-    return {};
+    throw Error('Cannot read saved model settings. Choose a supported provider in Settings → AI Models. No provider was contacted.');
   }
-}
-
-function normalizeProvider(provider?: string): ProviderId {
-  return VALID_PROVIDERS.includes(provider as ProviderId)
-    ? provider as ProviderId
-    : 'anthropic';
 }
 
 function loadModelConfig(): ModelConfig {
   const settingsState = readSettingsState();
 
-  if (settingsState.modelConfig) {
+  if (Object.prototype.hasOwnProperty.call(settingsState, 'modelConfig')) {
+    const selected = requireRuntimeProvider(settingsState.modelConfig?.provider);
     const registryDefault = providerRegistry.getDefaultModelConfig();
     return {
-      provider: normalizeProvider(settingsState.modelConfig.provider || registryDefault.provider),
+      provider: selected,
       model: settingsState.modelConfig.model || registryDefault.model,
       baseUrl: settingsState.modelConfig.baseUrl,
       maxTokens: settingsState.modelConfig.maxTokens || registryDefault.maxTokens,
@@ -60,19 +57,20 @@ function loadModelConfig(): ModelConfig {
   }
 
   const stored = localStorage.getItem('manus-model-config');
-  if (stored) {
-    try {
-      const parsed = JSON.parse(stored) as Partial<ModelConfig> & { provider?: string };
-      return {
-        provider: normalizeProvider(parsed.provider),
-        model: parsed.model || 'claude-3-5-sonnet-20241022',
-        baseUrl: parsed.baseUrl,
-        maxTokens: parsed.maxTokens || 4096,
-        temperature: parsed.temperature ?? 0.7,
-      };
-    } catch {
-      // fall through
+  if (stored !== null) {
+    let parsed: Partial<ModelConfig>;
+    try { parsed = JSON.parse(stored); } catch {
+      throw Error('Cannot read legacy model settings. Choose a supported provider in Settings → AI Models. No provider was contacted.');
     }
+    // Validate outside the parse catch; never fall through to a default for a saved choice.
+    const selected = requireRuntimeProvider(parsed?.provider);
+    return {
+      provider: selected,
+      model: parsed.model || providerRegistry.getProvider(selected)?.defaultModel || '',
+      baseUrl: parsed.baseUrl,
+      maxTokens: parsed.maxTokens || 4096,
+      temperature: parsed.temperature ?? 0.7,
+    };
   }
 
   return {
@@ -89,7 +87,7 @@ function loadFallbackProviderIds(primaryProvider: ProviderId): ProviderId[] {
     ? settingsFallbacks
     : FALLBACK_PROVIDERS;
 
-  return Array.from(new Set([primaryProvider, ...providerIds.filter((id): id is ProviderId => VALID_PROVIDERS.includes(id as ProviderId))]));
+  return Array.from(new Set([primaryProvider, ...providerIds.filter(isRuntimeProvider)]));
 }
 
 async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: ModelConfig): Promise<ModelConfig | null> {
@@ -370,7 +368,8 @@ export function useAgentRunner() {
   }, [cleanupRun]);
 
   const canStopForPermission = useCallback((signal?: AbortSignal) =>
-    Boolean(signal && !signal.aborted && signal === acRef.current?.signal), []);
+    Boolean(signal && !signal.aborted && acRef.current && !acRef.current.signal.aborted &&
+      (signal === acRef.current.signal || agentRef.current?.ownsActiveSignal(signal))), []);
 
   const stopForPermission = useCallback((signal?: AbortSignal) => {
     if (!canStopForPermission(signal)) return;

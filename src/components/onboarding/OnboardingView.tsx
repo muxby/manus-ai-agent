@@ -10,13 +10,15 @@ import { useAgentStore } from '@/store/useAgentStore';
 import { useThemeStore } from '@/store/useThemeStore';
 import { canUseDesktopVault } from '@/secrets/SecretManager';
 import { providerRegistry } from '@/providers/ProviderRegistry';
-import { discoverOllamaModels, providerAccessPoint } from '@/providers/localOllama';
+import { discoverOllamaModels, OllamaCatalogError, providerAccessPoint } from '@/providers/localOllama';
 import { userJourneyService } from '@/journeys/UserJourneyService';
 import {
   Brain, Server, Shield, Rocket, Check,
   ChevronRight, ChevronLeft, Sparkles, Terminal
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { isRuntimeProvider, requireRuntimeProvider } from '@/providers/runtimeProviders';
+
 
 interface OnboardingViewProps {
   onComplete: (draft?: string) => void;
@@ -97,7 +99,7 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
   const [scanning, setScanning] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const providers = providerRegistry.getAllProviders();
+  const providers = providerRegistry.getAllProviders().filter(entry => isRuntimeProvider(entry.id));
   const provider = providerRegistry.getProvider(selectedProvider);
   const isLocal = selectedProvider === 'ollama';
 
@@ -121,8 +123,8 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
       if (models.length === 1) setLocalModel(models[0]);
       setStatus(models.length ? `Found ${models.length} local model(s).` :
         'Ollama is running, but no models are installed. Pull a model and scan again.');
-    } catch {
-      setStatus('Could not reach Ollama. Make sure it is running, or use the Windows troubleshooting steps under Settings → AI Models.');
+    } catch (error) {
+      setStatus(error instanceof OllamaCatalogError ? error.message : 'Could not reach Ollama. Make sure it is running, or use the Windows troubleshooting steps under Settings → AI Models.');
     } finally {
       setScanning(false);
     }
@@ -132,6 +134,7 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
     setSaving(true);
     setStatus('');
     try {
+      requireRuntimeProvider(selectedProvider);
       const accessPoint = providerAccessPoint(baseUrl, selectedProvider);
       if (!isLocal && apiKey.trim()) await saveApiKey(selectedProvider, apiKey.trim());
       const model = isLocal ? localModel : provider?.defaultModel;
