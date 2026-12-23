@@ -1105,7 +1105,7 @@ ${objective}` +
       <BreakpointModal events={viewingOwnRun ? events : []} />
 
       {/* Task Input Area */}
-      <div className="max-h-[45%] shrink-0 overflow-y-auto overscroll-contain p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">
+      <div className="flex max-h-[45%] shrink-0 flex-col overflow-hidden p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">
          <AnimatePresence>
             {clipboardToast?.visible && (
                <motion.div
@@ -1121,7 +1121,7 @@ ${objective}` +
                </motion.div>
             )}
          </AnimatePresence>
-        <div className="glass rounded-2xl p-4 shadow-2xl relative overflow-hidden group/input border-border-subtle focus-within:border-accent-purple/40 transition-all duration-300"
+        <div className="glass flex min-h-0 flex-col rounded-2xl p-4 shadow-2xl relative overflow-hidden group/input border-border-subtle focus-within:border-accent-purple/40 transition-all duration-300"
           onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
           onDrop={event => {
             if (!event.dataTransfer.files.length) return;
@@ -1148,7 +1148,8 @@ ${objective}` +
             and context — stays visible; one-off actions and the profile picker
             move behind an "Options" disclosure that remembers its state.
           */}
-          <div className="relative mb-3 flex flex-col gap-2 border-b border-border-subtle/70 pb-3">
+          {/* Scroll optional controls, not the text field and Send button. */}
+          <div className="relative mb-3 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain border-b border-border-subtle/70 pb-3 pr-1 [&>*]:shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/50 p-1">
                 {COMMAND_MODES.map((mode) => (
@@ -1357,7 +1358,7 @@ ${objective}` +
             )}
           </div>
 
-          <div className="flex items-end gap-3 min-h-[44px]">
+          <div className="flex min-h-[44px] shrink-0 items-end gap-3">
              <button
                id="tip-drag-files"
                onClick={() => fileInputRef.current?.click()}
@@ -1380,7 +1381,7 @@ ${objective}` +
                 }}
                 rows={1}
                 placeholder="Describe your next objective..."
-                className="flex-1 bg-transparent border-none focus:ring-0 text-[15px] py-2.5 placeholder:text-text-tertiary outline-none resize-none min-h-[44px] max-h-[200px]"
+                className="min-w-0 flex-1 bg-transparent border-none focus:ring-0 text-[15px] py-2.5 placeholder:text-text-tertiary outline-none resize-none min-h-[44px] max-h-[min(200px,22vh)]"
              />
              <div className="flex items-center gap-1">
                 <button

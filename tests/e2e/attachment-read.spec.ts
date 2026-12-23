@@ -6,7 +6,7 @@ const provider = 'http://127.0.0.1:11988';
 const filename = 'test-note.txt';
 const contents = 'LIME-MAPLE-834: Alpine moss grows slowly.';
 type Message = { role: string; content: string };
-const errors = 'The attachment was not available to the model.';
+const protocolFailure = 'The model could not produce a valid step. No action or answer from the rejected step was used.';
 const propose = 'Action: Attachments.readText\nAction Input: '+JSON.stringify({name:filename});
 
 async function open(page: Page) {
@@ -35,7 +35,7 @@ async function open(page: Page) {
     const reply = system.includes('You do not have access to tools')
       ? 'Text only has no attachment access.'
       : last.startsWith('Observation:')
-        ? 'Final Answer: '+(last.includes(contents) ? contents : errors)
+        ? 'Final Answer: '+(last.includes(contents) ? contents : 'Unexpected observation without attachment contents.')
         : propose;
     return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
       JSON.stringify({done:false,message:{content:reply}})+'\n'+JSON.stringify({done:true})+'\n'});
@@ -89,8 +89,27 @@ test('reloading loses access, and text-only never grants it', async ({page}) => 
   await expect(page.getByRole('button',{name:'Auto-run Off'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Revoke '+filename})).toHaveCount(0);
   await page.getByRole('button',{name:'Auto-run Off'}).click();
-  await expect(page.getByText(errors,{exact:true}).first()).toBeVisible();
+  // Deliberately propose the unavailable tool on every retry. The runtime must
+  // reject it before exposing an actionable proposal, never ask for access, and
+  // finish with an honest error rather than inventing a tool observation.
+  await expect(page.getByText(protocolFailure,{exact:false}).first()).toBeVisible();
+  expect(requests).toHaveLength(3);
+  for (const [attempt, messages] of requests.entries()) {
+    expect(messages[0].content).not.toContain('**Attachments.readText**');
+    expect(messages.some(message => message.content.startsWith('Observation:'))).toBe(false);
+    if (attempt > 0) {
+      expect(messages.at(-1)!.content).toContain('The proposed tool was not offered for this step.');
+    }
+  }
   expect(JSON.stringify(requests)).not.toContain(contents);
+  const eventTypes = await page.evaluate(() => {
+    const state = JSON.parse(localStorage.getItem('manus-transcript-store') || '{}').state;
+    const events = Object.values(state?.eventsBySession ?? {}).flat() as Array<{type:string}>;
+    return events.map(event => event.type);
+  });
+  expect(eventTypes).toContain('error');
+  expect(eventTypes).not.toContain('tool_call');
+  expect(eventTypes).not.toContain('tool_result');
   await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
   const priorRequests = requests.length;
   await attach();

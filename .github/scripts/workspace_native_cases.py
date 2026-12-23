@@ -24,6 +24,30 @@ CASES = {
 }
 
 
+NO_OUTPUT_CASES = {"WORKSPACE_SMOKE_REVOKE", "WORKSPACE_SMOKE_RELOAD"}
+WORKSPACE_TOOL_HEADING = "- **Workspace.createText**:"
+REJECTED_STEP = "The model could not produce a valid step. No action or answer from the rejected step was used."
+
+
+def offers_output_tool(messages):
+    first = messages[0]
+    if first["role"] != "system":
+        raise ValueError("missing system prompt")
+    return any(line.startswith(WORKSPACE_TOOL_HEADING) for line in first["content"].splitlines())
+
+
+def assert_unoffered_write_events(delta):
+    if not any(entry["type"] in {"final_answer", "error"} for entry in delta):
+        return False
+    if any(entry["type"] in {"tool_call", "tool_result", "final_answer"} for entry in delta):
+        raise RuntimeError("Unexpected tool or answer after output access ended")
+    if not any(entry["type"] == "self_correction" for entry in delta) or [
+        entry.get("detail") for entry in delta if entry["type"] == "error"
+    ] != [REJECTED_STEP]:
+        raise RuntimeError("The unoffered write did not reach the expected bounded protocol rejection")
+    return True
+
+
 def hosted_only():
     if (os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
             or (sys.platform, os.environ.get("RUNNER_OS")) not in {("linux", "Linux"), ("win32", "Windows")}):
@@ -83,8 +107,13 @@ def local_fixture(port):
                     candidate = [key for key in CASES if key in latest]
                     if len(candidate) != 1:
                         raise ValueError("no unique scenario")
-                    name, text = CASES[candidate[0]]
-                    requests.append(candidate[0])
+                    scenario = candidate[0]
+                    if offers_output_tool(payload["messages"]) != (scenario not in NO_OUTPUT_CASES):
+                        raise ValueError("incorrect workspace tool availability")
+                    name, text = CASES[scenario]
+                    requests.append(scenario)
+                    # Even when unoffered, deliberately propose the tool so the
+                    # acceptance also proves the app rejects it before execution.
                     output = "Action: Workspace.createText\nAction Input: " + json.dumps({"name": name, "text": text})
             except (KeyError, IndexError, ValueError, TypeError, AttributeError):
                 self.respond(400)
@@ -250,6 +279,15 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks, phase=lambda _: N
             if observed.get("success") is not success or reason.lower() not in observed["detail"].lower():
                 raise RuntimeError("The observed native file tool result did not match the expected outcome")
 
+        def rejected_unoffered_write(scenario):
+            before = start(scenario)
+            wait(driver, lambda: assert_unoffered_write_events(
+                [record for record in events(driver) if record["id"] not in before]), 20)
+            if driver.find_elements(By.XPATH, "//*[@role='dialog' and @aria-modal='true']"):
+                raise RuntimeError("Unexpected in-app approval after output access ended")
+            dialogs.assert_none()
+            expect_files(created=True)
+
         def pending_approval(scenario):
             name, text = CASES[scenario]
             before = start(scenario)
@@ -304,10 +342,9 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks, phase=lambda _: N
         phase("revoke-output-folder")
         button(driver, "Disconnect output folder").click()
         button(driver, "Choose output folder")
-        results(start("WORKSPACE_SMOKE_REVOKE"), False, "selected output folder")
-        dialogs.assert_none()
-        expect_files(created=True)
-        checks.append("explicit disconnect blocked the next action with no native prompt")
+        phase("verify-revoked-output-unoffered")
+        rejected_unoffered_write("WORKSPACE_SMOKE_REVOKE")
+        checks.append("explicit disconnect hid the write tool and rejected its proposal without consent or any native prompt")
         phase("reload-interrupts-unapproved-workspace-run")
         output_picker()
         pending_approval("WORKSPACE_SMOKE_PENDING_DOCUMENT")
@@ -318,7 +355,6 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks, phase=lambda _: N
         driver.refresh()
         button(driver, "Choose output folder")
         wait(driver, lambda: not driver.find_elements(By.XPATH, "//*[@role='dialog' and @aria-modal='true']"))
-        results(start("WORKSPACE_SMOKE_RELOAD"), False, "selected output folder")
-        dialogs.assert_none()
-        expect_files(created=True)
+        phase("verify-reloaded-output-unoffered")
+        rejected_unoffered_write("WORKSPACE_SMOKE_RELOAD")
         checks.append("reload interrupted pending consent, released the old run, and required a new folder selection")

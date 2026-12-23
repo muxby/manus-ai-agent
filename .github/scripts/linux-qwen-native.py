@@ -19,7 +19,10 @@ from selenium.webdriver.support import expected_conditions as EC
 
 w, binary, report_path = map(pathlib.Path, sys.argv[1:4])
 digest = sys.argv[4]
-team_enabled = sys.argv[5:] == ["true"]
+suite = sys.argv[5]
+private = pathlib.Path(sys.argv[6])
+if suite not in ("core", "team") or private.resolve() != (w/suite).resolve():
+    raise RuntimeError("Wrong private native Qwen acceptance suite")
 team_ok = True
 r = json.loads(report_path.read_text())
 r.update(status="running", method="packaged Tauri + WebKitGTK; real local Ollama; private Xvfb/DBus and loopback-only network")
@@ -35,7 +38,7 @@ def check(label):
     print("PASS:", label, flush=True)
 
 def server(args, logfile):
-    handle = (w / logfile).open("wb")
+    handle = (private / logfile).open("wb")
     logs.append(handle)
     p = subprocess.Popen(args, stdout=handle, stderr=subprocess.STDOUT)
     processes.append(p)
@@ -51,7 +54,7 @@ def wait(f, seconds=25):
 def boot_failure(which, process, path, port, timed_out=False):
     # Inspect at most 16 KiB privately. Never upload the raw service log: it may contain
     # paths, environment values, generated key material, or model/tool content.
-    with (w / {"Ollama":"ollama.log", "WebKitWebDriver":"webdriver.log"}[which]).open("rb") as src:
+    with (private / {"Ollama":"ollama.log", "WebKitWebDriver":"webdriver.log"}[which]).open("rb") as src:
         src.seek(0, 2)
         src.seek(max(0, src.tell() - 16384))
         tail = src.read(16384).decode("utf-8", errors="replace").lower()
@@ -130,6 +133,62 @@ def count_reply_visible(content):
     return bool(replies) and replies[-1].is_displayed() and " ".join(replies[-1].text.split()) == content
 
 
+WORD_COUNT_DIAGNOSTIC = WORD_COUNT_FINAL.replace(
+    "(?:7|seven)",
+    r"(?P<count>[0-9]{1,8}|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)",
+)
+
+
+def word_count_reply_evidence(finals, rendered, fixture=None):
+    # Diagnostics only. Do not return the reply, a snippet, or a discovered number.
+    last = finals[-1] if finals else ""
+    plain = plain_count_reply(last)
+    shown = " ".join(rendered.split()) if rendered is not None else None
+    case = {
+        "latest_assistant_bubble_displayed": shown is not None,
+        "final_matches_rendered_bubble": bool(plain and plain == shown),
+        "expected_count_token_present": bool(re.search(r"\b(?:7|seven)\b", plain, re.I)),
+        "echoed_count_fixture": bool(fixture and fixture in last),
+    }
+    if not plain:
+        return {**case, "word_count_final_category": "no-nonempty-final"}
+    if re.fullmatch(WORD_COUNT_FINAL, plain, re.I):
+        return {**case, "word_count_final_category": "strict-expected-count"}
+
+    candidate = re.sub(r"\A(?:final answer|answer)\s*:\s*", "", plain, count=1, flags=re.I)
+    if len(candidate) >= 2 and candidate[0] in "\"'" and candidate[-1] == candidate[0]:
+        candidate = candidate[1:-1].strip()
+    parsed = re.fullmatch(WORD_COUNT_DIAGNOSTIC, candidate, re.I)
+    if parsed:
+        expected = parsed.group("count").lower() in ("7", "seven")
+        return {**case, "word_count_final_category": (
+            "expected-count-nonstrict-format" if expected else "different-unambiguous-count"
+        )}
+    try:
+        obj = json.loads(candidate)
+    except (TypeError, ValueError):
+        obj = None
+    if isinstance(obj, dict) and len(obj) == 1:
+        name, value = next(iter(obj.items()))
+        if name in ("count", "word_count", "words") and type(value) is int and value >= 0:
+            return {**case, "word_count_final_category": (
+                "expected-count-nonstrict-format" if value == 7 else "different-unambiguous-count"
+            )}
+
+    explicit = [
+        m.group("count").lower()
+        for segment in re.split(r"(?<=[.!?])\s+", candidate)
+        if (m := re.fullmatch(WORD_COUNT_DIAGNOSTIC, segment, re.I))
+    ]
+    expected_claim = any(value in ("7", "seven") for value in explicit)
+    other_claim = any(value not in ("7", "seven") for value in explicit)
+    category = ("conflicting-count-claims" if expected_claim and other_claim else
+                "expected-count-claim-in-longer-reply" if expected_claim else
+                "different-count-claim-in-longer-reply" if other_claim else
+                "unclassified-count-text")
+    return {**case, "word_count_final_category": category}
+
+
 def result(baseline, pattern, *, count_report=False):
     attempt["pattern"] = pattern
     attempt["count_report"] = count_report
@@ -200,7 +259,7 @@ def action(baseline, allow, expected_text):
 
 def chat_count():
     # Ollama's own completed /api/chat access records; no direct requests to that route by this test.
-    log=(w / "ollama.log").read_text(errors="replace")
+    log=(private / "ollama.log").read_text(errors="replace")
     return len(re.findall(r'\|\s*200\s*\|[^\n]+\bPOST\s+"/api/chat"', log))
 
 def is_exact_word_count_result(event):
@@ -288,7 +347,7 @@ def failure_state():
     info={"stage":attempt["stage"],"elapsed_s":round(time.monotonic()-attempt["started"],1)}
     try:
         info["chat_200_since_submit"]=max(0,chat_count()-attempt["chats"])
-        with (w/"ollama.log").open("rb") as src:
+        with (private/"ollama.log").open("rb") as src:
             src.seek(0,2); src.seek(max(0,src.tell()-65536))
             tail=src.read(65536).decode(errors="replace")
         info["provider_has_loaded_runner"]=bool(re.search(r"llama runner started|runner started in",tail,re.I))
@@ -316,6 +375,10 @@ def failure_state():
                     body=driver.find_element(By.TAG_NAME,"body").text
                     info["matching_reply_in_visible_ui"]=any(m in body for m in matches)
                 info["expected_format_in_transcript"]=bool(matches)
+            if attempt.get("count_report"):
+                replies=driver.find_elements(By.CSS_SELECTOR, "[data-index] .prose")
+                latest=replies[-1].text if replies and replies[-1].is_displayed() else None
+                info.update(word_count_reply_evidence(finals,latest,attempt.get("expected_word_count_text")))
             if attempt["stage"] in ("allow-once", "deny"):
                 dialogs = driver.find_elements(By.CSS_SELECTOR, '[role="dialog"][aria-modal="true"]')
                 info.update(word_count_evidence(events, any(dialog.is_displayed() for dialog in dialogs)))
@@ -377,38 +440,43 @@ try:
     if chat_count()!=0: raise RuntimeError("Discovery triggered generation")
     check("keyless model discovery, selection, availability and explicit Repeatable style checked through native UI")
     btn("Back to workspace").click()
-    direct=submit("/text What is six times seven? Answer with only the number.", "direct-answer")
-    result(direct,r'^\s*42[.!]?\s*$')
-    wait(lambda: chat_count()>=1)
-    check("real local inference produced visible correct answer 42")
-    suffix="Use exactly one Action and JSON Action Input first. Wait for the actual tool observation before the Final Answer."
-    allow_text = "copper hummingbird flies over seven green hills."
-    baseline=submit("Use Utility.wordCount on this text: " + allow_text + " " + suffix, "allow-once")
-    action(baseline, True, allow_text)
-    result(baseline, WORD_COUNT_FINAL, count_report=True)
-    events=transcript()["events"][baseline[1]:]
-    if not passed_word_count_trace(events, allow_text):
-        raise RuntimeError("Expected one approved word-count call, exact result 7, and one subsequent final answer")
-    wait(lambda: chat_count()>=3)
-    check("one-time approval, exactly one real tool result 7, and visible model report of 7")
-    deny_text = "silver fox crosses river."
-    denied=submit("Use Utility.wordCount to count the words in: " + deny_text + " " + suffix, "deny")
-    action(denied, False, deny_text)
-    visible("//*[normalize-space(text())='Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.']",45)
-    de=transcript()["events"][denied[1]:]
-    assert any(e["type"]=="tool_result" and e["success"] is False for e in de)
-    assert not any(e["type"]=="tool_result" and e["success"] for e in de)
-    check("next task prompted again; denial blocked the tool and showed truthful terminal output")
-    core_chat_count = chat_count() if team_enabled else None
-    if team_enabled:
+    if suite == "core":
+        direct=submit("/text What is six times seven? Answer with only the number.", "direct-answer")
+        result(direct,r'^\s*42[.!]?\s*$')
+        wait(lambda: chat_count()>=1)
+        check("real local inference produced visible correct answer 42")
+        suffix="Use exactly one Action and JSON Action Input first. Wait for the actual tool observation before the Final Answer."
+        allow_text = "copper hummingbird flies over seven green hills."
+        baseline=submit("Use Utility.wordCount on this text: " + allow_text + " " + suffix, "allow-once")
+        action(baseline, True, allow_text)
+        result(baseline, WORD_COUNT_FINAL, count_report=True)
+        events=transcript()["events"][baseline[1]:]
+        if not passed_word_count_trace(events, allow_text):
+            raise RuntimeError("Expected one approved word-count call, exact result 7, and one subsequent final answer")
+        wait(lambda: chat_count()>=3)
+        check("one-time approval, exactly one real tool result 7, and visible model report of 7")
+        deny_text = "silver fox crosses river."
+        denied=submit("Use Utility.wordCount to count the words in: " + deny_text + " " + suffix, "deny")
+        action(denied, False, deny_text)
+        visible("//*[normalize-space(text())='Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.']",45)
+        de=transcript()["events"][denied[1]:]
+        assert any(e["type"]=="tool_result" and e["success"] is False for e in de)
+        assert not any(e["type"]=="tool_result" and e["success"] for e in de)
+        check("next task prompted again; denial blocked the tool and showed truthful terminal output")
+    else:
         from linux_qwen_team import run_team_smoke
-        team_ok = run_team_smoke(report_path.with_name("linux-qwen-team.json"), r, driver, submit, transcript, chat_count, wait)
+        cases_path = private / "team-cases.json"
+        team_ok = run_team_smoke(cases_path, r, driver, submit, transcript, chat_count, wait)
+        team_result = json.loads(cases_path.read_text())
+        r["cases"] = team_result["cases"]
+        if not team_ok:
+            r["team_case_failure_type"] = team_result.get("failure_type", "Unknown")
     r["stage"]="native-close"; save(); attempt.clear()
     driver.quit(); driver=None
     wait(lambda:not pathlib.Path(f"/proc/{pid}").exists(),15)
-    r["completed_local_chat_requests"]=core_chat_count if core_chat_count is not None else chat_count()
+    r["completed_local_chat_requests"]=chat_count()
     check("closing the isolated session terminated the native application")
-    r["status"]="passed"
+    r["status"]="passed" if team_ok else "failed"
 except BaseException as e:
     r["status"]="failed"
     # No screens, prompts, application files, credentials or model payloads in the evidence artifact.

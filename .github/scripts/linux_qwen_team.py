@@ -37,7 +37,7 @@ def run_team_smoke(output, meta, driver, submit, transcript, chat_count, wait):
     report = {
         "source_commit": meta["source_commit"], "provider": meta["provider"],
         "installed_exe_sha256": meta["installed_exe_sha256"],
-        "method": "same isolated installed Linux app and pinned loopback Ollama as core acceptance",
+        "method": "fresh isolated installed Linux app using same package and pinned loopback Ollama model as core acceptance",
         "status": "running", "cases": [],
     }
 
@@ -46,8 +46,8 @@ def run_team_smoke(output, meta, driver, submit, transcript, chat_count, wait):
 
     try:
         save()
-        wait(lambda: chat_count() >= 4, 15)
-        time.sleep(.5)
+        if chat_count() != 0:
+            raise RuntimeError("The independent team suite must start with no inference history")
         for stage, prompt, answer_pattern, roles in CASES:
             case = {"case": stage, "expected_helpers": len(roles),
                     "expected_chats": 1+len(roles)+bool(roles), "status": "started"}

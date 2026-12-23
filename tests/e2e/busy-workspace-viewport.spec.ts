@@ -33,13 +33,25 @@ for (const [width, height] of [[1720, 980], [1366, 768], [1280, 640]]) {
     const details = page.getByRole('region', {name:'Run details'});
     await expect(details.getByRole('heading', {name:'Run Timeline'})).toBeAttached();
     await expect.poll(() => details.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
-    // Before any test action can auto-scroll the page, both targets must already be usable.
-    for (const control of [input, send]) {
-      await expect.poll(() => control.evaluate(el => {
-        const r = el.getBoundingClientRect();
-        const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-        return r.top >= 0 && r.bottom <= window.innerHeight && !!hit && el.contains(hit);
-      })).toBe(true);
+    const expectComposerHitTargets = async () => {
+      for (const control of [input, send]) {
+        await expect.poll(() => control.evaluate(el => {
+          const r = el.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          return r.top >= 0 && r.bottom <= window.innerHeight && !!hit && el.contains(hit);
+        })).toBe(true);
+      }
+    };
+    // Before any test action can auto-scroll the page, both targets must already work.
+    await expectComposerHitTargets();
+    if (height === 640) {
+      const options = page.getByRole('button', {name:'Options', exact:true});
+      await options.click();
+      await expect(options).toHaveAttribute('aria-expanded', 'true');
+      // Bring a deeper control into view without losing the bottom action row.
+      const clear = page.getByRole('button', {name:'Clear', exact:true});
+      await clear.scrollIntoViewIfNeeded();
+      await expectComposerHitTargets();
     }
     await input.fill('Visible follow-up task');
     await send.click();

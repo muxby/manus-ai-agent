@@ -5,6 +5,7 @@ set -euo pipefail
 repo="$(pwd -P)"
 w="$(mktemp -d "$RUNNER_TEMP/manus-linux-qwen.XXXXXX")"
 report="$repo/native-smoke-evidence/linux-qwen.json"
+team_report="$repo/native-smoke-evidence/linux-qwen-team.json"
 mkdir -p "$(dirname "$report")" "$w/home" "$w/model" "$w/runtime" "$w/xdg"
 chmod 700 "$w/home" "$w/xdg"
 sha="$(git rev-parse HEAD)"
@@ -13,8 +14,8 @@ team=${MANUS_NATIVE_QWEN_TEAM:-false}
 [[ "$team" == true || "$team" == false ]]
 if [[ "$team" == true ]]; then
   [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]
-  jq -e '.action == "opened" and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223" or .pull_request.head.ref == "manus-sprint-native-validated-20261223")' "$GITHUB_EVENT_PATH" >/dev/null
-  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-core-native-acceptance",cases:[]}' > "$repo/native-smoke-evidence/linux-qwen-team.json"
+  jq -e '.action == "opened" and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223" or .pull_request.head.ref == "manus-sprint-native-validated-20261223" or .pull_request.head.ref == "manus-sprint-native-grounded-20261223")' "$GITHUB_EVENT_PATH" >/dev/null
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[],cases:[]}' > "$team_report"
 fi
 stage() { jq --arg s "$1" '.stage=$s' "$report" > "$w/report" && mv "$w/report" "$report"; }
 stop_stage_server() { if [[ -n "${server_pid:-}" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true; server_pid=; fi; }
@@ -31,7 +32,11 @@ mapfile -t bins < <(dpkg-query -L "$pkg" | grep -E '^/usr/bin/[^/]+$')
 # Compare to the exact path in the pristine extracted package, even if stripped during bundling.
 cmp "${bins[0]}" "$RUNNER_TEMP/manus-deb${bins[0]}"
 app="${bins[0]}"
-jq --arg deb "$(sha256sum "${packs[0]}" | cut -d' ' -f1)" --arg exe "$(sha256sum "$app" | cut -d' ' -f1)" '.deb_sha256=$deb|.installed_exe_sha256=$exe' "$report" > "$w/report" && mv "$w/report" "$report"
+stamp_package() {
+  jq --arg deb "$(sha256sum "${packs[0]}" | cut -d' ' -f1)" --arg exe "$(sha256sum "$app" | cut -d' ' -f1)" '.deb_sha256=$deb|.installed_exe_sha256=$exe' "$1" > "$w/report" && mv "$w/report" "$1"
+}
+stamp_package "$report"
+if [[ "$team" == true ]]; then stamp_package "$team_report"; fi
 
 stage provider-download
 # Official version-qualified CPU-capable binary; no install script or GPU libraries needed.
@@ -54,15 +59,27 @@ stage isolated-native-runtime
 # Do not add tauri://localhost to OLLAMA_ORIGINS: v0.11.10 already handles Tauri by default
 # but its CORS validator rejects custom-scheme literal additions and panics on startup.
 # env -i below intentionally does not inherit/generate any additional allowed origins.
-sudo unshare --net -- bash -eu -c '
-  ip link set lo up
-  exec runuser -u "$1" -- env -i HOME="$2/home" XDG_RUNTIME_DIR="$2/xdg" \
-    PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 \
-    XDG_CONFIG_HOME="$2/home/.config" XDG_DATA_HOME="$2/home/.local/share" XDG_CACHE_HOME="$2/home/.cache" \
-    GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
-    TAURI_WEBVIEW_AUTOMATION=true OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$2/model" \
-    OLLAMA_NO_CLOUD=1 \
-    OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_CONTEXT_LENGTH=4096 OLLAMA_KEEP_ALIVE=10m \
-    xvfb-run -a -s "-screen 0 1920x1080x24 -nolisten tcp" dbus-run-session -- \
-    /usr/bin/python3 "$3/.github/scripts/linux-qwen-native.py" "$2" "$4" "$5" "$6" "$7"
-' -- "$(id -un)" "$w" "$repo" "$app" "$report" "$digest" "$team"
+run_suite() {
+  local mode="$1" output="$2" private="$w/$1"
+  install -d -m 700 "$private" "$private/home" "$private/xdg" || return
+  sudo unshare --net -- bash -eu -c '
+    ip link set lo up
+    exec runuser -u "$1" -- env -i HOME="$7/home" XDG_RUNTIME_DIR="$7/xdg" \
+      PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+      XDG_CONFIG_HOME="$7/home/.config" XDG_DATA_HOME="$7/home/.local/share" XDG_CACHE_HOME="$7/home/.cache" \
+      GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+      TAURI_WEBVIEW_AUTOMATION=true OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$2/model" \
+      OLLAMA_NO_CLOUD=1 \
+      OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_CONTEXT_LENGTH=4096 OLLAMA_KEEP_ALIVE=10m \
+      xvfb-run -a -s "-screen 0 1920x1080x24 -nolisten tcp" dbus-run-session -- \
+      /usr/bin/python3 "$3/.github/scripts/linux-qwen-native.py" "$2" "$4" "$5" "$6" "$8" "$7"
+  ' -- "$(id -un)" "$w" "$repo" "$app" "$output" "$digest" "$private" "$mode"
+}
+
+core_rc=0
+run_suite core "$report" || core_rc=$?
+team_rc=0
+if [[ "$team" == true ]]; then
+  run_suite team "$team_report" || team_rc=$?
+fi
+if ((core_rc != 0 || team_rc != 0)); then exit 1; fi

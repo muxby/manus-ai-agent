@@ -1,3 +1,4 @@
+import { MAX_BASE64_CHARS, MAX_BASE64_TEXT_BYTES, MAX_COLOR_CHARS, MAX_INTEGER_CHARS } from '../../lib/localConversions';
 import { Tool, ToolContext, ToolResult } from '../types';
 import { invoke, util } from '../../lib/tauri';
 
@@ -107,7 +108,7 @@ export const ValidateJsonTool: Tool = {
   name: 'Utility.validateJson',
   description:
     "Validate a JSON string and return structural information about it — " +
-    "whether it is valid, the number of keys and nesting depth.",
+    "whether it is valid, root type, total parsed object properties (counted separately in each object, excluding array indices), and maximum container depth (scalar 0, root object or array 1).",
   category: 'System',
   schema: {
     type: 'object',
@@ -133,13 +134,13 @@ export const ValidateJsonTool: Tool = {
 export const Base64EncodeTool: Tool = {
   name: 'Utility.base64Encode',
   description:
-    'Encode a string to base64. Supports standard and URL-safe encoding (no +, /, or =).',
+    'Encode up to 6,144 UTF-8 bytes as padded standard Base64, or unpadded URL-safe Base64.',
   category: 'System',
   schema: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      content: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Text to encode' },
+      content: { type: 'string', maxLength: MAX_BASE64_TEXT_BYTES, description: 'Valid Unicode text, up to 6,144 UTF-8 bytes' },
       urlSafe: { type: 'boolean', description: 'Use URL-safe base64 (default: false)' },
     },
     required: ['content'],
@@ -149,7 +150,7 @@ export const Base64EncodeTool: Tool = {
   async execute(input: any, context: ToolContext): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const result = await util.base64Encode(input.content);
+      const result = await util.base64Encode(input.content, input.urlSafe);
       return { success: true, output: result, duration_ms: Date.now() - startTime };
     } catch (e: any) {
       return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
@@ -161,13 +162,13 @@ export const Base64DecodeTool: Tool = {
   name: 'Utility.base64Decode',
   description:
     'Decode a base64-encoded string back to plain text. ' +
-    'Handles both standard and URL-safe base64 formats automatically.',
+    'Accepts canonical standard or URL-safe Base64, padded or unpadded; rejects whitespace and non-UTF-8 data.',
   category: 'System',
   schema: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      input: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Base64-encoded string to decode' },
+      input: { type: 'string', maxLength: MAX_BASE64_CHARS, description: 'Encoded UTF-8 text, at most 8,192 Base64 characters' },
     },
     required: ['input'],
   },
@@ -297,15 +298,15 @@ export const SlugifyTool: Tool = {
 export const TextTruncateTool: Tool = {
   name: 'Utility.textTruncate',
   description:
-    'Truncate a text string to a maximum character length. ' +
-    'Appends a configurable suffix (default: "...") when truncation occurs.',
+    'Truncate to at most the specified number of Unicode code points (including any suffix). ' +
+    'A suffix defaults to "..." and is shortened if necessary to stay within the limit.',
   category: 'System',
   schema: {
     type: 'object',
     additionalProperties: false,
     properties: {
       text: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Text to truncate' },
-      maxLength: { type: 'integer', minimum: 0, description: 'Maximum number of characters before truncation' },
+      maxLength: { type: 'integer', minimum: 0, description: 'Maximum total Unicode code points, including suffix' },
       suffix: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Suffix to append when truncated (default: "...")' },
     },
     required: ['text', 'maxLength'],
@@ -353,15 +354,15 @@ export const DetectLanguageTool: Tool = {
 export const HtmlToTextTool: Tool = {
   name: 'Utility.htmlToText',
   description:
-    'Convert HTML markup to plain readable text. ' +
-    'Strips all tags, decodes common HTML entities (&amp;, &lt;, etc.), ' +
-    'and removes nav/header/footer/script/style blocks.',
+    'Convert a well-formed basic HTML text fragment, not a full document or renderer. Supports common headings, paragraphs, lists, tables and inline text. ' +
+    'Removes nav/header/footer/script/style blocks, ignores attributes, collapses whitespace and decodes semicolon-terminated amp/lt/gt/quot/apos/nbsp and common numeric entities. Other entities remain literal. ' +
+    'Unsupported/malformed markup fails. No CSS visibility, sanitization or resource loading.',
   category: 'System',
   schema: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      html: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'HTML markup to convert' },
+      html: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Balanced basic HTML fragment (not arbitrary browser HTML)' },
     },
     required: ['html'],
   },
@@ -381,15 +382,15 @@ export const HtmlToTextTool: Tool = {
 export const NumberBaseConvertTool: Tool = {
   name: 'Utility.numberBaseConvert',
   description:
-    'Convert a number between different bases: binary (2), octal (8), decimal (10), hex (16). ' +
-    'Accepts input prefixes like 0x (hex), 0b (binary), 0o (octal).',
+    'Convert an integer exactly between binary, octal, decimal and hex. ' +
+    'Accepts an optional sign. An omitted source base is inferred from 0x/0b/0o or defaults to decimal. Nondecimal results include a prefix.',
   category: 'System',
   schema: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      input: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Number string (with optional prefix: 0x, 0b, 0o)' },
-      fromBase: { type: 'integer', enum: [2, 8, 10, 16], description: 'Source base (2, 8, 10, 16, default: 10)' },
+      input: { type: 'string', maxLength: MAX_INTEGER_CHARS, description: 'Integer string, optionally signed or prefixed' },
+      fromBase: { type: 'integer', enum: [2, 8, 10, 16], description: 'Source base (otherwise infer prefix, or use decimal)' },
       toBase: { type: 'integer', enum: [2, 8, 10, 16], description: 'Target base (2, 8, 10, 16, default: 16)' },
     },
     required: ['input'],
@@ -399,9 +400,7 @@ export const NumberBaseConvertTool: Tool = {
   async execute(input: any, context: ToolContext): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const from = input.fromBase || 10;
-      const to = input.toBase || 16;
-      const result = await util.numberBaseConvert(input.input, from, to);
+      const result = await util.numberBaseConvert(input.input, input.fromBase, input.toBase);
       return { success: true, output: result, duration_ms: Date.now() - startTime };
     } catch (e: any) {
       return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
@@ -441,13 +440,13 @@ export const ColorConvertTool: Tool = {
   name: 'Utility.colorConvert',
   description:
     'Convert colors between formats: HEX (#RRGGBB), RGB(r,g,b), HSL(h,s%,l%), HSV(h,s%,v%). ' +
-    'Accepts any of these formats as input and converts to the target format.',
+    'Use comma-separated channels; hue 0–360, saturation/lightness/value 0–100%. No alpha or named colors.',
   category: 'System',
   schema: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      color: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Color in hex, rgb(), or hsl() format' },
+      color: { type: 'string', maxLength: MAX_COLOR_CHARS, description: '#RRGGBB, rgb(integer,integer,integer), hsl() or hsv()' },
       targetFormat: { type: 'string', maxLength: 3, enum: ['hex', 'rgb', 'hsl', 'hsv'], description: 'Target format: hex, rgb, hsl, or hsv' },
     },
     required: ['color', 'targetFormat'],
@@ -457,7 +456,7 @@ export const ColorConvertTool: Tool = {
   async execute(input: any, context: ToolContext): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const result = await util.colorConvert(input.color, input.targetFormat as any);
+      const result = await util.colorConvert(input.color, input.targetFormat);
       return { success: true, output: result, duration_ms: Date.now() - startTime };
     } catch (e: any) {
       return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
@@ -468,13 +467,13 @@ export const ColorConvertTool: Tool = {
 export const UrlParseTool: Tool = {
   name: 'Utility.urlParse',
   description:
-    'Parse a URL and extract its components: scheme, host, port, path, query parameters, and fragment.',
+    'Parse an absolute HTTP(S) URL without credentials or whitespace using standard URL normalization. Return host, hostname, nondefault port, path, query, repeated query parameters, and fragment. No network access.',
   category: 'System',
   schema: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      url: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'URL string to parse' },
+      url: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Absolute credential-free HTTP(S) URL' },
     },
     required: ['url'],
   },

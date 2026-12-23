@@ -31,7 +31,7 @@ describe('tool progress controls',()=>{
   });
   it('repairs schema-invalid arguments before any proposal is visible or reaches permission; does not echo rejected input', async()=>{
     const bad='Action: Utility.wordCount\nAction Input: {"contents":"NEVER_ECHO_SYNTHETIC_MARKER"}';
-    const x=setup([bad,wc,f]);
+    const x=setup([bad,wc,'1']);
     await x.agent.run('Use Utility.wordCount on a sample.');
     expect(x.execute).toHaveBeenCalledTimes(1);
     expect(x.events.filter(e=>e.type==='tool_call')).toHaveLength(1);

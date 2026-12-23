@@ -10,7 +10,8 @@ import { WorkingMemory } from './memory/working';
 import { VectorMemory } from './memory/vector';
 import { AgentEvent } from './types';
 import { agentConfigService } from './AgentConfigService';
-import { parseReactStep } from './reactStep';
+import { parseReactStep, type ParsedReactStep } from './reactStep';
+import { checkReport, reportMessages, utilityReport, type ReportValue } from './utilityReport';
 import { getWorkspace, workspaceTools } from '../tools/workspace';
 import { prepareUtilityInput } from '../tools/utilityInput';
 import { pureCallKey } from './pureObservation';
@@ -109,6 +110,7 @@ export class Agent {
     const firstPrompt = firstTool ? buildSystemPrompt([firstTool], memories, null) +
       '\nThe user named the first tool. To request it, return two lines: Action: ' + firstTool.name +
       ' and Action Input: followed by a JSON object matching its schema. Copy only the requested data, not the instructions, into its arguments. Do not invent missing arguments. The application requests approval and supplies the result.' : undefined;
+    let report: ReportValue | undefined;
     let consecutiveFailures = 0;
     let rejectedSteps = 0;
     let pendingRepair: string | undefined;
@@ -150,10 +152,13 @@ export class Agent {
 
       let responseText = '';
       try {
-        const stream = this.provider.chat(fullMessages, { signal: activeSignal });
+        const stream = report
+          ? this.provider.chat(reportMessages(report, objective), { signal: activeSignal, scalar: report.type })
+          : this.provider.chat(fullMessages, { signal: activeSignal });
         for await (const chunk of stream) {
           if (activeSignal.aborted) break;
           if (chunk.type === 'text' && chunk.text) {
+            if (report && responseText.length + chunk.text.length > 256) throw Error('The model exceeded the scalar report size limit. No verified final answer was produced.');
             responseText += chunk.text;
             // Do not publish unvalidated tool directives or proposed answers.
           }
@@ -170,7 +175,29 @@ export class Agent {
         return 'Agent execution was aborted.';
       }
 
-      const step = parseReactStep(responseText);
+      let step: ParsedReactStep;
+      if (report) {
+        const verdict = checkReport(report, responseText);
+        if (verdict.kind === 'finish') {
+          step = {kind:'final',thought:'',finalAnswer:verdict.answer};
+          report = undefined;
+        } else if (verdict.kind === 'continue') {
+          // No task text, tool proposal or consent is inferred from this choice.
+          // Restore the original full context on the next ordinary agent step.
+          report = undefined;
+          continue;
+        } else {
+          if (report.retried || iteration + 1 >= maxIterations) {
+            this._abortCtrl = null;
+            throw Error('The model did not accurately report the observed tool result. No final answer was produced.');
+          }
+          report.retried = true;
+          this.emit({type:'self_correction',originalError:'Unverified model report discarded.',iteration});
+          continue;
+        }
+      } else {
+        step = parseReactStep(responseText);
+      }
       const offered = step.kind === 'action' ? byName.get(step.action) : undefined;
       const unavailable = step.kind === 'action' && (!offered || (firstTool !== undefined && firstTool !== offered));
       const preview = step.kind === 'action' && offered && !unavailable
@@ -291,7 +318,13 @@ export class Agent {
           this._abortCtrl = null;
           throw Error('The last three tool attempts failed. The task was stopped without a final answer. Check the tool inputs or available workspace and try again.');
         }
-        if (result.success) { consecutiveFailures = 0; firstTool = undefined; }
+        if (result.success) {
+          consecutiveFailures = 0;
+          // Opt in only immediately after the explicitly named, supported utility.
+          // A JSON null leaves any additional subtasks to the full agent with its normal consent.
+          report = utilityReport(firstTool, result.output, objective);
+          firstTool = undefined;
+        }
         lastSuccess=result.success;
         if (result.success) lastPureKey=key;
 
