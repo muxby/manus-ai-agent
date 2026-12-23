@@ -406,6 +406,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
               eventSessionId,
               createTranscriptMessage('assistant', event.content, 'agent')
             );
+          } else if (event.type === 'error' && event.code === 'permission_denied') {
+            addMessage(eventSessionId, createTranscriptMessage('system', event.message, 'diagnostic'));
           } else if (event.type === 'token_usage') {
             const providerEvent = [...events].reverse().find((candidate) => (
               candidate.type === 'orchestrator_event' &&
@@ -468,8 +470,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
            updateSession(eventSessionId, { status: 'failed', timestamp: Date.now() });
            const updatedEvents = [...(eventsBySession[eventSessionId] || []), normalizeAgentEvent(lastEvent, eventSessionId)];
            setSummary(eventSessionId, summarizeTranscript(updatedEvents));
-           if (activeTaskId) failTask(activeTaskId, lastEvent.message);
-           NotificationService.agentError(eventSessionId, lastEvent.message);
+           if (lastEvent.message === 'Agent was aborted by user.') {
+             if (activeTaskId) cancelTask(activeTaskId);
+           } else {
+             if (activeTaskId) failTask(activeTaskId, lastEvent.message);
+             NotificationService.agentError(eventSessionId, lastEvent.message);
+           }
            activeTaskPayloadRef.current = '';
            setActiveRunSessionId(null);
            setActiveTaskId(null);
@@ -487,6 +493,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     addMessage,
     addApprovalRequest,
     addCostRecord,
+    cancelTask,
     completeTask,
     currentSessionId,
     eventsBySession,

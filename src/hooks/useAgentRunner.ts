@@ -263,10 +263,16 @@ export function useAgentRunner() {
     };
   }, [cleanupRun]);
 
-  const abort = useCallback(() => {
-    cleanupRun();
-    agentIPC.abort();
-  }, [cleanupRun]);
+  const canStopForPermission = useCallback((signal?: AbortSignal) =>
+    Boolean(signal && !signal.aborted && signal === acRef.current?.signal), []);
 
-  return { abort };
+  const stopForPermission = useCallback((signal?: AbortSignal) => {
+    if (!canStopForPermission(signal)) return;
+    // Cancel the exact pending run before asking IPC to release its lock.
+    // The signal dismisses the prompt and resolves consent as not granted.
+    cleanupRun();
+    void agentIPC.abort();
+  }, [canStopForPermission, cleanupRun]);
+
+  return { canStopForPermission, stopForPermission };
 }

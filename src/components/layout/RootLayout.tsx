@@ -21,7 +21,7 @@ interface RootLayoutProps {
 export const RootLayout: React.FC<RootLayoutProps> = ({ children }) => {
   const notifications = useNotifications();
   const { setView } = useAgentStore();
-  useAgentRunner();
+  const { canStopForPermission, stopForPermission } = useAgentRunner();
 
   useEffect(() => {
     ensureDesktopWindowBehavior().catch(() => {});
@@ -77,7 +77,7 @@ export const RootLayout: React.FC<RootLayoutProps> = ({ children }) => {
         {children}
         <CommandPalette />
       </div>
-      <PermissionPromptOverlay />
+      <PermissionPromptOverlay canStopTask={canStopForPermission} onStopTask={stopForPermission} />
     </div>
   );
 };

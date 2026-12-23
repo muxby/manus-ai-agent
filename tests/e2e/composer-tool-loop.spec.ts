@@ -2,8 +2,8 @@ import { expect, test } from '@playwright/test';
 
 // Script only the model's wire responses. The real composer, provider decoder,
 // agent, permission dialog, tool registry, and word counter remain in use.
-for (const consent of ['allow', 'deny', 'repair'] as const) {
-  test(`composer → permission (${consent}) → word-count observation → visible answer`, async ({ page }) => {
+for (const consent of ['allow', 'deny', 'repair', 'stop'] as const) {
+  test(`composer → permission (${consent}) → truthful terminal output`, async ({ page }) => {
     const appUrl = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
     const origin = new URL(appUrl).origin;
     const provider = 'http://127.0.0.1:11981';
@@ -41,7 +41,7 @@ for (const consent of ['allow', 'deny', 'repair'] as const) {
         response = action;
       } else {
         response = 'Final Answer: ' + (last.startsWith('Observation: Error:')
-          ? 'The word-count request was denied.'
+          ? 'Invented count after denial: 11 words.'
           : `Confirmed tool count: ${last.replace('Observation: ', '')} words.`);
       }
       return route.fulfill({ headers: { ...cors, 'content-type': 'application/x-ndjson' },
@@ -75,12 +75,26 @@ for (const consent of ['allow', 'deny', 'repair'] as const) {
     expect(messages).toHaveLength(repair ? 2 : 1);
     expect(messages[0]).toContain(task);
 
-    await page.getByRole('button', { name: consent === 'deny' ? /^Deny/ : /^Allow once/ }).click();
-    await expect.poll(() => messages.length).toBe(repair ? 3 : 2);
-    expect(messages.at(-1)).toBe(consent === 'deny'
-      ? 'Observation: Error: Permission denied for Utility.wordCount' : 'Observation: 7');
-    const expected = consent === 'deny' ? 'The word-count request was denied.' : 'Confirmed tool count: 7 words.';
-    await expect(page.getByText(expected, { exact: true }).first()).toBeVisible();
+    if (consent === 'stop') {
+      await page.getByRole('dialog', { name: 'Permission Required' }).getByRole('button', { name: /^Stop task/ }).click();
+      await expect(page.getByRole('dialog', { name: 'Permission Required' })).toBeHidden();
+      await expect(page.getByText('cancelled', { exact: true })).toBeVisible();
+      expect(messages).toHaveLength(1);
+      const session = await page.evaluate(() => JSON.parse(localStorage.getItem('manus-transcript-store')!));
+      const events: Array<{type: string}> = Object.values(session.state.eventsBySession).flat() as Array<{type: string}>;
+      expect(events.some(event => event.type === 'tool_result' || event.type === 'final_answer')).toBe(false);
+    } else if (consent === 'deny') {
+      await page.getByRole('button', { name: /^Deny/ }).click();
+      const diagnostic = 'Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.';
+      await expect(page.getByText(diagnostic, { exact: true }).first()).toBeVisible();
+      expect(messages).toHaveLength(1);
+      await expect(page.getByText('Invented count after denial: 11 words.', { exact: true })).toHaveCount(0);
+    } else {
+      await page.getByRole('button', { name: /^Allow once/ }).click();
+      await expect.poll(() => messages.length).toBe(repair ? 3 : 2);
+      expect(messages.at(-1)).toBe('Observation: 7');
+      await expect(page.getByText('Confirmed tool count: 7 words.', { exact: true }).first()).toBeVisible();
+    }
     await expect(page.getByText('An invented answer.', { exact: true })).toHaveCount(0);
     expect(external).toEqual([]);
     expect(errors).toEqual([]);

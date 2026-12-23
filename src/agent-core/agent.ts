@@ -214,6 +214,15 @@ export class Agent {
           iteration,
         });
 
+        if (!result.success && result.errorCode === 'permission_denied') {
+          // The consent decision is an application boundary, not a model
+          // observation to reinterpret, retry, or turn into a guess.
+          const message = `Permission not granted for ${step.action}. The tool did not run, and the task was stopped.`;
+          this._abortCtrl = null;
+          if (!activeSignal.aborted) this.emit({type: 'error', code: 'permission_denied', message, iteration});
+          return message;
+        }
+
         this.memory.add({
           role: 'assistant',
           content: `Thought: ${step.thought}\nAction: ${step.action}\nAction Input: ${JSON.stringify(step.actionInput)}`,
