@@ -3,17 +3,12 @@ import { AgentToolCatalog } from '../agent/AgentToolCatalog';
 import { SettingsSection, useSettingsFilter } from './SharedUI';
 import { permissionManager } from '../../agent-core/security/permissions';
 import type { ToolPermission } from '../../db/schema';
+import { isAgentGrant } from './rememberedAgentGrants';
 
 const sections = [
   { id: 'permissions', text: 'tool permissions approvals workspace file access local utility revoke' },
   { id: 'tools', text: 'tools catalog list tool permission utility workspace file attachment default agent' },
 ];
-
-function isAgentGrant(permission: ToolPermission) {
-  // Do not present the prototype network/path lists as OS sandboxes or
-  // approvals that apply to the default agent.
-  return permission.tool_category === 'system:access' || permission.tool_category.startsWith('workspace:');
-}
 
 export const ToolPermissionsSettings = ({ searchQuery }: { searchQuery: string }) => {
   const matches = useSettingsFilter(sections, searchQuery);

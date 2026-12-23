@@ -64,6 +64,21 @@ export const CreateSlugNode = () => (
   <BaseNode title="Create slug" icon={Link2} colorClass="border-l-pink-500" />
 );
 
+export const JoinTextNode = () => (
+  <div className="group min-w-[170px] px-4 py-3 rounded-xl border-l-4 border-l-accent-teal bg-bg-secondary shadow-lg border border-y-border-subtle border-r-border-subtle relative">
+    <Handle id="first" type="target" position={Position.Top} style={{ left: '25%' }} className="opacity-60 group-hover:opacity-100" />
+    <Handle id="second" type="target" position={Position.Top} style={{ left: '75%' }} className="opacity-60 group-hover:opacity-100" />
+    <div className="grid grid-cols-2 text-center text-[10px] text-text-tertiary mb-2">
+      <span>First</span><span>Second</span>
+    </div>
+    <div className="flex items-center gap-2 font-semibold text-xs text-text-primary">
+      <Link2 size={14} className="opacity-70" /> Join text
+    </div>
+    <p className="mt-1 text-[10px] text-text-tertiary">One line break</p>
+    <Handle type="source" position={Position.Bottom} className="opacity-60 group-hover:opacity-100" />
+  </div>
+);
+
 export const ConditionNode: React.FC<any> = ({ data }) => (
   <BaseNode title={data?.label || 'If/Else'} icon={GitBranch} colorClass="border-amber-500" isDiamond />
 );
@@ -85,6 +100,7 @@ export const nodeTypes = {
   ToolCall: ToolCallNode,
   NormalizeWhitespace: NormalizeWhitespaceNode,
   CreateSlug: CreateSlugNode,
+  JoinText: JoinTextNode,
   Condition: ConditionNode,
   Loop: LoopNode,
   Parallel: ParallelNode,

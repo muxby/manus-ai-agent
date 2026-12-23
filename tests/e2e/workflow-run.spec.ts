@@ -201,3 +201,71 @@ test('a saved local fork keeps separate parent values and never publishes partia
   await expect(results).toHaveCount(0);
   expect(posts).toEqual([]);
 });
+
+test('an explicit Join text restores named input ports and requires approval after both branches', async ({ page }) => {
+  const posts: string[] = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort());
+  await page.addInitScript(() => {
+    if (localStorage.getItem('manus-workflow-draft') !== null) return;
+    localStorage.setItem('manus-workflow-draft', JSON.stringify({
+      version: 1,
+      nodes: [
+        { id: '0', type: 'UserMessage', data: { label: 'Text input' }, position: { x: 220, y: 30 } },
+        { id: '1', type: 'JoinText', data: { label: 'Join text' }, position: { x: 220, y: 300 } },
+        { id: '2', type: 'CreateSlug', data: { label: 'Create slug' }, position: { x: 400, y: 160 } },
+        { id: '3', type: 'NormalizeWhitespace', data: { label: 'Normalize whitespace' }, position: { x: 40, y: 160 } },
+      ],
+      edges: [
+        { id: 'second', source: '2', target: '1', targetHandle: 'second' },
+        { id: 'first', source: '3', target: '1', targetHandle: 'first' },
+        { id: 'slug', source: '0', target: '2' },
+        { id: 'normalize', source: '0', target: '3' },
+      ],
+    }));
+  });
+  await page.goto(url);
+  await page.getByRole('button', { name: /skip setup/i }).click();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  const node = page.getByTestId('rf__wrapper').locator('.react-flow__node').filter({ hasText: 'Join text' });
+  for (const label of ['First','Second','One line break']) await expect(node.getByText(label, {exact:true})).toBeVisible();
+  await expect(node.locator('.target[data-handleid="first"]')).toHaveCount(1);
+  await expect(node.locator('.target[data-handleid="second"]')).toHaveCount(1);
+  const input = page.getByLabel('Input text', { exact: true });
+  const run = page.getByRole('button', { name: 'Run Now', exact: true });
+  const prompt = page.getByRole('dialog', { name: 'Permission Required', exact: true });
+  const output = page.getByLabel('Final text', { exact: true });
+  await input.fill('  Field notes    Tuesday  ');
+  const labels = ['Create slug','Normalize whitespace','Join text'];
+  const tools = ['Utility.slugify','Workflow.normalizeWhitespace','Workflow.joinText'];
+  for (const deny of [true,false]) {
+    await run.click();
+    for (let i=0;i<labels.length;i++) {
+      await expect(page.getByText('Step ' + (i+1) + ' of 3: ' + labels[i] + '. Waiting for approval or a result.')).toBeVisible();
+      await expect(prompt.getByText(tools[i], { exact: true })).toBeVisible();
+      await expect(prompt.getByRole('button', { name: /^Allow always/ })).toHaveCount(0);
+      await expect(output).toHaveCount(0);
+      if (i===2) await expect(prompt.getByText(/join the First and Second text inputs in that order/i)).toBeVisible();
+      await prompt.getByRole('button', { name: deny && i===2 ? /^Deny/ : /^Allow once/ }).click();
+    }
+    if (deny) {
+      await expect(page.getByText(/Step 3 \(Join text\) was denied/)).toBeVisible();
+      await expect(output).toHaveCount(0);
+    } else {
+      await expect(output).toBeVisible();
+      expect(await output.textContent()).toBe('Field notes Tuesday\nfield-notes-tuesday');
+    }
+  }
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const saved = await page.evaluate(() => localStorage.getItem('manus-workflow-draft'));
+  expect(saved).toContain('"targetHandle":"first"');
+  expect(saved).toContain('"targetHandle":"second"');
+  expect(saved).not.toContain('Field notes Tuesday');
+  await page.reload();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  await expect(node.locator('.target[data-handleid="first"]')).toHaveCount(1);
+  await expect(node.locator('.target[data-handleid="second"]')).toHaveCount(1);
+  await expect(input).toHaveValue('');
+  await expect(output).toHaveCount(0);
+  expect(posts).toEqual([]);
+});

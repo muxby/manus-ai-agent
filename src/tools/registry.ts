@@ -25,7 +25,7 @@ import { permissionManager } from '../agent-core/security/permissions';
 import { auditService } from '../agent-core/security/audit';
 
 import { defaultUtilities, prepareUtilityInput } from './utilityInput';
-import { getWorkflowTextTool, MAX_WORKFLOW_INPUT } from './workflowTextTools';
+import { getWorkflowTextTool, prepareWorkflowTextInput, MAX_WORKFLOW_INPUT } from './workflowTextTools';
 
 export { MAX_WORKFLOW_INPUT };
 
@@ -199,11 +199,11 @@ export class ToolRegistry {
       if (!workflow) {
         return { success: false, output: null, error: 'Unsupported workflow tool.', duration_ms: 0 };
       }
-      if (!input || typeof input !== 'object' || Object.keys(input).length !== 1 ||
-          !Object.hasOwn(input, 'text') || !('text' in input) || typeof input.text !== 'string' ||
-          input.text.length > MAX_WORKFLOW_INPUT) {
+      const snapshot = prepareWorkflowTextInput(name, input);
+      if (!snapshot) {
         return { success: false, output: null, error: 'Invalid workflow text.', duration_ms: 0 };
       }
+      input = snapshot;
     }
     if (!tool) {
       return { success: false, output: null, error: `Tool "${name}" not found. Available: ${Array.from(this.tools.keys()).join(', ')}`, duration_ms: 0 };

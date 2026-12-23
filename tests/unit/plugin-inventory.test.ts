@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { forgetManifest, loadInventory, MAX_MANIFEST_BYTES, PLUGIN_INVENTORY_KEY, readPluginManifest, saveManifest } from '../../src/lib/pluginInventory';
+import { forgetManifest, loadInventory, MAX_MANIFEST_BYTES, PLUGIN_INVENTORY_KEY, readPluginManifest, saveManifest, updateManifest } from '../../src/lib/pluginInventory';
 
 const sample = { name:'Notebook summary', version:'1.2.3-rc.1+local', description:'A local manifest.' };
 function file(body: string, name = 'manifest.json') { return new File([body],name,{type:'application/json'}); }
@@ -34,5 +34,36 @@ describe('local manifest inventory', () => {
     s.setItem(PLUGIN_INVENTORY_KEY,'old invalid inventory');
     expect(()=>saveManifest(s,sample)).toThrow('not changed');
     expect(s.getItem(PLUGIN_INVENTORY_KEY)).toBe('old invalid inventory');
+  });
+});
+
+
+describe('editing local manifest metadata', () => {
+  it('validates and replaces one exact entry while keeping other versions untouched',()=>{
+    const s=storage(),other={...sample,version:'2.0.0'};saveManifest(s,sample);saveManifest(s,other);
+    const draft={name:'Renamed notes',version:'1.3.0',description:'An edited local reference.',entryPoint:'never persisted'};
+    const edited={name:draft.name,version:draft.version,description:draft.description};
+    expect(updateManifest(s,sample,draft)).toEqual([edited,other]);
+    expect(loadInventory(s)).toEqual([edited,other]);
+    expect(s.getItem(PLUGIN_INVENTORY_KEY)).not.toContain('entryPoint');
+  });
+  it('rejects duplicate IDs and invalid fields without writing',()=>{
+    const s=storage(),other={...sample,version:'2.0.0'};saveManifest(s,sample);saveManifest(s,other);
+    const before=s.getItem(PLUGIN_INVENTORY_KEY);
+    expect(()=>updateManifest(s,sample,{...other,name:other.name.toUpperCase()})).toThrow('already saved');
+    expect(()=>updateManifest(s,sample,{...sample,version:'latest'})).toThrow('semantic version');
+    expect(()=>updateManifest(s,sample,{...sample,description:''})).toThrow('description');
+    expect(s.getItem(PLUGIN_INVENTORY_KEY)).toBe(before);
+  });
+  it('refuses stale changes or removals based on a different saved record',()=>{
+    const s=storage();saveManifest(s,sample);
+    const fresh={...sample,description:'Updated in a different view'};
+    updateManifest(s,sample,fresh);
+    const before=s.getItem(PLUGIN_INVENTORY_KEY);
+    expect(()=>updateManifest(s,sample,{...sample,description:'Old view overwrite'})).toThrow('changed or was removed');
+    expect(()=>forgetManifest(s,sample)).toThrow('changed or was removed');
+    expect(s.getItem(PLUGIN_INVENTORY_KEY)).toBe(before);
+    expect(forgetManifest(s,fresh)).toEqual([]);
+    expect(()=>updateManifest(s,fresh,sample)).toThrow('changed or was removed');
   });
 });
