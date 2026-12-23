@@ -61,15 +61,6 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   const selectedLocalModel = isLocal ? modelConfig.model : '';
   const [localCheck, setLocalCheck] = useState<{ address: string; model: string; answer: OllamaAvailability }>();
   const [localRecheck, setLocalRecheck] = useState(0);
-  useEffect(() => {
-    if (!selectedLocalModel) return;
-    const controller = new AbortController();
-    setLocalCheck(undefined);
-    void checkOllamaAvailability(localAddress, selectedLocalModel, controller.signal).then(answer => {
-      if (!controller.signal.aborted) setLocalCheck({ address: localAddress, model: selectedLocalModel, answer });
-    }).catch(() => { /* stale or cancelled */ });
-    return () => controller.abort();
-  }, [localAddress, selectedLocalModel, localRecheck]);
   const availability = localCheck?.address === localAddress && localCheck.model === selectedLocalModel
     ? localCheck.answer : undefined;
 
@@ -134,6 +125,24 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   const matches = useSettingsFilter(items, searchQuery);
   const isVisible = matches.size > 0;
 
+  const localSectionVisible = matches.has('local');
+  useEffect(() => {
+    if (!localSectionVisible || !selectedLocalModel) return;
+    const controller = new AbortController();
+    setLocalCheck(undefined);
+    // Defer dispatch so StrictMode replay (or a discarded Settings view)
+    // can cancel the first setup before it issues a redundant request.
+    const timer = window.setTimeout(() => {
+      void checkOllamaAvailability(localAddress, selectedLocalModel, controller.signal).then(answer => {
+        if (!controller.signal.aborted) setLocalCheck({ address: localAddress, model: selectedLocalModel, answer });
+      }).catch(() => { /* stale or cancelled */ });
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [localSectionVisible, localAddress, selectedLocalModel, localRecheck]);
+
   const models = [
     {
       id: 'claude-3-5-sonnet-20241022',
@@ -182,7 +191,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
       <SettingRow
         title="Local AI with Ollama"
         description="Run models on this computer without an API key. Discover Ollama before picking a model from the list."
-        isMatch={matches.has('local')}
+        isMatch={localSectionVisible}
         searchQuery={searchQuery}
       >
         <div className="flex min-w-0 w-full flex-col gap-2">
