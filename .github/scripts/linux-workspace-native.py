@@ -12,7 +12,7 @@ from selenium import webdriver
 from selenium.webdriver.common.options import ArgOptions
 
 from workspace_native_cases import configure_fixture, fixture_provider, hosted_only, run_workspace_cases, verify_webview
-from workspace_native_dialog import GtkDialogs
+from workspace_native_dialog import GtkDialogs, NativeDialogError
 
 work, binary, report = (Path(x) for x in sys.argv[1:])
 evidence = json.loads(report.read_text())
@@ -101,6 +101,16 @@ try:
                     "--object-path", "/org/a11y/bus", "--method", "org.a11y.Bus.GetAddress"],
                    stdout=subprocess.DEVNULL, check=True, timeout=12)
     checks.append("private Xvfb/DBus accessibility and loopback-only network")
+    phase("private-gtk-chooser-preferences")
+    if work / "home" != Path.cwd() or work / "home" != Path.home():
+        raise RuntimeError("GTK fixture preferences require private HOME and CWD")
+    for key, value in (("startup-mode", "cwd"), ("location-mode", "filename-entry")):
+        args = ["org.gtk.Settings.FileChooser", key]
+        subprocess.run(["gsettings", "set", *args, value], check=True, timeout=6)
+        observed = subprocess.check_output(["gsettings", "get", *args], text=True, timeout=6)
+        if observed.strip() != repr(value):
+            raise RuntimeError("Private GTK chooser preference did not take effect")
+    checks.append("private GTK chooser starts in disposable HOME with visible Location entry")
     phase("installed-app")
     with fixture_provider() as requests, (work / "webdriver.log").open("wb") as log:
         wm = subprocess.Popen(["openbox", "--sm-disable"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -124,7 +134,7 @@ try:
                 raise RuntimeError("Discovery unexpectedly requested a model answer")
             checks.append("configured deterministic local fixture using visible app settings")
             phase("native-file-actions")
-            run_workspace_cases(driver, dialogs, work / "home", checks)
+            run_workspace_cases(driver, dialogs, work / "home", checks, phase)
             evidence["fixture_chat_requests"] = len(requests)
             driver.quit()
             driver = None
@@ -143,7 +153,9 @@ try:
 except Exception as error:
     # Evidence intentionally excludes paths, screenshots, request bodies and raw service logs.
     evidence.update(status="failed", failure_type=type(error).__name__)
-    print("FAIL:", evidence["stage"], type(error).__name__, flush=True)
+    if isinstance(error, NativeDialogError):
+        evidence["failure_category"] = error.category
+    print("FAIL:", evidence["stage"], evidence.get("failure_category", type(error).__name__), flush=True)
     raise SystemExit(1)
 finally:
     save()

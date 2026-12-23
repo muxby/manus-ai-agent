@@ -165,9 +165,10 @@ def native_path(value):
     return os.path.normcase(value.removeprefix("\\\\?\\"))
 
 
-def run_workspace_cases(driver, dialogs, sandbox_home, checks):
+def run_workspace_cases(driver, dialogs, sandbox_home, checks, phase=lambda _: None):
     """Run after a verified installed launch and visible configuration of fixture_provider."""
     from selenium.webdriver.common.by import By
+    from workspace_native_dialog import NativeDialogError
     hosted_only()
     verify_webview(driver)
     dialogs.assert_none()
@@ -188,7 +189,11 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks):
             verify_webview(driver)
             button(driver, "Choose output folder").click()
             dialogs.pick(folder)
-            button(driver, "Disconnect output folder")
+            disconnect = button(driver, "Disconnect output folder")
+            target = disconnect.find_element(By.XPATH, "preceding-sibling::span[1]").text
+            marker = " · create new .txt only"
+            if not target.endswith(marker) or native_path(target[:-len(marker)]) != native_path(str(folder)):
+                raise NativeDialogError("selected-folder-differs-from-exact-fixture")
 
         def start(scenario):
             verify_webview(driver)
@@ -218,14 +223,16 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks):
             name, text = CASES[scenario]
             before = start(scenario)
             modal = shown(driver, "//*[@role='dialog' and @aria-modal='true']")
+            if not modal.find_elements(By.XPATH, ".//span[normalize-space(.)='Workspace.createText']"):
+                raise NativeDialogError("unexpected-tool-in-workspace-consent")
             preview = modal.find_element(By.XPATH, ".//p[normalize-space(.)='Exact destination']/following-sibling::p[1]").text
             if native_path(preview) != native_path(str(folder / name)):
-                raise RuntimeError("The visible file preview named a different destination; never approved")
+                raise NativeDialogError("in-app-preview-exact-target-mismatch")
             if modal.find_element(By.TAG_NAME, "pre").get_property("textContent") != text:
-                raise RuntimeError("The visible file preview text differed; never approved")
+                raise NativeDialogError("in-app-preview-full-text-mismatch")
             for persistent in ("Allow always", "Allow this session"):
                 if modal.find_elements(By.XPATH, f".//button/span[normalize-space(.)='{persistent}']"):
-                    raise RuntimeError("A filesystem write offered persistent approval; never approved")
+                    raise NativeDialogError("workspace-write-offered-persistent-approval")
             expect_files(created=scenario == "WORKSPACE_SMOKE_COLLISION")
             click = "Allow once" if in_app else "Deny"
             modal.find_element(By.XPATH, f".//button[span[normalize-space(.)='{click}']]").click()
@@ -236,21 +243,29 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks):
             dialogs.assert_none()
             expect_files(created=created or scenario == "WORKSPACE_SMOKE_COLLISION")
 
+        phase("first-owned-folder-picker")
         output_picker()
+        checks.append("the real native picker selected the exact disposable folder")
+        phase("in-app-deny")
         approval("WORKSPACE_SMOKE_APP_DENY", False, reason="permission denied")
         checks.append("visible exact target and full UTF-8 preview; in-app Deny wrote nothing")
+        phase("native-no")
         approval("WORKSPACE_SMOKE_NATIVE_NO", True, False, reason="native confirmation was not granted")
         checks.append("native No wrote nothing after the in-app button was approved")
+        phase("native-yes-exact-file")
         approval("WORKSPACE_SMOKE_CREATE", True, True, created=True)
         checks.append("native Yes created exactly the expected Unicode bytes, including literal percent")
+        phase("native-existing-file-refusal")
         approval("WORKSPACE_SMOKE_COLLISION", True, True, reason="already exists")
         checks.append("second native Yes could not overwrite the first file")
+        phase("revoke-output-folder")
         button(driver, "Disconnect output folder").click()
         button(driver, "Choose output folder")
         results(start("WORKSPACE_SMOKE_REVOKE"), False, "selected output folder")
         dialogs.assert_none()
         expect_files(created=True)
         checks.append("explicit disconnect blocked the next action with no native prompt")
+        phase("reload-revokes-output-folder")
         output_picker()
         driver.refresh()  # Real WebView navigation exercises the native reload revocation.
         button(driver, "Choose output folder")
