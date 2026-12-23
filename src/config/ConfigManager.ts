@@ -26,7 +26,6 @@ export class ConfigManager {
   }
 
   private loadConfig(): UnifiedConfig {
-    const env = (import.meta as any).env?.MODE || 'development';
     let userOverrides: Partial<UnifiedConfig> = {};
 
     try {
@@ -63,11 +62,6 @@ export class ConfigManager {
     const tablePrefix = (import.meta as any).env?.VITE_DB_TABLE_PREFIX;
     if (tablePrefix) {
       config.database.tablePrefix = tablePrefix;
-    }
-
-    // Apply environment-specific overrides
-    if (env === 'development') {
-      config.secrets.backend = { type: 'memory' };
     }
 
     return config;

@@ -1,3 +1,4 @@
+import { cloudCredentialEndpoint } from './cloudCredentialEndpoint';
 export const DEFAULT_OLLAMA_ENDPOINT = 'http://localhost:11434';
 
 /** Local Ollama is a no-key provider. Never send its prompts or probes over the network. */
@@ -81,5 +82,6 @@ export function providerAccessPoint(value: string, provider: string): string {
   if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
     throw new Error('Use HTTPS for access points outside this computer.');
   }
-  return url.origin + url.pathname.replace(/\/+$/, '');
+  const normalized = url.origin + url.pathname.replace(/\/+$/, '');
+  return ['openai','anthropic','google'].includes(provider) ? cloudCredentialEndpoint(provider, normalized) : normalized;
 }

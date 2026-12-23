@@ -14,6 +14,7 @@ import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-cor
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
 import { providerRegistry } from '../providers/ProviderRegistry';
+import { cloudCredentialEndpoint } from '../providers/cloudCredentialEndpoint';
 import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint } from '../providers/localOllama';
 
 type ProviderId = ModelConfig['provider'];
@@ -64,7 +65,6 @@ function loadModelConfig(): ModelConfig {
       return {
         provider: normalizeProvider(parsed.provider),
         model: parsed.model || 'claude-3-5-sonnet-20241022',
-        apiKey: parsed.apiKey,
         baseUrl: parsed.baseUrl,
         maxTokens: parsed.maxTokens || 4096,
         temperature: parsed.temperature ?? 0.7,
@@ -102,6 +102,8 @@ async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: Mod
   if (isPrimary && !accessPoint && primaryConfig.baseUrl && primaryConfig.baseUrl !== registryProvider.baseUrl) {
     throw new Error('Confirm the access point for the selected provider in Settings → API Keys before running a task.');
   }
+  const supplied = accessPoint || registryProvider.baseUrl;
+  const destination = providerId === 'ollama' ? supplied : cloudCredentialEndpoint(providerId, supplied);
   const apiKey = providerId === 'ollama' ? '' : await getApiKey(providerId);
 
   if (providerId !== 'ollama' && !apiKey) {
@@ -114,7 +116,7 @@ async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: Mod
     provider: providerId,
     model: providerId === 'ollama' ? model.replace(/^local:/, '') : model,
     apiKey,
-    baseUrl: accessPoint || registryProvider.baseUrl,
+    baseUrl: destination,
     maxTokens: primaryConfig.maxTokens || 4096,
     temperature: primaryConfig.temperature ?? 0.7,
   };

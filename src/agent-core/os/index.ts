@@ -6,6 +6,7 @@ import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
 import { readOllamaResponse } from './ollamaStream';
+import { cloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint';
 import { localOllamaEndpoint } from '../../providers/localOllama';
 
 export interface ChatOptions { stop?: string[]; signal?: AbortSignal }
@@ -21,7 +22,8 @@ export class OpenAIProvider implements ModelProvider {
   constructor(config: ModelConfig) {
     this.client = new OpenAI({
       apiKey: config.apiKey || 'sk-none',
-      baseURL: config.baseUrl,
+      baseURL: cloudCredentialEndpoint('openai',config.baseUrl),
+      fetchOptions: {redirect:'error',credentials:'omit'},
       dangerouslyAllowBrowser: true // allow for this preview UI
     });
     this.model = config.model || 'gpt-4o';
@@ -50,7 +52,8 @@ export class AnthropicProvider implements ModelProvider {
   constructor(config: ModelConfig) {
     this.client = new Anthropic({
       apiKey: config.apiKey || 'sk-none',
-      baseURL: config.baseUrl,
+      baseURL: cloudCredentialEndpoint('anthropic',config.baseUrl),
+      fetchOptions: {redirect:'error',credentials:'omit'},
       dangerouslyAllowBrowser: true // allow for this preview UI
     });
     this.model = config.model || 'claude-3-5-sonnet-20241022';
@@ -116,7 +119,7 @@ export class GoogleProvider implements ModelProvider {
   constructor(config: ModelConfig) {
     this.client = new GoogleGenAI({
       apiKey: config.apiKey || '',
-      httpOptions: config.baseUrl ? { baseUrl: config.baseUrl } : undefined,
+      httpOptions: { baseUrl: cloudCredentialEndpoint('google',config.baseUrl) },
     } as any);
     this.model = config.model || 'gemini-2.0-flash-exp';
   }

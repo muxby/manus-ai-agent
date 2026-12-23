@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_lifecycle;
+mod credential_scope;
 mod safe_archive;
 mod scoped_text;
 mod workspace_origin;
@@ -753,28 +754,57 @@ fn is_agent_running(state: State<'_, AgentState>, run_id: Option<String>) -> Res
 
 // ─── Vault Commands (OS Keychain) ───────────────────────────────────
 
-#[tauri::command]
-fn vault_set(service: String, key: String, value: String) -> Result<(), String> {
-    let entry = keyring::Entry::new(&service, &key).map_err(|e| e.to_string())?;
-    entry.set_password(&value).map_err(|e| e.to_string())?;
-    Ok(())
+fn vault_error(error: keyring::Error) -> String {
+    match error {
+        keyring::Error::NoStorageAccess(_) => "vault_locked",
+        _ => "vault_unavailable",
+    }.to_string()
+}
+
+fn vault_entry(window: &tauri::WebviewWindow, provider: &str) -> Result<keyring::Entry, String> {
+    let url = window.url().map_err(|_| "vault_unavailable")?;
+    if !credential_scope::allow_window(window.label(), url.scheme(), url.host_str(), url.port(),
+            !url.username().is_empty() || url.password().is_some()) {
+        return Err("vault_unavailable".into());
+    }
+    let key = credential_scope::account(provider).ok_or("vault_unavailable")?;
+    keyring::Entry::new(credential_scope::SERVICE, key).map_err(vault_error)
 }
 
 #[tauri::command]
-fn vault_get(service: String, key: String) -> Result<Option<String>, String> {
-    let entry = keyring::Entry::new(&service, &key).map_err(|e| e.to_string())?;
+async fn vault_set(window: tauri::WebviewWindow, provider: String, value: String) -> Result<(), String> {
+    if !credential_scope::acceptable(&value) { return Err("vault_invalid".into()); }
+    tauri::async_runtime::spawn_blocking(move || vault_entry(&window, &provider)?.set_password(&value).map_err(vault_error))
+        .await.map_err(|_| "vault_unavailable")?
+}
+
+fn read_vault(entry: &keyring::Entry) -> Result<Option<String>, String> {
     match entry.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(error) => Err(vault_error(error)),
     }
 }
 
 #[tauri::command]
-fn vault_delete(service: String, key: String) -> Result<(), String> {
-    let entry = keyring::Entry::new(&service, &key).map_err(|e| e.to_string())?;
-    entry.delete_password().map_err(|e| e.to_string())?;
-    Ok(())
+async fn vault_get(window: tauri::WebviewWindow, provider: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || read_vault(&vault_entry(&window, &provider)?))
+        .await.map_err(|_| "vault_unavailable")?
+}
+
+#[tauri::command]
+async fn vault_has(window: tauri::WebviewWindow, provider: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || read_vault(&vault_entry(&window, &provider)?)
+        .map(|value| value.is_some_and(|key| !key.is_empty())))
+        .await.map_err(|_| "vault_unavailable")?
+}
+
+#[tauri::command]
+async fn vault_delete(window: tauri::WebviewWindow, provider: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || match vault_entry(&window, &provider)?.delete_password() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(vault_error(error)),
+    }).await.map_err(|_| "vault_unavailable")?
 }
 
 // ─── Agent Event Emitter ─────────────────────────────────────────────
@@ -1651,6 +1681,7 @@ fn main() {
             emit_agent_event,
             // Vault
             vault_set,
+            vault_has,
             vault_get,
             vault_delete,
             // Utility

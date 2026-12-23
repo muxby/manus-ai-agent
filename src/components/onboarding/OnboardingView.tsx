@@ -9,6 +9,7 @@ import { useSettingsStore } from '@/store/useSettingsStore';
 import { useAgentStore } from '@/store/useAgentStore';
 import { useSessionStore } from '@/store/useSessionStore';
 import { useThemeStore } from '@/store/useThemeStore';
+import { canUseDesktopVault } from '@/secrets/SecretManager';
 import { providerRegistry } from '@/providers/ProviderRegistry';
 import { discoverOllamaModels, providerAccessPoint } from '@/providers/localOllama';
 import { userJourneyService } from '@/journeys/UserJourneyService';
@@ -202,7 +203,7 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
           className="w-full px-3 py-2 rounded-lg border border-[var(--color-border-subtle)] bg-transparent text-sm focus:outline-none focus:border-purple-500/50"
         />
         <p className="text-xs opacity-50">
-          Use the provider endpoint, proxy URL, or local server URL the app should call.
+          For cloud keys use the official provider access point. For Ollama use a loopback URL on this computer.
         </p>
       </div>
 
@@ -226,13 +227,17 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
         <label className="text-sm font-medium">API Key</label>
         <input
           type="password"
+          disabled={!canUseDesktopVault()}
+          aria-label="Cloud API key"
+          autoComplete="off"
+          spellCheck={false}
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
           placeholder="Enter your API key"
           className="w-full px-3 py-2 rounded-lg border border-[var(--color-border-subtle)] bg-transparent text-sm focus:outline-none focus:border-purple-500/50"
         />
         <p className="text-xs opacity-50">
-          Stored securely in your system's keychain via the SecretManager.
+          {canUseDesktopVault() ? 'Stored in your OS keychain when you choose Continue.' : 'Key storage is unavailable here. Use the installed app with the OS keychain, or choose Ollama without a key.'}
         </p>
       </div>
       )}

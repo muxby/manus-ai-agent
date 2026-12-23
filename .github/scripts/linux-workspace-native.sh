@@ -2,6 +2,8 @@
 # Installed Linux app and private GTK accessibility session; deterministic local provider only.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_OS:-}" == Linux ]]
+[[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]
+jq -e '.action == "opened" and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-workspace-20261223" or .pull_request.head.ref == "manus-sprint-integrated-native-20261223")' "$GITHUB_EVENT_PATH" >/dev/null
 repo="$(pwd -P)"
 w="$(mktemp -d "$RUNNER_TEMP/manus-linux-workspace.XXXXXX")"
 report="$repo/native-smoke-evidence/linux-workspace-fixture.json"

@@ -70,19 +70,27 @@ describe('agent:start provider selection', () => {
     expect(terminals()).toMatchObject([{type: 'final_answer', content: 'done'}]);
     expect(JSON.stringify(mock.events)).not.toContain('sensitive SDK detail');
   });
-  it('uses the selected provider’s own endpoint, not a stale primary URL', async () => {
+  it('uses the selected provider’s official endpoint, not a stale primary URL', async () => {
     vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ state: {
       modelConfig: { provider: 'openai', model: 'test', baseUrl: 'https://old.invalid' },
-      providerAccessPoints: { openai: 'https://chosen.invalid' },
+      providerAccessPoints: { openai: 'https://api.openai.com/v1' },
       fallbackProviderIds: [],
     } }) });
     mock.provider.mockReturnValue(answer);
     await start();
     expect(mock.provider).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      provider: 'openai', baseUrl: 'https://chosen.invalid',
+      provider: 'openai', baseUrl: 'https://api.openai.com/v1',
     }));
   });
 
+  it('blocks a previously saved custom cloud endpoint before reading any key or sending a prompt', async () => {
+    vi.stubGlobal('localStorage', {getItem:()=>JSON.stringify({state:{modelConfig:{provider:'openai',model:'test'},
+      providerAccessPoints:{openai:'https://proxy.example.invalid/v1'},fallbackProviderIds:[]}})});
+    await start();
+    expect(mock.getKey).not.toHaveBeenCalled();
+    expect(mock.provider).not.toHaveBeenCalled();
+    expect(terminals()).toMatchObject([{type:'error',message:expect.stringContaining('official provider')}]);
+  });
   it('requires an explicit provider-scoped address for a legacy unbound override', async () => {
     vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ state: {
       modelConfig: { provider: 'google', model: 'test', baseUrl: 'https://unbound.invalid' },
