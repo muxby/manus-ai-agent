@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 public static class ManusWindowPreviewSmokeNative {
     [StructLayout(LayoutKind.Sequential)]
@@ -36,6 +37,10 @@ public static class ManusWindowPreviewSmokeNative {
     [DllImport("user32.dll", SetLastError=true, ExactSpelling=true)]
     private static extern IntPtr SendMessageTimeoutW(
         IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam,
+        uint flags, uint milliseconds, out UIntPtr result);
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
+    private static extern IntPtr SendGetTextTimeout(
+        IntPtr hwnd, uint message, IntPtr wparam, [Out] StringBuilder output,
         uint flags, uint milliseconds, out UIntPtr result);
 
     private static string Text(IntPtr hwnd) {
@@ -88,28 +93,66 @@ public static class ManusWindowPreviewSmokeNative {
             confirm ? 100 : 2, true);
     }
 
-    public static bool SelectVerifiedFixtureRadio(int appPid, IntPtr owner, IntPtr dialog) {
+    public static bool IsFixtureRadioLabel(string label) {
+        return label != null && label.Length < 260 && Regex.IsMatch(label,
+            @"\AMANUS WGC FIXTURE TARGET\s{1,3}\([0-9]{1,5} \u00d7 [0-9]{1,5}, position -?[0-9]{1,10}, -?[0-9]{1,10}\)\z",
+            RegexOptions.CultureInvariant);
+    }
+
+    private static bool IsOwnedRadio(int appPid, IntPtr dialog, int id, IntPtr option) {
+        uint pid;
+        if (id < 1000 || id >= 1020 || option == IntPtr.Zero || !IsChild(dialog, option) ||
+            GetWindowThreadProcessId(option, out pid) == 0 || pid != appPid || Class(option) != "Button" ||
+            !IsWindowVisible(option) || !IsWindowEnabled(option))
+            return false;
+        int type = GetWindowLong(option, -16 /* GWL_STYLE */) & 0xf /* BS_TYPEMASK */;
+        return type == 4 /* BS_RADIOBUTTON */ || type == 9 /* BS_AUTORADIOBUTTON */;
+    }
+
+    private static string ReadOwnedRadioLabel(int appPid, IntPtr owner, IntPtr dialog, int id, IntPtr option) {
+        if (!IsPreviewDialog(appPid, owner, dialog) || GetDlgItem(dialog, id) != option ||
+            !IsOwnedRadio(appPid, dialog, id, option))
+            return "";
+        // GetWindowTextW cannot read a child control in another process.
+        // Read the bounded label only on this verified hosted fixture dialog.
+        const int capacity = 260;
+        var label = new StringBuilder(capacity);
+        UIntPtr length;
+        var delivered = SendGetTextTimeout(option, 0x000d /* WM_GETTEXT */, new IntPtr(capacity), label,
+            0x0002 /* SMTO_ABORTIFHUNG */ | 0x0020 /* SMTO_ERRORONEXIT */, 250, out length);
+        return delivered != IntPtr.Zero && length.ToUInt64() > 0 && length.ToUInt64() < capacity
+            ? label.ToString() : "";
+    }
+
+    public static string SelectVerifiedFixtureRadio(int appPid, IntPtr owner, IntPtr dialog) {
         if (!IsPreviewDialog(appPid, owner, dialog))
             throw new InvalidOperationException("The native task dialog is not owned by the exact Manus window.");
-        int targetId = 0;
+        int targetId = 0, candidates = 0, readable = 0;
+        var target = IntPtr.Zero;
         for (int id = 1000; id < 1020; id++) {
             var option = GetDlgItem(dialog, id);
-            if (option == IntPtr.Zero || !IsChild(dialog, option) || Class(option) != "Button")
-                continue;
-            uint pid;
-            GetWindowThreadProcessId(option, out pid);
-            var text = Text(option);
-            const string target = "MANUS WGC FIXTURE TARGET";
-            if (pid != appPid || !text.StartsWith(target, StringComparison.Ordinal)
-                || !text.Substring(target.Length).TrimStart().StartsWith("(", StringComparison.Ordinal))
-                continue;
+            if (!IsOwnedRadio(appPid, dialog, id, option)) continue;
+            candidates++;
+            string text = ReadOwnedRadioLabel(appPid, owner, dialog, id, option);
+            if (text.Length > 0) readable++;
+            if (!IsFixtureRadioLabel(text)) continue;
             if (targetId != 0)
                 throw new InvalidOperationException("More than one radio matched the disposable target.");
             targetId = id;
+            target = option;
         }
-        if (targetId == 0) return false;
+        if (targetId == 0) {
+            if (candidates == 0) return "native-radio-control-not-available";
+            if (readable < candidates) return "native-radio-label-unavailable";
+            return "native-radio-fixture-not-listed";
+        }
+        if (!IsFixtureRadioLabel(ReadOwnedRadioLabel(appPid, owner, dialog, targetId, target)))
+            return "native-radio-target-changed";
         SendPreviewMessage(appPid, owner, dialog, 1134 /* TDM_CLICK_RADIO_BUTTON */, targetId, false);
-        return IsPreviewDialog(appPid, owner, dialog) && IsDlgButtonChecked(dialog, targetId) == 1;
+        if (!IsPreviewDialog(appPid, owner, dialog) || GetDlgItem(dialog, targetId) != target ||
+            !IsOwnedRadio(appPid, dialog, targetId, target))
+            return "native-radio-target-changed";
+        return IsDlgButtonChecked(dialog, targetId) == 1 ? "verified-native-radio" : "native-radio-not-checked";
     }
 
     private static void SendPreviewMessage(
@@ -198,6 +241,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     $report.capture_status = 'running'
     $report.capture_method = 'app-owned Windows modal UIA; real WGC snapshot; packaged local English OCR'
     $report.capture_picker_attempts = @()
+    $report.capture_radio_paths = @()
     $nativeChoice = 'Choose a Windows window (11 24H2+)'
     $imageName = 'Local snapshot of the chosen window'
     $recognizedName = 'Recognized window text'
@@ -274,21 +318,25 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         $condition = [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::RadioButton)
         $rows = @($element.FindAll([Windows.Automation.TreeScope]::Descendants,$condition) |
-            Where-Object { $_.Current.Name -cmatch '^MANUS WGC FIXTURE TARGET\s+\(' })
+            Where-Object { $_.Current.ProcessId -eq $app.Id -and $_.Current.IsEnabled -and
+                [ManusWindowPreviewSmokeNative]::IsFixtureRadioLabel($_.Current.Name) })
         if ($rows.Count -gt 1) { throw 'More than one UIA radio matched the disposable target.' }
         if ($rows.Count -eq 1) {
             $selection = $null
             if ($rows[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
                 $selection.Select()
                 [void](Until { $selection.Current.IsSelected } 'selected native UIA radio for the disposable target' 6)
+                $report.capture_radio_paths += 'verified-uia-radio'
                 return
             }
         }
         # When UIA cannot provide selection, use exact native child control
         # text plus checked state in the same already verified modal. Never
         # guess a radio ID or address an unrelated desktop window.
-        if (-not [ManusWindowPreviewSmokeNative]::SelectVerifiedFixtureRadio($app.Id,$owner,$dialog)) {
-            throw 'Not verified: no identifiable, selectable native radio for the disposable target.'
+        $result = [ManusWindowPreviewSmokeNative]::SelectVerifiedFixtureRadio($app.Id,$owner,$dialog)
+        $report.capture_radio_paths += $result
+        if ($result -cne 'verified-native-radio') {
+            throw ('Not verified: disposable target radio could not be selected (' + $result + ').')
         }
     }
     function PreviewNoFrame {
