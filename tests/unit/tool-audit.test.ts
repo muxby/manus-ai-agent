@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Tool, ToolContext } from '../../src/tools/types';
 
-const { writeLog } = vi.hoisted(() => ({ writeLog: vi.fn() }));
+const { writeLog, getAllBuiltins } = vi.hoisted(() => ({ writeLog: vi.fn(), getAllBuiltins: vi.fn<() => Tool[]>(() => []) }));
 vi.mock('../../src/agent-core/security/audit', () => ({ auditService: { writeLog } }));
 vi.mock('../../src/tools/ToolDiscoveryService', () => ({
-  toolDiscovery: { registerBuiltin: vi.fn(), scanForTools: vi.fn() },
+  toolDiscovery: { registerBuiltin: vi.fn(), scanForTools: vi.fn(), getAllBuiltins },
 }));
 
 import { ToolRegistry } from '../../src/tools/registry';
@@ -94,4 +94,13 @@ describe('tool cancellation', () => {
     expect(execute).not.toHaveBeenCalled();
     expect(writeLog).toHaveBeenLastCalledWith(expect.objectContaining({ details: { reason: 'cancelled' } }));
   });
+});
+
+it('advertises a tool only once and preserves the instance it will execute', () => {
+  const { registry, tool } = setup(true);
+  const duplicate = { ...tool, description: 'Duplicate catalog entry' };
+  vi.mocked(getAllBuiltins).mockReturnValueOnce([duplicate]);
+  const matching = registry.getAll().filter(entry => entry.name === tool.name);
+  expect(matching).toEqual([tool]);
+  expect(registry.getByName(tool.name)).toBe(tool);
 });

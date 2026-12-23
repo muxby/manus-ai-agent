@@ -121,7 +121,12 @@ export class ToolRegistry {
   }
 
   getAll(): Tool[] {
-    return [...Array.from(this.tools.values()), ...toolDiscovery.getAllBuiltins()];
+    // Registered tools also populate discovery; do not repeat their schemas
+    // in every model prompt. Preserve local instances, matching getByName.
+    return [
+      ...this.tools.values(),
+      ...toolDiscovery.getAllBuiltins().filter(tool => !this.tools.has(tool.name)),
+    ];
   }
 
   toSchemaList() {
