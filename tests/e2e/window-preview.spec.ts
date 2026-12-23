@@ -123,8 +123,16 @@ test('real local WASM recognizes visible English only when requested; output is 
   const recognized = preview.getByLabel('Recognized window text');
   await expect(recognized).toHaveCount(0);
   expect(ocrAssets).toEqual([]);
+  let navigations = 0;
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
   await preview.getByRole('button', { name: 'Read English text locally' }).click();
-  await expect(recognized).toHaveText(text, { timeout: 18_000 });
+  try {
+    await expect(recognized).toHaveText(text, { timeout: 18_000 });
+  } catch (error) {
+    const status = await preview.getByRole('status').allTextContents();
+    throw new Error(`Local OCR fixture failed: ${JSON.stringify({navigations, status, ocrAssets})}`, {cause:error});
+  }
+  expect(navigations, 'first OCR use must not reload the workspace').toBe(0);
   expect(ocrAssets.some(asset => asset.includes('traineddata'))).toBe(true);
   expect(external).toEqual([]);
   expect(uploads).toEqual([]);
