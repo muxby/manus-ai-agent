@@ -9,6 +9,13 @@ mkdir -p "$(dirname "$report")" "$w/home" "$w/model" "$w/runtime" "$w/xdg"
 chmod 700 "$w/home" "$w/xdg"
 sha="$(git rev-parse HEAD)"
 jq -n --arg sha "$sha" '{source_commit:$sha,status:"incomplete",stage:"prepare",checks:[]}' > "$report"
+team=${MANUS_NATIVE_QWEN_TEAM:-false}
+[[ "$team" == true || "$team" == false ]]
+if [[ "$team" == true ]]; then
+  [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]
+  jq -e '.action == "opened" and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and .pull_request.head.ref == "manus-sprint-native-team-20261223"' "$GITHUB_EVENT_PATH" >/dev/null
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-core-native-acceptance",cases:[]}' > "$repo/native-smoke-evidence/linux-qwen-team.json"
+fi
 stage() { jq --arg s "$1" '.stage=$s' "$report" > "$w/report" && mv "$w/report" "$report"; }
 stop_stage_server() { if [[ -n "${server_pid:-}" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true; server_pid=; fi; }
 trap stop_stage_server EXIT
@@ -57,5 +64,5 @@ sudo unshare --net -- bash -eu -c '
     OLLAMA_NO_CLOUD=1 \
     OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_CONTEXT_LENGTH=4096 OLLAMA_KEEP_ALIVE=10m \
     xvfb-run -a -s "-screen 0 1920x1080x24 -nolisten tcp" dbus-run-session -- \
-    /usr/bin/python3 "$3/.github/scripts/linux-qwen-native.py" "$2" "$4" "$5" "$6"
-' -- "$(id -un)" "$w" "$repo" "$app" "$report" "$digest"
+    /usr/bin/python3 "$3/.github/scripts/linux-qwen-native.py" "$2" "$4" "$5" "$6" "$7"
+' -- "$(id -un)" "$w" "$repo" "$app" "$report" "$digest" "$team"

@@ -19,6 +19,8 @@ from selenium.webdriver.support import expected_conditions as EC
 
 w, binary, report_path = map(pathlib.Path, sys.argv[1:4])
 digest = sys.argv[4]
+team_enabled = sys.argv[5:] == ["true"]
+team_ok = True
 r = json.loads(report_path.read_text())
 r.update(status="running", method="packaged Tauri + WebKitGTK; real local Ollama; private Xvfb/DBus and loopback-only network")
 processes, logs, driver = [], [], None
@@ -235,10 +237,14 @@ try:
     assert any(e["type"]=="tool_result" and e["success"] is False for e in de)
     assert not any(e["type"]=="tool_result" and e["success"] for e in de)
     check("next task prompted again; denial blocked the tool and showed truthful terminal output")
+    core_chat_count = chat_count() if team_enabled else None
+    if team_enabled:
+        from linux_qwen_team import run_team_smoke
+        team_ok = run_team_smoke(report_path.with_name("linux-qwen-team.json"), r, driver, submit, transcript, chat_count, wait)
     r["stage"]="native-close"; save(); attempt.clear()
     driver.quit(); driver=None
     wait(lambda:not pathlib.Path(f"/proc/{pid}").exists(),15)
-    r["completed_local_chat_requests"]=chat_count()
+    r["completed_local_chat_requests"]=core_chat_count if core_chat_count is not None else chat_count()
     check("closing the isolated session terminated the native application")
     r["status"]="passed"
 except BaseException as e:
@@ -262,3 +268,6 @@ finally:
             try: p.wait(5)
             except subprocess.TimeoutExpired: p.kill(); p.wait(5)
     for handle in logs: handle.close()
+
+if not team_ok:
+    raise SystemExit(1)
