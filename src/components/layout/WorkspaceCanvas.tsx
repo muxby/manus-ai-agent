@@ -994,6 +994,9 @@ ${objective}` +
         />
       )}
 
+      {/* A busy queue/timeline must not push the next task field out of a clipped window. */}
+      <div role="region" aria-label="Run details" tabIndex={0}
+        className="min-h-0 max-h-[35%] shrink-0 overflow-y-auto overscroll-contain">
       {showOperations && (
         <AgentOperationsPanel
           activeSessionId={activeSessionId}
@@ -1010,6 +1013,8 @@ ${objective}` +
       {activeSessionId && (transcriptEvents.length > 0 || currentSummary) && (
         <RunTimeline events={transcriptEvents} summary={currentSummary} />
       )}
+
+      </div>
 
       {/* Message Feed */}
       {mappedMessages.length === 0 && !displayRunning ? (
@@ -1048,7 +1053,7 @@ ${objective}` +
       <BreakpointModal events={viewingOwnRun ? events : []} />
 
       {/* Task Input Area */}
-      <div className="p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">
+      <div className="max-h-[45%] shrink-0 overflow-y-auto overscroll-contain p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">
          <AnimatePresence>
             {clipboardToast?.visible && (
                <motion.div

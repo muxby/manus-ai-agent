@@ -38,7 +38,7 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
   return (
     <div
       ref={parentRef}
-      className="flex-1 overflow-y-auto bg-bg-primary flex flex-col"
+      className="min-h-0 flex-1 overflow-y-auto bg-bg-primary flex flex-col"
       onScroll={(e) => {
         const el = e.currentTarget;
         shouldAutoScroll.current =
