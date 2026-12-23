@@ -18,6 +18,7 @@ public static class ManusWindowPreviewSmokeNative {
     public struct RECT { public int Left, Top, Right, Bottom; }
     private delegate bool EnumerateWindow(IntPtr handle, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint tid, EnumerateWindow callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumerateWindow callback, IntPtr data);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
@@ -32,8 +33,7 @@ public static class ManusWindowPreviewSmokeNative {
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
-    [DllImport("user32.dll")] private static extern uint IsDlgButtonChecked(IntPtr hwnd, int id);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr hwnd);
     [DllImport("user32.dll", SetLastError=true, ExactSpelling=true)]
     private static extern IntPtr SendMessageTimeoutW(
         IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam,
@@ -99,10 +99,22 @@ public static class ManusWindowPreviewSmokeNative {
             RegexOptions.CultureInvariant);
     }
 
-    private static bool IsOwnedRadio(int appPid, IntPtr dialog, int id, IntPtr option) {
+    public sealed class RadioReport {
+        public string Outcome;
+        public int OwnedChildCount, KnownIdCount, StyledRadioCount, ReadableLabelCount, FixtureMatchCount;
+    }
+
+    private static bool IsOwnedDialogChild(int appPid, IntPtr dialog, IntPtr child) {
         uint pid;
-        if (id < 1000 || id >= 1020 || option == IntPtr.Zero || !IsChild(dialog, option) ||
-            GetWindowThreadProcessId(option, out pid) == 0 || pid != appPid || Class(option) != "Button" ||
+        return child != IntPtr.Zero && IsChild(dialog, child) &&
+            GetWindowThreadProcessId(child, out pid) != 0 && pid == appPid;
+    }
+
+    private static bool IsKnownRadioId(int id) { return id >= 1000 && id < 1020; }
+
+    private static bool IsOwnedRadio(int appPid, IntPtr dialog, int id, IntPtr option) {
+        if (!IsKnownRadioId(id) || !IsOwnedDialogChild(appPid, dialog, option) ||
+            GetDlgCtrlID(option) != id || Class(option) != "Button" ||
             !IsWindowVisible(option) || !IsWindowEnabled(option))
             return false;
         int type = GetWindowLong(option, -16 /* GWL_STYLE */) & 0xf /* BS_TYPEMASK */;
@@ -110,9 +122,7 @@ public static class ManusWindowPreviewSmokeNative {
     }
 
     private static string ReadOwnedRadioLabel(int appPid, IntPtr owner, IntPtr dialog, int id, IntPtr option) {
-        if (!IsPreviewDialog(appPid, owner, dialog) || GetDlgItem(dialog, id) != option ||
-            !IsOwnedRadio(appPid, dialog, id, option))
-            return "";
+        if (!IsPreviewDialog(appPid, owner, dialog) || !IsOwnedRadio(appPid, dialog, id, option)) return "";
         // GetWindowTextW cannot read a child control in another process.
         // Read the bounded label only on this verified hosted fixture dialog.
         const int capacity = 260;
@@ -124,35 +134,67 @@ public static class ManusWindowPreviewSmokeNative {
             ? label.ToString() : "";
     }
 
-    public static string SelectVerifiedFixtureRadio(int appPid, IntPtr owner, IntPtr dialog) {
+    public static RadioReport SelectVerifiedFixtureRadio(int appPid, IntPtr owner, IntPtr dialog) {
         if (!IsPreviewDialog(appPid, owner, dialog))
             throw new InvalidOperationException("The native task dialog is not owned by the exact Manus window.");
-        int targetId = 0, candidates = 0, readable = 0;
+        var report = new RadioReport();
+        var children = new List<IntPtr>();
+        // Task Dialog may place a radio inside another child container. Read
+        // only this modal's descendants, not arbitrary or top-level HWNDs.
+        bool reachedLimit = false;
+        EnumChildWindows(dialog, (candidate, _) => {
+            if (children.Count == 128) { reachedLimit = true; return false; }
+            children.Add(candidate);
+            return true;
+        }, IntPtr.Zero);
+        if (reachedLimit) { report.Outcome = "native-child-limit"; return report; }
+        int targetId = 0;
         var target = IntPtr.Zero;
-        for (int id = 1000; id < 1020; id++) {
-            var option = GetDlgItem(dialog, id);
+        var idCounts = new Dictionary<int,int>();
+        foreach (var option in children) {
+            if (!IsOwnedDialogChild(appPid, dialog, option)) continue;
+            report.OwnedChildCount++;
+            int id = GetDlgCtrlID(option);
+            if (!IsKnownRadioId(id)) continue;
+            report.KnownIdCount++;
+            int prior;
+            idCounts.TryGetValue(id, out prior);
+            idCounts[id] = prior + 1;
             if (!IsOwnedRadio(appPid, dialog, id, option)) continue;
-            candidates++;
-            string text = ReadOwnedRadioLabel(appPid, owner, dialog, id, option);
-            if (text.Length > 0) readable++;
-            if (!IsFixtureRadioLabel(text)) continue;
-            if (targetId != 0)
-                throw new InvalidOperationException("More than one radio matched the disposable target.");
+            report.StyledRadioCount++;
+            string label = ReadOwnedRadioLabel(appPid, owner, dialog, id, option);
+            if (label.Length > 0) report.ReadableLabelCount++;
+            if (!IsFixtureRadioLabel(label)) continue;
+            report.FixtureMatchCount++;
             targetId = id;
             target = option;
         }
-        if (targetId == 0) {
-            if (candidates == 0) return "native-radio-control-not-available";
-            if (readable < candidates) return "native-radio-label-unavailable";
-            return "native-radio-fixture-not-listed";
+        if (report.FixtureMatchCount > 1 || (targetId != 0 && idCounts[targetId] != 1)) {
+            report.Outcome = "native-radio-target-ambiguous";
+            return report;
         }
-        if (!IsFixtureRadioLabel(ReadOwnedRadioLabel(appPid, owner, dialog, targetId, target)))
-            return "native-radio-target-changed";
+        if (targetId == 0) {
+            report.Outcome = report.KnownIdCount == 0 ? "native-radio-id-not-exposed" :
+                report.StyledRadioCount == 0 ? "native-radio-style-unavailable" :
+                report.ReadableLabelCount < report.StyledRadioCount ? "native-radio-label-unavailable" :
+                "native-radio-fixture-not-listed";
+            return report;
+        }
+        if (!IsFixtureRadioLabel(ReadOwnedRadioLabel(appPid, owner, dialog, targetId, target))) {
+            report.Outcome = "native-radio-target-changed";
+            return report;
+        }
         SendPreviewMessage(appPid, owner, dialog, 1134 /* TDM_CLICK_RADIO_BUTTON */, targetId, false);
-        if (!IsPreviewDialog(appPid, owner, dialog) || GetDlgItem(dialog, targetId) != target ||
-            !IsOwnedRadio(appPid, dialog, targetId, target))
-            return "native-radio-target-changed";
-        return IsDlgButtonChecked(dialog, targetId) == 1 ? "verified-native-radio" : "native-radio-not-checked";
+        if (!IsPreviewDialog(appPid, owner, dialog) || !IsOwnedRadio(appPid, dialog, targetId, target)) {
+            report.Outcome = "native-radio-target-changed";
+            return report;
+        }
+        UIntPtr state;
+        var delivered = SendMessageTimeoutW(target, 0x00f0 /* BM_GETCHECK */, IntPtr.Zero, IntPtr.Zero,
+            0x0002 /* SMTO_ABORTIFHUNG */ | 0x0020 /* SMTO_ERRORONEXIT */, 250, out state);
+        report.Outcome = delivered != IntPtr.Zero && state.ToUInt64() == 1 /* BST_CHECKED */
+            ? "verified-native-radio" : "native-radio-not-checked";
+        return report;
     }
 
     private static void SendPreviewMessage(
@@ -315,28 +357,73 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if ($null -eq $element -or $element.Current.ProcessId -ne $app.Id) {
             throw 'UI Automation could not verify the owned native radio belongs to Manus.'
         }
-        $condition = [Windows.Automation.PropertyCondition]::new(
-            [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::RadioButton)
-        $rows = @($element.FindAll([Windows.Automation.TreeScope]::Descendants,$condition) |
-            Where-Object { $_.Current.ProcessId -eq $app.Id -and $_.Current.IsEnabled -and
-                [ManusWindowPreviewSmokeNative]::IsFixtureRadioLabel($_.Current.Name) })
-        if ($rows.Count -gt 1) { throw 'More than one UIA radio matched the disposable target.' }
-        if ($rows.Count -eq 1) {
+        $attempt = [ordered]@{outcome='reading-owned-uia'; visited=0; radios=0; fixture_labels=0; fixture_radios=0}
+        $report.capture_radio_paths += $attempt
+        $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+        $pending = New-Object 'System.Collections.Generic.Queue[object]'
+        $pending.Enqueue($element)
+        $radioMatches = @()
+        while ($pending.Count -gt 0) {
+            $parent = $pending.Dequeue()
+            $child = $walker.GetFirstChild($parent)
+            while ($null -ne $child) {
+                if ($attempt.visited -ge 128) {
+                    $attempt.outcome = 'uia-child-limit'
+                    throw 'Not verified: owned native UI Automation subtree exceeded its bound.'
+                }
+                $attempt.visited++
+                if ($child.Current.ProcessId -eq $app.Id) {
+                    $fixtureLabel = [ManusWindowPreviewSmokeNative]::IsFixtureRadioLabel($child.Current.Name)
+                    if ($fixtureLabel) { $attempt.fixture_labels++ }
+                    if ($child.Current.ControlType -eq [Windows.Automation.ControlType]::RadioButton) {
+                        $attempt.radios++
+                        if ($fixtureLabel -and $child.Current.IsEnabled -and -not $child.Current.IsOffscreen) {
+                            $radioMatches += $child
+                        }
+                    }
+                    $pending.Enqueue($child)
+                }
+                $child = $walker.GetNextSibling($child)
+            }
+        }
+        $attempt.fixture_radios = $radioMatches.Count
+        if ($radioMatches.Count -gt 1) {
+            $attempt.outcome = 'uia-radio-target-ambiguous'
+            throw 'More than one UI Automation radio matched the disposable target.'
+        }
+        if ($radioMatches.Count -eq 1) {
+            $target = $radioMatches[0]
             $selection = $null
-            if ($rows[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+            if ($target.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+                $inDialog = $false
+                $ancestor = $target
+                for ($depth=0; $depth -lt 12; $depth++) {
+                    $ancestor = $walker.GetParent($ancestor)
+                    if ($null -eq $ancestor -or $ancestor.Current.ProcessId -ne $app.Id) { break }
+                    if ($ancestor.Equals($element)) { $inDialog = $true; break }
+                }
+                if (-not $inDialog -or -not [ManusWindowPreviewSmokeNative]::IsPreviewDialog($app.Id,$owner,$dialog) -or
+                    $target.Current.ProcessId -ne $app.Id -or -not $target.Current.IsEnabled -or
+                    $target.Current.IsOffscreen -or
+                    -not [ManusWindowPreviewSmokeNative]::IsFixtureRadioLabel($target.Current.Name)) {
+                    $attempt.outcome = 'uia-radio-target-changed'
+                    throw 'The owned native UI Automation radio changed before selection.'
+                }
                 $selection.Select()
                 [void](Until { $selection.Current.IsSelected } 'selected native UIA radio for the disposable target' 6)
-                $report.capture_radio_paths += 'verified-uia-radio'
+                $attempt.outcome = 'verified-uia-radio'
                 return
             }
         }
-        # When UIA cannot provide selection, use exact native child control
-        # text plus checked state in the same already verified modal. Never
-        # guess a radio ID or address an unrelated desktop window.
-        $result = [ManusWindowPreviewSmokeNative]::SelectVerifiedFixtureRadio($app.Id,$owner,$dialog)
-        $report.capture_radio_paths += $result
-        if ($result -cne 'verified-native-radio') {
-            throw ('Not verified: disposable target radio could not be selected (' + $result + ').')
+        $nativeProof = [ManusWindowPreviewSmokeNative]::SelectVerifiedFixtureRadio($app.Id,$owner,$dialog)
+        $attempt.native_children = $nativeProof.OwnedChildCount
+        $attempt.native_known_ids = $nativeProof.KnownIdCount
+        $attempt.native_styled_radios = $nativeProof.StyledRadioCount
+        $attempt.native_readable_labels = $nativeProof.ReadableLabelCount
+        $attempt.native_fixture_matches = $nativeProof.FixtureMatchCount
+        $attempt.outcome = $nativeProof.Outcome
+        if ($nativeProof.Outcome -cne 'verified-native-radio') {
+            throw ('Not verified: disposable target radio could not be selected (' + $nativeProof.Outcome + ').')
         }
     }
     function PreviewNoFrame {
