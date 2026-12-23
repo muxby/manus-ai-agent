@@ -1,7 +1,7 @@
 
 
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { permissionManager, PermissionRequest, PermissionResponse, PermissionScope } from '../../agent-core/security/permissions';
 import { ShieldAlert } from 'lucide-react';
 
@@ -14,15 +14,32 @@ interface PendingRequest {
 export const PermissionPromptOverlay: React.FC = () => {
   const [requests, setRequests] = useState<PendingRequest[]>([]);
 
+  const pending = useRef(new Map<string, (response: PermissionResponse) => void>());
+
   useEffect(() => {
-    const handleRequest = (req: PermissionRequest, callback: (res: PermissionResponse) => void) => {
-       setRequests(prev => [...prev, { id: crypto.randomUUID(), req, callback }]);
+    const handleRequest = (req: PermissionRequest, callback: (response: PermissionResponse) => void) => {
+      if (req.signal?.aborted) {
+        callback({ granted: false, scope: 'once' });
+        return;
+      }
+      const id = crypto.randomUUID();
+      const settle = (response: PermissionResponse) => {
+        if (!pending.current.delete(id)) return;
+        req.signal?.removeEventListener('abort', abort);
+        callback(response);
+        setRequests(prev => prev.filter(request => request.id !== id));
+      };
+      const abort = () => settle({ granted: false, scope: 'once' });
+      pending.current.set(id, settle);
+      req.signal?.addEventListener('abort', abort, { once: true });
+      setRequests(prev => [...prev, { id, req, callback: settle }]);
     };
 
     permissionManager.on('request', handleRequest);
     return () => {
-       permissionManager.off('request', handleRequest);
-    }
+      permissionManager.off('request', handleRequest);
+      for (const settle of pending.current.values()) settle({ granted: false, scope: 'once' });
+    };
   }, []);
 
   if (requests.length === 0) return null;
@@ -30,8 +47,7 @@ export const PermissionPromptOverlay: React.FC = () => {
   const currentRequest = requests[0];
 
   const handleRespond = (granted: boolean, scope: PermissionScope) => {
-     currentRequest.callback({ granted, scope });
-     setRequests(prev => prev.slice(1));
+    currentRequest.callback({ granted, scope });
   };
 
   return (

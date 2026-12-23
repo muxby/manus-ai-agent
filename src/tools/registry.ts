@@ -132,7 +132,7 @@ export class ToolRegistry {
     }));
   }
 
-  async checkPermissionsSafe(tool: Tool, input: any): Promise<boolean> {
+  async checkPermissionsSafe(tool: Tool, input: any, signal?: AbortSignal): Promise<boolean> {
     const categoryName =
       tool.category === 'FileSystem' && tool.isDestructive ? 'filesystem:write'
       : tool.category === 'FileSystem' ? 'filesystem:read'
@@ -148,7 +148,7 @@ export class ToolRegistry {
       if (input.command) actionDesc += `: ${String(input.command).slice(0, 80)}`;
     }
 
-    return permissionManager.checkPermission(tool.name, categoryName, actionDesc);
+    return permissionManager.checkPermission(tool.name, categoryName, actionDesc, signal);
   }
 
   async execute(name: string, input: unknown, context: ToolContext): Promise<ToolResult> {
@@ -156,6 +156,9 @@ export class ToolRegistry {
     if (!tool) {
       return { success: false, output: null, error: `Tool "${name}" not found. Available: ${Array.from(this.tools.keys()).join(', ')}`, duration_ms: 0 };
     }
+
+    const cancelled: ToolResult = { success: false, output: null, error: "Tool execution cancelled.", duration_ms: 0 };
+    if (context.signal.aborted) return cancelled;
 
     const sessionId = context.sessionId || 'default';
 
@@ -167,7 +170,8 @@ export class ToolRegistry {
     });
 
     try {
-      const isGranted = await this.checkPermissionsSafe(tool, input);
+      const isGranted = await this.checkPermissionsSafe(tool, input, context.signal);
+      if (context.signal.aborted) throw new Error(cancelled.error);
       if (!isGranted) {
         throw new PermissionDeniedError(`Permission denied for ${tool.name}`);
       }
@@ -178,9 +182,9 @@ export class ToolRegistry {
         actor: 'agent',
         tool_name: tool.name,
         success: false,
-        details: { reason: 'permission_not_granted' },
+        details: { reason: context.signal.aborted ? 'cancelled' : 'permission_not_granted' },
       });
-      return { success: false, output: null, error: e.message, duration_ms: 0 };
+      return context.signal.aborted ? cancelled : { success: false, output: null, error: e.message, duration_ms: 0 };
     }
 
     const startTime = Date.now();

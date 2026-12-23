@@ -10,6 +10,7 @@ export interface PermissionRequest {
   toolName: string;
   category: string;
   actionDescription: string;
+  signal?: AbortSignal;
 }
 
 export type PermissionResponse = {
@@ -37,7 +38,8 @@ export class PermissionManager extends EventEmitter {
   // Hook for UI to listen and present the dialog
   // Event: 'request' (req: PermissionRequest, callback: (res: PermissionResponse) => void)
 
-  async checkPermission(toolName: string, category: string, actionDescription: string): Promise<boolean> {
+  async checkPermission(toolName: string, category: string, actionDescription: string, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false;
     // 1. Check if 'always' granted
     const existing = Array.from(this.permissions.values()).find(
       p => p.tool_category === category && p.scope === 'always'
@@ -59,9 +61,11 @@ export class PermissionManager extends EventEmitter {
       let settled = false;
       let firstResponse: PermissionResponse | undefined;
 
-      const finish = ({ granted, scope }: PermissionResponse) => {
+      const finish = (response: PermissionResponse) => {
         if (settled) return;
         settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        const { granted, scope } = signal?.aborted ? denied : response;
         if (scope === 'always' || scope === 'session') {
           const id = crypto.randomUUID();
           try {
@@ -99,9 +103,12 @@ export class PermissionManager extends EventEmitter {
         if (!dispatching) finish(firstResponse);
       };
 
+      const onAbort = () => finish(denied);
+      signal?.addEventListener('abort', onAbort, { once: true });
+
       let presented = false;
       try {
-        presented = this.emit('request', { toolName, category, actionDescription }, respond);
+        presented = this.emit('request', { toolName, category, actionDescription, signal }, respond);
       } catch {
         // A broken handler cannot grant permission or keep the request pending.
       }

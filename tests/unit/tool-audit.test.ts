@@ -68,3 +68,30 @@ describe('tool audit data minimization', () => {
     expect(JSON.stringify(writeLog.mock.calls)).not.toContain('private-');
   });
 });
+
+describe('tool cancellation', () => {
+  it('blocks an already cancelled request before asking for consent', async () => {
+    const { registry, tool, execute } = setup(true);
+    const controller = new AbortController();
+    controller.abort();
+    const result = await registry.execute(tool.name, {}, { ...context, signal: controller.signal });
+    expect(result.success).toBe(false);
+    expect(registry.checkPermissionsSafe).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('does not invoke a tool if the run is cancelled while awaiting consent', async () => {
+    const { registry, tool, execute } = setup(true);
+    const controller = new AbortController();
+    vi.mocked(registry.checkPermissionsSafe).mockImplementationOnce(async (_tool, _input, signal) => {
+      expect(signal).toBe(controller.signal);
+      controller.abort();
+      return true;
+    });
+
+    const result = await registry.execute(tool.name, {}, { ...context, signal: controller.signal });
+    expect(result).toMatchObject({ success: false, error: 'Tool execution cancelled.' });
+    expect(execute).not.toHaveBeenCalled();
+    expect(writeLog).toHaveBeenLastCalledWith(expect.objectContaining({ details: { reason: 'cancelled' } }));
+  });
+});
