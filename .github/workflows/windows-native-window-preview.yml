@@ -1,0 +1,96 @@
+name: Windows native window preview acceptance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-native-window-preview-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-preview:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       (github.event.action == 'opened' || github.event.action == 'synchronize') &&
+       github.event.pull_request.draft == true &&
+       github.event.pull_request.head.repo.id == github.event.repository.id &&
+       github.event.pull_request.head.ref == 'manus-sprint-native-capture-v2-20261223')
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '1'
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      # Actions compares expression strings case-insensitively. Reject even a
+      # case-only head-branch variation before checkout or repo code execution.
+      - name: Verify the event scope before checkout
+        id: scope
+        shell: powershell
+        run: |
+          if ($env:GITHUB_EVENT_NAME -ceq 'workflow_dispatch') {
+            $sha = $env:GITHUB_SHA
+          } else {
+            $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+            $pr = $event.pull_request
+            if ($env:GITHUB_EVENT_NAME -cne 'pull_request' -or
+                ($event.action -cne 'opened' -and $event.action -cne 'synchronize') -or
+                $pr.draft -ne $true -or $null -eq $pr.head.repo.id -or
+                $pr.head.repo.id -ne $event.repository.id -or
+                $pr.head.ref -cne 'manus-sprint-native-capture-v2-20261223') {
+              throw 'This event is not the exact same-repository draft native-preview PR.'
+            }
+            $sha = $pr.head.sha
+          }
+          if ($sha -cnotmatch '^[0-9a-f]{40}$') { throw 'The event did not identify an exact commit.' }
+          "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ steps.scope.outputs.sha }}
+          persist-credentials: false
+      - name: Verify the exact event commit before running repo code
+        shell: powershell
+        env:
+          EXPECTED_PREVIEW_SHA: ${{ steps.scope.outputs.sha }}
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_PREVIEW_SHA) {
+            throw 'Checked-out code does not match the verified event commit.'
+          }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Parse Windows PowerShell acceptance scripts
+        shell: powershell
+        run: |
+          foreach ($file in @('.github/scripts/windows-startup.ps1','.github/scripts/windows-window-preview.ps1','.github/scripts/windows-preview-fixture.ps1')) {
+            $tokens = $null
+            $issues = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $file).Path,[ref]$tokens,[ref]$issues)
+            if ($issues) { throw "PowerShell syntax error in ${file}: $($issues[0].Message)" }
+          }
+      - name: Restore locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Package exact unsigned Windows candidate
+        shell: bash
+        run: |
+          node -e 'const fs=require("node:fs"); fs.writeFileSync("ci-bundle.json", JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles nsis --config "$(pwd)/ci-bundle.json" -- --locked
+      - name: Exercise native consent, selected frame, and closed-target refusal
+        shell: powershell
+        timeout-minutes: 8
+        run: ./.github/scripts/windows-startup.ps1 -CaptureWindowPreview
+      - name: Preserve only the result report
+        if: always() && steps.scope.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Manus-native-window-preview-${{ steps.scope.outputs.sha }}
+          path: native-smoke-evidence/windows-startup.json
+          if-no-files-found: warn
+          retention-days: 5

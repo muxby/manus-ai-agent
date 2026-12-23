@@ -3,6 +3,12 @@ export class PreviewError extends Error {}
 
 // getDisplayMedia has no AbortSignal. The OS picker can outlive our panel.
 let captureInProgress = false;
+
+export function claimWindowPreviewSlot() {
+  if (captureInProgress) throw new PreviewError('Dismiss the previous system picker before trying again.');
+  captureInProgress = true;
+  return () => { captureInProgress = false; };
+}
 export function isWindowOnly(stream: MediaStream) {
   const [track] = stream.getVideoTracks();
   return stream.getTracks().length === 1 && track?.readyState === 'live'
@@ -60,8 +66,7 @@ export async function takeWindowPreview(signal: AbortSignal) {
     monitorTypeSurfaces: 'exclude', selfBrowserSurface: 'exclude',
     surfaceSwitching: 'exclude', systemAudio: 'exclude', windowAudio: 'exclude',
   } as const;
-  if (captureInProgress) throw new PreviewError('Dismiss the previous system picker before trying again.');
-  captureInProgress = true;
+  const release = claimWindowPreviewSlot();
   try {
     const stream = await devices.getDisplayMedia(options);
     let video: HTMLVideoElement | undefined;
@@ -99,6 +104,6 @@ export async function takeWindowPreview(signal: AbortSignal) {
       }
     }
   } finally {
-    captureInProgress = false;
+    release();
   }
 }

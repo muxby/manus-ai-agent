@@ -1,5 +1,7 @@
 # Requires Windows PowerShell 5.1 (UIAutomationClient) on an ephemeral GitHub-hosted Windows runner.
 # All UIA searches and invocations are rooted at the one installed Manus process, never the desktop.
+param([switch]$CaptureWindowPreview)
+
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows') { throw 'Only run this installer check on a disposable hosted Windows VM.' }
@@ -60,6 +62,7 @@ function Get-NsisPayloadHash([string]$path) {
 }
 
 $app=$null
+$previewFixtures=$null
 try {
   foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes')) { Add-Type -AssemblyName $assembly }
   if (-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
@@ -95,6 +98,10 @@ try {
   $report.installed_executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $installedExecutable).Hash
   if ($report.installed_executable_sha256 -ne $expected) { throw 'Installed executable differs from the exact expected unsigned NSIS payload from this checkout.' }
   Passed 'installed exact packaged release executable'
+  if ($CaptureWindowPreview) {
+    . (Join-Path $PSScriptRoot 'windows-window-preview.ps1')
+    $previewFixtures = Start-ManusPreviewFixtures
+  }
   $app=Start-Process -FilePath $installedExecutable -WorkingDirectory $tmp -PassThru
   $hwnd=Until { $app.Refresh(); if ($app.HasExited) { throw 'Installed app exited before creating a window.' }; if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $app.MainWindowHandle } } 'visible native main window' 45
   $window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
@@ -119,6 +126,11 @@ try {
   Command 0xF120; WindowState 'Normal'
   Passed 'native minimize, maximize and restore system commands changed the installed window state before Skip Setup'
   Press (Button $window 'Skip Setup')
+  if ($CaptureWindowPreview) {
+    Test-ManusNativeWindowPreview -app $app -owner $hwnd -root $window -fixtures $previewFixtures
+    Stop-ManusPreviewFixtures $previewFixtures
+    $previewFixtures=$null
+  }
   Press (Button $window 'Application settings')
   Press (Button $window 'AI Models')
   $find=Button $window 'Find Ollama models'
@@ -144,6 +156,7 @@ try {
   $report.failure=$_.Exception.Message
   throw
 } finally {
+  if ($null -ne $previewFixtures) { Stop-ManusPreviewFixtures $previewFixtures }
   Save-Report
   if ($null -ne $app -and -not $app.HasExited) { $app.Kill() }
 }
