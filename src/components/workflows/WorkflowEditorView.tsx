@@ -11,7 +11,7 @@ import {
 import '@xyflow/react/dist/style.css';
 
 import { nodeTypes } from './CustomNodes';
-import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Save, Settings2, Undo2, Redo2 } from 'lucide-react';
+import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Save, Settings2, Undo2, Redo2, AlignLeft, Link2 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 
 import {
@@ -19,7 +19,7 @@ import {
   serializeDraft, WORKFLOW_DRAFT_KEY, workflowReducer,
 } from './workflowDraft';
 import type { WorkflowGraph } from './workflowDraft';
-import { MAX_WORKFLOW_INPUT, startTextWorkflow, validateTextWorkflow } from './textWorkflow';
+import { MAX_WORKFLOW_INPUT, MAX_WORKFLOW_STEPS, startTextWorkflow, validateTextWorkflow } from './textWorkflow';
 
 type WorkflowRun = ReturnType<typeof startTextWorkflow>;
 type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
@@ -44,15 +44,17 @@ const Sidebar = () => {
 
   const steps = [
     { type: 'UserMessage', label: 'Text input', icon: MessageSquare, color: 'text-blue-500' },
+    { type: 'NormalizeWhitespace', label: 'Normalize whitespace', icon: AlignLeft, color: 'text-accent-teal' },
+    { type: 'CreateSlug', label: 'Create slug', icon: Link2, color: 'text-pink-500' },
     { type: 'ToolCall', label: 'Word count', icon: Terminal, color: 'text-purple-500' },
-    { type: 'Condition', label: 'Condition', icon: GitBranch, color: 'text-amber-500' },
-    { type: 'Loop', label: 'Loop', icon: Repeat, color: 'text-accent-teal' },
-    { type: 'Parallel', label: 'Parallel Form', icon: SplitSquareHorizontal, color: 'text-pink-500' },
-    { type: 'SubWorkflow', label: 'Sub-Workflow', icon: Workflow, color: 'text-slate-500' },
+    { type: 'Condition', label: 'Condition', icon: GitBranch, color: 'text-amber-500', diagramOnly: true },
+    { type: 'Loop', label: 'Loop', icon: Repeat, color: 'text-accent-teal', diagramOnly: true },
+    { type: 'Parallel', label: 'Parallel Form', icon: SplitSquareHorizontal, color: 'text-pink-500', diagramOnly: true },
+    { type: 'SubWorkflow', label: 'Sub-Workflow', icon: Workflow, color: 'text-slate-500', diagramOnly: true },
   ];
 
   return (
-    <aside aria-label="Step Library" className="w-64 bg-bg-secondary border-r border-border-subtle p-4 flex flex-col gap-4">
+    <aside aria-label="Step Library" className="w-64 shrink-0 overflow-y-auto bg-bg-secondary border-r border-border-subtle p-4 flex flex-col gap-4">
        <div className="font-bold text-sm tracking-tight border-b border-border-subtle pb-2">Step Library</div>
        <div className="flex flex-col gap-2">
          {steps.map(s => (
@@ -64,6 +66,7 @@ const Sidebar = () => {
            >
               <s.icon size={16} className={s.color} />
               <span className="text-xs font-semibold">{s.label}</span>
+              {s.diagramOnly && <span className="ml-auto text-[9px] text-text-tertiary">Diagram only</span>}
            </div>
          ))}
        </div>
@@ -78,6 +81,7 @@ const Editor = () => {
   const [error, setError] = useState(loaded.error);
   const [textInput, setTextInput] = useState('');
   const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState<{ step: number; total: number; label: string } | null>(null);
   const [lastRun, setLastRun] = useState<{
     diagram: string;
     submittedText: string;
@@ -101,7 +105,7 @@ const Editor = () => {
     (event: React.DragEvent) => {
       event.preventDefault();
       const type = event.dataTransfer.getData('application/reactflow');
-      if (!isWorkflowNodeKind(type)) return;
+      if (activeRun.current || !isWorkflowNodeKind(type)) return;
 
       const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
       dispatch({
@@ -125,13 +129,14 @@ const Editor = () => {
   const run = async () => {
     if (activeRun.current || !canRun) return;
     setLastRun(null);
-    const job = startTextWorkflow(present, textInput);
+    const job = startTextWorkflow(present, textInput, setProgress);
     activeRun.current = job;
     setRunning(true);
     const outcome = await job.outcome;
     if (activeRun.current !== job) return;
     activeRun.current = null;
     setRunning(false);
+    setProgress(null);
     setLastRun({ diagram: serialized, submittedText: textInput, outcome });
   };
 
@@ -151,13 +156,13 @@ const Editor = () => {
           <div className="flex items-center gap-4">
              <Workflow size={20} className="text-accent-teal" />
              <div>
-                <h1 className="text-sm font-bold">Data Extraction Pipeline</h1>
+                <h1 className="text-sm font-bold">Local text workflow</h1>
                 <p role="status" className="text-[10px] text-text-tertiary">{status}</p>
              </div>
           </div>
           <div className="flex items-center gap-2">
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Undo" aria-label="Undo" disabled={!past.length} onClick={() => dispatch({ type: 'undo' })}><Undo2 size={16}/></button>
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Redo" aria-label="Redo" disabled={!future.length} onClick={() => dispatch({ type: 'redo' })}><Redo2 size={16}/></button>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Undo" aria-label="Undo" disabled={running || !past.length} onClick={() => dispatch({ type: 'undo' })}><Undo2 size={16}/></button>
+             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Redo" aria-label="Redo" disabled={running || !future.length} onClick={() => dispatch({ type: 'redo' })}><Redo2 size={16}/></button>
              <div className="w-px h-6 bg-border-subtle mx-1" />
              <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm" onClick={save}>
                 <Save size={14}/> Save
@@ -186,6 +191,9 @@ const Editor = () => {
                onDrop={onDrop}
                onDragOver={onDragOver}
                nodeTypes={nodeTypes}
+               nodesDraggable={!running}
+               nodesConnectable={!running}
+               deleteKeyCode={running ? null : 'Backspace'}
                fitView
                colorMode="dark"
              >
@@ -206,9 +214,9 @@ const Editor = () => {
                      <Settings2 size={14}/> Manual workflow
                    </div>
                    <p id="workflow-run-requirements" className="text-[10px]">
-                     {graphProblem || 'This manual workflow uses the local word-count tool, not an AI model.'}
+                     {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} local steps. Word count goes last. Each step needs approval; no AI model is used.`}
                    </p>
-                   <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Text to count</label>
+                   <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>
                    <textarea
                      id="workflow-run-text"
                      className="nodrag nowheel min-h-16 w-full resize-y rounded border border-border-subtle bg-bg-primary p-2"
@@ -219,11 +227,16 @@ const Editor = () => {
                      disabled={running}
                    />
                    <p role="status" className="break-words text-[10px]">
-                     {running ? 'Running: waiting for permission or a result.' :
+                     {running ? (progress ? `Step ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.` : 'Preparing workflow…') :
                        result?.status === 'done' ? `Word count: ${result.words}` :
                        result?.status === 'cancelled' ? 'Workflow cancelled. No result was produced.' :
-                       result?.status === 'failed' ? result.message : ''}
+                       result?.status === 'failed' ? result.message : result?.status === 'text' ? 'Workflow completed.' : ''}
                    </p>
+                   {result?.status === 'text' && (
+                     <pre aria-label="Final text" className="nowheel max-h-28 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-bg-primary p-2">
+                       {result.output || '(empty text)'}
+                     </pre>
+                   )}
                    <p className="text-[10px] text-text-tertiary">Run text isn’t saved. Scheduling and webhooks aren’t available.</p>
                </Panel>
              </ReactFlow>

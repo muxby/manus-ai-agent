@@ -23,7 +23,9 @@ import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
 import { auditService } from '../agent-core/security/audit';
 
-export const MAX_WORKFLOW_INPUT = 8_192;
+import { getWorkflowTextTool, MAX_WORKFLOW_INPUT } from './workflowTextTools';
+
+export { MAX_WORKFLOW_INPUT };
 
 export class PermissionDeniedError extends Error {
   constructor(message: string) {
@@ -187,16 +189,18 @@ export class ToolRegistry {
     name: string,
     input: unknown,
     context: ToolContext,
-    origin?: 'interactive-word-count-workflow',
+    origin?: 'interactive-text-workflow',
   ): Promise<ToolResult> {
-    const tool = this.getByName(name);
-    const isManualWordCount = origin === 'interactive-word-count-workflow';
-    if (isManualWordCount) {
-      if (tool !== WordCountTool) {
+    const isManualWorkflow = origin === 'interactive-text-workflow';
+    const workflow = isManualWorkflow ? getWorkflowTextTool(name) : undefined;
+    const tool = isManualWorkflow ? workflow?.tool : this.getByName(name);
+    if (isManualWorkflow) {
+      if (!workflow) {
         return { success: false, output: null, error: 'Unsupported workflow tool.', duration_ms: 0 };
       }
-      const text = (input as { text?: unknown } | null)?.text;
-      if (typeof text !== 'string' || text.length > MAX_WORKFLOW_INPUT || !text.trim()) {
+      if (!input || typeof input !== 'object' || Object.keys(input).length !== 1 ||
+          !Object.hasOwn(input, 'text') || !('text' in input) || typeof input.text !== 'string' ||
+          input.text.length > MAX_WORKFLOW_INPUT) {
         return { success: false, output: null, error: 'Invalid workflow text.', duration_ms: 0 };
       }
     }
@@ -208,6 +212,7 @@ export class ToolRegistry {
     if (context.signal.aborted) return cancelled;
 
     const sessionId = context.sessionId || 'default';
+    const actor = workflow ? 'manual-workflow' : 'agent';
 
     const attachment = tool === ReadAttachmentTool ? findAttachment(input, context) : undefined;
     const attachmentDestination = attachment ? context.attachmentDestination?.() : undefined;
@@ -239,7 +244,7 @@ export class ToolRegistry {
     await auditService.writeLog({
       session_id: sessionId,
       event_type: 'tool_execution_start',
-      actor: 'agent',
+      actor,
       tool_name: tool.name,
     });
 
@@ -249,11 +254,11 @@ export class ToolRegistry {
         isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
           `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript`,
           context.signal, true);
-      } else if (isManualWordCount) {
-        // Approval is tied to this local word-count run, not to any general
-        // System permission, attachment access, or future workflow run.
-        isGranted = await permissionManager.checkPermission(tool.name, 'workflow:word-count',
-          'count words in this workflow’s text locally. No text is sent to a model.', context.signal, true);
+      } else if (workflow) {
+        // An approval belongs to this step alone, not another step, a future
+        // run, or any agent, workspace, or attachment permission.
+        isGranted = await permissionManager.checkPermission(tool.name, workflow.permission,
+          `${workflow.action}. No text is sent to a model.`, context.signal, true);
       } else {
         isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope, workspaceDestination);
       }
@@ -268,7 +273,7 @@ export class ToolRegistry {
       await auditService.writeLog({
         session_id: sessionId,
         event_type: 'tool_execution_end',
-        actor: 'agent',
+        actor,
         tool_name: tool.name,
         success: false,
         details: { reason: context.signal.aborted ? 'cancelled' : 'permission_not_granted' },
@@ -290,7 +295,7 @@ export class ToolRegistry {
       await auditService.writeLog({
         session_id: sessionId,
         event_type: 'tool_execution_end',
-        actor: 'agent',
+        actor,
         tool_name: tool.name,
         success: result.success,
         details: { duration_ms },
@@ -313,7 +318,7 @@ export class ToolRegistry {
       await auditService.writeLog({
         session_id: sessionId,
         event_type: 'tool_execution_end',
-        actor: 'agent',
+        actor,
         tool_name: tool.name,
         success: false,
         details: { duration_ms },

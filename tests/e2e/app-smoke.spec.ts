@@ -40,7 +40,7 @@ test.describe('Application Smoke Coverage', () => {
     await page.getByTitle('Back to workspace').click();
 
     await page.getByRole('button', { name: 'Workflows', exact: true }).click();
-    await expect(page.getByText('Data Extraction Pipeline')).toBeVisible();
+    await expect(page.getByText('Local text workflow')).toBeVisible();
     await page.getByRole('button', { name: /close/i }).click();
 
     await page.getByRole('button', { name: 'Plugins', exact: true }).click();

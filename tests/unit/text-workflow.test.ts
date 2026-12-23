@@ -1,8 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { permissionManager, type PermissionRequest, type PermissionResponse } from '../../src/agent-core/security/permissions';
+import { auditService } from '../../src/agent-core/security/audit';
 import { globalRegistry } from '../../src/tools/registry';
-import { MAX_WORKFLOW_INPUT, startTextWorkflow, validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
-import { sampleGraph } from '../../src/components/workflows/workflowDraft';
+import { MAX_WORKFLOW_STEPS, MAX_WORKFLOW_INPUT, startTextWorkflow, validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
+import { type WorkflowGraph, type WorkflowNodeKind, parseDraft, sampleGraph, serializeDraft } from '../../src/components/workflows/workflowDraft';
+
+function chain(...types: WorkflowNodeKind[]): WorkflowGraph {
+  const nodes = (['UserMessage', ...types] as WorkflowNodeKind[]).map((type, index) => ({
+    id: String(index), type, position: { x: 100, y: 80 * index }, data: { label: type },
+  }));
+  return { nodes, edges: nodes.slice(1).map((node, index) => ({
+    id: `chain-${index}`, source: nodes[index].id, target: node.id,
+  })) };
+}
 
 describe('manual local workflow preflight', () => {
   it('accepts the exact text-to-word-count graph', () => {
@@ -21,6 +31,29 @@ describe('manual local workflow preflight', () => {
     expect(validateTextWorkflow({ ...sampleGraph, nodes: [...sampleGraph.nodes, extra] })).toMatch(/unsupported/);
   });
 
+  it('allows the step cap and preserves new kinds in old version-1 diagram data', () => {
+    const maxChain = chain(...Array(MAX_WORKFLOW_STEPS - 1).fill('NormalizeWhitespace'), 'ToolCall');
+    expect(validateTextWorkflow(maxChain)).toBeNull();
+    expect(parseDraft(serializeDraft(chain('NormalizeWhitespace', 'CreateSlug')))?.nodes.map(node => node.type))
+      .toEqual(['UserMessage', 'NormalizeWhitespace', 'CreateSlug']);
+    expect(validateTextWorkflow(chain(...Array(MAX_WORKFLOW_STEPS + 1).fill('NormalizeWhitespace'))))
+      .toMatch(/at most 6/);
+  });
+
+  it('rejects a branch, unreachable cycle, missing endpoint, duplicated step, and mid-chain count', () => {
+    const valid = chain('NormalizeWhitespace', 'CreateSlug', 'ToolCall');
+    const edge = (source: string, target: string) => ({ id: source + target, source, target });
+    for (const edges of [
+      [edge('0', '1'), edge('1', '2'), edge('1', '3')], // branch
+      [edge('0', '1'), edge('2', '3'), edge('3', '2')], // disconnected cycle
+      [edge('0', '1'), edge('1', '2'), edge('2', 'not-a-step')], // dangling
+    ]) expect(validateTextWorkflow({ ...valid, edges })).toMatch(/one chain/);
+
+    const duplicate = [valid.nodes[0], valid.nodes[1], valid.nodes[1], valid.nodes[3]];
+    expect(validateTextWorkflow({ ...valid, nodes: duplicate })).toMatch(/one chain/);
+    expect(validateTextWorkflow(chain('NormalizeWhitespace', 'ToolCall', 'CreateSlug'))).toMatch(/last step/);
+  });
+
   it('rejects empty and oversized text before executing anything', async () => {
     for (const text of ['', '  ', 'a'.repeat(MAX_WORKFLOW_INPUT + 1)]) {
       const outcome = await startTextWorkflow(sampleGraph, text).outcome;
@@ -30,7 +63,7 @@ describe('manual local workflow preflight', () => {
 });
 
 describe('manual workflow and attachment permission boundaries', () => {
-  const scope = 'interactive-word-count-workflow';
+  const scope = 'interactive-text-workflow';
   const approvals = new Set<(request: PermissionRequest, respond: (response: PermissionResponse) => void) => void>();
 
   function onRequest(listener: (request: PermissionRequest, respond: (response: PermissionResponse) => void) => void) {
@@ -76,10 +109,69 @@ describe('manual workflow and attachment permission boundaries', () => {
     await expect(run.outcome).resolves.toEqual({ status: 'cancelled' });
   });
 
+  it('runs actual approved text transforms in edge order, and a rerun asks again', async () => {
+    const requests: string[] = [];
+    onRequest((request, respond) => {
+      requests.push(request.toolName);
+      expect(request.onceOnly).toBe(true);
+      expect(request.actionDescription).not.toContain('Bright Day');
+      respond({ granted: true, scope: 'always' }); // Even this response cannot remember a grant.
+    });
+    const graph = chain('NormalizeWhitespace', 'CreateSlug');
+    graph.nodes.reverse();
+    graph.edges.reverse();
+    for (let run = 0; run < 2; run++) {
+      await expect(startTextWorkflow(graph, ' \n Bright Day    Ahead  \t ').outcome)
+        .resolves.toEqual({ status: 'text', output: 'bright-day-ahead' });
+    }
+    expect(requests).toEqual(['Workflow.normalizeWhitespace', 'Utility.slugify', 'Workflow.normalizeWhitespace', 'Utility.slugify']);
+    await expect(startTextWorkflow(chain('NormalizeWhitespace'), '  Bright  Day 	 Ahead ').outcome)
+      .resolves.toEqual({ status: 'text', output: 'Bright Day Ahead' });
+    await expect(startTextWorkflow(chain('CreateSlug', 'ToolCall'), '---').outcome)
+      .resolves.toEqual({ status: 'done', words: 0 });
+    expect(globalRegistry.getByName('Workflow.normalizeWhitespace')).toBeUndefined();
+    const logs = (await auditService.getLogs()).filter(log => log.session_id === 'local-text-workflow');
+    expect(logs.some(log => log.actor === 'manual-workflow' && log.tool_name === 'Workflow.normalizeWhitespace' && log.success)).toBe(true);
+    expect(logs.every(log => log.actor === 'manual-workflow')).toBe(true);
+    expect(JSON.stringify(logs)).not.toContain('Bright Day');
+  });
+
+  it('denial or stop midway leaves no final result and never asks for later steps', async () => {
+    const graph = chain('NormalizeWhitespace', 'CreateSlug', 'ToolCall');
+    const blocked = vi.fn((request: PermissionRequest, respond: (response: PermissionResponse) => void) =>
+      respond({ granted: request.toolName === 'Workflow.normalizeWhitespace', scope: 'once' }));
+    onRequest(blocked);
+    await expect(startTextWorkflow(graph, 'No partial output').outcome).resolves.toMatchObject({
+      status: 'failed', message: expect.stringContaining('Step 2 (Create slug) was denied'),
+    });
+    expect(blocked.mock.calls.map(([request]) => request.toolName)).toEqual(['Workflow.normalizeWhitespace','Utility.slugify']);
+    permissionManager.off('request', blocked);
+    const pending = vi.fn((request: PermissionRequest, respond: (response: PermissionResponse) => void) => {
+      if (request.toolName === 'Workflow.normalizeWhitespace') respond({ granted: true, scope: 'once' });
+    });
+    onRequest(pending);
+    const run = startTextWorkflow(graph, 'Stop after approved cleanup');
+    await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(2));
+    run.stop();
+    await expect(run.outcome).resolves.toEqual({ status: 'cancelled' });
+    expect(pending.mock.calls.map(([request]) => request.toolName)).toEqual(['Workflow.normalizeWhitespace','Utility.slugify']);
+  });
+
+  it('stops if a step reports oversized output before a later step can run', async () => {
+    const execute = vi.spyOn(globalRegistry, 'execute').mockResolvedValueOnce({
+      success: true, output: 'x'.repeat(MAX_WORKFLOW_INPUT + 1), duration_ms: 0,
+    });
+    try {
+      await expect(startTextWorkflow(chain('NormalizeWhitespace', 'ToolCall'), 'Short text').outcome)
+        .resolves.toMatchObject({ status: 'failed', message: expect.stringContaining('oversized') });
+      expect(execute).toHaveBeenCalledOnce();
+    } finally { execute.mockRestore(); }
+  });
+
   it('never lets an attachment read or other tool enter via the workflow scope', async () => {
     const prompt = vi.fn();
     onRequest(prompt);
-    for (const tool of ['Attachments.readText', 'Utility.slugify']) {
+    for (const tool of ['Attachments.readText', 'Workspace.createText', 'Utility.prettyJson']) {
       const result = await globalRegistry.execute(tool, { name: 'private.txt', text: 'never run' }, {
         sessionId: 'scope-regression',
         workingDirectory: '',

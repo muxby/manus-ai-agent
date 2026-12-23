@@ -28,4 +28,46 @@ describe('bounded local MCP discovery', () => {
     await expect(discoverLocalMCP('http://127.0.0.1:8765/mcp')).rejects.toThrow('unsupported MCP version');
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  function toolList(tools: unknown[]) {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({jsonrpc:'2.0',id:1,result:{
+        protocolVersion:'2025-11-25', capabilities:{tools:{}}, serverInfo:{name:'Test fixture',version:'1'},
+      }}))
+      .mockResolvedValueOnce(new Response(null,{status:202}))
+      .mockResolvedValueOnce(Response.json({jsonrpc:'2.0',id:2,result:{tools}}));
+    vi.stubGlobal('fetch',fetch);
+    return fetch;
+  }
+
+  it('keeps remote schema references and markup as inert JSON text, with visible direction control escapes', async () => {
+    const schema = { type:'object', properties:{ answer:{
+      $ref:'https://schema.invalid/spec.json', description:'<b>literal</b>\u202e',
+    }}};
+    const outputSchema = { type:'object', properties:{ count:{ type:'number' }}};
+    const fetch = toolList([{name:'list',inputSchema:schema,outputSchema}]);
+    const {tools:[tool]} = await discoverLocalMCP('http://127.0.0.1:8765/mcp');
+    expect(tool.inputSchema).toMatchObject({json:expect.stringContaining('literal</b>\\u202e')});
+    expect('json' in tool.inputSchema && JSON.parse(tool.inputSchema.json)).toEqual(schema);
+    expect(tool.outputSchema && 'json' in tool.outputSchema && JSON.parse(tool.outputSchema.json)).toEqual(outputSchema);
+    expect(fetch.mock.calls.map(([url,init]) => [url,JSON.parse(init.body).method])).toEqual([
+      ['http://127.0.0.1:8765/mcp','initialize'],
+      ['http://127.0.0.1:8765/mcp','notifications/initialized'],
+      ['http://127.0.0.1:8765/mcp','tools/list'],
+    ]);
+  });
+
+  it('omits oversized or deeply nested schemas without hiding benign tool metadata', async () => {
+    let nested: object = {};
+    for (let i=0;i<32;i++) nested = {properties:{child:nested}};
+    toolList([
+      {name:'big',inputSchema:{type:'object',description:'🧪'.repeat(2200)},outputSchema:{type:'string'}},
+      {name:'deep',inputSchema:{type:'object',properties:nested}},
+    ]);
+    const {tools} = await discoverLocalMCP('http://127.0.0.1:8765/mcp');
+    expect(tools).toEqual([
+      {name:'big',inputSchema:{unavailable:'size'},outputSchema:{unavailable:'invalid'}},
+      {name:'deep',inputSchema:{unavailable:'size'}},
+    ]);
+  });
 });

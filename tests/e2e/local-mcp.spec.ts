@@ -36,7 +36,10 @@ test('MCP Settings saves locally, discovers real metadata on explicit click, and
       res.write('data: '+JSON.stringify({jsonrpc:'2.0',method:'notifications/message',params:{level:'info',data:'Started'}})+'\r\n\r');
       await new Promise(resolve=>setTimeout(resolve,15));
       res.end('\ndata: '+JSON.stringify({jsonrpc:'2.0',id:rpc.id,result:{tools:[
-        {name:'list_flowers',description:'Lists sample flower names.',inputSchema:{type:'object'}},
+        {name:'list_flowers',description:'Lists sample flower names.',
+          inputSchema:{type:'object',properties:{max:{$ref:'https://schema.invalid/max.json',description:'<b>Maximum</b>'}}},
+          outputSchema:{type:'object',properties:{count:{type:'integer'}}}},
+        {name:'list_large',inputSchema:{type:'object',description:'x'.repeat(8*1024)}},
       ], nextCursor:'unused-preview-cursor'}})+'\r\n\r\n');
       return;
     }
@@ -78,6 +81,18 @@ test('MCP Settings saves locally, discovers real metadata on explicit click, and
     await page.getByRole('button',{name:'Test and discover Garden'}).click();
     await expect(page.getByText('list_flowers',{exact:true})).toBeVisible();
     await expect(page.getByText('No tools were run or added to the agent.')).toBeVisible();
+    const schemas = page.getByRole('listitem').filter({has:page.getByText('list_flowers',{exact:true})}).last();
+    await expect(schemas.locator('pre').first()).toBeHidden();
+    await schemas.getByText('Inspect schemas',{exact:true}).click();
+    await expect(schemas.getByText('Schema references are not loaded.',{exact:false})).toBeVisible();
+    await expect(schemas.locator('pre').nth(0)).toContainText('https://schema.invalid/max.json');
+    await expect(schemas.locator('pre').nth(0)).toContainText('<b>Maximum</b>');
+    await expect(schemas.locator('pre a, pre b')).toHaveCount(0);
+    await expect(schemas.locator('pre').nth(1)).toContainText('"type": "integer"');
+    const large = page.getByRole('listitem').filter({has:page.getByText('list_large',{exact:true})}).last();
+    await large.getByText('Inspect schemas',{exact:true}).click();
+    await expect(large.getByText('Schema is too large or deeply nested to preview.')).toBeVisible();
+    await expect(large.getByText('Not advertised by the server.')).toBeVisible();
     expect(posts).toEqual([
       {path:'/mcp',method:'initialize',credential:false,session:undefined,protocol:undefined},
       {path:'/mcp',method:'notifications/initialized',credential:false,session:'fixture-local-only',protocol:'2025-11-25'},

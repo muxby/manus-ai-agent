@@ -58,6 +58,12 @@ Use the paperclip to attach up to four supported UTF-8 text files, each up to 4 
 
 Unsubmitted attachments are cleared on session switch. Submitted files are scoped to that task only. Revoke them in the composer, replace a file by picking the same name again, or cancel the task. Pause, completion, and reload also end its file access; reattach the file to a new task if needed.
 
+## Local text workflows
+
+Open **Workflows**. The sample counts words. For a richer workflow, draw one chain from **Text input** through **Normalize whitespace** and/or **Create slug**, with an optional **Word count** at the end. For example, `Text input → Normalize whitespace → Create slug` turns a pasted heading into a URL-friendly slug.
+
+**Run Now** starts the chain. Each step requires its own one-time approval; denying or stopping a later step discards the final output. The editor accepts up to six steps after the input, with no branching or cycles. These tools run locally and do not call a model, shell, or external service. **Save** stores the diagram on this device only, not the submitted text or result. Diagram-only nodes, schedules, and webhooks do not execute.
+
 ## Project checks
 
 From the root, run `npm.cmd run lint` for TypeScript and `npm.cmd exec -- vitest run` for the unit suite. Browser tests and unit tests are useful but do not verify a physical Windows launch or OS-level permissions. See [GUIDE.md](GUIDE.md#setup--installation) for setup and troubleshooting.

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Server, Plus, Trash2 } from 'lucide-react';
 import { SettingsSection, useSettingsFilter } from './SharedUI';
-import { discoverLocalMCP, localMCPEndpoint, type MCPDiscovery } from '../../agent-core/mcp';
+import { discoverLocalMCP, localMCPEndpoint, type MCPDiscovery, type MCPSchemaPreview } from '../../agent-core/mcp';
 
 const storageKey = 'manus-local-mcp-v1';
 const maxSaved = 8;
@@ -10,6 +10,17 @@ type SavedServer = { name: string; endpoint: string };
 type Outcome = { endpoint: string; result?: MCPDiscovery; error?: string };
 const inputClass = 'rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-purple/40';
 const actionClass = 'inline-flex items-center justify-center rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-1.5 text-xs font-semibold text-text-secondary hover:text-text-primary disabled:opacity-40';
+
+function SchemaPreview({ title, schema }: { title:string; schema?:MCPSchemaPreview }) {
+  return <div>
+    <p className="mb-1 font-semibold text-text-primary">{title}</p>
+    {schema && 'json' in schema
+      ? <pre dir="ltr" className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border-subtle bg-bg-tertiary p-2 font-mono">{schema.json}</pre>
+      : <p>{!schema ? 'Not advertised by the server.'
+        : 'unavailable' in schema && schema.unavailable === 'size' ? 'Schema is too large or deeply nested to preview.'
+          : 'Schema is not supported for preview.'}</p>}
+  </div>;
+}
 
 function config(name: unknown, endpoint: unknown): SavedServer {
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 60 || /[\x00-\x1f\x7f]/.test(name)) {
@@ -113,7 +124,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
   return (
     <SettingsSection title="MCP Servers" isVisible={visible}>
       <div className="rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-secondary">
-        Discover tool names from a local Streamable HTTP MCP server you already started. Saving a server does not contact it.
+        Discover tools and inspect their schemas from a local Streamable HTTP MCP server you already started. Saving a server does not contact it.
         Discovery does not run tools or make them available to the agent. Remote servers, authentication and command-line servers are not supported here.
       </div>
       <div className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
@@ -143,8 +154,18 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
               </p>
               {report && <div className="space-y-1 rounded-lg border border-border-subtle bg-bg-primary p-3 text-xs text-text-secondary">
                 <p className="break-all">Server: {report.serverName} · MCP {report.protocolVersion}</p>
-                <ul className="list-disc space-y-1 pl-4">
-                  {report.tools.map((tool,index) => <li key={`${tool.name}:${index}`} className="break-words"><span className="font-mono">{tool.name}</span>{tool.description && ` — ${tool.description}`}</li>)}
+                <ul className="space-y-2">
+                  {report.tools.map((tool,index) => <li key={index} className="min-w-0 break-words rounded-md border border-border-subtle p-2">
+                    <p><span className="font-mono">{tool.name}</span>{tool.description && ` — ${tool.description}`}</p>
+                    <details className="mt-1">
+                      <summary className="cursor-pointer font-semibold text-text-primary" aria-label={`Inspect schemas for ${tool.name}`}>Inspect schemas</summary>
+                      <div className="mt-2 space-y-2">
+                        <p>Reported by the server, not verified. Schema references are not loaded.</p>
+                        <SchemaPreview title="Input schema" schema={tool.inputSchema} />
+                        <SchemaPreview title="Output schema" schema={tool.outputSchema} />
+                      </div>
+                    </details>
+                  </li>)}
                 </ul>
                 {report.hasMoreTools && <p>Showing a limited preview from the first page.</p>}
                 <p>No tools were run or added to the agent.</p>
