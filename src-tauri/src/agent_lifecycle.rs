@@ -22,6 +22,10 @@ impl RunGate {
         self.0.as_ref().filter(|active| active.id == id)
     }
 
+    pub fn matches_session(&self, id: &str, session_id: &str) -> bool {
+        self.lookup(id).is_some_and(|run| run.session_id == session_id)
+    }
+
     pub fn running(&self, id: Option<&str>) -> bool {
         id.map_or_else(|| self.0.is_some(), |id| self.lookup(id).is_some())
     }
@@ -48,6 +52,9 @@ mod tests {
         assert!(gate.finish("one").is_none());
         assert!(!gate.running(Some("one")));
         assert!(gate.running(Some("two")));
+        assert!(gate.matches_session("two", "second"));
+        assert!(!gate.matches_session("two", "first"));
+        assert!(!gate.matches_session("one", "second"));
         assert_eq!(gate.finish("two").unwrap().session_id, "second");
         assert!(!gate.running(None));
     }

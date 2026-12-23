@@ -1,0 +1,132 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PermissionRequest, PermissionResponse } from '../../src/agent-core/security/permissions';
+import type { ToolContext } from '../../src/tools/types';
+
+const host = vi.hoisted(() => ({ desktop: true, invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async importOriginal => ({
+  ...await importOriginal<typeof import('@tauri-apps/api/core')>(),
+  isTauri: () => host.desktop,
+}));
+vi.mock('../../src/lib/ipc', () => ({invoke: host.invoke}));
+
+import { permissionManager } from '../../src/agent-core/security/permissions';
+import { chooseOutputFolder, disconnectOutputFolder, newTextProposal } from '../../src/tools/workspace/output';
+import { globalRegistry } from '../../src/tools/registry';
+
+const id = '58ff1a55-c6e8-4dcf-8f90-7a6060453f66';
+const sessionId = 'selected-output-session';
+const runId = 'selected-output-run';
+const destination = {provider:'ollama',model:'qwen-test',endpoint:'http://127.0.0.1:11434/api/chat'};
+const text = 'Café\nکراچی\n🌿';
+const ctx = (overrides: Partial<ToolContext> = {}): ToolContext => ({
+  sessionId, runId, workspaceDestination: () => destination, workingDirectory:'', signal:new AbortController().signal, onProgress:()=>{}, ...overrides,
+});
+const create = (data: unknown = {name:'fixture.txt',text}, context = ctx()) =>
+  globalRegistry.execute('Workspace.createText',data,context);
+const responses = (reply: PermissionResponse) => {
+  const seen = vi.fn((_req: PermissionRequest, respond: (r: PermissionResponse)=>void) => respond(reply));
+  permissionManager.on('request',seen);
+  return seen;
+};
+
+beforeEach(() => {
+  host.desktop = true;
+  host.invoke.mockReset();
+  host.invoke.mockImplementation((command: string) => {
+    if (command==='workspace_pick_output') return Promise.resolve({id,target:'/sandbox/selected'});
+    if (command==='workspace_revoke_output') return Promise.resolve();
+    if (command==='workspace_create_new_text') return Promise.resolve({created:true,bytes:new TextEncoder().encode(text).length});
+    return Promise.reject(Error('unexpected command'));
+  });
+});
+afterEach(async () => {
+  host.desktop = true;
+  await disconnectOutputFolder(sessionId);
+  permissionManager.removeAllListeners('request');
+});
+
+describe('workspace output frontend gate (desktop IPC fixture)', () => {
+  it('validates UTF-8 byte limits, basename and controls before any write', () => {
+    expect(newTextProposal({name:'ok.txt',text})).toEqual({name:'ok.txt',text});
+    for (const name of ['../outside.txt','x/file.txt','x\\file.txt','CON.txt','.git.txt','name.md','a.txt:other','a.txt\n']) {
+      expect(newTextProposal({name,text})).toBeUndefined();
+    }
+    expect(newTextProposal({name:'ok.txt',text:'é'.repeat(2049)})).toBeUndefined();
+    expect(newTextProposal({name:'ok.txt',text:'a\0'})).toBeUndefined();
+    expect(newTextProposal({name:'ok.txt',text,sessionId})).toBeUndefined();
+  });
+
+  it('sends no create request in a browser, in another session, or without consent', async () => {
+    host.desktop = false;
+    await expect(chooseOutputFolder(sessionId)).rejects.toThrow(/desktop app/);
+    await expect(create()).resolves.toMatchObject({success:false,output:null});
+    expect(host.invoke).not.toHaveBeenCalled();
+    host.desktop = true;
+    await chooseOutputFolder(sessionId);
+    const deny = responses({granted:false,scope:'once'});
+    await expect(create(undefined,ctx({sessionId:'other-session'}))).resolves.toMatchObject({success:false});
+    expect(deny).not.toHaveBeenCalled();
+    await expect(create()).resolves.toMatchObject({success:false,errorCode:'permission_denied'});
+    expect(deny).toHaveBeenCalledOnce();
+    expect(host.invoke.mock.calls.map(call=>call[0])).toEqual(['workspace_pick_output']);
+  });
+
+  it('uses only the immutable approved preview and waits for a native receipt', async () => {
+    await chooseOutputFolder(sessionId);
+    const data = {name:'fixture.txt',text};
+    permissionManager.on('request',(request: PermissionRequest, reply: (r:PermissionResponse)=>void) => {
+      expect(request.onceOnly).toBe(true);
+      expect(request.actionDescription).toContain('ollama/qwen-test (http://127.0.0.1:11434/api/chat)');
+      expect(request.preview).toMatchObject({target:'/sandbox/selected/fixture.txt',content:text});
+      expect(host.invoke.mock.calls.map(call=>call[0])).toEqual(['workspace_pick_output']);
+      data.name = 'unexpected.txt';
+      data.text = 'unexpected';
+      reply({granted:true,scope:'once'});
+    });
+    await expect(create(data)).resolves.toMatchObject({success:true,
+      output:{name:'fixture.txt',bytes:new TextEncoder().encode(text).length}});
+    expect(host.invoke).toHaveBeenLastCalledWith('workspace_create_new_text',{sessionId,runId,id,name:'fixture.txt',text});
+  });
+
+  it('does not call the native write after revocation during approval', async () => {
+    await chooseOutputFolder(sessionId);
+    let approve!: () => void;
+    permissionManager.on('request',(_req: PermissionRequest, reply: (r:PermissionResponse)=>void) => {
+      approve = () => reply({granted:true,scope:'once'});
+    });
+    const pending = create();
+    await vi.waitFor(() => expect(approve).toBeTypeOf('function'));
+    await disconnectOutputFolder(sessionId);
+    approve();
+    await expect(pending).resolves.toMatchObject({success:false,output:null});
+    expect(host.invoke.mock.calls.map(call=>call[0])).toEqual(['workspace_pick_output','workspace_revoke_output']);
+  });
+
+  it('blocks a missing run and a changed model endpoint before native invocation', async () => {
+    await chooseOutputFolder(sessionId);
+    await expect(create(undefined,ctx({runId:undefined}))).resolves.toMatchObject({success:false,error:'No active run for this output folder.'});
+    await expect(create(undefined,ctx({workspaceDestination:()=>undefined}))).resolves.toMatchObject({success:false});
+    let approve!: () => void;
+    let endpoint = destination.endpoint;
+    permissionManager.on('request',(_req: PermissionRequest, reply: (r:PermissionResponse)=>void) => {
+      approve = () => reply({granted:true,scope:'once'});
+    });
+    const pending = create(undefined,ctx({workspaceDestination:()=>({...destination,endpoint})}));
+    await vi.waitFor(() => expect(approve).toBeTypeOf('function'));
+    endpoint = 'http://127.0.0.1:11434/separate/chat';
+    approve();
+    await expect(pending).resolves.toMatchObject({success:false,error:expect.stringMatching(/model destination changed/)});
+    expect(host.invoke.mock.calls.map(call=>call[0])).toEqual(['workspace_pick_output']);
+  });
+
+  it('does not report success on native cancellation, existing file, or a broken receipt', async () => {
+    await chooseOutputFolder(sessionId);
+    responses({granted:true,scope:'once'});
+    host.invoke.mockResolvedValueOnce({created:false,bytes:0});
+    await expect(create()).resolves.toMatchObject({success:false,errorCode:'permission_denied',output:null});
+    host.invoke.mockRejectedValueOnce('A file already exists with that name.');
+    await expect(create()).resolves.toMatchObject({success:false,output:null,error:'A file already exists with that name.'});
+    host.invoke.mockResolvedValueOnce({created:true,bytes:1});
+    await expect(create()).resolves.toMatchObject({success:false,output:null});
+  });
+});

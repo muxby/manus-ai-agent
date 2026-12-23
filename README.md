@@ -58,6 +58,12 @@ Use the paperclip to attach up to four supported UTF-8 text files, each up to 4 
 
 Unsubmitted attachments are cleared on session switch. Submitted files are scoped to that task only. Revoke them in the composer, replace a file by picking the same name again, or cancel the task. Pause, completion, and reload also end its file access; reattach the file to a new task if needed.
 
+## Create a new workspace text file on desktop
+
+In the desktop app, choose **Choose output folder** in the composer and select a local folder in the system picker. Ask Manus to create a new `.txt` file. The in-app approval displays the exact path and complete text, and the operating-system confirmation must also be accepted. Keep the Manus window in front when opening either system dialog. Creation is exclusive: an existing file, subdirectory or symlink cannot be overwritten. Only simple names and up to 4 KiB of UTF-8 text are accepted. No native file deletion, arbitrary path writes, or folder reuse across sessions is granted. If a write fails after a new file is allocated, the app reports the failure rather than deleting or claiming it succeeded.
+
+**Disconnect output folder** or reloading the app clears the selection. Text-only mode does not offer this tool. Browser mode remains read-only because its folder API does not provide the same exclusive creation guarantee.
+
 ## Project checks
 
 From the root, run `npm.cmd run lint` for TypeScript and `npm.cmd exec -- vitest run` for the unit suite. Browser tests and unit tests are useful but do not verify a physical Windows launch or OS-level permissions. See [GUIDE.md](GUIDE.md#setup--installation) for setup and troubleshooting.

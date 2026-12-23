@@ -1,11 +1,13 @@
 import { useSyncExternalStore } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { globalRegistry } from '../../tools/registry';
 import { getWorkspace, subscribeWorkspace } from '../../tools/workspace';
+import { getOutputFolder, subscribeOutputFolder } from '../../tools/workspace/output';
 import type { Tool } from '../../tools/types';
 
-function describeAccess(tool: Tool, hasWorkspace: boolean, isLocalModel: boolean) {
+function describeAccess(tool: Tool, hasWorkspace: boolean, hasOutput: boolean, isLocalModel: boolean) {
   if (tool.name === 'Attachments.readText') return {
     state: isLocalModel ? 'Task-scoped attachment' : 'Local Ollama required',
     detail: 'Attach a supported text file to a task. With local Ollama, each read needs one-time approval for that file and model.',
@@ -18,6 +20,12 @@ function describeAccess(tool: Tool, hasWorkspace: boolean, isLocalModel: boolean
       ? 'Reads an eligible file only from the current selection. Approval is scoped to the file and selection. Text is sent to your configured model.'
       : 'Lists only eligible text file names in the current selection, with approval scoped to that selection.',
     ready: hasWorkspace,
+  };
+
+  if (tool.name === 'Workspace.createText') return {
+    state: !isTauri() ? 'Desktop app only' : hasOutput ? 'Output folder selected' : 'Choose an output folder',
+    detail: 'Creates one new text file (up to 4 KiB) after an exact preview and native confirmation. Never overwrites.',
+    ready: hasOutput,
   };
 
   if (tool.name.startsWith('Workspace.')) return {
@@ -38,6 +46,7 @@ export const AgentToolCatalog = () => {
   const modelProvider = useSettingsStore(state => state.modelConfig.provider);
   // Subscribe to the actual capability, not to a persisted folder name or UI draft.
   const hasWorkspace = useSyncExternalStore(subscribeWorkspace, () => Boolean(getWorkspace(sessionId)));
+  const hasOutput = useSyncExternalStore(subscribeOutputFolder, () => Boolean(getOutputFolder(sessionId)));
   const tools = globalRegistry.getAll();
 
   return (
@@ -50,7 +59,7 @@ export const AgentToolCatalog = () => {
       </p>
       <ul aria-label="Default agent tools" className="space-y-2">
         {tools.map(tool => {
-          const access = describeAccess(tool, hasWorkspace, modelProvider === 'ollama');
+          const access = describeAccess(tool, hasWorkspace, hasOutput, modelProvider === 'ollama');
           return (
             <li key={tool.name} className="space-y-1.5 rounded-xl border border-border-subtle bg-bg-primary/50 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">

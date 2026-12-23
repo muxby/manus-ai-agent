@@ -313,7 +313,7 @@ export function useAgentRunner() {
         });
         agentRef.current = agent;
         await agent.run(plan.primaryTask, {
-          sessionId, signal: ac.signal, attachmentTaskId: queued?.taskId,
+          sessionId, runId, signal: ac.signal, attachmentTaskId: queued?.taskId,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history);

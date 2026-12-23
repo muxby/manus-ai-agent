@@ -18,6 +18,7 @@ import { ExecutePythonTool, ExecuteNodeTool, ExecuteBashTool } from './code';
 import { WebSearchTool, FetchDocumentTool, KnowledgeSearchTool } from './knowledge';
 import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool, TextHashTool, TextDiffTool, WordCountTool, SlugifyTool, TextTruncateTool, DetectLanguageTool, HtmlToTextTool, NumberBaseConvertTool, CronNextFireTool, ColorConvertTool, UrlParseTool, UrlShortenTool, FileHashTool, ReadFileLinesTool, JsonSchemaValidateTool, GenerateRandomIntTool, GenerateRandomFloatTool } from './utilities';
 import { getWorkspace, workspaceTools } from './workspace';
+import { commitNewText, CreateWorkspaceTextTool, getOutputFolder, newTextProposal, outputTarget } from './workspace/output';
 import { findAttachment, ReadAttachmentTool } from './attachments';
 import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
@@ -44,7 +45,7 @@ export class ToolRegistry {
       // Only capabilities backed by real, scoped implementations reach a model.
       // Legacy raw paths, shell commands, network and desktop APIs are not a sandbox.
       for (const tool of [
-        ...workspaceTools, ReadAttachmentTool, WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool,
+        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool,
         Base64EncodeTool, Base64DecodeTool, TextDiffTool, TextTruncateTool, HtmlToTextTool,
         NumberBaseConvertTool, ColorConvertTool, UrlParseTool, GenerateRandomIntTool, GenerateRandomFloatTool,
       ]) this.register(tool);
@@ -217,17 +218,27 @@ export class ToolRegistry {
           ? 'No matching attachment is available for this task. Select it again.'
           : 'Attachment content is available only when using local Ollama.', duration_ms: 0 };
     }
-    const workspace = tool.name.startsWith('Workspace.') ? getWorkspace(sessionId) : undefined;
-    if (tool.name.startsWith('Workspace.') && !workspace) {
+    const isNewText = tool === CreateWorkspaceTextTool;
+    const outputFolder = isNewText ? getOutputFolder(sessionId) : undefined;
+    const proposal = outputFolder ? newTextProposal(input) : undefined;
+    if (isNewText && (!outputFolder || !proposal || !context.runId)) {
+      return { success: false, output: null, error: !outputFolder
+        ? 'Create new text files only in the desktop app with a selected output folder.'
+        : !context.runId ? 'No active run for this output folder.'
+        : 'Use a simple .txt name and no more than 4 KiB of plain UTF-8 text.', duration_ms: 0 };
+    }
+    const isReadWorkspace = !isNewText && tool.name.startsWith('Workspace.');
+    const workspace = isReadWorkspace ? getWorkspace(sessionId) : undefined;
+    if (isReadWorkspace && !workspace) {
       return { success: false, output: null, error: 'Choose a workspace folder in this session first.', duration_ms: 0 };
     }
     if (workspace && tool.name === 'Workspace.readText' &&
       (typeof (input as { path?: unknown } | null)?.path !== 'string' || !workspace.files.has((input as { path: string }).path))) {
       return { success: false, output: null, error: 'File is not in this selected workspace.', duration_ms: 0 };
     }
-    const workspaceDestination = workspace ? context.workspaceDestination?.() : undefined;
+    const workspaceDestination = workspace || outputFolder ? context.workspaceDestination?.() : undefined;
     const approvedDestination = destinationKey(workspaceDestination);
-    if (workspace && !approvedDestination) {
+    if ((workspace || outputFolder) && !approvedDestination) {
       return { success: false, output: null, error: 'The selected model destination could not be verified for workspace access.', duration_ms: 0 };
     }
     // A remembered approval applies to this selection and exact recipient, not
@@ -236,6 +247,8 @@ export class ToolRegistry {
       tool.name === 'Workspace.readText' ? (input as {path: string}).path : null, approvedDestination]);
     const workspaceChanged = () => workspace &&
       (workspace !== getWorkspace(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
+    const outputChanged = () => outputFolder &&
+      (outputFolder !== getOutputFolder(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
     await auditService.writeLog({
       session_id: sessionId,
       event_type: 'tool_execution_start',
@@ -249,6 +262,13 @@ export class ToolRegistry {
         isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
           `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript`,
           context.signal, true);
+      } else if (outputFolder && proposal && workspaceDestination) {
+        const producer = `${workspaceDestination.provider}/${workspaceDestination.model} (${workspaceDestination.endpoint})`;
+        isGranted = await permissionManager.checkPermission(tool.name, 'workspace:new-text',
+          `create one new text file drafted by ${producer}, without replacing any existing file`, context.signal, true, {
+            target: outputTarget(outputFolder, proposal), content: proposal.text,
+            followup: 'Allow once opens a desktop confirmation. The file is created only after you confirm there too.',
+          });
       } else if (isManualWordCount) {
         // Approval is tied to this local word-count run, not to any general
         // System permission, attachment access, or future workflow run.
@@ -261,6 +281,7 @@ export class ToolRegistry {
       if (attachment && (attachment !== findAttachment(input, context)
         || attachmentDestination !== context.attachmentDestination?.())) throw new Error('Attachment access changed. Select it again.');
       if (workspaceChanged()) throw new Error('Workspace selection or model destination changed. Request access again.');
+      if (outputChanged()) throw new Error('Output folder or model destination changed. Request access again.');
       if (!isGranted) {
         throw new PermissionDeniedError(`Permission denied for ${tool.name}`);
       }
@@ -284,7 +305,9 @@ export class ToolRegistry {
 
     const startTime = Date.now();
     try {
-      const result = await tool.execute(input, context);
+      const result = outputFolder && proposal
+        ? await commitNewText(outputFolder, proposal, context)
+        : await tool.execute(input, context);
       const duration_ms = Date.now() - startTime;
 
       await auditService.writeLog({
@@ -302,6 +325,9 @@ export class ToolRegistry {
       if (context.signal.aborted) return cancelled;
       if (workspaceChanged()) {
         return { success: false, output: null, error: 'Workspace selection or model destination changed. Request access again.', duration_ms };
+      }
+      if (outputChanged()) {
+        return { success: false, output: null, error: 'Output folder or model destination changed. Check the selected folder for any already confirmed file.', duration_ms };
       }
       if (attachment && (attachment !== findAttachment(input, context)
         || attachmentDestination !== context.attachmentDestination?.())) {

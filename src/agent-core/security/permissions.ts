@@ -12,6 +12,7 @@ export interface PermissionRequest {
   actionDescription: string;
   signal?: AbortSignal;
   onceOnly?: boolean;
+  preview?: { target: string; content: string; followup: string };
 }
 
 export type PermissionResponse = {
@@ -39,7 +40,7 @@ export class PermissionManager extends EventEmitter {
   // Hook for UI to listen and present the dialog
   // Event: 'request' (req: PermissionRequest, callback: (res: PermissionResponse) => void)
 
-  async checkPermission(toolName: string, category: string, actionDescription: string, signal?: AbortSignal, onceOnly = false): Promise<boolean> {
+  async checkPermission(toolName: string, category: string, actionDescription: string, signal?: AbortSignal, onceOnly = false, preview?: PermissionRequest['preview']): Promise<boolean> {
     if (signal?.aborted) return false;
     // 1. Check if 'always' granted
     const existing = Array.from(this.permissions.values()).find(
@@ -109,7 +110,7 @@ export class PermissionManager extends EventEmitter {
 
       let presented = false;
       try {
-        presented = this.emit('request', { toolName, category, actionDescription, signal, onceOnly }, respond);
+        presented = this.emit('request', { toolName, category, actionDescription, signal, onceOnly, preview }, respond);
       } catch {
         // A broken handler cannot grant permission or keep the request pending.
       }

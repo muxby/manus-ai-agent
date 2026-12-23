@@ -70,6 +70,15 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
            Manus wants to <strong className="text-text-primary">{currentRequest.req.actionDescription}</strong> using the <span className="font-mono text-accent-purple">{currentRequest.req.toolName}</span> tool.
         </p>
 
+        {currentRequest.req.preview && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
+           <p className="text-xs text-text-tertiary">Exact destination</p>
+           <p className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
+           <p className="text-xs text-text-tertiary">Full text preview</p>
+           <pre className="my-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-text-primary">
+             {currentRequest.req.preview.content || '[empty text file]'}
+           </pre>
+           <p className="text-xs text-text-tertiary">{currentRequest.req.preview.followup}</p>
+        </div>}
         <div className="grid grid-cols-1 gap-3">
            {!currentRequest.req.onceOnly && <>
            <button

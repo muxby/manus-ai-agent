@@ -5,6 +5,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { revokeSessionAttachments } from '../tools/attachments';
 import { revokeWorkspace } from '../tools/workspace';
+import { disconnectOutputFolder } from '../tools/workspace/output';
 
 export interface AgentSession {
   id: string;
@@ -51,6 +52,7 @@ export const useAgentStore = create<AgentState>()(
       deleteSession: (id) => {
         revokeSessionAttachments(id);
         revokeWorkspace(id);
+        void disconnectOutputFolder(id).catch(() => { /* native selection also ends when the app exits */ });
         set((state) => ({
           sessions: state.sessions.filter(s => s.id !== id),
           currentSessionId: state.currentSessionId === id ? null : state.currentSessionId,

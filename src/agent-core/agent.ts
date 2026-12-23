@@ -13,6 +13,7 @@ import { agentConfigService } from './AgentConfigService';
 import { parseReactStep } from './reactStep';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 import { attachmentFiles, ReadAttachmentTool } from '../tools/attachments';
+import { CreateWorkspaceTextTool, getOutputFolder } from '../tools/workspace/output';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
 
 export interface ReActStep {
@@ -65,6 +66,7 @@ export class Agent {
     // Use configurable working directory from sandbox config
     const toolContext: ToolContext = {
       sessionId: this.sessionId,
+      runId: context.runId,
       attachmentTaskId: context.attachmentTaskId,
       attachmentDestination: context.attachmentDestination,
       workspaceDestination: context.workspaceDestination,
@@ -90,8 +92,9 @@ export class Agent {
     }
 
     const systemPrompt = buildSystemPrompt(
-      this.registry.getAll().filter(tool => tool !== ReadAttachmentTool ||
-        attachmentFiles(this.sessionId, toolContext.attachmentTaskId).length > 0),
+      this.registry.getAll().filter(tool =>
+        (tool !== ReadAttachmentTool || attachmentFiles(this.sessionId, toolContext.attachmentTaskId).length > 0)
+        && (tool !== CreateWorkspaceTextTool || (!!toolContext.runId && !!getOutputFolder(this.sessionId)))),
       memories,
       null,
       '',

@@ -40,6 +40,8 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
+import { isTauri } from '@tauri-apps/api/core';
+import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder } from '../../tools/workspace/output';
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -338,6 +340,41 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [folderFeedback, setFolderFeedback] = useState('');
   const [, refreshFolder] = useState(0);
   const folder = getWorkspace(currentSessionId);
+  const outputFolder = getOutputFolder(currentSessionId);
+  const desktopOutput = isTauri();
+  const [outputNotice, setOutputNotice] = useState('');
+  const [choosingOutput, setChoosingOutput] = useState(false);
+  const pickOutput = async () => {
+    const owner = currentSessionId;
+    const sessionId = owner || crypto.randomUUID();
+    setChoosingOutput(true);
+    setOutputNotice('');
+    try {
+      const selected = await chooseOutputFolder(sessionId);
+      if (!selected) return;
+      if (useAgentStore.getState().currentSessionId !== owner) {
+        await disconnectOutputFolder(sessionId);
+        return;
+      }
+      if (!owner) {
+        addSession({ id: sessionId, title: 'Workspace output', status: 'idle', timestamp: Date.now() });
+        setCurrentSession(sessionId);
+      }
+      setEnabledContext(previous => previous.includes('workspace') ? previous : [...previous, 'workspace']);
+    } catch (err) {
+      setOutputNotice(typeof err === 'string' ? err : err instanceof Error ? err.message : 'The desktop output folder is unavailable.');
+    } finally {
+      refreshFolder(n => n + 1);
+      setChoosingOutput(false);
+    }
+  };
+  const forgetOutput = async () => {
+    if (!currentSessionId) return;
+    setOutputNotice('');
+    try { await disconnectOutputFolder(currentSessionId); }
+    catch { setOutputNotice('Output access ended in this view. Reopen the app to clear the desktop selection.'); }
+    finally { refreshFolder(n => n + 1); }
+  };
   const chooseFolder = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
     if (!files?.length) return;
@@ -754,13 +791,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const selectedContext = CONTEXT_OPTIONS.filter(option => enabledContext.includes(option.id));
 
   const applyAgentProfile = (profile: AgentProfile) => {
-    if (profile.defaultContext.length && !profile.defaultContext.includes('workspace')) forgetFolder();
+    if (profile.defaultContext.length && !profile.defaultContext.includes('workspace')) {
+      forgetFolder();
+      void forgetOutput();
+    }
     setActiveMode(profile.defaultMode);
     setEnabledContext(profile.defaultContext.length > 0 ? profile.defaultContext : ['workspace']);
   };
 
   const toggleContext = (id: string) => {
-    if (id === 'workspace' && enabledContext.includes(id) && enabledContext.length > 1) forgetFolder();
+    if (id === 'workspace' && enabledContext.includes(id) && enabledContext.length > 1) {
+      forgetFolder();
+      void forgetOutput();
+    }
     setEnabledContext(prev => {
       if (prev.includes(id)) {
         return prev.length === 1 ? prev : prev.filter(item => item !== id);
@@ -790,6 +833,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       'Enabled context:',
       ...contextLines,
       folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files.' : '',
+      outputFolder ? 'A desktop output folder is selected. For a requested new .txt file only, propose Workspace.createText with its simple name and text. It requires explicit approvals and cannot overwrite an existing file.' : '',
       attachedFiles.length > 0 ? 'Attached references:' : '',
       ...fileLines,
       attachedFiles.length > 0 ? 'Use Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.' : '',
@@ -1247,6 +1291,19 @@ ${objective}` +
                 <button type="button" className="underline" onClick={forgetFolder}>Disconnect folder</button>
               </>}
               {folderFeedback && <span role="status">{folderFeedback}</span>}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+              {desktopOutput ? <>
+                <button type="button" disabled={choosingOutput} onClick={() => void pickOutput()}
+                  className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50">
+                  <FolderOpen size={14} />{outputFolder ? 'Change output folder' : 'Choose output folder'}
+                </button>
+                {outputFolder && <>
+                  <span className="break-all">{outputFolder.target} · create new .txt only</span>
+                  <button type="button" className="underline" onClick={() => void forgetOutput()}>Disconnect output folder</button>
+                </>}
+              </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
+              {outputNotice && <span role="status">{outputNotice}</span>}
             </div>
             {attachmentNotice && <p role="status" className="text-xs text-text-tertiary">{attachmentNotice}</p>}
             {attachedFiles.length > 0 && (

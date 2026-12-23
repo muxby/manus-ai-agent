@@ -4,10 +4,13 @@
 
 mod agent_lifecycle;
 mod safe_archive;
+mod scoped_text;
+mod workspace_origin;
+mod workspace_output;
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use chrono::{Datelike, Timelike};
 
 // ─── Database State ───────────────────────────────────────────────────
@@ -1590,6 +1593,12 @@ fn main() {
             conn: Mutex::new(None),
         })
         .manage(AgentState::new())
+        .manage(workspace_output::WorkspaceOutputState::default())
+        .on_page_load(|window, payload| {
+            if window.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                window.state::<workspace_output::WorkspaceOutputState>().reset_window();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             // Database
             db_init,
@@ -1630,6 +1639,10 @@ fn main() {
             mouse_scroll,
             keyboard_type,
             keyboard_shortcut,
+            // Scoped output files
+            workspace_output::workspace_pick_output,
+            workspace_output::workspace_revoke_output,
+            workspace_output::workspace_create_new_text,
             // Agent
             agent_start,
             agent_abort,

@@ -79,6 +79,7 @@ export interface WorkspaceDestination {
 
 export interface ToolContext {
   sessionId: string;
+  runId?: string;
   attachmentTaskId?: string;
   attachmentDestination?: () => string | undefined;
   workspaceDestination?: () => WorkspaceDestination | undefined;
