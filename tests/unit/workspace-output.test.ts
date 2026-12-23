@@ -10,7 +10,8 @@ vi.mock('@tauri-apps/api/core', async importOriginal => ({
 vi.mock('../../src/lib/ipc', () => ({invoke: host.invoke}));
 
 import { permissionManager } from '../../src/agent-core/security/permissions';
-import { chooseOutputFolder, disconnectOutputFolder, newTextProposal } from '../../src/tools/workspace/output';
+import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, newTextProposal,
+  outputFolderCancelNotice, outputTarget, OUTPUT_MAX_FOLDER_UTF16 } from '../../src/tools/workspace/output';
 import { globalRegistry } from '../../src/tools/registry';
 import { auditService } from '../../src/agent-core/security/audit';
 
@@ -55,6 +56,61 @@ describe('workspace output frontend gate (desktop IPC fixture)', () => {
     expect(newTextProposal({name:'ok.txt',text:'é'.repeat(2049)})).toBeUndefined();
     expect(newTextProposal({name:'ok.txt',text:'a\0'})).toBeUndefined();
     expect(newTextProposal({name:'ok.txt',text,sessionId})).toBeUndefined();
+  });
+
+  it('caps the folder in UTF-16 units and revokes only the exact malformed return', async () => {
+    for (const target of [
+      '/' + 'a'.repeat(OUTPUT_MAX_FOLDER_UTF16 - 1),
+      '/' + '🌿'.repeat((OUTPUT_MAX_FOLDER_UTF16 - 1) / 2),
+    ]) {
+      host.invoke.mockResolvedValueOnce({id,target});
+      const selected = await chooseOutputFolder(sessionId);
+      expect(selected?.target).toHaveLength(OUTPUT_MAX_FOLDER_UTF16);
+      expect(outputTarget(selected!, {name:'a'.repeat(60)+'.txt',text})).toHaveLength(4096);
+      await disconnectOutputFolder(sessionId);
+      for (const invalidTarget of [target+'a', '/invalid\u202e', '/invalid\uD800']) {
+        host.invoke.mockClear();
+        host.invoke.mockResolvedValueOnce({id,target:invalidTarget});
+        await expect(chooseOutputFolder(sessionId)).rejects.toThrow(/shorter output folder/);
+        expect(getOutputFolder(sessionId)).toBeUndefined();
+        expect(host.invoke.mock.calls).toEqual([
+          ['workspace_pick_output',{sessionId}],
+          ['workspace_revoke_output',{sessionId,id}],
+        ]);
+      }
+    }
+    host.invoke.mockClear();
+    host.invoke.mockResolvedValueOnce({id:'-'.repeat(36),target:'/valid'});
+    await expect(chooseOutputFolder(sessionId)).rejects.toThrow(/Reopen the app/);
+    expect(host.invoke.mock.calls).toEqual([['workspace_pick_output',{sessionId}]]);
+  });
+
+  it('does not keep or misreport an output grant after replacement is cancelled', async () => {
+    await chooseOutputFolder(sessionId);
+    host.invoke.mockClear();
+    host.invoke.mockImplementationOnce(() => Promise.resolve())
+      .mockResolvedValueOnce(null);
+    await expect(chooseOutputFolder(sessionId)).resolves.toBeUndefined();
+    expect(getOutputFolder(sessionId)).toBeUndefined();
+    await expect(create()).resolves.toMatchObject({success:false,output:null});
+    expect(host.invoke.mock.calls).toEqual([
+      ['workspace_revoke_output',{sessionId,id}],
+      ['workspace_pick_output',{sessionId}],
+    ]);
+    expect(outputFolderCancelNotice(true)).toContain('disconnects the previous folder, even if you cancel');
+    expect(outputFolderCancelNotice(false)).toBe('No output folder selected.');
+  });
+
+  it('keeps malformed selections unavailable even if defensive revocation fails', async () => {
+    host.invoke.mockResolvedValueOnce({id,target:'/invalid\u202e'})
+      .mockRejectedValueOnce(Error('native bridge unavailable'));
+    await expect(chooseOutputFolder(sessionId)).rejects.toThrow(/Reopen the app/);
+    expect(getOutputFolder(sessionId)).toBeUndefined();
+    await expect(create()).resolves.toMatchObject({success:false,output:null});
+    expect(host.invoke.mock.calls).toEqual([
+      ['workspace_pick_output',{sessionId}],
+      ['workspace_revoke_output',{sessionId,id}],
+    ]);
   });
 
   it('sends no create request in a browser, in another session, or without consent', async () => {

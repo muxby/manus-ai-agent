@@ -1,7 +1,7 @@
 //! A write-only capability for creating one new small UTF-8 .txt file.
 //! No absolute paths, symlink traversal, or read/write/delete operations from an agent.
 use cap_std::ambient_authority;
-use crate::workspace_scope::consent_path;
+use crate::workspace_scope::consent_folder_path;
 use cap_std::fs::{Dir, OpenOptions};
 use same_file::Handle;
 use std::io::{self, Write};
@@ -66,9 +66,9 @@ impl OutputDirectory {
     // OS chooser. Subsequent creation uses this exact open directory rather
     // than looking up an absolute path again.
     pub fn open_selected(path: &Path) -> io::Result<Self> {
-        consent_path(path).map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
+        consent_folder_path(path).map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
         let display_path = path.canonicalize()?;
-        consent_path(&display_path).map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
+        consent_folder_path(&display_path).map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
         let handle = Dir::open_ambient_dir(&display_path, ambient_authority())?;
         let identity = Handle::from_file(handle.try_clone()?.into_std_file())?;
         Ok(Self { handle, identity, display_path })

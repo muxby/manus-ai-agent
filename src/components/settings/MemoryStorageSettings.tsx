@@ -1,160 +1,85 @@
-
-
-
-import React, { useMemo } from 'react';
+import React, { useState } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
-import { Database, Trash2, DownloadCloud, Gauge } from 'lucide-react';
-import { invoke } from '../../lib/tauri';
+import { MAX_MEMORY_NOTES, MAX_MEMORY_NOTE_BYTES, MAX_MEMORY_TITLE_BYTES, memoryTextBytes, useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
+
+const field = 'w-full min-w-0 rounded-lg border border-border-subtle bg-bg-secondary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-purple/40';
+const button = 'rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-sm text-text-secondary hover:border-accent-purple/30 disabled:opacity-40';
 
 export const MemoryStorageSettings: React.FC<{ searchQuery: string }> = ({ searchQuery }) => {
-  const items = [
-    { id: 'storage', text: 'Storage Usage SVG chart size capacity memory db' },
-    { id: 'vector', text: 'Clear Vector Memory embeddings documents knowledge base' },
-    { id: 'artifacts', text: 'Clear All Artifacts files downloads outputs images' },
-    { id: 'export', text: 'Export All Sessions backup zip archive download' },
-    { id: 'vacuum', text: 'Vacuum Database sqlite reclaim space optimize' }
-  ];
-
-  const matches = useSettingsFilter(items, searchQuery);
-  const isVisible = matches.size > 0;
-
-  // Mock sizes in MB
-  const sizes = [
-    { label: 'SQLite DB', value: 45, color: '#8b5cf6' },
-    { label: 'Vector Store', value: 120, color: '#3b82f6' },
-    { label: 'Artifacts', value: 340, color: '#10b981' },
-    { label: 'Model Cache', value: 85, color: '#fbbf24' },
-  ];
-  const total = sizes.reduce((acc, s) => acc + s.value, 0);
-
-  const StorageChart = () => {
-    let currentX = 0;
-    return (
-      <div className="w-full flex flex-col gap-3">
-        <svg width="100%" height="24" className="w-full rounded-md overflow-hidden bg-bg-tertiary">
-           {sizes.map((s, i) => {
-             const width = (s.value / total) * 100;
-             const x = currentX;
-             currentX += width;
-             return (
-               <rect
-                 key={s.label}
-                 x={`${x}%`}
-                 y="0"
-                 width={`${width}%`}
-                 height="24"
-                 fill={s.color}
-                 className="transition-all hover:opacity-80"
-               >
-                  <title>{s.label}: {s.value}MB</title>
-               </rect>
-             );
-           })}
-        </svg>
-        <div className="flex flex-wrap items-center gap-4 text-xs font-medium">
-           {sizes.map(s => (
-             <div key={s.label} className="flex items-center gap-1.5">
-               <div className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: s.color }} />
-               <span className="text-text-secondary">{s.label}</span>
-               <span className="text-text-tertiary font-mono">{s.value}MB</span>
-             </div>
-           ))}
-           <div className="ml-auto text-text-primary font-bold">Total: {total}MB</div>
-        </div>
-      </div>
-    );
+  const matches = useSettingsFilter([
+    {id:'storage', text:'Local memory storage notes bytes profile search index disk usage database vector'},
+    {id:'notes', text:'Manual memory notes add edit delete remove saved local text'}
+  ], searchQuery);
+  const {documents,saveMemoryNote,removeMemoryNote} = useWorkspaceIndexStore();
+  const notes = documents.filter(document => document.source === 'memory');
+  const bytes = notes.reduce((total, note) => total + memoryTextBytes(note.title) + memoryTextBytes(note.content), 0);
+  const indexedCount = documents.length - notes.length;
+  const [editing, setEditing] = useState<string>();
+  const [title,setTitle] = useState('');
+  const [content,setContent] = useState('');
+  const [deleting,setDeleting] = useState<string>();
+  const [status,setStatus] = useState('');
+  const reset = () => {setEditing(undefined);setTitle('');setContent('');};
+  const save = () => {
+    try {
+      saveMemoryNote(title,content,editing);
+      reset();setStatus(editing ? 'Memory note updated.' : 'Memory note added.');
+    } catch (error) {setStatus(error instanceof Error ? error.message : 'Could not save the memory note.');}
   };
-
   return (
-    <SettingsSection title="Memory & Storage" isVisible={isVisible}>
-
-      <SettingRow
-        title="Storage Breakdown"
-        description="Current disk space used by Manus across databases and files."
-        isMatch={matches.has('storage')} searchQuery={searchQuery}
-      >
-         <div className="w-full px-2 mt-2" style={{minWidth: '250px'}}>
-            <StorageChart />
-         </div>
-      </SettingRow>
-
-      <SettingRow
-        title="Vector Knowledge Base"
-        description="The LanceDB vector store powers semantic search. Clearing it will make the agent forget indexed documents."
-        isMatch={matches.has('vector')} searchQuery={searchQuery}
-      >
-        <button className="flex items-center justify-center gap-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 font-semibold py-1.5 px-4 rounded-lg transition-colors border border-red-500/20 w-full">
-          <Trash2 size={14} />
-          <span className="text-sm">Clear Vectors</span>
-        </button>
-      </SettingRow>
-
-      <SettingRow
-        title="Generated Artifacts"
-        description="Delete all files generated or downloaded by the agent during sessions."
-        isMatch={matches.has('artifacts')} searchQuery={searchQuery}
-      >
-        <button className="flex items-center justify-center gap-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 font-semibold py-1.5 px-4 rounded-lg transition-colors border border-red-500/20 w-full">
-          <Trash2 size={14} />
-          <span className="text-sm">Clear Artifacts</span>
-        </button>
-      </SettingRow>
-
-      <SettingRow
-        title="Session Backup"
-        description="Export a ZIP file containing the SQLite database and all artifacts."
-        isMatch={matches.has('export')} searchQuery={searchQuery}
-      >
-        <button className="flex items-center justify-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-semibold py-1.5 px-4 rounded-lg transition-colors w-full">
-          <DownloadCloud size={14} />
-          <span className="text-sm">Export Sessions</span>
-        </button>
-      </SettingRow>
-
-      <SettingRow
-        title="Database Optimization"
-        description="Reclaim unused disk space by running SQLite VACUUM."
-        isMatch={matches.has('vacuum')} searchQuery={searchQuery}
-      >
-        <button className="flex items-center justify-center gap-2 bg-bg-tertiary hover:bg-bg-secondary border border-border-subtle text-text-secondary font-semibold py-1.5 px-4 rounded-lg transition-colors w-full">
-          <Gauge size={14} />
-          <span className="text-sm">Vacuum DB</span>
-        </button>
-      </SettingRow>
-
-      <div className="mt-8 pt-8 border-t border-border-subtle">
-        <h3 className="text-sm font-bold tracking-tight mb-4 text-text-primary">Indexed Documents (Vector Store)</h3>
-        <div className="bg-bg-tertiary border border-border-subtle rounded-xl overflow-hidden">
-          <table className="w-full text-left text-sm">
-             <thead className="bg-bg-secondary/50 border-b border-border-subtle text-text-tertiary text-xs uppercase tracking-wider font-semibold">
-               <tr>
-                 <th className="px-4 py-3 font-medium">Document Source</th>
-                 <th className="px-4 py-3 font-medium text-right">Chunks</th>
-                 <th className="px-4 py-3 font-medium w-16 text-center">Action</th>
-               </tr>
-             </thead>
-             <tbody className="divide-y divide-border-subtle/50">
-               {[
-                 { id: '1', name: 'react-docs.pdf', chunks: 142 },
-                 { id: '2', name: 'NVIDIA_10k_2023.pdf', chunks: 589 },
-                 { id: '3', name: 'https://docs.anthropic.com/claude', chunks: 84 },
-               ].map(doc => (
-                 <tr key={doc.id} className="group hover:bg-bg-secondary/30 transition-colors">
-                    <td className="px-4 py-3 text-text-primary font-medium font-mono text-xs">{doc.name}</td>
-                    <td className="px-4 py-3 text-right text-text-secondary">{doc.chunks}</td>
-                    <td className="px-4 py-3 text-center">
-                      <button className="p-1.5 text-text-tertiary hover:bg-red-500/10 hover:text-red-500 rounded transition-colors w-full flex justify-center mx-auto">
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
-                 </tr>
-               ))}
-             </tbody>
-          </table>
+    <SettingsSection title="Memory & Storage" isVisible={matches.size>0}>
+      <SettingRow title="Saved memory notes" description="Actual count and UTF-8 size of titles and note text in this app profile; not disk space or database size."
+        isMatch={matches.has('storage')} searchQuery={searchQuery}>
+        <div className="text-right text-sm text-text-secondary">
+          <div>{notes.length} {notes.length===1?'note':'notes'} · {bytes.toLocaleString('en-US')} bytes</div>
+          <div className="text-xs text-text-tertiary">{indexedCount} other saved search {indexedCount===1?'record':'records'}</div>
         </div>
-      </div>
-
+      </SettingRow>
+      {matches.has('storage') && <p className="rounded-lg border border-border-subtle p-3 text-xs text-text-tertiary">
+        Physical disk, vector databases, model caches and artifacts are not measured or managed here.
+        No vector search or automatic model memory retrieval is enabled by this page.
+      </p>}
+      {matches.has('notes') && <div role="group" aria-label="Manage manual memory notes" className="space-y-3 rounded-lg border border-border-subtle p-4">
+        <h3 className="font-semibold text-sm text-text-primary">Manual memory notes</h3>
+        <p className="text-xs text-text-tertiary leading-relaxed">
+          Notes are stored in this local app or browser profile, shared across its sessions, and searchable in Operations Center.
+          They are not encrypted here, not included in saved chat exports, and not available to the agent. Copy a note into a task yourself only when you want to share it.
+          Do not put passwords or other secrets here. Removing a note is not secure erasure.
+        </p>
+        <label className="block space-y-1 text-xs text-text-secondary">Memory title
+          <input className={field} value={title} onChange={event=>setTitle(event.target.value)} />
+        </label>
+        <label className="block space-y-1 text-xs text-text-secondary">Memory text
+          <textarea className={field} value={content} rows={4} onChange={event=>setContent(event.target.value)} />
+        </label>
+        <p className="text-xs text-text-tertiary">{memoryTextBytes(title)} / {MAX_MEMORY_TITLE_BYTES} title bytes · {memoryTextBytes(content)} / {MAX_MEMORY_NOTE_BYTES} note bytes · Note limit: {MAX_MEMORY_NOTES}.</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={button} disabled={!content.trim()} onClick={save}>{editing?'Save changes':'Add memory note'}</button>
+          {editing && <button type="button" className={button} onClick={()=>{reset();setStatus('Edit cancelled.');}}>Cancel edit</button>}
+        </div>
+        {status && <p role="status" className="text-xs text-text-secondary">{status}</p>}
+        {notes.length===0 && <p className="text-sm text-text-tertiary">No manual memory notes saved.</p>}
+        <div className="space-y-3">
+          {notes.map(note=><article key={note.id} aria-label={note.title} className="space-y-2 rounded-lg border border-border-subtle bg-bg-secondary/50 p-3">
+            <h4 className="break-words text-sm font-semibold text-text-primary">{note.title}</h4>
+            <p className="whitespace-pre-wrap break-words text-xs text-text-secondary">{note.content}</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={button} onClick={()=>{setDeleting(undefined);setEditing(note.id);setTitle(note.title);setContent(note.content);setStatus('Editing selected memory note.');}}>Edit</button>
+              <button type="button" className={button} onClick={()=>setDeleting(note.id)}>Remove</button>
+            </div>
+            {deleting===note.id && <div className="space-y-2 rounded-lg border border-red-500/30 p-2">
+              <p className="text-xs text-text-secondary">Remove this note from the local profile?</p>
+              <div className="flex gap-2">
+                <button type="button" className={button} onClick={()=>{
+                  try {removeMemoryNote(note.id);if(editing===note.id)reset();setDeleting(undefined);setStatus('Memory note removed.');}
+                  catch {setStatus('Could not remove the memory note.');}
+                }}>Confirm removal</button>
+                <button type="button" className={button} onClick={()=>setDeleting(undefined)}>Keep note</button>
+              </div>
+            </div>}
+          </article>)}
+        </div>
+      </div>}
     </SettingsSection>
   );
 };
-

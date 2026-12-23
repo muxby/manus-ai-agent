@@ -214,7 +214,7 @@ const Editor = () => {
                      <Settings2 size={14}/> Manual workflow
                    </div>
                    <p id="workflow-run-requirements" className="text-[10px]">
-                     {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} local steps. Word count goes last. Each step needs approval; no AI model is used.`}
+                     {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} local steps. Fork text into branches with one parent per step. Word count ends its branch. Steps run one-by-one with approval; no AI model is used.`}
                    </p>
                    <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>
                    <textarea
@@ -230,12 +230,28 @@ const Editor = () => {
                      {running ? (progress ? `Step ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.` : 'Preparing workflow…') :
                        result?.status === 'done' ? `Word count: ${result.words}` :
                        result?.status === 'cancelled' ? 'Workflow cancelled. No result was produced.' :
-                       result?.status === 'failed' ? result.message : result?.status === 'text' ? 'Workflow completed.' : ''}
+                       result?.status === 'failed' ? result.message :
+                       result?.status === 'branches' ? `Workflow completed with ${result.outputs.length} branch outputs.` :
+                       result?.status === 'text' ? 'Workflow completed.' : ''}
                    </p>
                    {result?.status === 'text' && (
                      <pre aria-label="Final text" className="nowheel max-h-28 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-bg-primary p-2">
                        {result.output || '(empty text)'}
                      </pre>
+                   )}
+                   {result?.status === 'branches' && (
+                     <div aria-label="Final branch results" className="nowheel max-h-44 overflow-y-auto space-y-2">
+                       {result.outputs.map(output => (
+                         <section key={output.step} className="rounded border border-border-subtle bg-bg-primary p-2">
+                           <p className="text-[10px] font-bold">Step {output.step}: {output.label}</p>
+                           {output.status === 'done' ? (
+                             <p className="mt-1">Word count: {output.words}</p>
+                           ) : (
+                             <pre className="mt-1 whitespace-pre-wrap break-all">{output.output || '(empty text)'}</pre>
+                           )}
+                         </section>
+                       ))}
+                     </div>
                    )}
                    <p className="text-[10px] text-text-tertiary">Run text isn’t saved. Scheduling and webhooks aren’t available.</p>
                </Panel>

@@ -5,6 +5,17 @@ import type { Tool, ToolContext, ToolResult } from '../types';
 type OutputGrant = { readonly sessionId: string; readonly id: string; readonly target: string };
 export type NewTextProposal = { readonly name: string; readonly text: string };
 export const OUTPUT_MAX_BYTES = 4096;
+// Keep this limit aligned with workspace_scope.rs. A separator and a maximum
+// 64-character .txt basename must fit in the destination preview.
+export const OUTPUT_MAX_FOLDER_UTF16 = 4096 - 65;
+const nativeSelectionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ambiguousPath = /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\uD800-\uDFFF]/u;
+
+export function outputFolderCancelNotice(replacedSelection: boolean) {
+  return replacedSelection
+    ? 'No output folder selected. Changing folders disconnects the previous folder, even if you cancel.'
+    : 'No output folder selected.';
+}
 let access: OutputGrant | undefined;
 let choosing = false;
 const listeners = new Set<() => void>();
@@ -31,9 +42,21 @@ export async function chooseOutputFolder(sessionId: string) {
     if (access) await disconnectOutputFolder(access.sessionId);
     const result = await invoke<{ id: string; target: string } | null>('workspace_pick_output', { sessionId });
     if (!result) return;
-    if (typeof result.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(result.id)
-      || typeof result.target !== 'string' || !result.target || result.target.length > 4096) {
-      throw Error('The desktop folder picker did not return a valid selection.');
+    const validId = typeof result.id === 'string' && nativeSelectionId.test(result.id);
+    if (!validId || typeof result.target !== 'string' || !result.target
+      || result.target.length > OUTPUT_MAX_FOLDER_UTF16 || ambiguousPath.test(result.target)) {
+      // A native picker might already have installed a selection. Clear only
+      // the exact returned session/ID; a stale response cannot revoke another.
+      if (validId) {
+        try {
+          await invoke<void>('workspace_revoke_output', { sessionId, id: result.id });
+        } catch {
+          throw Error('No valid output folder selected. Reopen the app to clear the desktop selection.');
+        }
+      } else {
+        throw Error('No valid output folder selected. Reopen the app to clear the desktop selection.');
+      }
+      throw Error('Choose a shorter output folder with a valid Unicode path and no control or directional formatting characters.');
     }
     const grant = { sessionId, id: result.id, target: result.target };
     setOutputGrant(grant);

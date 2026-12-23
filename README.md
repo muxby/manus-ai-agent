@@ -66,9 +66,9 @@ Folder names must have a Unicode path without control or directional formatting 
 
 ## Local text workflows
 
-Open **Workflows**. The sample counts words. For a richer workflow, draw one chain from **Text input** through **Normalize whitespace** and/or **Create slug**, with an optional **Word count** at the end. For example, `Text input → Normalize whitespace → Create slug` turns a pasted heading into a URL-friendly slug.
+Open **Workflows**. The sample counts words. For a richer workflow, draw a chain or fork from **Text input**, using **Normalize whitespace** and/or **Create slug** in each branch, with an optional **Word count** terminating a branch. For example, `Text input → Normalize whitespace → Create slug` turns a pasted heading into a URL-friendly slug.
 
-**Run Now** starts the chain. Each step requires its own one-time approval; denying or stopping a later step discards the final output. The editor accepts up to six steps after the input, with no branching or cycles. These tools run locally and do not call a model, shell, or external service. **Save** stores the diagram on this device only, not the submitted text or result. Diagram-only nodes, schedules, and webhooks do not execute.
+**Run Now** starts the workflow. Each step requires its own one-time approval; denying or stopping any step discards all outputs, including previously computed branches. The editor accepts up to six total steps after the input. A text-producing step can feed several branches; each receiving step must have exactly one parent. Ready steps execute sequentially in stable node-ID order, independent of layout or edge insertion order. Merging branches and cycles are not supported. A completed fork shows each terminal branch result separately. These tools run locally and do not call a model, shell, or external service. **Save** stores the diagram on this device only, not the submitted text or result. Diagram-only nodes, schedules, and webhooks do not execute.
 
 ## Project checks
 

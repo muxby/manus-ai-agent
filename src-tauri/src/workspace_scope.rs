@@ -2,6 +2,18 @@
 use crate::agent_lifecycle::RunGate;
 use std::path::Path;
 
+// The renderer counts UTF-16 code units. Reserve one separator and the
+// longest permitted ASCII basename (60 characters plus ".txt").
+pub const MAX_OUTPUT_FOLDER_UTF16: usize = 4096 - 65;
+
+pub fn consent_folder_path(path: &Path) -> Result<&str, &'static str> {
+    let text = consent_path(path)?;
+    if text.encode_utf16().take(MAX_OUTPUT_FOLDER_UTF16 + 1).count() > MAX_OUTPUT_FOLDER_UTF16 {
+        return Err("Choose a shorter output folder path.");
+    }
+    Ok(text)
+}
+
 pub struct WorkspaceWriteScope<'a> {
     pub run_id: &'a str,
     pub session_id: &'a str,
@@ -80,6 +92,19 @@ mod tests {
     fn display_preserves_ordinary_unicode_and_literal_percent() {
         let text = "Café/کراچی/100% finished";
         assert_eq!(consent_path(Path::new(text)), Ok(text));
+    }
+
+    #[test]
+    fn folder_limit_counts_utf16_and_reserves_room_for_the_longest_file_name() {
+        for at_limit in [
+            "a".repeat(MAX_OUTPUT_FOLDER_UTF16),
+            format!("{}a", "🌿".repeat(MAX_OUTPUT_FOLDER_UTF16 / 2)),
+        ] {
+            assert_eq!(at_limit.encode_utf16().count(), MAX_OUTPUT_FOLDER_UTF16);
+            assert!(consent_folder_path(Path::new(&at_limit)).is_ok());
+            assert!(consent_folder_path(Path::new(&format!("{at_limit}a"))).is_err());
+        }
+        assert!(consent_folder_path(Path::new("drafts\u{202e}notes")).is_err());
     }
 
     #[test]
