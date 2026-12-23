@@ -2,6 +2,7 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Search, X, ChevronUp, ChevronDown, TextSearch } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { MessageSearchHighlight } from './MessageSearchHighlight';
 
 interface MessageSearchProps {
   onSearch: (query: string) => { messageId: string; content: string; index: number }[];
@@ -144,9 +145,9 @@ export const MessageSearch: React.FC<MessageSearchProps> = ({
                       }
                     `}
                   >
-                    <div className="truncate" dangerouslySetInnerHTML={{
-                      __html: highlightMatch(result.content, query)
-                    }} />
+                    <div className="truncate">
+                      <MessageSearchHighlight text={result.content} query={query} />
+                    </div>
                   </button>
                 ))}
               </motion.div>
@@ -172,14 +173,5 @@ export const MessageSearch: React.FC<MessageSearchProps> = ({
     </AnimatePresence>
   );
 };
-
-function highlightMatch(text: string, query: string): string {
-  const regex = new RegExp(`(${escapeRegex(query)})`, 'gi');
-  return text.replace(regex, '<mark class="bg-accent-purple/30 text-accent-purple rounded px-0.5">$1</mark>');
-}
-
-function escapeRegex(string: string): string {
-  return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 export default MessageSearch;
