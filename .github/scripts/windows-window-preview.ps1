@@ -29,6 +29,8 @@ public static class ManusWindowPreviewSmokeNative {
     private static extern int GetClassNameW(IntPtr hwnd, StringBuilder text, int capacity);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
     [DllImport("user32.dll")] private static extern uint IsDlgButtonChecked(IntPtr hwnd, int id);
     [DllImport("user32.dll", SetLastError=true, ExactSpelling=true)]
@@ -44,6 +46,13 @@ public static class ManusWindowPreviewSmokeNative {
     private static string Class(IntPtr hwnd) {
         var text = new StringBuilder(128);
         return GetClassNameW(hwnd, text, text.Capacity) > 0 ? text.ToString() : "";
+    }
+
+    public static bool IsReadyOwner(int appPid, IntPtr owner) {
+        uint ownerPid;
+        return owner != IntPtr.Zero && IsWindow(owner) && IsWindowVisible(owner) &&
+            IsWindowEnabled(owner) && GetWindowThreadProcessId(owner, out ownerPid) != 0 &&
+            ownerPid == appPid && GetForegroundWindow() == owner;
     }
 
     public static bool IsPreviewDialog(int appPid, IntPtr owner, IntPtr dialog) {
@@ -188,24 +197,46 @@ function Find-PreviewName($root, [string]$name) {
 function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     $report.capture_status = 'running'
     $report.capture_method = 'app-owned Windows modal UIA; real WGC snapshot; packaged local English OCR'
+    $report.capture_picker_attempts = @()
     $nativeChoice = 'Choose a Windows window (11 24H2+)'
     $imageName = 'Local snapshot of the chosen window'
     $recognizedName = 'Recognized window text'
     $changedName = 'That window closed, moved, or changed. Choose it again while it is visible.'
     $unsupportedName = 'Native capture needs Windows 11 24H2 or newer and a graphics session that supports single-window sharing.'
 
-    function PreviewDialog {
+    # Report only fixed codes for known app errors. Never enumerate unrelated
+    # foreground titles or copy arbitrary accessibility text into the report.
+    $pickerErrors = [ordered]@{
+        'unsupported-session' = $unsupportedName
+        'main-window-not-foreground' = 'Open the local window picker from the focused Manus window.'
+        'main-window-unavailable' = 'The Manus window is no longer available.'
+        'main-window-handle-unavailable' = 'The Manus window handle is unavailable.'
+        'previous-picker-open' = 'Dismiss the previous window picker before trying again.'
+        'capture-restart-required' = 'Windows did not confirm capture stopped. Close and reopen Manus before taking another snapshot.'
+        'catalog-unavailable' = 'Windows could not list application windows for this picker.'
+        'catalog-empty' = 'No visible eligible application window is open.'
+        'native-dialog-failed' = 'The native window picker could not open.'
+        'native-dialog-missing-result' = 'The picker closed without a result.'
+    }
+
+    function PreviewDialog([ValidateSet('cancel','no-selection','selected-window','closed-target')][string]$case) {
+        $attempt = [ordered]@{case=$case; phase='waiting-for-web-control'; foreground_owner=$false; pending_ui_seen=$false}
+        $report.capture_picker_attempts += $attempt
         $button = Until {
             $candidate = Find-PreviewName $root $nativeChoice
             if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
         } 'enabled Windows window picker after the process status check' 12
-        $button.SetFocus() # UIA for this one owned button; no pointer, keystrokes or global injection.
+        $attempt.phase = 'waiting-for-foreground-owner'
+        # Focus only the already rooted control. Never activate an arbitrary
+        # HWND; the exact visible and enabled Manus owner must be foreground.
+        $button.SetFocus()
+        [void](Until {
+            $attempt.foreground_owner = [ManusWindowPreviewSmokeNative]::IsReadyOwner($app.Id, $owner)
+            $attempt.foreground_owner
+        } 'exact Manus main window in foreground before opening the picker' 4)
+        $attempt.phase = 'waiting-for-owned-dialog'
         Press $button
         Until {
-            if (Find-PreviewName $root $unsupportedName) {
-                $report.capture_status = 'blocked: interactive WGC is unavailable on this hosted image'
-                throw $unsupportedName
-            }
             $dialogs=@([ManusWindowPreviewSmokeNative]::OwnedDialogs($app.Id, $owner))
             if ($dialogs.Count -gt 1) { throw 'More than one exact owned Manus native task dialog was found.' }
             if ($dialogs.Count -eq 1) {
@@ -213,7 +244,19 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
                 if ($null -eq $element -or $element.Current.ProcessId -ne $app.Id) {
                     throw 'UI Automation could not verify the owned native dialog belongs to Manus.'
                 }
+                $attempt.phase = 'verified-owned-dialog'
                 return $dialogs[0]
+            }
+            $pending = Find-PreviewName $root 'Choose one application window in the system picker. To stop before choosing, cancel the picker itself.'
+            if ($pending) { $attempt.pending_ui_seen = $true }
+            foreach ($entry in $pickerErrors.GetEnumerator()) {
+                if (Find-PreviewName $root $entry.Value) {
+                    $attempt.phase = $entry.Key
+                    if ($entry.Key -eq 'unsupported-session') {
+                        $report.capture_status = 'blocked: interactive WGC is unavailable on this hosted image'
+                    }
+                    throw ('Native picker did not open: ' + $entry.Key)
+                }
             }
         } 'owned native consent dialog (or explicit unsupported result)' 14
     }
@@ -268,13 +311,13 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
 
     try {
         Press (Button $root 'Window preview')
-        $dialog = PreviewDialog
+        $dialog = PreviewDialog 'cancel'
         PreviewPress $dialog $false
         [void](Until { Find-PreviewName $root 'Window selection cancelled. Nothing was captured.' } 'local cancellation acknowledgement')
         PreviewNoFrame
         Passed 'WGC cancellation did not create an image or text'
 
-        $dialog = PreviewDialog
+        $dialog = PreviewDialog 'no-selection'
         PreviewPress $dialog $true
         [void](Until { Find-PreviewName $root 'No window was selected. Nothing was captured.' } 'explicit no-selection refusal')
         PreviewNoFrame
@@ -283,7 +326,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if (-not [ManusWindowPreviewSmokeNative]::DecoyCoversTarget($fixtures.TargetHandle,$fixtures.DecoyHandle)) {
             throw 'Cannot prove target is covered by the disposable decoy before capture.'
         }
-        $dialog = PreviewDialog
+        $dialog = PreviewDialog 'selected-window'
         PreviewSelectTarget $dialog
         if (-not [ManusWindowPreviewSmokeNative]::DecoyCoversTarget($fixtures.TargetHandle,$fixtures.DecoyHandle)) {
             throw 'The target was no longer occluded at capture confirmation.'
@@ -296,7 +339,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if ($proof -match 'DECOY|8036') { throw 'The selected-window frame contained decoy text.' }
         Passed 'WGC read the covered target text, not the topmost decoy text'
 
-        $dialog = PreviewDialog
+        $dialog = PreviewDialog 'closed-target'
         PreviewSelectTarget $dialog
         [void]$fixtures.Target.CloseMainWindow()
         if (-not $fixtures.Target.WaitForExit(5000)) { throw 'Fixture target did not close before capture confirmation.' }

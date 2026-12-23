@@ -23,7 +23,7 @@ use windows::{
                 TDF_NO_DEFAULT_RADIO_BUTTON, TDF_POSITION_RELATIVE_TO_WINDOW,
             },
             WindowsAndMessaging::{
-                GetClassNameW, GetShellWindow, GetWindowTextLengthW, GetWindowTextW,
+                GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowTextLengthW, GetWindowTextW,
                 GetWindowThreadProcessId, IsIconic, IsWindow,
             },
         },
@@ -184,13 +184,27 @@ fn verify_supported() -> Result<(), &'static str> {
     if supported { Ok(()) } else { Err(UNAVAILABLE) }
 }
 
-/// Run on the application's Windows UI thread. Titles never leave this dialog.
-pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection>, &'static str> {
-    verify_supported()?;
-    let owner = HWND(owner as *mut c_void);
-    if !unsafe { IsWindow(Some(owner)).as_bool() } {
+fn verify_foreground_owner(owner: HWND) -> Result<(), &'static str> {
+    let mut owner_process = 0;
+    if !unsafe { IsWindow(Some(owner)).as_bool() }
+        || unsafe { GetWindowThreadProcessId(owner, Some(&mut owner_process)) } == 0
+        || owner_process != std::process::id()
+    {
         return Err("The Manus window is no longer available.");
     }
+    if unsafe { GetForegroundWindow() } != owner {
+        return Err("Open the local window picker from the focused Manus window.");
+    }
+    Ok(())
+}
+
+/// Run on the application's Windows UI thread. Titles never leave this dialog.
+pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection>, &'static str> {
+    let owner = HWND(owner as *mut c_void);
+    // Check the actual top-level owner, not cached keyboard focus on the
+    // parent: the focused receiver can be a WebView2 child after Cancel.
+    verify_foreground_owner(owner)?;
+    verify_supported()?;
     let candidates: Vec<_> = Window::enumerate()
         .map_err(|_| "Windows could not list application windows for this picker.")?
         .into_iter()
@@ -233,6 +247,7 @@ pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection
         ..Default::default()
     };
     let (mut pressed, mut option) = (0, 0);
+    verify_foreground_owner(owner)?;
     // SAFETY: Native strings and button arrays outlive the synchronous modal.
     unsafe { TaskDialogIndirect(&options, Some(&mut pressed), Some(&mut option), None) }
         .map_err(|_| "The native window picker could not open.")?;

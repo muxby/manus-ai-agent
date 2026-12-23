@@ -40,13 +40,15 @@ pub async fn capture_native_window_preview(window: WebviewWindow) -> Result<Resp
     {
         use manus_windows_window_preview::{capture_once, choose_once, reserve_capture};
 
-        if !trusted_preview_window(&window) || !window.is_focused().unwrap_or(false) {
+        if !trusted_preview_window(&window) {
             return Err("Open the local window picker from the focused Manus window.".into());
         }
         let reservation = reserve_capture().map_err(str::to_owned)?;
         let owner = window.hwnd().map_err(|_| "The Manus window handle is unavailable.".to_owned())?.0 as isize;
         let (send, receive) = tokio::sync::oneshot::channel();
         window.run_on_main_thread(move || {
+            // The native picker verifies the exact OS foreground owner here.
+            // WebView2 can restore child focus without a new parent focus event.
             let selection = choose_once(owner, &reservation);
             let _ = send.send((reservation, selection));
         }).map_err(|_| "The Manus window is no longer available.".to_owned())?;
