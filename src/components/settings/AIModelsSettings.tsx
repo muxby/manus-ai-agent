@@ -3,7 +3,9 @@
 import React, { useState, useEffect } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import { Network, Zap, CheckCircle2, ChevronRight, Activity } from 'lucide-react';
-import { useSettingsStore, getApiKey } from '../../store/useSettingsStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { secretManager } from '../../secrets/SecretManager';
+import { checkModelSetup, type ModelSetupResult } from './checkModelSetup';
 
 export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
   searchQuery,
@@ -16,13 +18,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
   const [fastModel, setFastModel] = useState('gpt-4o-mini');
   const [localModels, setLocalModels] = useState<string[]>([]);
   const [isRefreshingLocal, setIsRefreshingLocal] = useState(false);
-  const [testResult, setTestResult] = useState<{
-    latency: number;
-    success: boolean;
-    msg: string;
-  } | null>(null);
-  const [isTesting, setIsTesting] = useState(false);
-
+  const [scanStatus, setScanStatus] = useState('');
   useEffect(() => {
     const model = modelConfig?.provider === 'ollama'
       ? `local:${modelConfig?.model ?? 'llama3.2'}`
@@ -32,24 +28,30 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
 
   const scanLocalModels = async () => {
     setIsRefreshingLocal(true);
+    setScanStatus('');
     try {
       const resp = await fetch('http://localhost:11434/api/tags');
-      if (resp.ok) {
-        const data = await resp.json();
-        setLocalModels(
-          (data.models as { name: string }[])?.map((m) => m.name) ?? []
-        );
-      }
+      if (!resp.ok) throw new Error('Local model list unavailable');
+      const data = await resp.json();
+      if (!Array.isArray(data?.models)) throw new Error('Invalid model list');
+      const names: string[] = [...new Set<string>(
+        data.models.flatMap((m: {name?: unknown} | null) =>
+          typeof m?.name === 'string' && m.name.trim() ? [m.name] : [])
+      )];
+      setLocalModels(names);
+      setScanStatus(names.length ? `Found ${names.length} local model(s).` : 'No local models were listed.');
     } catch {
       setLocalModels([]);
+      setScanStatus('Could not list models at localhost:11434.');
     } finally {
       setIsRefreshingLocal(false);
     }
   };
 
-  useEffect(() => {
-    scanLocalModels();
-  }, []);
+  const selectedLocalModel = primaryModel.startsWith('local:') ? primaryModel.slice(6) : '';
+  const localOptions = selectedLocalModel && !localModels.includes(selectedLocalModel)
+    ? [selectedLocalModel, ...localModels]
+    : localModels;
 
   const handlePrimaryChange = (model: string) => {
     setPrimaryModel(model);
@@ -89,7 +91,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
     },
     {
       id: 'test',
-      text: 'Test Connection ping latency say hello api test',
+      text: 'Check Model Configuration local API key setup test connection availability',
     },
     {
       id: 'fallback',
@@ -103,34 +105,6 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
 
   const matches = useSettingsFilter(items, searchQuery);
   const isVisible = matches.size > 0;
-
-  const testConnection = async () => {
-    setIsTesting(true);
-    setTestResult(null);
-    const start = Date.now();
-    try {
-      const provider = modelConfig?.provider ?? 'anthropic';
-      const apiKey = await getApiKey(provider);
-      if (!apiKey) {
-        throw new Error('No API key configured for this provider.');
-      }
-      // Minimal round-trip test
-      await new Promise((r) => setTimeout(r, 600));
-      setTestResult({
-        latency: Date.now() - start,
-        success: true,
-        msg: `${provider} responded successfully.`,
-      });
-    } catch (e: any) {
-      setTestResult({
-        latency: Date.now() - start,
-        success: false,
-        msg: e.message || 'Connection failed',
-      });
-    } finally {
-      setIsTesting(false);
-    }
-  };
 
   const models = [
     {
@@ -202,9 +176,9 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
             <optgroup label="Google">
               <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
             </optgroup>
-            {localModels.length > 0 && (
+            {localOptions.length > 0 && (
               <optgroup label="Local (Ollama)">
-                {localModels.map((m) => (
+                {localOptions.map((m) => (
                   <option key={m} value={`local:${m}`}>
                     {m}
                   </option>
@@ -212,6 +186,15 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
               </optgroup>
             )}
           </select>
+          <button
+            type="button"
+            onClick={scanLocalModels}
+            disabled={isRefreshingLocal}
+            className="self-start text-xs text-accent-purple hover:underline disabled:opacity-50"
+          >
+            {isRefreshingLocal ? 'Looking for local models…' : 'Find Ollama models on localhost:11434'}
+          </button>
+          {scanStatus && <span role="status" className="text-xs text-text-tertiary">{scanStatus}</span>}
           {models.find((m) => m.id === primaryModel) && (
             <div className="flex items-center gap-2 mt-1">
               {models
@@ -306,39 +289,16 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
       </SettingRow>
 
       <SettingRow
-        title="Test Connection"
-        description="Verify API connectivity to your primary model."
+        title="Model Configuration Check"
+        description="Check local settings for your primary model. No provider request or generation is made."
         isMatch={matches.has('test')}
         searchQuery={searchQuery}
       >
-        <div className="flex flex-col gap-2 w-full">
-          <button
-            onClick={testConnection}
-            disabled={isTesting}
-            className="flex flex-1 items-center justify-center gap-2 bg-bg-tertiary hover:bg-bg-secondary border border-border-subtle text-text-secondary font-semibold py-1.5 px-4 rounded-lg transition-colors disabled:opacity-50"
-          >
-            {isTesting ? (
-              <Activity size={14} className="animate-spin" />
-            ) : (
-              <Network size={14} />
-            )}
-            <span className="text-sm">Run Diagnostic</span>
-          </button>
-          {testResult && (
-            <div
-              className={`text-xs mt-1 flex items-center gap-1.5 font-mono ${
-                testResult.success ? 'text-accent-teal' : 'text-red-500'
-              }`}
-            >
-              {testResult.success ? (
-                <CheckCircle2 size={12} />
-              ) : (
-                <Zap size={12} />
-              )}
-              {testResult.msg} · {testResult.latency}ms
-            </div>
-          )}
-        </div>
+        <ModelSetupCheck
+          key={JSON.stringify([modelConfig.provider, modelConfig.model])}
+          provider={modelConfig.provider}
+          model={modelConfig.model}
+        />
       </SettingRow>
 
       <SettingRow
@@ -355,3 +315,40 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
     </SettingsSection>
   );
 };
+
+// Key the component by provider and model so a stale credential lookup cannot
+// publish a result for a different model after the user changes the selection.
+function ModelSetupCheck({ provider, model }: { provider: string; model: string }) {
+  const [result, setResult] = useState<ModelSetupResult | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const check = async () => {
+    setChecking(true);
+    setResult(null);
+    try {
+      setResult(await checkModelSetup(provider, model, id => secretManager.hasSecret(id)));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2 w-full">
+      <button
+        type="button"
+        onClick={check}
+        disabled={checking}
+        className="flex flex-1 items-center justify-center gap-2 bg-bg-tertiary hover:bg-bg-secondary border border-border-subtle text-text-secondary font-semibold py-1.5 px-4 rounded-lg transition-colors disabled:opacity-50"
+      >
+        {checking ? <Activity size={14} className="animate-spin" /> : <Network size={14} />}
+        <span className="text-sm">Check local configuration</span>
+      </button>
+      {result && (
+        <div role="status" className={`text-xs mt-1 flex items-center gap-1.5 font-mono ${result.ready ? 'text-accent-teal' : 'text-red-500'}`}>
+          {result.ready ? <CheckCircle2 size={12} /> : <Zap size={12} />}
+          {result.message}
+        </div>
+      )}
+    </div>
+  );
+}
