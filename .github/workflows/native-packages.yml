@@ -9,6 +9,7 @@ on:
     paths:
       - '.github/workflows/native-packages.yml'
       - '.github/scripts/windows-startup.ps1'
+      - '.github/scripts/windows-caption.cs'
       - '.github/scripts/linux-qwen-native.*'
       - 'src/**'
       - 'src-tauri/**'

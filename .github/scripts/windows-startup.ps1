@@ -7,7 +7,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 New-Item -ItemType Directory -Force 'native-smoke-evidence' | Out-Null
 $head = (git rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $head -notmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve exact source revision.' }
-$report = [ordered]@{source_commit=$head; runner=$env:RUNNER_OS; method='installed NSIS; native HWND; Windows UI Automation'; passed=@(); status='running'}
+$report = [ordered]@{source_commit=$head; runner=$env:RUNNER_OS; method='installed NSIS; native HWND; Win32 caption hit tests and system commands; WebView2 UI Automation'; passed=@(); status='running'}
 $file = Join-Path (Resolve-Path 'native-smoke-evidence').Path 'windows-startup.json'
 function Save-Report { $report | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 $file }
 function Passed([string]$check) { $report.passed += $check; Save-Report; Write-Host "PASS: $check" }
@@ -27,21 +27,18 @@ function Press($element) {
   if (-not $element.Current.IsEnabled) { throw "Disabled: $($element.Current.Name)" }
   $element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
-function Title { Element $window $null ([Windows.Automation.ControlType]::TitleBar) 'OS title bar in application window' }
-function Caption([string]$name) {
-  $button = Button (Title) $name
-  $bounds = $button.Current.BoundingRectangle
-  $visibleOnMonitor = $false
-  foreach ($screen in [Windows.Forms.Screen]::AllScreens) {
-    if ($screen.Bounds.Contains([int]($bounds.X + $bounds.Width/2),[int]($bounds.Y + $bounds.Height/2))) { $visibleOnMonitor = $true }
-  }
-  if ($button.Current.IsOffscreen -or $bounds.IsEmpty -or -not $button.Current.IsEnabled -or -not $visibleOnMonitor) {
-    throw "OS caption $name has no visible, enabled on-screen target."
-  }
-  $button
+function Caption([string]$name,[int]$index,[uint32]$command,[int]$hit) {
+  Until {
+    $probe = [ManusNativeCaption]::Locate($hwnd, [uint32]$app.Id, $index, $command, $hit)
+    $report.caption_targets[$name] = $probe
+    if ($probe.Found) { $probe }
+  } "visible, enabled Win32 caption hit target: $name"
 }
 function WindowState([string]$state) {
-  Until { $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState.ToString() -eq $state } "window state: $state" | Out-Null
+  Until { [ManusNativeCaption]::State($hwnd, [uint32]$app.Id) -eq $state } "native window state: $state" | Out-Null
+}
+function Command([uint32]$command) {
+  [ManusNativeCaption]::Command($hwnd, [uint32]$app.Id, $command)
 }
 
 function Get-NsisPayloadHash([string]$path) {
@@ -64,10 +61,11 @@ function Get-NsisPayloadHash([string]$path) {
 
 $app=$null
 try {
-  foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes', 'System.Windows.Forms')) { Add-Type -AssemblyName $assembly }
+  foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes')) { Add-Type -AssemblyName $assembly }
   if (-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
     throw 'No interactive Windows desktop; packaging is not startup evidence.'
   }
+  Add-Type -Path (Join-Path $PSScriptRoot 'windows-caption.cs')
   $tmp=Join-Path $env:RUNNER_TEMP ("manus-native-"+[Guid]::NewGuid().ToString("N"))
   [void][IO.Directory]::CreateDirectory($tmp)
   $install=Join-Path $tmp 'app'
@@ -107,18 +105,19 @@ try {
   $report.webview_runtime=(Get-Item $webview.ExecutablePath).VersionInfo.FileVersion
   Passed 'fresh first-run screen in installed Manus WebView2'
 
-  $wp=$window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
-  if ($wp.Current.WindowVisualState -ne [Windows.Automation.WindowVisualState]::Normal) {
-    $wp.SetWindowVisualState([Windows.Automation.WindowVisualState]::Normal); WindowState 'Normal'
-  }
-  foreach ($name in @('Minimize','Maximize','Close')) { [void](Caption $name) }
+  $report.caption_targets=[ordered]@{}
+  if ([ManusNativeCaption]::State($hwnd, [uint32]$app.Id) -in @('Maximized','Minimized')) { Command 0xF120 }
+  WindowState 'Normal'
+  [void](Caption 'Minimize' 2 0xF020 8)
+  [void](Caption 'Maximize' 3 0xF030 9)
+  [void](Caption 'Close' 5 0xF060 20)
   Passed 'all three OS caption targets visible on screen while first-run wizard is open'
-  Press (Caption 'Minimize'); WindowState 'Minimized'
-  $wp.SetWindowVisualState([Windows.Automation.WindowVisualState]::Normal); WindowState 'Normal'
-  Press (Caption 'Maximize'); WindowState 'Maximized'
-  # Standard Win32 title bars vary between "Restore" and "Restore Down".
-  $wp.SetWindowVisualState([Windows.Automation.WindowVisualState]::Normal); WindowState 'Normal'
-  Passed 'native minimize, maximize and restore states observed before Skip Setup'
+  Command 0xF020; WindowState 'Minimized'
+  Command 0xF120; WindowState 'Normal'
+  Command 0xF030; WindowState 'Maximized'
+  [void](Caption 'Restore' 3 0xF120 9)
+  Command 0xF120; WindowState 'Normal'
+  Passed 'native minimize, maximize and restore system commands changed the installed window state before Skip Setup'
   Press (Button $window 'Skip Setup')
   Press (Button $window 'Application settings')
   Press (Button $window 'AI Models')
@@ -135,9 +134,8 @@ try {
   Press (Button $window 'Save Ollama Local access point')
   [void](Element $window 'Saved access point.' ([Windows.Automation.ControlType]::Text) 'local access point saved without credential')
   Passed 'Manage Endpoints opens working editor and saves local access point without key'
-  $close=Caption 'Close'
-  # On a fast exit the provider itself can disappear while it replies to Invoke.
-  try { Press $close } catch { if (-not $app.WaitForExit(1500)) { throw } }
+  [void](Caption 'Close after setup' 5 0xF060 20)
+  Command 0xF060
   if (-not $app.WaitForExit(12000) -or $app.ExitCode -ne 0) { throw 'Caption Close did not cleanly exit the actual app.' }
   Passed 'native Close exited installed process'
   $report.status='passed'
