@@ -75,6 +75,10 @@ for (const consent of ['allow', 'deny', 'repair', 'stop'] as const) {
     }
     await expect(page.getByRole('heading', { name: 'Permission Required', exact: true })).toBeVisible();
     await expect(page.getByText('Execute tool Utility.wordCount', { exact: true })).toBeVisible();
+    const argsPreview = page.getByRole('dialog').getByLabel('Exact utility input');
+    await expect(argsPreview).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('button', {name: /Allow always|Allow this session/})).toHaveCount(0);
+    expect(JSON.parse((await argsPreview.textContent())!)).toEqual({ text: phrase });
     expect(messages).toHaveLength(repair ? 2 : 1);
     expect(messages[0]).toContain(task);
 

@@ -24,6 +24,7 @@ import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
 import { auditService } from '../agent-core/security/audit';
 
+import { defaultUtilities, prepareUtilityInput } from './utilityInput';
 import { getWorkflowTextTool, MAX_WORKFLOW_INPUT } from './workflowTextTools';
 
 export { MAX_WORKFLOW_INPUT };
@@ -47,9 +48,7 @@ export class ToolRegistry {
       // Only capabilities backed by real, scoped implementations reach a model.
       // Legacy raw paths, shell commands, network and desktop APIs are not a sandbox.
       for (const tool of [
-        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, WordCountTool, SlugifyTool, PrettyJsonTool, ValidateJsonTool,
-        Base64EncodeTool, Base64DecodeTool, TextDiffTool, TextTruncateTool, HtmlToTextTool,
-        NumberBaseConvertTool, ColorConvertTool, UrlParseTool, GenerateRandomIntTool, GenerateRandomFloatTool,
+        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ...defaultUtilities,
       ]) this.register(tool);
       return;
     }
@@ -160,7 +159,7 @@ export class ToolRegistry {
     }));
   }
 
-  async checkPermissionsSafe(tool: Tool, input: any, signal?: AbortSignal, workspaceId?: string, destination?: WorkspaceDestination): Promise<boolean> {
+  async checkPermissionsSafe(tool: Tool, input: any, signal?: AbortSignal, workspaceId?: string, destination?: WorkspaceDestination, utilityPreview?: string): Promise<boolean> {
     const categoryName = workspaceId ? `workspace:${workspaceId}:${tool.name}` :
       tool.category === 'FileSystem' && tool.isDestructive ? 'filesystem:write'
       : tool.category === 'FileSystem' ? 'filesystem:read'
@@ -170,7 +169,7 @@ export class ToolRegistry {
       : 'general';
 
     let actionDesc = `Execute tool ${tool.name}`;
-    if (input) {
+    if (input && utilityPreview === undefined) {
       if (input.path) actionDesc += ` on ${input.path}`;
       if (input.url) actionDesc += ` on ${input.url}`;
       if (input.command) actionDesc += `: ${String(input.command).slice(0, 80)}`;
@@ -183,7 +182,8 @@ export class ToolRegistry {
         ? `. The text will be sent to ${label} and may appear in the session transcript.`
         : `. Selected file names will be sent to ${label}.`;
     }
-    return permissionManager.checkPermission(tool.name, categoryName, actionDesc, signal);
+    return permissionManager.checkPermission(tool.name, categoryName, actionDesc, signal, utilityPreview !== undefined,
+      utilityPreview === undefined ? undefined : { kind: 'utility', content: utilityPreview });
   }
 
   async execute(
@@ -211,6 +211,11 @@ export class ToolRegistry {
 
     const cancelled: ToolResult = { success: false, output: null, error: "Tool execution cancelled.", duration_ms: 0 };
     if (context.signal.aborted) return cancelled;
+
+    const prepared = !isManualWorkflow ? prepareUtilityInput(tool, input) : undefined;
+    if (prepared && 'error' in prepared) return { success: false, output: null, error: prepared.error, duration_ms: 0 };
+    const utility = prepared && 'input' in prepared ? prepared : undefined;
+    if (utility) input = utility.input;
 
     const sessionId = context.sessionId || 'default';
     const actor = workflow ? 'manual-workflow' : 'agent';
@@ -280,7 +285,7 @@ export class ToolRegistry {
         isGranted = await permissionManager.checkPermission(tool.name, workflow.permission,
           `${workflow.action}. No text is sent to a model.`, context.signal, true);
       } else {
-        isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope, workspaceDestination);
+        isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope, workspaceDestination, utility?.json);
       }
       if (context.signal.aborted) throw new Error(cancelled.error);
       if (attachment && (attachment !== findAttachment(input, context)

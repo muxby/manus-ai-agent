@@ -12,7 +12,7 @@ export interface PermissionRequest {
   actionDescription: string;
   signal?: AbortSignal;
   onceOnly?: boolean;
-  preview?: { target: string; content: string; followup: string };
+  preview?: { kind?: 'file'; target: string; content: string; followup: string } | { kind: 'utility'; content: string };
 }
 
 export type PermissionResponse = {

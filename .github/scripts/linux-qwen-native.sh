@@ -13,7 +13,7 @@ team=${MANUS_NATIVE_QWEN_TEAM:-false}
 [[ "$team" == true || "$team" == false ]]
 if [[ "$team" == true ]]; then
   [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]
-  jq -e '.action == "opened" and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223")' "$GITHUB_EVENT_PATH" >/dev/null
+  jq -e '.action == "opened" and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223" or .pull_request.head.ref == "manus-sprint-native-validated-20261223")' "$GITHUB_EVENT_PATH" >/dev/null
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-core-native-acceptance",cases:[]}' > "$repo/native-smoke-evidence/linux-qwen-team.json"
 fi
 stage() { jq --arg s "$1" '.stage=$s' "$report" > "$w/report" && mv "$w/report" "$report"; }

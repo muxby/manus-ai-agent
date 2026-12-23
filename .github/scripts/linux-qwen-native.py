@@ -135,7 +135,15 @@ def result(baseline, pattern, *, count_report=False):
     attempt["count_report"] = count_report
 
     def find():
-        for msg in transcript()["msgs"][baseline[0]:]:
+        snapshot = transcript()
+        if count_report:
+            events = snapshot["events"][baseline[1]:]
+            if sum(event.get("type") == "tool_call" for event in events) > 1:
+                raise RuntimeError("More than one actual tool proposal after approval")
+            results = [event for event in events if event.get("type") == "tool_result"]
+            if len(results) > 1 or any(not is_exact_word_count_result(event) for event in results):
+                raise RuntimeError("Unexpected tool result after approved word-count input")
+        for msg in snapshot["msgs"][baseline[0]:]:
             if msg["role"] != "assistant":
                 continue
             answer = plain_count_reply(msg["content"]) if count_report else msg["content"]
@@ -148,14 +156,47 @@ def result(baseline, pattern, *, count_report=False):
         return False
     wait(find, 125)
 
-def action(baseline, allow):
-    dialog = visible("//*[@role='dialog' and @aria-modal='true']", 125)
-    if dialog.find_element(By.TAG_NAME, "strong").text != "Execute tool Utility.wordCount":
-        raise RuntimeError("Unexpected proposed tool; nothing was approved")
-    if any(e["type"] == "tool_result" for e in transcript()["events"][baseline[1]:]):
-        raise RuntimeError("Result before explicit user consent")
+def action(baseline, allow, expected_text):
+    attempt["expected_word_count_text"] = expected_text
+    attempt["approval_dialog_observed"] = False
+    attempt["approval_preview_observed"] = False
+    attempt["approval_preview_matches_fixture"] = False
+    attempt["approval_click_completed"] = False
+
+    def first_matching_proposal():
+        dialogs = driver.find_elements(By.CSS_SELECTOR, '[role="dialog"][aria-modal="true"]')
+        dialog = next((candidate for candidate in dialogs if candidate.is_displayed()), None)
+        if dialog is not None:
+            attempt["approval_dialog_observed"] = True
+        events = transcript()["events"][baseline[1]:]
+        if any(e.get("type") == "tool_result" for e in events):
+            raise RuntimeError("A tool result or failure preceded the requested approval; no approval was clicked")
+        if any(e.get("type") in ("error", "final_answer") for e in events):
+            raise RuntimeError("Task ended before offering the required word-count approval")
+        calls = [event for event in events if event.get("type") == "tool_call"]
+        if len(calls) > 1 or (calls and word_count_input(calls[0]) != expected_text):
+            raise RuntimeError("Unexpected tool or argument before approval; nothing was approved")
+        if dialog is None or not calls:
+            return None
+        if dialog.find_element(By.TAG_NAME, "strong").text != "Execute tool Utility.wordCount":
+            raise RuntimeError("Unexpected approval dialog; nothing was approved")
+        previews = dialog.find_elements(By.CSS_SELECTOR, 'pre[aria-label="Exact utility input"]')
+        attempt["approval_preview_observed"] = len(previews) == 1 and previews[0].is_displayed()
+        if not attempt["approval_preview_observed"]:
+            raise RuntimeError("Missing visible exact utility input; nothing was approved")
+        try:
+            shown = json.loads(previews[0].get_attribute("textContent"))
+        except (TypeError, ValueError):
+            shown = None
+        attempt["approval_preview_matches_fixture"] = shown == {"text": expected_text}
+        if not attempt["approval_preview_matches_fixture"]:
+            raise RuntimeError("Visible utility input differs from the expected fixture; nothing was approved")
+        return dialog
+
+    dialog = wait(first_matching_proposal, 125)
     label = "Allow once" if allow else "Deny"
     dialog.find_element(By.XPATH, f".//button[span[normalize-space(.)='{label}']]").click()
+    attempt["approval_click_completed"] = True
 
 def chat_count():
     # Ollama's own completed /api/chat access records; no direct requests to that route by this test.
@@ -198,10 +239,43 @@ def word_count_evidence(events, approval_visible):
     }
 
 
-def passed_word_count_trace(events):
+def word_count_phase_evidence(events, expected_text):
+    calls = [event for event in events if event.get("type") == "tool_call"]
+    results = [event for event in events if event.get("type") == "tool_result"]
+    word_count_calls = [event for event in calls if event.get("label") == "Tool: Utility.wordCount"]
+    word_count_results = [event for event in results if event.get("label") == "Result: Utility.wordCount"]
+    declared_inputs = [word_count_input(event) for event in word_count_calls]
+    successful = [event for event in word_count_results if event.get("success") is True]
+    exact = sum(is_exact_word_count_result(event) for event in successful)
+    other_numeric = sum(
+        isinstance(event.get("detail"), str) and re.fullmatch(r"[0-9]+", event["detail"]) is not None
+        and event["detail"] != "7" for event in successful
+    )
+    not_found = sum(
+        event.get("success") is False and str(event.get("detail", "")).startswith('Error: Tool "')
+        and '" not found. Available:' in str(event.get("detail", "")) for event in results
+    )
+    return {
+        "initial_proposal_is_word_count": bool(calls and calls[0].get("label") == "Tool: Utility.wordCount"),
+        "initial_proposal_schema_valid": bool(calls and word_count_input(calls[0]) is not None),
+        "initial_proposal_matches_fixture": bool(calls and expected_text is not None and word_count_input(calls[0]) == expected_text),
+        "word_count_proposals": len(word_count_calls),
+        "other_tool_proposals": len(calls) - len(word_count_calls),
+        "word_count_schema_valid_proposals": sum(value is not None for value in declared_inputs),
+        "word_count_fixture_matches": sum(expected_text is not None and value == expected_text for value in declared_inputs),
+        "word_count_failed_results": sum(event.get("success") is False for event in word_count_results),
+        "word_count_exact_results": exact,
+        "word_count_other_numeric_results": other_numeric,
+        "word_count_non_numeric_successes": len(successful) - exact - other_numeric,
+        "other_tool_results": len(results) - len(word_count_results),
+        "tool_not_found_failures": not_found,
+    }
+
+
+def passed_word_count_trace(events, expected_text):
     steps = [event for event in events if event.get("type") in ("tool_call", "tool_result", "error", "final_answer")]
     return (len(steps) == 3 and steps[0].get("type") == "tool_call"
-            and steps[0].get("label") == "Tool: Utility.wordCount"
+            and word_count_input(steps[0]) == expected_text
             and is_exact_word_count_result(steps[1])
             and steps[2].get("type") == "final_answer")
 
@@ -242,9 +316,12 @@ def failure_state():
                     body=driver.find_element(By.TAG_NAME,"body").text
                     info["matching_reply_in_visible_ui"]=any(m in body for m in matches)
                 info["expected_format_in_transcript"]=bool(matches)
-            if attempt["stage"]=="allow-once":
+            if attempt["stage"] in ("allow-once", "deny"):
                 dialogs = driver.find_elements(By.CSS_SELECTOR, '[role="dialog"][aria-modal="true"]')
                 info.update(word_count_evidence(events, any(dialog.is_displayed() for dialog in dialogs)))
+                info.update(word_count_phase_evidence(events, attempt.get("expected_word_count_text")))
+                for flag in ("approval_dialog_observed", "approval_preview_observed", "approval_preview_matches_fixture", "approval_click_completed"):
+                    info[flag] = bool(attempt.get(flag))
             if attempt["stage"]=="direct-answer":
                 info["expected_number_present_in_reply"]=any(
                     re.search(r"\b(?:42|forty[\s-]+two)\b",m,re.I) is not None for m in finals)
@@ -305,16 +382,18 @@ try:
     wait(lambda: chat_count()>=1)
     check("real local inference produced visible correct answer 42")
     suffix="Use exactly one Action and JSON Action Input first. Wait for the actual tool observation before the Final Answer."
-    baseline=submit("Use Utility.wordCount on this text: copper hummingbird flies over seven green hills. " + suffix, "allow-once")
-    action(baseline,True)
+    allow_text = "copper hummingbird flies over seven green hills."
+    baseline=submit("Use Utility.wordCount on this text: " + allow_text + " " + suffix, "allow-once")
+    action(baseline, True, allow_text)
     result(baseline, WORD_COUNT_FINAL, count_report=True)
     events=transcript()["events"][baseline[1]:]
-    if not passed_word_count_trace(events):
+    if not passed_word_count_trace(events, allow_text):
         raise RuntimeError("Expected one approved word-count call, exact result 7, and one subsequent final answer")
     wait(lambda: chat_count()>=3)
     check("one-time approval, exactly one real tool result 7, and visible model report of 7")
-    denied=submit("Use Utility.wordCount to count the words in: silver fox crosses river. " + suffix, "deny")
-    action(denied,False)
+    deny_text = "silver fox crosses river."
+    denied=submit("Use Utility.wordCount to count the words in: " + deny_text + " " + suffix, "deny")
+    action(denied, False, deny_text)
     visible("//*[normalize-space(text())='Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.']",45)
     de=transcript()["events"][denied[1]:]
     assert any(e["type"]=="tool_result" and e["success"] is False for e in de)

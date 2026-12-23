@@ -10,7 +10,7 @@ const mock = vi.hoisted(() => ({
   isRunning: vi.fn(),
   provider: vi.fn(),
   getKey: vi.fn(),
-  registry: { getAll: () => [], execute: vi.fn() },
+  registry: { getAll: () => [{name: 'test_counter', schema: {type:'object',properties:{}}}], execute: vi.fn() },
 }));
 // Exercise the actual 'agent:start' listener, Agent, parser and working memory.
 // Replace the React lifecycle, tool execution and all IO with deterministic fakes.

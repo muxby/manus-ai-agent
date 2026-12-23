@@ -319,7 +319,7 @@ export function useAgentRunner() {
           sessionId, runId, signal: ac.signal, attachmentTaskId: queued?.taskId,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
-        }, history);
+        }, history, plan.objective);
         if (!isCurrent()) return;
         if (heldError) {
           await emitIfCurrent(heldError);

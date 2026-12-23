@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
+import { defaultUtilities } from '../../tools/utilityInput';
 import { globalRegistry } from '../../tools/registry';
 import { getWorkspace, subscribeWorkspace } from '../../tools/workspace';
 import { getOutputFolder, subscribeOutputFolder } from '../../tools/workspace/output';
@@ -32,6 +33,12 @@ function describeAccess(tool: Tool, hasWorkspace: boolean, hasOutput: boolean, i
     state: 'Scoped workspace tool',
     detail: 'This tool has its own workspace selection and approval requirements. See its description.',
     ready: false,
+  };
+
+  if (defaultUtilities.includes(tool)) return {
+    state: 'Registered',
+    detail: 'Review the exact input each time. Allow once runs this utility locally and returns the result to the current task.',
+    ready: true,
   };
 
   return {

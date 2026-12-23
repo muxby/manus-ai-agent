@@ -47,3 +47,39 @@ for (const [width, height] of [[1720, 980], [1366, 768], [1280, 640]]) {
     await expect(details.getByText('queued', {exact:true})).toBeAttached();
   });
 }
+
+test('context guidance describes real limits and keeps its last selection visibly locked', async ({ page }) => {
+  const app = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+  await page.route('**/*', route => new URL(route.request().url()).origin === new URL(app).origin
+    ? route.continue() : route.abort());
+  await page.addInitScript(() => localStorage.setItem('ai-agent-settings', JSON.stringify({
+    version: 0, state: { onboarding_complete: true, shownTips: [], fallbackProviderIds: [] },
+  })));
+  await page.goto(app);
+
+  const composer = page.getByRole('group', { name: 'Composer context guidance' });
+  const dashboard = page.getByRole('group', { name: 'Dashboard context guidance' });
+  const workspace = composer.getByRole('button', { name: 'Workspace', exact: true });
+  const command = composer.getByRole('button', { name: 'Command guidance', exact: true });
+  const dashboardWorkspace = dashboard.getByRole('button', { name: 'Workspace', exact: true });
+  const dashboardCommand = dashboard.getByRole('button', { name: 'Command guidance', exact: true });
+  await expect(composer.getByRole('button', { name: 'Web guidance' })).toHaveAttribute('title', /does not search or browse/);
+  await expect(command).toHaveAttribute('title', /without running them/);
+
+  await composer.getByRole('button', { name: 'Code review', exact: true }).click();
+  await composer.getByRole('button', { name: 'Visual review', exact: true }).click();
+  for (const control of [workspace, dashboardWorkspace]) {
+    await expect(control).toHaveAttribute('aria-pressed', 'true');
+    await expect(control).toBeDisabled();
+  }
+
+  await dashboardCommand.click();
+  await expect(workspace).toBeEnabled();
+  await expect(command).toHaveAttribute('aria-pressed', 'true');
+  await workspace.click();
+  await expect(dashboardWorkspace).toHaveAttribute('aria-pressed', 'false');
+  for (const control of [command, dashboardCommand]) {
+    await expect(control).toHaveAttribute('aria-pressed', 'true');
+    await expect(control).toBeDisabled();
+  }
+});

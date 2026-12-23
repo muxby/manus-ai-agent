@@ -70,7 +70,12 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
            Manus wants to <strong className="text-text-primary">{currentRequest.req.actionDescription}</strong> using the <span className="font-mono text-accent-purple">{currentRequest.req.toolName}</span> tool.
         </p>
 
-        {currentRequest.req.preview && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
+        {currentRequest.req.preview?.kind === 'utility' && <div className="mb-5 min-w-0 rounded-lg border border-border-subtle bg-bg-primary p-3">
+           <p className="text-xs text-text-tertiary">Exact input for this local tool</p>
+           <pre aria-label="Exact utility input" dir="ltr" className="my-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-left text-xs text-text-primary">{currentRequest.req.preview.content}</pre>
+           <p className="text-xs text-text-tertiary">If approved, the result is returned to the current task.</p>
+        </div>}
+        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact destination</p>
            <p className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
            <p className="text-xs text-text-tertiary">Full text preview</p>

@@ -167,31 +167,31 @@ const CONTEXT_OPTIONS: Array<{
   {
     id: 'workspace',
     label: 'Workspace',
-    instruction: 'Inspect the local workspace and respect existing project patterns.',
+    instruction: 'Use only files selected for this session. Workspace reads follow their approval rules; a separate desktop output folder allows new text files only after both confirmations.',
     icon: FolderOpen,
   },
   {
     id: 'web',
-    label: 'Web',
-    instruction: 'Browse only when current facts, citations, or external verification are needed.',
+    label: 'Web guidance',
+    instruction: 'Reason from web material supplied with the task. This context does not search or browse the web.',
     icon: Network,
   },
   {
     id: 'code',
-    label: 'Code',
-    instruction: 'Read and modify source files as needed, keeping edits scoped and verifiable.',
+    label: 'Code review',
+    instruction: 'Review supplied code or text read from a selected workspace and suggest changes. This context does not edit source files.',
     icon: Braces,
   },
   {
     id: 'terminal',
-    label: 'Terminal',
-    instruction: 'Run safe local commands for inspection, checks, and development servers.',
+    label: 'Command guidance',
+    instruction: 'Explain or draft commands for the user without running them.',
     icon: Terminal,
   },
   {
     id: 'visual',
-    label: 'Visual QA',
-    instruction: 'Validate UI behavior, responsiveness, layout, and console health in browser checks.',
+    label: 'Visual review',
+    instruction: 'Reason from the visual details provided in the task. This context does not inspect the screen, browser, or console.',
     icon: MonitorCheck,
   },
 ];
@@ -1195,19 +1195,23 @@ ${objective}` +
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div role="group" aria-label="Composer context guidance" aria-describedby="composer-context-hint"
+              className="flex flex-wrap items-center gap-1.5">
               {CONTEXT_OPTIONS.map((option) => {
                 const isEnabled = enabledContext.includes(option.id);
+                const isLocked = isEnabled && enabledContext.length === 1;
                 return (
                   <button
                     key={option.id}
                     onClick={() => toggleContext(option.id)}
-                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                    aria-pressed={isEnabled}
+                    disabled={isLocked}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed ${
                       isEnabled
                         ? 'border-accent-teal/40 bg-accent-teal/10 text-text-secondary'
                         : 'border-border-subtle bg-bg-secondary/60 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
                     }`}
-                    title={option.instruction}
+                    title={isLocked ? 'Choose another context before turning this one off.' : option.instruction}
                     type="button"
                   >
                     <option.icon size={13} className={isEnabled ? 'text-accent-teal' : undefined} />
@@ -1216,6 +1220,9 @@ ${objective}` +
                 );
               })}
             </div>
+            <p id="composer-context-hint" className="text-[10px] text-text-tertiary">
+              Context guides the brief without granting tools. Keep at least one selected.
+            </p>
 
             <AnimatePresence initial={false}>
               {showComposerOptions && (
@@ -1615,18 +1622,25 @@ const WorkspaceStartPanel: React.FC<{
           <div className="mb-3 flex items-center justify-between gap-3">
             <div>
               <div className="text-sm font-semibold text-text-primary">Context Channels</div>
-              <div className="text-xs text-text-tertiary">Every selected channel is included in the command brief.</div>
+              <div id="dashboard-context-hint" className="text-xs text-text-tertiary">Context guides the brief without granting tools. Keep at least one selected.</div>
             </div>
             <Workflow size={18} className="text-accent-teal" />
           </div>
-          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+          <div role="group" aria-label="Dashboard context guidance" aria-describedby="dashboard-context-hint"
+            className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
             {CONTEXT_OPTIONS.map((option) => {
               const isEnabled = enabledContext.includes(option.id);
+              const isLocked = isEnabled && enabledContext.length === 1;
               return (
                 <button
                   key={option.id}
                   onClick={() => onToggleContext(option.id)}
-                  className={`flex min-h-24 flex-col justify-between rounded-lg border p-3 text-left transition-colors ${
+                  aria-label={option.label}
+                  aria-describedby={`dashboard-context-${option.id}-instruction`}
+                  aria-pressed={isEnabled}
+                  disabled={isLocked}
+                  title={isLocked ? 'Choose another context before turning this one off.' : undefined}
+                  className={`flex min-h-24 flex-col justify-between rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed ${
                     isEnabled
                       ? 'border-accent-teal/40 bg-accent-teal/10 text-text-primary'
                       : 'border-border-subtle bg-bg-primary/50 text-text-tertiary hover:border-accent-purple/30 hover:text-text-secondary'
@@ -1639,7 +1653,7 @@ const WorkspaceStartPanel: React.FC<{
                   </div>
                   <div>
                     <div className="text-xs font-semibold">{option.label}</div>
-                    <div className="mt-1 line-clamp-2 text-[11px] leading-4 opacity-70">{option.instruction}</div>
+                    <div id={`dashboard-context-${option.id}-instruction`} className="mt-1 line-clamp-2 text-[11px] leading-4 opacity-70">{option.instruction}</div>
                   </div>
                 </button>
               );

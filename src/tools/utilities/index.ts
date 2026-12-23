@@ -1,6 +1,8 @@
 import { Tool, ToolContext, ToolResult } from '../types';
 import { invoke, util } from '../../lib/tauri';
 
+const UTILITY_TEXT_LIMIT = 8192;
+
 export const RegexMatchTool: Tool = {
   name: 'Utility.regexMatch',
   description:
@@ -82,8 +84,9 @@ export const PrettyJsonTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      input: { type: 'string', description: 'JSON string to format' },
+      input: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'JSON string to format' },
     },
     required: ['input'],
   },
@@ -108,8 +111,9 @@ export const ValidateJsonTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      input: { type: 'string', description: 'JSON string to validate' },
+      input: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'JSON string to validate' },
     },
     required: ['input'],
   },
@@ -133,8 +137,9 @@ export const Base64EncodeTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      content: { type: 'string', description: 'Text to encode' },
+      content: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Text to encode' },
       urlSafe: { type: 'boolean', description: 'Use URL-safe base64 (default: false)' },
     },
     required: ['content'],
@@ -160,8 +165,9 @@ export const Base64DecodeTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      input: { type: 'string', description: 'Base64-encoded string to decode' },
+      input: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Base64-encoded string to decode' },
     },
     required: ['input'],
   },
@@ -215,9 +221,10 @@ export const TextDiffTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      textA: { type: 'string', description: 'Original / left text' },
-      textB: { type: 'string', description: 'Modified / right text' },
+      textA: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Original / left text' },
+      textB: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Modified / right text' },
     },
     required: ['textA', 'textB'],
   },
@@ -240,8 +247,9 @@ export const WordCountTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      text: { type: 'string', description: 'Text to analyze' },
+      text: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Text to analyze' },
     },
     required: ['text'],
   },
@@ -267,8 +275,9 @@ export const SlugifyTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      text: { type: 'string', description: 'Text to slugify' },
+      text: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Text to slugify' },
     },
     required: ['text'],
   },
@@ -293,10 +302,11 @@ export const TextTruncateTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      text: { type: 'string', description: 'Text to truncate' },
-      maxLength: { type: 'number', description: 'Maximum number of characters before truncation' },
-      suffix: { type: 'string', description: 'Suffix to append when truncated (default: "...")' },
+      text: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Text to truncate' },
+      maxLength: { type: 'integer', minimum: 0, description: 'Maximum number of characters before truncation' },
+      suffix: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Suffix to append when truncated (default: "...")' },
     },
     required: ['text', 'maxLength'],
   },
@@ -349,8 +359,9 @@ export const HtmlToTextTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      html: { type: 'string', description: 'HTML markup to convert' },
+      html: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'HTML markup to convert' },
     },
     required: ['html'],
   },
@@ -375,10 +386,11 @@ export const NumberBaseConvertTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      input: { type: 'string', description: 'Number string (with optional prefix: 0x, 0b, 0o)' },
-      fromBase: { type: 'number', description: 'Source base (2, 8, 10, 16, default: 10)' },
-      toBase: { type: 'number', description: 'Target base (2, 8, 10, 16, default: 16)' },
+      input: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Number string (with optional prefix: 0x, 0b, 0o)' },
+      fromBase: { type: 'integer', enum: [2, 8, 10, 16], description: 'Source base (2, 8, 10, 16, default: 10)' },
+      toBase: { type: 'integer', enum: [2, 8, 10, 16], description: 'Target base (2, 8, 10, 16, default: 16)' },
     },
     required: ['input'],
   },
@@ -433,9 +445,10 @@ export const ColorConvertTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      color: { type: 'string', description: 'Color in hex, rgb(), or hsl() format' },
-      targetFormat: { type: 'string', description: 'Target format: hex, rgb, hsl, or hsv' },
+      color: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'Color in hex, rgb(), or hsl() format' },
+      targetFormat: { type: 'string', maxLength: 3, enum: ['hex', 'rgb', 'hsl', 'hsv'], description: 'Target format: hex, rgb, hsl, or hsv' },
     },
     required: ['color', 'targetFormat'],
   },
@@ -459,8 +472,9 @@ export const UrlParseTool: Tool = {
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      url: { type: 'string', description: 'URL string to parse' },
+      url: { type: 'string', maxLength: UTILITY_TEXT_LIMIT, description: 'URL string to parse' },
     },
     required: ['url'],
   },
@@ -597,13 +611,14 @@ export const GenerateRandomIntTool: Tool = {
   name: 'Utility.generateRandomInt',
   description:
     'Generate a random integer within a specified inclusive range. ' +
-    'Uses system nanoseconds as entropy source.',
+    'For sampling, not security-sensitive randomness.',
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
-      min: { type: 'number', description: 'Minimum value (default: 0)' },
-      max: { type: 'number', description: 'Maximum value (default: 2147483647)' },
+      min: { type: 'integer', description: 'Minimum value (default: 0)' },
+      max: { type: 'integer', description: 'Maximum value (default: 2147483647)' },
     },
     required: [],
   },
@@ -612,7 +627,7 @@ export const GenerateRandomIntTool: Tool = {
   async execute(input: any, context: ToolContext): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const result = await util.generateRandomInt(input.min, input.max);
+      const result = await util.generateRandomInt(input.min ?? 0, input.max ?? 2147483647);
       return { success: true, output: String(result), duration_ms: Date.now() - startTime };
     } catch (e: any) {
       return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };
@@ -624,10 +639,11 @@ export const GenerateRandomFloatTool: Tool = {
   name: 'Utility.generateRandomFloat',
   description:
     'Generate a random floating-point number within a specified range. ' +
-    'Uses system nanoseconds as entropy source.',
+    'For sampling, not security-sensitive randomness.',
   category: 'System',
   schema: {
     type: 'object',
+    additionalProperties: false,
     properties: {
       min: { type: 'number', description: 'Minimum value (default: 0.0)' },
       max: { type: 'number', description: 'Maximum value (default: 1.0)' },
@@ -639,7 +655,7 @@ export const GenerateRandomFloatTool: Tool = {
   async execute(input: any, context: ToolContext): Promise<ToolResult> {
     const startTime = Date.now();
     try {
-      const result = await util.generateRandomFloat(input.min, input.max);
+      const result = await util.generateRandomFloat(input.min ?? 0, input.max ?? 1);
       return { success: true, output: String(result), duration_ms: Date.now() - startTime };
     } catch (e: any) {
       return { success: false, output: null, error: e.message, duration_ms: Date.now() - startTime };

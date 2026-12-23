@@ -8,5 +8,6 @@ The normal agent can list eligible **relative** file names with `Workspace.listF
 - At most 4,096 input files, 512 eligible text files, 64 KiB per file. Lists paginate at 25 names and reads at 4,096 characters. Binary or non-UTF-8 files are not supported.
 - Hidden entries, common credential names, dependency/build directories and unrecognized extensions are excluded. This is **not** a secret scanner. Select only material appropriate for your model.
 - A remembered read approval covers that file for that selection only. The tool registry checks for dismissal, cancellation and a changed selection before using it.
-- Legacy disk, command, browser-control and plugin APIs are not included in the default agent's tool set. Creating, modifying or deleting files on disk is not enabled. Selecting a directory does not grant system-wide access.
+- The input workspace folder is read-only and does not grant system-wide access. The separate **Choose output folder** control in the desktop app can create new `.txt` files up to 4 KiB only after an exact in-app preview and native confirmation. It never overwrites, modifies, or deletes an existing file. The browser cannot create files.
+- Legacy disk, command, browser-control and plugin APIs are not included in the default agent's tool set.
 - Requires a browser/WebView supporting the directory-upload control. Physical Windows WebView behavior has not yet been verified.

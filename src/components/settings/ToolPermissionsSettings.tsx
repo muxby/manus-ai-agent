@@ -30,7 +30,7 @@ export const ToolPermissionsSettings = ({ searchQuery }: { searchQuery: string }
     <div className="space-y-12">
       <SettingsSection title="Tool approvals" isVisible={matches.has('permissions')}>
         <p className="text-sm text-text-tertiary">
-          Remembered approvals are held in this app run. A workspace approval is tied to the original selection, and attachments always need a new approval. Use the composer to choose or disconnect a folder.
+          Remembered approvals are held in this app run. A workspace approval is tied to the original selection. Each local utility input and attachment read needs a fresh approval. Use the composer to choose or disconnect a folder.
         </p>
         {grants.length === 0 ? (
           <p className="text-sm text-text-secondary">No remembered tool approvals.</p>

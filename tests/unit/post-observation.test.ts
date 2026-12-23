@@ -48,7 +48,7 @@ describe('continue from actual tool observations',()=>{
     expect(y.exec).toHaveBeenCalledTimes(3);
   });
   it('never suppresses non-pure calls or retries following real failure',async()=>{
-    const id=call('Utility.generateUuid',{});
+    const id=call('Utility.generateRandomInt',{});
     const x=setup([id,id,final]);await x.a.run('Create two values.');
     expect(x.exec).toHaveBeenCalledTimes(2);
     const y=setup([count('a'),count('a'),final],[{success:false,output:null,error:'Unavailable',duration_ms:0},ok]);
