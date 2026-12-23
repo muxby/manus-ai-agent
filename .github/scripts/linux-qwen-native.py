@@ -45,15 +45,43 @@ def local(path, port=11434):
 def wait(f, seconds=25):
     return WebDriverWait(driver, seconds, poll_frequency=.3).until(lambda _: f())
 
-def ready(process, path, port):
+def boot_failure(which, process, path, port, timed_out=False):
+    # Inspect at most 16 KiB privately. Never upload the raw service log: it may contain
+    # paths, environment values, generated key material, or model/tool content.
+    with (w / {"Ollama":"ollama.log", "WebKitWebDriver":"webdriver.log"}[which]).open("rb") as src:
+        src.seek(0, 2)
+        src.seek(max(0, src.tell() - 16384))
+        tail = src.read(16384).decode("utf-8", errors="replace").lower()
+    rules = [
+        ("bad origin: origins must contain", "invalid-cors-origin"),
+        ("address already in use", "loopback-port-in-use"),
+        ("unrecognized option", "invalid-service-option"),
+        ("unknown option", "invalid-service-option"),
+        ("cannot open display", "x-display-unavailable"),
+        ("error while loading shared libraries", "native-library-missing"),
+        ("no space left", "disk-full"),
+        ("out of memory", "out-of-memory"),
+        ("permission denied", "permission-denied"),
+        ("panic:", "provider-panic"),
+    ]
+    reason = next((category for marker,category in rules if marker in tail), "unclassified")
+    code=process.poll()
+    r["startup_failure"] = {"process":which, "result":"timeout" if timed_out else "exited",
+                            "exit_code":code, "port":port, "health_path":path, "category":reason}
+    save()
+    return RuntimeError(f"{which} startup: {r['startup_failure']['result']}; exit={code}; reason={reason}")
+
+def ready(which, process, path, port):
+    r["stage"] = "starting-" + which
+    save()
     for _ in range(100):
         if process.poll() is not None:
-            raise RuntimeError("Isolated runtime/driver exited before initialization")
+            raise boot_failure(which, process, path, port)
         try:
             return local(path, port)
         except OSError:
             time.sleep(.25)
-    raise RuntimeError("Isolated runtime/driver did not initialize")
+    raise boot_failure(which, process, path, port, timed_out=True)
 
 def visible(xpath, seconds=25):
     return WebDriverWait(driver, seconds).until(EC.visibility_of_element_located((By.XPATH, xpath)))
@@ -103,14 +131,21 @@ try:
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("Runtime must have only loopback networking")
     ollama=server([str(w/"runtime/bin/ollama"), "serve"], "ollama.log")
-    ready(ollama, "/api/version", 11434)
+    ready("Ollama", ollama, "/api/version", 11434)
+    origin="tauri://localhost"
+    preflight=urllib.request.Request("http://127.0.0.1:11434/api/chat", method="OPTIONS",
+        headers={"Origin":origin,"Access-Control-Request-Method":"POST","Access-Control-Request-Headers":"content-type"})
+    with urllib.request.urlopen(preflight, timeout=4) as resp:
+        if not 200 <= resp.status < 300 or resp.headers.get("Access-Control-Allow-Origin") != origin:
+            raise RuntimeError("Local Ollama does not allow the packaged Linux origin")
+    check("real Ollama server accepts exact Tauri origin preflight; no inference performed")
     tag=next((x for x in local("/api/tags")["models"] if x["name"]=="qwen2.5:1.5b" and x["digest"]==digest), None)
     if tag is None:
         raise RuntimeError("Exact installed model digest not found")
     r["provider"]={"ollama":local("/api/version")["version"], "model":tag["name"], "digest":digest}
     check("pinned real Qwen model loaded from a temporary local model store; no cloud provider")
     wd=server(["WebKitWebDriver", "--port=4445", "--host=127.0.0.1"], "webdriver.log")
-    ready(wd, "/status", 4445)
+    ready("WebKitWebDriver", wd, "/status", 4445)
     options=ArgOptions()
     # Exact mapping used by Tauri 2's Linux WebDriver adapter; no browser binary substituted.
     options.set_capability("webkitgtk:browserOptions", {"binary": str(binary), "args":[]})

@@ -44,6 +44,9 @@ stop_stage_server
 stage isolated-native-runtime
 # Only dependency preparation has networking. Neither WebKit, Manus, WebDriver nor the inference
 # server can reach the internet, user accounts, or other machines during the acceptance test.
+# Do not add tauri://localhost to OLLAMA_ORIGINS: v0.11.10 already handles Tauri by default
+# but its CORS validator rejects custom-scheme literal additions and panics on startup.
+# env -i below intentionally does not inherit/generate any additional allowed origins.
 sudo unshare --net -- bash -eu -c '
   ip link set lo up
   exec runuser -u "$1" -- env -i HOME="$2/home" XDG_RUNTIME_DIR="$2/xdg" \
@@ -51,7 +54,7 @@ sudo unshare --net -- bash -eu -c '
     XDG_CONFIG_HOME="$2/home/.config" XDG_DATA_HOME="$2/home/.local/share" XDG_CACHE_HOME="$2/home/.cache" \
     GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 \
     TAURI_WEBVIEW_AUTOMATION=true OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS="$2/model" \
-    OLLAMA_ORIGINS=tauri://localhost,http://tauri.localhost,https://tauri.localhost OLLAMA_NO_CLOUD=1 \
+    OLLAMA_NO_CLOUD=1 \
     OLLAMA_NUM_PARALLEL=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_CONTEXT_LENGTH=4096 OLLAMA_KEEP_ALIVE=10m \
     xvfb-run -a -s "-screen 0 1920x1080x24 -nolisten tcp" dbus-run-session -- \
     /usr/bin/python3 "$3/.github/scripts/linux-qwen-native.py" "$2" "$4" "$5" "$6"
