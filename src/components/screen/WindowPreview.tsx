@@ -1,0 +1,87 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppWindow } from 'lucide-react';
+import { framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
+
+type Frame = Awaited<ReturnType<typeof takeWindowPreview>>;
+export function WindowPreview() {
+  const [opened, setOpened] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const request = useRef<AbortController | null>(null);
+  const frame = useRef<Frame | null>(null);
+  const supported = globalThis.isSecureContext && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+
+  const clear = useCallback(() => {
+    request.current?.abort();
+    request.current = null;
+    if (frame.current) { frame.current.canvas.width = 0; frame.current.canvas.height = 0; }
+    frame.current = null;
+    host.current?.replaceChildren();
+  }, []);
+  const close = useCallback(() => {
+    clear();
+    dialog.current?.close();
+    setPoint(null); setStatus(''); setBusy(false); setOpened(false);
+  }, [clear]);
+  useEffect(() => {
+    const hidden = () => { if (document.hidden) close(); };
+    document.addEventListener('visibilitychange', hidden);
+    window.addEventListener('pagehide', close);
+    return () => {
+      document.removeEventListener('visibilitychange', hidden);
+      window.removeEventListener('pagehide', close);
+      clear();
+    };
+  }, [close, clear]);
+  useEffect(() => { if (opened) dialog.current?.showModal(); }, [opened]);
+
+  async function capture() {
+    if (busy) return;
+    clear(); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker.');
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const result = await takeWindowPreview(controller.signal);
+      if (controller.signal.aborted || !dialog.current?.open || !host.current) {
+        result.canvas.width = 0; return;
+      }
+      frame.current = result;
+      result.canvas.className = 'block max-h-[46vh] max-w-full';
+      result.canvas.setAttribute('role', 'img');
+      result.canvas.setAttribute('aria-label', 'Local snapshot of the chosen window');
+      host.current.replaceChildren(result.canvas);
+      setStatus('Snapshot ready. Sharing stopped. Click the image to inspect a frame coordinate.');
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        const denied = err instanceof DOMException && ['NotAllowedError', 'AbortError'].includes(err.name);
+        setStatus(denied ? 'Window selection cancelled or denied. Nothing was captured.'
+          : err instanceof PreviewError ? err.message
+          : 'No preview: the host could not share a single window.');
+      }
+    } finally {
+      if (!controller.signal.aborted) { setBusy(false); request.current = null; }
+    }
+  }
+
+  const button = 'inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
+  return <>
+    <button type="button" className={button} onClick={() => setOpened(true)}><AppWindow size={14} />Window preview</button>
+    {opened && <dialog ref={dialog} aria-labelledby="window-preview-heading" onCancel={event => { event.preventDefault(); close(); }}
+      className="m-auto w-[min(92vw,42rem)] rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/50">
+      <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-base font-semibold" id="window-preview-heading">Window preview</h2>
+        <button type="button" className={button} onClick={close}>Close preview</button></div>
+      <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays here, is never sent to the agent, and cannot control your mouse. Closing this preview clears it.</p>
+      {supported ? <button type="button" className={button} onClick={capture} disabled={busy}>Choose a window</button>
+        : <p>Single-window capture is unavailable in this host. Try a supported desktop browser on localhost or HTTPS.</p>}
+      <p role="status" className="my-2 text-sm text-text-secondary">{status}</p>
+      <div className="w-fit max-w-full" ref={host} onClick={event => {
+        const f = frame.current;
+        if (f && event.target === f.canvas) setPoint(framePoint(event.clientX, event.clientY, f.canvas.getBoundingClientRect(), f.width, f.height));
+      }}></div>
+      {point && <p className="mt-2 text-sm text-text-secondary">Frame position: {point.x}, {point.y} · not a desktop click</p>}
+    </dialog>}
+  </>;
+}

@@ -408,7 +408,7 @@ The Playwright config starts a local test server. The browser cannot exercise a 
 | Feature | Status |
 |---|---|
 | Browser automation (`src/tools/browser/`) | Empty stub — no CDP/Puppeteer |
-| Computer use | Native movement and keyboard wrappers exist; screen recognition is unavailable and Find and Click is disabled. |
+| Computer use | Native movement and keyboard wrappers exist; [local one-window preview](docs/window-preview.md) can take a user-selected still on supported hosts. Screen recognition and Find and Click remain disabled. |
 | MCP client (stdio transport) | Stubbed — no real process spawning |
 | MCP client (HTTP/SSE transport) | Stubbed |
 | Google provider | Declared but not implemented |

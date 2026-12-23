@@ -38,6 +38,7 @@ import {
   ChevronDown,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
@@ -1177,6 +1178,7 @@ ${objective}` +
             </AnimatePresence>
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+              <WindowPreview key={currentSessionId ?? "no-session"} />
               <input ref={folderInputRef} aria-label="Select workspace folder" type="file" multiple
                 {...{ webkitdirectory: '' }} className="hidden" onChange={chooseFolder} />
               <button type="button" className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary"
