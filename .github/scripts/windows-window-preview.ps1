@@ -1,6 +1,6 @@
 # Dot-sourced from windows-startup.ps1 ONLY on request in the hosted Windows
 # preview test. This file does not grant capture, handle screenshots, use CDP,
-# submit a task, inject input, or enumerate windows outside the app process.
+# submit a task, inject global input, or enumerate windows outside the app process.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows') { throw 'Preview smoke is only for a disposable hosted Windows VM.' }
@@ -33,6 +33,14 @@ public static class ManusWindowPreviewSmokeNative {
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32.dll", SetLastError=true, ExactSpelling=true)]
+    private static extern IntPtr SendMessageTimeoutW(
+        IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam,
+        uint flags, uint milliseconds, out UIntPtr result);
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
+    private static extern IntPtr SendGetTextTimeout(
+        IntPtr hwnd, uint message, IntPtr wparam, [Out] StringBuilder output,
+        uint flags, uint milliseconds, out UIntPtr result);
 
     private static string Text(IntPtr hwnd) {
         var text = new StringBuilder(260);
@@ -89,6 +97,42 @@ public static class ManusWindowPreviewSmokeNative {
             !String.Equals(Class(control), expected, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The standard native picker control is not verified.");
         return control;
+    }
+
+    public static bool IsForegroundPreviewDialog(int appPid, IntPtr owner, IntPtr dialog) {
+        return IsPreviewDialog(appPid, owner, dialog) && IsWindowEnabled(dialog) && GetForegroundWindow() == dialog;
+    }
+
+    public static bool VerifiedButtonLabel(int appPid, IntPtr owner, IntPtr dialog, int id, IntPtr button) {
+        // WM_GETTEXT is supported for standard child controls across processes;
+        // GetWindowTextW alone is only our top-level caption/ownership check.
+        // The caller never supplies a label or a generic message to send.
+        if ((id != 1 && id != 2) || !IsForegroundPreviewDialog(appPid, owner, dialog) ||
+            VerifiedDialogControl(appPid, owner, dialog, id) != button) return false;
+        int style = GetWindowLong(button, -16 /* GWL_STYLE */) & 0xf /* BS_TYPEMASK */;
+        if (style != 0 /* BS_PUSHBUTTON */ && style != 1 /* BS_DEFPUSHBUTTON */) return false;
+        string expected = id == 1 ? "Take one snapshot" : "Cancel";
+        const int capacity = 64;
+        var label = new StringBuilder(capacity);
+        UIntPtr length;
+        var delivered = SendGetTextTimeout(button, 0x000d /* WM_GETTEXT */, new IntPtr(capacity), label,
+            0x0002 /* SMTO_ABORTIFHUNG */ | 0x0020 /* SMTO_ERRORONEXIT */, 250, out length);
+        return delivered != IntPtr.Zero && length.ToUInt64() == (ulong)expected.Length &&
+            String.Equals(label.ToString(), expected, StringComparison.Ordinal);
+    }
+
+    public static void ActivateVerifiedButton(int appPid, IntPtr owner, IntPtr dialog, int id, IntPtr button) {
+        if (!VerifiedButtonLabel(appPid, owner, dialog, id, button))
+            throw new InvalidOperationException("The foreground picker button or its exact label was not verified.");
+        // Only this owned standard test dialog button receives BM_CLICK. No
+        // cursor position, global input, foreground activation, or row mutation.
+        UIntPtr ignored;
+        var delivered = SendMessageTimeoutW(button, 0x00f5 /* BM_CLICK */, IntPtr.Zero, IntPtr.Zero,
+            0x0002 /* SMTO_ABORTIFHUNG */ | 0x0020 /* SMTO_ERRORONEXIT */, 3000, out ignored);
+        // A closing button can destroy its HWND while replying. The caller
+        // must still observe the independent expected app response afterward.
+        if (delivered == IntPtr.Zero && IsWindow(dialog))
+            throw new InvalidOperationException("The exact owned standard button did not complete its action.");
     }
 
     public static bool IsFixtureListLabel(string label) {
@@ -170,6 +214,8 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     $report.capture_status = 'running'
     $report.capture_method = 'owned standard Win32 list and buttons via UIA; real WGC snapshot; packaged local English OCR'
     $report.capture_picker_attempts = @()
+    $report.capture_button_paths = @()
+    $report.capture_list_paths = @()
     $nativeChoice = 'Choose a Windows window (11 24H2+)'
     $imageName = 'Local snapshot of the chosen window'
     $recognizedName = 'Recognized window text'
@@ -249,18 +295,82 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         }
         $control
     }
-    function PreviewPress([IntPtr]$dialog, [bool]$confirm) {
+    function PreviewPress([IntPtr]$dialog, [ValidateSet('cancel','no-selection','selected-window','closed-target')][string]$case) {
+        $confirm = $case -cne 'cancel'
         $name = if ($confirm) { 'Take one snapshot' } else { 'Cancel' }
         $id = if ($confirm) { 1 } else { 2 }
-        $button = PreviewOwnedControl $dialog $id
-        if ($button.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
-            $button.Current.Name -cne $name) { throw 'The picker button did not expose its expected accessible name.' }
-        Press $button
+        $attempt = [ordered]@{case=$case; outcome='verifying-native-button'; foreground_owned=$false; native_label_match=$false;
+            uia_present=$false; uia_process_match=$false; uia_type_match=$false; uia_name_match=$false;
+            uia_available=$false; uia_invoke_pattern=$false; selection_rechecked=$false}
+        $report.capture_button_paths += $attempt
+        $handle = [ManusWindowPreviewSmokeNative]::VerifiedDialogControl($app.Id,$owner,$dialog,$id)
+        $attempt.foreground_owned = [ManusWindowPreviewSmokeNative]::IsForegroundPreviewDialog($app.Id,$owner,$dialog)
+        $attempt.native_label_match = [ManusWindowPreviewSmokeNative]::VerifiedButtonLabel($app.Id,$owner,$dialog,$id,$handle)
+        if (-not $attempt.foreground_owned -or -not $attempt.native_label_match) {
+            $attempt.outcome = 'native-button-label-or-foreground-unverified'
+            throw 'The foreground owned standard button or its full native label was not verified.'
+        }
+        $button = [Windows.Automation.AutomationElement]::FromHandle($handle)
+        $invoke = $null
+        if ($null -ne $button) {
+            $attempt.uia_present = $true
+            $attempt.uia_process_match = $button.Current.ProcessId -eq $app.Id
+            if (-not $attempt.uia_process_match) {
+                $attempt.outcome = 'uia-button-process-mismatch'
+                throw 'UI Automation disagreed with the exact native button process.'
+            }
+            $attempt.uia_type_match = $button.Current.ControlType -eq [Windows.Automation.ControlType]::Button
+            $attempt.uia_name_match = $button.Current.Name -ceq $name
+            $attempt.uia_available = $button.Current.IsEnabled -and -not $button.Current.IsOffscreen
+            $attempt.uia_invoke_pattern = $button.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)
+        }
+        if ($confirm) {
+            # Independently verify the exact empty/selected state again, just
+            # before real confirmation. The native button fallback cannot
+            # select an item, mutate the list, or bypass this fixture proof.
+            $list = PreviewList $dialog
+            $selected = @((PreviewSelection $list).Current.GetSelection())
+            if ($case -ceq 'no-selection') {
+                if ($selected.Count -ne 0) { throw 'The picker was not empty at confirmation.' }
+            } else {
+                if ($selected.Count -ne 1 -or $selected[0].Current.ProcessId -ne $app.Id -or
+                    -not [ManusWindowPreviewSmokeNative]::IsFixtureListLabel($selected[0].Current.Name)) {
+                    throw 'The exact disposable target was not the sole selection at confirmation.'
+                }
+                $item = $selected[0].GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+                if (-not $item.Current.IsSelected -or $null -eq $item.Current.SelectionContainer -or
+                    -not $item.Current.SelectionContainer.Equals($list)) {
+                    throw 'The selected fixture was not owned by this verified standard list.'
+                }
+            }
+            $attempt.selection_rechecked = $true
+        }
+        if (-not [ManusWindowPreviewSmokeNative]::VerifiedButtonLabel($app.Id,$owner,$dialog,$id,$handle)) {
+            $attempt.outcome = 'native-button-changed'
+            throw 'The exact native button changed before confirmation.'
+        }
+        if ($attempt.uia_type_match -and $attempt.uia_name_match -and $attempt.uia_available -and $attempt.uia_invoke_pattern) {
+            $attempt.outcome = 'verified-uia-button-dispatched'
+            $invoke.Invoke()
+        } else {
+            # Real native control activation via its HWND, not a physical
+            # mouse/Enigo/desktop action. Its actual text and owner were proven.
+            $attempt.outcome = 'verified-native-button-dispatched'
+            [ManusWindowPreviewSmokeNative]::ActivateVerifiedButton($app.Id,$owner,$dialog,$id,$handle)
+        }
     }
     function PreviewList([IntPtr]$dialog) {
         $list = PreviewOwnedControl $dialog 2001
-        if ($list.Current.ControlType -ne [Windows.Automation.ControlType]::List) {
+        $pattern = $null
+        $attempt = [ordered]@{native_list_verified=$true;
+            uia_type_match=($list.Current.ControlType -eq [Windows.Automation.ControlType]::List);
+            uia_selection_pattern=$list.TryGetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern,[ref]$pattern)}
+        $report.capture_list_paths += $attempt
+        if (-not $attempt.uia_type_match) {
             throw 'The picker window list did not expose a standard accessible List.'
+        }
+        if (-not $attempt.uia_selection_pattern) {
+            throw 'The verified native list did not expose a SelectionPattern.'
         }
         $list
     }
@@ -320,7 +430,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     try {
         Press (Button $root 'Window preview')
         $dialog = PreviewDialog 'cancel'
-        PreviewPress $dialog $false
+        PreviewPress $dialog 'cancel'
         [void](Until { Find-PreviewName $root 'Window selection cancelled. Nothing was captured.' } 'local cancellation acknowledgement')
         PreviewNoFrame
         Passed 'WGC cancellation did not create an image or text'
@@ -331,7 +441,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if (@($emptySelection.Current.GetSelection()).Count -ne 0) {
             throw 'The native picker opened with an implicit window selection.'
         }
-        PreviewPress $dialog $true
+        PreviewPress $dialog 'no-selection'
         [void](Until { Find-PreviewName $root 'No window was selected. Nothing was captured.' } 'explicit no-selection refusal')
         PreviewNoFrame
         Passed 'WGC confirmation with no chosen window was rejected'
@@ -345,7 +455,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if (-not [ManusWindowPreviewSmokeNative]::DecoyCoversTarget($fixtures.TargetHandle,$fixtures.DecoyHandle)) {
             throw 'The target was no longer occluded at capture confirmation.'
         }
-        PreviewPress $dialog $true
+        PreviewPress $dialog 'selected-window'
         [void](Until { Find-PreviewName $root $imageName } 'one resulting snapshot in installed Windows WebView2' 14)
         [void](Until { Find-PreviewName $root 'Snapshot ready. Sharing stopped. Click the image to inspect a frame coordinate.' } 'capture completion status')
         Press (Button $root 'Read English text locally')
@@ -365,7 +475,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if ($fixtures.Replacement.Id -eq $fixtures.Target.Id) {
             throw 'Fixture process identity was not distinct.'
         }
-        PreviewPress $dialog $true
+        PreviewPress $dialog 'closed-target'
         [void](Until { Find-PreviewName $root $changedName } 'closed-target refusal after explicit selection' 14)
         PreviewNoFrame
         Passed 'WGC rejected the expired grant and did not capture a similar replacement or the decoy'
