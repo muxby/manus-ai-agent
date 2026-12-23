@@ -155,6 +155,8 @@ except Exception as error:
     evidence.update(status="failed", failure_type=type(error).__name__)
     if isinstance(error, NativeDialogError):
         evidence["failure_category"] = error.category
+        if error.evidence:
+            evidence["confirmation_check"] = error.evidence
     print("FAIL:", evidence["stage"], evidence.get("failure_category", type(error).__name__), flush=True)
     raise SystemExit(1)
 finally:

@@ -611,22 +611,29 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, [updateAttachmentSelection]);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const appliedComposerDraft = useRef<number | null>(null);
 
   useEffect(() => {
     if (!composerDraft?.text) return;
 
-    setInputValue((prev) => {
-      if (!prev.trim()) return composerDraft.text;
-      return `${prev.trimEnd()}\n\n${composerDraft.text}`;
-    });
+    // StrictMode may set up this effect twice when onboarding first mounts
+    // the workspace. Insert each draft once without losing the focus retry.
+    if (appliedComposerDraft.current !== composerDraft.id) {
+      appliedComposerDraft.current = composerDraft.id;
+      setInputValue((prev) => {
+        if (!prev.trim()) return composerDraft.text;
+        return `${prev.trimEnd()}\n\n${composerDraft.text}`;
+      });
+    }
 
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       const textarea = textareaRef.current;
       if (!textarea) return;
       textarea.focus();
       textarea.style.height = 'auto';
       textarea.style.height = `${Math.min(textarea.scrollHeight, 200)}px`;
     });
+    return () => cancelAnimationFrame(frame);
   }, [composerDraft?.id, composerDraft?.text]);
 
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {

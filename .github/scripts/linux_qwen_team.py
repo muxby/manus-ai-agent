@@ -19,6 +19,9 @@ CASES = (
 )
 
 
+EXPECTED_TOKEN = {"solo":r"\bright\b", "review":r"\bgreen\b", "panel":r"\b(?:19|nineteen)\b"}
+
+
 def expected_events(roles):
     series = [(ORCH+"task_delegated", "Using ollama/qwen2.5:1.5b")]
     for role in roles:
@@ -89,12 +92,17 @@ def run_team_smoke(output, meta, driver, submit, transcript, chat_count, wait):
                     raise RuntimeError("task attribution or review order incorrect")
                 content = assistant[0].get("content", "").strip()
                 answer = " ".join(content.replace("**", "").strip(chr(96)).split())
+                # Token presence is not a semantic or exact-format pass.
+                case["expected_token_present"] = bool(re.search(EXPECTED_TOKEN[stage], answer, re.I))
                 case["correct_answer"] = bool(re.fullmatch(answer_pattern, answer, re.I))
+                rendered = driver.find_elements("css selector", '[data-index] .prose')
+                case["assistant_bubble_displayed"] = bool(rendered) and rendered[-1].is_displayed()
+                case["answer_visible"] = (case["assistant_bubble_displayed"] and " ".join(rendered[-1].text.split()) == answer)
+                if not case["answer_visible"]:
+                    return False
                 if not case["correct_answer"]:
                     raise RuntimeError("unexpected answer")
-                rendered=driver.find_elements("css selector", '[data-index] .prose')
-                case["answer_visible"]=bool(rendered) and rendered[-1].is_displayed() and " ".join(rendered[-1].text.split())==answer
-                return case["answer_visible"]
+                return True
 
             wait(finished, 150)
             case["status"] = "passed"

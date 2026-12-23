@@ -108,6 +108,8 @@ def submit(task, stage):
     save()
     box = visible("//textarea[@placeholder='Describe your next objective...']")
     box.send_keys(task)
+    if box.get_property("value") != task:
+        raise RuntimeError("Composer did not contain the complete synthetic objective; not submitted")
     btn("Send objective").click()
     return len(t["msgs"]), len(t["events"])
 
@@ -214,9 +216,13 @@ try:
     btn("Find Ollama models").click()
     select=visible("//select[@aria-label='Choose a local Ollama model']")
     Select(select).select_by_visible_text("qwen2.5:1.5b")
+    style=Select(visible("//select[@aria-label='Local response style']"))
+    style.select_by_value("0")
+    wait(lambda: style.first_selected_option.get_attribute("value")=="0")
+    r["selected_local_response_style"]="Repeatable (temperature 0)"
     visible("//*[normalize-space(text())='qwen2.5:1.5b is installed and Ollama is reachable. No inference was run.']")
     if chat_count()!=0: raise RuntimeError("Discovery triggered generation")
-    check("keyless setup, model discovery, selection and availability checked through native UI")
+    check("keyless model discovery, selection, availability and explicit Repeatable style checked through native UI")
     btn("Back to workspace").click()
     direct=submit("/text What is six times seven? Answer with only the number.", "direct-answer")
     result(direct,r'^\s*42[.!]?\s*$')

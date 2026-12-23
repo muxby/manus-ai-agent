@@ -1,6 +1,7 @@
 """Semantic control of only the installed Manus process's two native dialogs."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -13,6 +14,7 @@ class NativeDialogError(RuntimeError):
     """The category is a fixed local identifier safe to retain in CI."""
     def __init__(self, category):
         self.category = category
+        self.evidence = {}
         super().__init__(category)
 
 
@@ -53,16 +55,48 @@ class GtkDialogs:
     def visible(self, node):
         return node.get_state_set().contains(self.at.StateType.SHOWING)
 
-    def dialog(self, title):
+    def app_windows(self):
         self.verify_process()
         desktop = self.at.get_desktop(0)
         app = unique([app for app in self.children(desktop) if app.get_process_id() == self.pid])
-        if app is None:
+        return [] if app is None else [node for node in self.children(app)
+                                       if node.get_process_id() == self.pid and self.visible(node)]
+
+    def dialog(self, title):
+        return unique([node for node in self.app_windows()
+                       if node.get_name() == title
+                       and node.get_role() in {self.at.Role.DIALOG, self.at.Role.FILE_CHOOSER, self.at.Role.ALERT}])
+
+    def confirmation_x11(self, evidence):
+        """Read only X11 identity/foreground state. Never change window focus."""
+        self.verify_process()
+        tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True, timeout=4)
+        active = subprocess.check_output(["xprop", "-root", "_NET_ACTIVE_WINDOW"], text=True, timeout=4)
+        current = re.search(r"window id # (0x[0-9a-fA-F]+)", active)
+        current = int(current[1], 16) if current else None
+
+        def windows(title):
+            return re.findall(r'^\s*(0x[0-9a-fA-F]+) "' + re.escape(title) + r'"(?=[:\s]|$)', tree, re.M)
+
+        def owned(window_id):
+            info = subprocess.check_output(["xprop", "-id", window_id, "_NET_WM_PID"], text=True, timeout=4)
+            pid = re.search(r"_NET_WM_PID\(CARDINAL\) = (\d+)", info)
+            return pid is not None and int(pid[1]) == self.pid
+
+        main = unique(windows("Manus Agent"))
+        evidence["main_is_foreground"] = main is not None and int(main, 16) == current and owned(main)
+        matches = windows(CONFIRM)
+        evidence["exact_x11_title_present"] = bool(matches)
+        handle = unique(matches)
+        evidence["exact_x11_title_owned_by_manus"] = handle is not None and owned(handle)
+        if not evidence["exact_x11_title_owned_by_manus"]:
+            evidence["confirmation_is_viewable"] = False
+            evidence["confirmation_is_foreground"] = False
             return None
-        dialogs = [node for node in self.children(app)
-                   if node.get_name() == title and self.visible(node)
-                   and node.get_role() in {self.at.Role.DIALOG, self.at.Role.FILE_CHOOSER, self.at.Role.ALERT}]
-        return unique(dialogs)
+        info = subprocess.check_output(["xwininfo", "-id", handle], text=True, timeout=4)
+        evidence["confirmation_is_viewable"] = "Map State: IsViewable" in info
+        evidence["confirmation_is_foreground"] = int(handle, 16) == current
+        return handle if evidence["confirmation_is_viewable"] and evidence["confirmation_is_foreground"] else None
 
     def controls(self, root, names, roles):
         queue = [root]
@@ -161,18 +195,64 @@ class GtkDialogs:
                          "owned-picker-select-button-not-visible"))
 
     def confirm(self, target, content, yes):
-        dialog = until(lambda: self.dialog(CONFIRM), "owned-confirmation-not-visible")
-        labels = self.controls(dialog, set(), {self.at.Role.LABEL, self.at.Role.TEXT})
-        expected_lines = [line for line in content.splitlines() if line]
-        if not any(str(target) in (label.get_name() or "").splitlines()
-                   and all(line in (label.get_name() or "").splitlines() for line in expected_lines) for label in labels):
-            raise NativeDialogError("native-confirmation-exact-target-or-text-mismatch")
-        button = "Yes" if yes else "No"
-        self.press(until(lambda: unique(self.controls(dialog, {button}, {self.at.Role.PUSH_BUTTON})),
-                         "owned-confirmation-button-not-visible"))
+        expected = (
+            "Create the new file below? Existing files cannot be overwritten.\n\n"
+            f"{target}\n\n{len(content.encode('utf-8'))} UTF-8 bytes\n\n{content}"
+        ).splitlines()
+        evidence = {}
+
+        def exact_confirmation():
+            native_window = self.confirmation_x11(evidence)
+            top_levels = self.app_windows()
+            # GTK3 Warning can retain the default AT-SPI name when RFD sets the
+            # X11 title afterwards. It is not accepted by that generic name:
+            # exact foreground X11 identity + the complete owned accessibility
+            # title/body/controls are all required.
+            alerts = [node for node in top_levels
+                      if (node.get_name() == CONFIRM and node.get_role() in {self.at.Role.ALERT, self.at.Role.DIALOG})
+                      or (node.get_name() == "Warning" and node.get_role() == self.at.Role.ALERT)]
+            evidence["a11y_exact_title_present"] = any(node.get_name() == CONFIRM for node in alerts)
+            evidence["a11y_warning_role_present"] = any(node.get_name() == "Warning" for node in alerts)
+            evidence["a11y_exact_primary"] = False
+            evidence["a11y_exact_body"] = False
+            evidence["a11y_both_exact_choice_buttons"] = False
+            if native_window is None:
+                return None
+
+            matched = []
+            for alert in alerts:
+                labels = [node.get_name() or "" for node in self.controls(alert, set(), {self.at.Role.LABEL, self.at.Role.TEXT})]
+                primary = CONFIRM in labels
+                complete_body = any(label.splitlines() == expected for label in labels)
+                evidence["a11y_exact_primary"] |= primary
+                evidence["a11y_exact_body"] |= complete_body
+                if not primary or not complete_body:
+                    continue
+                yes_button = unique(self.controls(alert, {"Yes"}, {self.at.Role.PUSH_BUTTON}))
+                no_button = unique(self.controls(alert, {"No"}, {self.at.Role.PUSH_BUTTON}))
+                if yes_button is not None and no_button is not None:
+                    evidence["a11y_both_exact_choice_buttons"] = True
+                    matched.append((native_window, yes_button if yes else no_button))
+            return unique(matched)
+
+        try:
+            handle, button = until(exact_confirmation, "owned-exact-confirmation-not-ready")
+            if self.confirmation_x11(evidence) != handle:
+                raise NativeDialogError("owned-confirmation-lost-foreground")
+            self.press(button)
+        except NativeDialogError as error:
+            error.evidence.update(evidence)
+            raise
+        except (OSError, subprocess.SubprocessError):
+            error = NativeDialogError("native-confirmation-identity-probe-failed")
+            error.evidence.update(evidence)
+            raise error from None
 
     def assert_none(self):
-        if self.dialog(PICK) is not None or self.dialog(CONFIRM) is not None:
+        evidence = {}
+        self.confirmation_x11(evidence)
+        if (self.dialog(PICK) is not None or self.dialog(CONFIRM) is not None
+                or evidence.get("exact_x11_title_owned_by_manus") and evidence.get("confirmation_is_viewable")):
             raise NativeDialogError("unexpected-app-owned-native-dialog")
 
 

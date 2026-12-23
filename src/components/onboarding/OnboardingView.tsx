@@ -7,7 +7,6 @@ import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useAgentStore } from '@/store/useAgentStore';
-import { useSessionStore } from '@/store/useSessionStore';
 import { useThemeStore } from '@/store/useThemeStore';
 import { canUseDesktopVault } from '@/secrets/SecretManager';
 import { providerRegistry } from '@/providers/ProviderRegistry';
@@ -20,7 +19,7 @@ import {
 import { cn } from '@/lib/utils';
 
 interface OnboardingViewProps {
-  onComplete: () => void;
+  onComplete: (draft?: string) => void;
 }
 
 interface StepConfig {
@@ -255,12 +254,6 @@ function ModelStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
 }
 
 function PermissionStep({ onNext, onBack, isFirst }: StepProps) {
-  const [perms, setPerms] = useState({
-    filesystem: true,
-    browser: true,
-    shell: false,
-  });
-
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3">
@@ -269,34 +262,22 @@ function PermissionStep({ onNext, onBack, isFirst }: StepProps) {
         </div>
         <div>
           <h2 className="text-xl font-semibold">Permissions</h2>
-          <p className="text-sm opacity-50">Control what the agent can access</p>
+          <p className="text-sm opacity-70">Setup does not grant the agent access to your files or desktop.</p>
         </div>
       </div>
 
-      <div className="space-y-3">
+      <ul className="space-y-3">
         {[
-          { key: 'filesystem', label: 'Filesystem Access', desc: 'Read/write files and directories' },
-          { key: 'browser', label: 'Browser Automation', desc: 'Navigate websites and take screenshots' },
-          { key: 'shell', label: 'Shell Commands', desc: 'Execute system commands (requires approval)' },
-        ].map((p: any) => (
-          <button
-            key={p.key}
-            onClick={() => setPerms(prev => ({ ...prev, [p.key]: !prev[p.key as keyof typeof prev] }))}
-            className={cn(
-              "w-full p-3 rounded-lg border text-left transition-all flex items-center justify-between",
-              perms[p.key as keyof typeof perms]
-                ? "border-teal-500/50 bg-teal-500/5"
-                : "border-[var(--color-border-subtle)]"
-            )}
-          >
-            <div>
-              <div className="font-medium text-sm">{p.label}</div>
-              <div className="text-xs opacity-50">{p.desc}</div>
-            </div>
-            {perms[p.key as keyof typeof perms] && <Check className="h-4 w-4 text-teal-500" />}
-          </button>
+          { label: 'Read files you select', desc: 'Connect a workspace folder yourself. When Manus asks to read a file, it shows which model would receive the text. Attachments require separate, one-time approval and local Ollama.' },
+          { label: 'Create a new text file', desc: 'In the desktop app, choose an output folder and approve the exact text and destination. A separate system confirmation is required. Existing files are not overwritten.' },
+          { label: 'Browser, shell, and desktop input', desc: 'The default agent cannot run shell commands, browse websites, or control the mouse or keyboard.' },
+        ].map(({label,desc}) => (
+          <li key={label} className="rounded-lg border border-[var(--color-border-subtle)] p-3">
+            <p className="font-medium text-sm">{label}</p>
+            <p className="text-xs opacity-70">{desc}</p>
+          </li>
         ))}
-      </div>
+      </ul>
 
       <div className="flex justify-between">
         <Button variant="ghost" onClick={onBack} disabled={isFirst}>
@@ -310,17 +291,8 @@ function PermissionStep({ onNext, onBack, isFirst }: StepProps) {
   );
 }
 
-function FirstTaskStep({ onNext, onBack, isFirst }: StepProps) {
-  const [task, setTask] = useState('');
-  const _settings = useSettingsStore();
-  const { createSession: _cs } = useSessionStore();
-
-  const handleSubmit = () => {
-    if (task.trim()) {
-      // Could create a session with the first task
-    }
-    onNext();
-  };
+function FirstTaskStep({ onNext, onBack, isFirst, data, setData }: StepProps) {
+  const task = typeof data.firstTaskDraft === 'string' ? data.firstTaskDraft : '';
 
   return (
     <div className="space-y-4">
@@ -330,13 +302,14 @@ function FirstTaskStep({ onNext, onBack, isFirst }: StepProps) {
         </div>
         <div>
           <h2 className="text-xl font-semibold">First Task</h2>
-          <p className="text-sm opacity-50">What would you like the agent to do?</p>
+          <p className="text-sm opacity-70">Optional. Your text is kept as a draft in the workspace. Nothing is sent until you submit it there.</p>
         </div>
       </div>
 
       <textarea
         value={task}
-        onChange={(e) => setTask(e.target.value)}
+        onChange={(e) => setData('firstTaskDraft', e.target.value)}
+        aria-label="First task draft"
         placeholder="Describe a task..."
         rows={4}
         className="w-full px-3 py-2 rounded-lg border border-[var(--color-border-subtle)] bg-transparent text-sm focus:outline-none focus:border-purple-500/50 resize-none"
@@ -346,15 +319,16 @@ function FirstTaskStep({ onNext, onBack, isFirst }: StepProps) {
         <Button variant="ghost" onClick={onBack} disabled={isFirst}>
           <ChevronLeft className="h-4 w-4 mr-2" /> Back
         </Button>
-        <Button onClick={handleSubmit} className="gap-2">
-          Launch Agent <Rocket className="h-4 w-4" />
+        <Button onClick={onNext} className="gap-2">
+          Review setup <ChevronRight className="h-4 w-4" />
         </Button>
       </div>
     </div>
   );
 }
 
-function DoneStep({ onNext }: StepProps) {
+function DoneStep({ onNext, onBack, data }: StepProps) {
+  const hasDraft = typeof data.firstTaskDraft === 'string' && data.firstTaskDraft.trim().length > 0;
   return (
     <div className="space-y-6 text-center">
       <div className="h-16 w-16 rounded-full bg-emerald-500/10 flex items-center justify-center mx-auto">
@@ -363,12 +337,15 @@ function DoneStep({ onNext }: StepProps) {
       <div>
         <h2 className="text-xl font-semibold">You're All Set!</h2>
         <p className="text-sm opacity-50 mt-1">
-          Your AI agent is configured and ready to go.
+          {hasDraft ? 'Your draft will open in the workspace for you to review and send.' : 'Setup is complete. You can start a task in the workspace.'}
         </p>
       </div>
-      <Button onClick={onNext} className="w-full gap-2">
-        Start Using Agent <Rocket className="h-4 w-4" />
-      </Button>
+      <div className="flex justify-between gap-2">
+        <Button variant="ghost" onClick={onBack}>Back</Button>
+        <Button onClick={onNext} className="gap-2">
+          {hasDraft ? 'Open workspace with draft' : 'Open workspace'} <Rocket className="h-4 w-4" />
+        </Button>
+      </div>
     </div>
   );
 }
@@ -384,8 +361,8 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
   const steps: StepConfig[] = [
     { id: 'welcome', title: 'Welcome', description: 'Introduction to AI Agent', icon: <Sparkles />, component: WelcomeStep, analyticsEvent: 'onboarding_welcome' },
     { id: 'model', title: 'Model', description: 'Choose your AI model', icon: <Server />, component: ModelStep, analyticsEvent: 'onboarding_model' },
-    { id: 'permissions', title: 'Permissions', description: 'Set up access controls', icon: <Shield />, component: PermissionStep, analyticsEvent: 'onboarding_permissions' },
-    { id: 'first-task', title: 'First Task', description: 'Launch your first task', icon: <Terminal />, component: FirstTaskStep, analyticsEvent: 'onboarding_first_task' },
+    { id: 'permissions', title: 'Permissions', description: 'Review how approvals work', icon: <Shield />, component: PermissionStep, analyticsEvent: 'onboarding_permissions' },
+    { id: 'first-task', title: 'First Task', description: 'Draft an optional first task', icon: <Terminal />, component: FirstTaskStep, analyticsEvent: 'onboarding_first_task' },
     { id: 'done', title: 'Done', description: 'Setup complete', icon: <Check />, component: DoneStep, analyticsEvent: 'onboarding_complete' },
   ];
 
@@ -397,12 +374,17 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
     setDataState(prev => ({ ...prev, [key]: value }));
   };
 
+  const complete = () => {
+    const draft = typeof data.firstTaskDraft === 'string' && data.firstTaskDraft.trim() ? data.firstTaskDraft : undefined;
+    setOnboardingComplete(true);
+    onComplete(draft);
+  };
+
   const handleNext = () => {
     if (stepIndex < totalSteps - 1) {
       setStepIndex(stepIndex + 1);
     } else {
-      setOnboardingComplete(true);
-      onComplete();
+      complete();
     }
   };
 
@@ -410,11 +392,6 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
     if (stepIndex > 0) {
       setStepIndex(stepIndex - 1);
     }
-  };
-
-  const handleSkip = () => {
-    setOnboardingComplete(true);
-    onComplete();
   };
 
   const handleOpenSettings = () => {
@@ -444,7 +421,7 @@ export function OnboardingView({ onComplete }: OnboardingViewProps) {
           <span className="text-xs opacity-50 ml-2 shrink-0">
             {stepIndex + 1}/{totalSteps}
           </span>
-          <Button variant="ghost" size="sm" onClick={handleSkip} className="ml-2">
+          <Button variant="ghost" size="sm" onClick={complete} className="ml-2">
             Skip Setup
           </Button>
           <Button

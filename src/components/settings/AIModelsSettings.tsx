@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import { Network, Zap, CheckCircle2, ChevronRight, Activity } from 'lucide-react';
 import { useSettingsStore } from '../../store/useSettingsStore';
+import { localInferenceOptions } from '../../providers/localInferenceOptions';
 import { secretManager } from '../../secrets/SecretManager';
 import { checkModelSetup, type ModelSetupResult } from './checkModelSetup';
 import { DEFAULT_OLLAMA_ENDPOINT, checkOllamaAvailability, discoverOllamaModels, localOllamaEndpoint, type OllamaAvailability } from '../../providers/localOllama';
@@ -12,6 +13,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   searchQuery, onManageEndpoints,
 }) => {
   const { modelConfig, providerAccessPoints, fallbackProviderIds, setModelConfig, setFallbackProviderIds } = useSettingsStore();
+  const localOptionsForRun = localInferenceOptions(modelConfig);
 
   const [primaryModel, setPrimaryModel] = useState(
     modelConfig?.model ?? 'claude-3-5-sonnet-20241022'
@@ -198,6 +200,19 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
           )}
           {selectedLocalModel && <>
             <span className="text-xs text-text-secondary">Primary model: {selectedLocalModel} (local, no API key)</span>
+            <label className="flex flex-col gap-1 text-xs text-text-secondary">
+              Local response style
+              <select aria-label="Local response style" value={localOptionsForRun.temperature}
+                onChange={e => setModelConfig({ temperature: Number(e.target.value) })}
+                className="rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-1.5 text-sm text-text-primary">
+                <option value={0}>Repeatable (temperature 0)</option>
+                <option value={0.7}>Balanced (0.7)</option>
+                <option value={1}>More varied (1.0)</option>
+                {![0, 0.7, 1].includes(localOptionsForRun.temperature) &&
+                  <option value={localOptionsForRun.temperature}>Custom ({localOptionsForRun.temperature})</option>}
+              </select>
+              Repeatable favors the most likely next word; it does not guarantee a correct answer.
+            </label>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <p role="status" className={`text-xs ${availability?.kind === 'available' ? 'text-accent-teal' : availability ? 'text-red-400' : 'text-text-tertiary'}`}>
                 {availability?.message ?? 'Checking selected local model…'}

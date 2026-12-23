@@ -35,7 +35,7 @@ function AppShell() {
   const [composerDraft, setComposerDraft] = useState<{ id: number; text: string } | null>(null);
 
   const sendDraftToComposer = (text: string) => {
-    setComposerDraft({ id: Date.now(), text });
+    setComposerDraft(previous => ({ id: (previous?.id ?? 0) + 1, text }));
     setView("workspace");
   };
 
@@ -83,7 +83,8 @@ function AppShell() {
         {view === "plugins" && <PluginManagerView />}
         {view === "workflows" && <WorkflowEditorView />}
         {view === "history" && <HistoryView />}
-        {view === "onboarding" && <OnboardingView onComplete={() => setView("workspace")} />}
+        {view === "onboarding" && <OnboardingView onComplete={draft =>
+          draft ? sendDraftToComposer(draft) : setView("workspace")} />}
       </RootLayout>
 
       {/* Feature overlays */}

@@ -161,6 +161,36 @@ def events(driver):
     """)
 
 
+def confirmation_result_code(driver, baseline):
+    """Read only the new selected-session receipt and return a safe category."""
+    try:
+        delta = [entry for entry in events(driver) if entry["id"] not in baseline]
+        result = [event for event in delta
+                  if event["type"] == "tool_result" and event["label"] == "Result: Workspace.createText"]
+        if len(result) != 1:
+            return "no-unique-app-tool-receipt"
+        if result[0].get("success") is True:
+            return "unexpected-app-success-receipt"
+        value = result[0].get("detail", "")
+        for marker, category in (
+            ("Bring the Manus window to the front", "foreground-guard"),
+            ("There is no running agent task", "missing-run"),
+            ("The task was cancelled", "cancelled-run"),
+            ("Output folder access was revoked", "revoked-folder"),
+            ("The Manus page could not be verified", "unverified-webview"),
+            ("available only from the local Manus page", "rejected-webview-origin"),
+            ("A workspace file dialog is already open", "native-dialog-already-active"),
+            ("Native confirmation was not granted", "native-no-receipt"),
+            ("The file confirmation did not finish", "native-confirmation-worker-error"),
+            ("Permission denied", "in-app-denial"),
+        ):
+            if marker in value:
+                return category
+        return "other-app-tool-error"
+    except Exception:
+        return "renderer-diagnostics-unavailable"
+
+
 def native_path(value):
     return os.path.normcase(value.removeprefix("\\\\?\\"))
 
@@ -238,7 +268,14 @@ def run_workspace_cases(driver, dialogs, sandbox_home, checks, phase=lambda _: N
             modal.find_element(By.XPATH, f".//button[span[normalize-space(.)='{click}']]").click()
             if native is not None:
                 expect_files(created=scenario == "WORKSPACE_SMOKE_COLLISION")
-                dialogs.confirm(folder / name, text, native)
+                try:
+                    dialogs.confirm(folder / name, text, native)
+                except NativeDialogError as error:
+                    error.evidence["renderer_after_allow_once"] = (
+                        "not-probed-while-native-popup-visible" if error.evidence.get("confirmation_is_viewable")
+                        else confirmation_result_code(driver, before)
+                    )
+                    raise
             results(before, success=created, reason=reason)
             dialogs.assert_none()
             expect_files(created=created or scenario == "WORKSPACE_SMOKE_COLLISION")
