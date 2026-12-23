@@ -44,6 +44,24 @@ function WindowState([string]$state) {
   Until { $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Current.WindowVisualState.ToString() -eq $state } "window state: $state" | Out-Null
 }
 
+function Get-NsisPayloadHash([string]$path) {
+  # Tauri CLI 2.10.1 temporarily patches this exact marker before embedding
+  # the unsigned executable in NSIS, then restores the standalone binary:
+  # https://github.com/tauri-apps/tauri/blob/tauri-cli-v2.10.1/crates/tauri-bundler/src/bundle.rs
+  # Reproduce only that byte-for-byte transformation, never trust the installer
+  # or installed file to tell us which executable or hash to expect.
+  $binary = [IO.File]::ReadAllBytes($path)
+  $original = '__TAURI_BUNDLE_TYPE_VAR_UNK'
+  $replacement = [Text.Encoding]::ASCII.GetBytes('__TAURI_BUNDLE_TYPE_VAR_NSS')
+  $bytesAsText = [Text.Encoding]::GetEncoding(28591).GetString($binary) # exactly one char per byte
+  $offset = $bytesAsText.IndexOf($original, [StringComparison]::Ordinal)
+  if ($offset -lt 0 -or $offset -ne $bytesAsText.LastIndexOf($original, [StringComparison]::Ordinal) -or
+      $original.Length -ne $replacement.Length) { throw 'Expected one unpatched Tauri bundle marker in the standalone executable.' }
+  [Buffer]::BlockCopy($replacement, 0, $binary, $offset, $replacement.Length)
+  $hash = [Security.Cryptography.SHA256]::Create()
+  try { [BitConverter]::ToString($hash.ComputeHash($binary)).Replace('-', '') } finally { $hash.Dispose() }
+}
+
 $app=$null
 try {
   foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes', 'System.Windows.Forms')) { Add-Type -AssemblyName $assembly }
@@ -62,14 +80,24 @@ try {
   $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $tmp 'webview'
   # No debugging port, provider keys, outside browser, or real pointer/keyboard input.
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--force-renderer-accessibility --disable-background-networking --proxy-server=127.0.0.1:9 --proxy-bypass-list=localhost;127.0.0.1;[::1];tauri.localhost'
-  $installer=Start-Process -FilePath $packs[0].FullName -ArgumentList "/S /D=$install" -PassThru
-  if (-not $installer.WaitForExit(90000) -or $installer.ExitCode -ne 0) { throw 'NSIS install did not complete successfully.' }
-  $expected=(Get-FileHash -Algorithm SHA256 'src-tauri/target/release/manus-tauri.exe').Hash
-  $bins=@(Get-ChildItem -Path $install -Filter '*.exe' -File | Where-Object {(Get-FileHash -Algorithm SHA256 $_.FullName).Hash -eq $expected})
-  if ($bins.Count -ne 1) { throw 'Installed binary does not match the release executable from this checkout.' }
-  $report.installed_executable_sha256=$expected
+  $standalone=(Resolve-Path -LiteralPath 'src-tauri/target/release/manus-tauri.exe').Path
+  $report.standalone_executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $standalone).Hash
+  $expected=Get-NsisPayloadHash $standalone
+  $report.expected_nsis_executable_sha256=$expected
+  # /D must be last and unquoted, even when the absolute path has spaces.
+  $installer=Start-Process -FilePath $packs[0].FullName -ArgumentList "/S /NS /D=$install" -PassThru
+  if (-not $installer.WaitForExit(90000)) { throw 'NSIS install did not finish within 90 seconds.' }
+  $report.installer_exit_code=$installer.ExitCode
+  if ($installer.ExitCode -ne 0) { throw "NSIS installer returned exit code $($installer.ExitCode)." }
+  $installedExecutable=Join-Path $install 'manus-tauri.exe'
+  if (-not (Test-Path -LiteralPath $installedExecutable -PathType Leaf)) {
+    $report.installed_executable_names=@(Get-ChildItem -LiteralPath $install -Filter '*.exe' -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+    throw 'The installer did not create manus-tauri.exe in the requested installation directory.'
+  }
+  $report.installed_executable_sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $installedExecutable).Hash
+  if ($report.installed_executable_sha256 -ne $expected) { throw 'Installed executable differs from the exact expected unsigned NSIS payload from this checkout.' }
   Passed 'installed exact packaged release executable'
-  $app=Start-Process -FilePath $bins[0].FullName -WorkingDirectory $tmp -PassThru
+  $app=Start-Process -FilePath $installedExecutable -WorkingDirectory $tmp -PassThru
   $hwnd=Until { $app.Refresh(); if ($app.HasExited) { throw 'Installed app exited before creating a window.' }; if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $app.MainWindowHandle } } 'visible native main window' 45
   $window=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
   if ($window.Current.ProcessId -ne $app.Id -or $window.Current.Name -ne 'Manus Agent' -or $window.Current.IsOffscreen) { throw 'Window is not the visible Manus main HWND.' }

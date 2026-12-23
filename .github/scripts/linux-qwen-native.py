@@ -1,0 +1,180 @@
+"""Hosted Ubuntu: the installed native app + WebKitGTK + actual official loopback Ollama/Qwen.
+Only visible UI is driven. Read-only transcript inspection cross-checks actual tool results.
+"""
+import json
+import pathlib
+import re
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.options import ArgOptions
+from selenium.webdriver.support.select import Select
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+
+w, binary, report_path = map(pathlib.Path, sys.argv[1:4])
+digest = sys.argv[4]
+r = json.loads(report_path.read_text())
+r.update(status="running", method="packaged Tauri + WebKitGTK; real local Ollama; private Xvfb/DBus and loopback-only network")
+processes, logs, driver = [], [], None
+
+def save():
+    report_path.write_text(json.dumps(r, indent=2) + "\n")
+
+def check(label):
+    r["checks"].append(label)
+    save()
+    print("PASS:", label, flush=True)
+
+def server(args, logfile):
+    handle = (w / logfile).open("wb")
+    logs.append(handle)
+    p = subprocess.Popen(args, stdout=handle, stderr=subprocess.STDOUT)
+    processes.append(p)
+    return p
+
+def local(path, port=11434):
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}" + path, timeout=4) as resp:
+        return json.load(resp)
+
+def wait(f, seconds=25):
+    return WebDriverWait(driver, seconds, poll_frequency=.3).until(lambda _: f())
+
+def ready(process, path, port):
+    for _ in range(100):
+        if process.poll() is not None:
+            raise RuntimeError("Isolated runtime/driver exited before initialization")
+        try:
+            return local(path, port)
+        except OSError:
+            time.sleep(.25)
+    raise RuntimeError("Isolated runtime/driver did not initialize")
+
+def visible(xpath, seconds=25):
+    return WebDriverWait(driver, seconds).until(EC.visibility_of_element_located((By.XPATH, xpath)))
+
+def btn(label):
+    return visible("//button[normalize-space(.)='%s' or @aria-label='%s']" % (label, label))
+
+def transcript():
+    return driver.execute_script("""
+      const s=JSON.parse(localStorage.getItem('manus-agent-store') || '{}').state?.currentSessionId;
+      const t=JSON.parse(localStorage.getItem('manus-transcript-store') || '{}').state;
+      return {msgs:t?.messagesBySession?.[s] || [],events:t?.eventsBySession?.[s] || []};
+    """)
+
+def submit(task):
+    t = transcript()
+    box = visible("//textarea[@placeholder='Describe your next objective...']")
+    box.send_keys(task)
+    btn("Send objective").click()
+    return len(t["msgs"]), len(t["events"])
+
+def result(baseline, pattern):
+    def find():
+        for msg in transcript()["msgs"][baseline[0]:]:
+            if msg["role"] == "assistant" and re.search(pattern, msg["content"], re.I):
+                # The user-visible transcript, not just a hidden store, must show the answer.
+                if msg["content"].strip() in driver.find_element(By.TAG_NAME, "body").text:
+                    return True
+        return False
+    wait(find, 125)
+
+def action(baseline, allow):
+    dialog = visible("//*[@role='dialog' and @aria-modal='true']", 125)
+    if dialog.find_element(By.TAG_NAME, "strong").text != "Execute tool Utility.wordCount":
+        raise RuntimeError("Unexpected proposed tool; nothing was approved")
+    if any(e["type"] == "tool_result" for e in transcript()["events"][baseline[1]:]):
+        raise RuntimeError("Result before explicit user consent")
+    label = "Allow once" if allow else "Deny"
+    dialog.find_element(By.XPATH, f".//button[span[normalize-space(.)='{label}']]").click()
+
+def chat_count():
+    # Ollama's own completed /api/chat access records; no direct requests to that route by this test.
+    log=(w / "ollama.log").read_text(errors="replace")
+    return len(re.findall(r'\|\s*200\s*\|[^\n]+\bPOST\s+"/api/chat"', log))
+
+try:
+    if {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise RuntimeError("Runtime must have only loopback networking")
+    ollama=server([str(w/"runtime/bin/ollama"), "serve"], "ollama.log")
+    ready(ollama, "/api/version", 11434)
+    tag=next((x for x in local("/api/tags")["models"] if x["name"]=="qwen2.5:1.5b" and x["digest"]==digest), None)
+    if tag is None:
+        raise RuntimeError("Exact installed model digest not found")
+    r["provider"]={"ollama":local("/api/version")["version"], "model":tag["name"], "digest":digest}
+    check("pinned real Qwen model loaded from a temporary local model store; no cloud provider")
+    wd=server(["WebKitWebDriver", "--port=4445", "--host=127.0.0.1"], "webdriver.log")
+    ready(wd, "/status", 4445)
+    options=ArgOptions()
+    # Exact mapping used by Tauri 2's Linux WebDriver adapter; no browser binary substituted.
+    options.set_capability("webkitgtk:browserOptions", {"binary": str(binary), "args":[]})
+    driver=webdriver.Remote(command_executor="http://127.0.0.1:4445", options=options)
+    if len(driver.window_handles)!=1 or not re.match(r"^(tauri://localhost|https?://tauri\.localhost)(/|$)", driver.current_url):
+        raise RuntimeError("Expected exactly one native packaged Manus view")
+    tree=subprocess.check_output(["xwininfo","-root","-tree"], text=True)
+    match=re.search(r'(0x[0-9a-fA-F]+) "Manus Agent"',tree)
+    if not match:
+        raise RuntimeError("No mapped Manus application window on private X display")
+    info=subprocess.check_output(["xprop","-id",match[1],"_NET_WM_PID"], text=True)
+    pid=int(info.rsplit("=",1)[-1].strip())
+    if pathlib.Path(f"/proc/{pid}/exe").resolve() != binary.resolve():
+        raise RuntimeError("Native window does not belong to the installed package")
+    check("mapped native Manus window owned by the installed executable on isolated X display")
+    btn("Skip Setup").click()
+    btn("Application settings").click()
+    btn("AI Models").click()
+    btn("Find Ollama models").click()
+    select=visible("//select[@aria-label='Choose a local Ollama model']")
+    Select(select).select_by_visible_text("qwen2.5:1.5b")
+    visible("//*[normalize-space(text())='qwen2.5:1.5b is installed and Ollama is reachable. No inference was run.']")
+    if chat_count()!=0: raise RuntimeError("Discovery triggered generation")
+    check("keyless setup, model discovery, selection and availability checked through native UI")
+    btn("Back to workspace").click()
+    direct=submit("/text What is six times seven? Answer with only the number.")
+    result(direct,r'^\s*42[.!]?\s*$')
+    wait(lambda: chat_count()>=1)
+    check("real local inference produced visible correct answer 42")
+    suffix="Use exactly one Action and JSON Action Input first. Wait for the actual tool observation before the Final Answer."
+    baseline=submit("Use Utility.wordCount on this text: copper hummingbird flies over seven green hills. " + suffix)
+    action(baseline,True)
+    result(baseline,r'\b(?:7|seven)\b')
+    events=transcript()["events"][baseline[1]:]
+    assert any(e["type"]=="tool_result" and e["label"]=="Result: Utility.wordCount" and e["success"] and e["detail"]=="7" for e in events)
+    wait(lambda: chat_count()>=3)
+    check("one-time approval, exact successful tool result 7, and visible model answer")
+    denied=submit("Use Utility.wordCount to count the words in: silver fox crosses river. " + suffix)
+    action(denied,False)
+    visible("//*[normalize-space(text())='Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.']",45)
+    de=transcript()["events"][denied[1]:]
+    assert any(e["type"]=="tool_result" and e["success"] is False for e in de)
+    assert not any(e["type"]=="tool_result" and e["success"] for e in de)
+    check("next task prompted again; denial blocked the tool and showed truthful terminal output")
+    driver.quit(); driver=None
+    wait(lambda:not pathlib.Path(f"/proc/{pid}").exists(),15)
+    r["completed_local_chat_requests"]=chat_count()
+    check("closing the isolated session terminated the native application")
+    r["status"]="passed"
+except BaseException as e:
+    r["status"]="failed"
+    # No screens, prompts, application files, credentials or model payloads in the evidence artifact.
+    r["failure_type"]=type(e).__name__
+    r["failed_after"]=r["checks"][-1] if r["checks"] else "preparation"
+    print("FAIL after:",r["failed_after"],type(e).__name__,flush=True)
+    raise
+finally:
+    save()
+    if driver is not None:
+        try: driver.quit()
+        except Exception: pass
+    for p in reversed(processes):
+        if p.poll() is None:
+            p.terminate()
+            try: p.wait(5)
+            except subprocess.TimeoutExpired: p.kill(); p.wait(5)
+    for handle in logs: handle.close()
