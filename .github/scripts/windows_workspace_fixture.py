@@ -30,7 +30,8 @@ def service(port, status):
     """State contains fixed case names and counts only. No raw prompt/output."""
     lock = threading.Lock()
     state = {"ready": True, "requests": {}, "observations": {}, "read_verified": False,
-             "premature_read_content": False, "failed": False}
+             "premature_read_content": False, "failed": False,
+             "tags_accepted": 0, "tags_rejected": 0, "options_accepted": 0, "options_rejected": 0}
     active = None
 
     def save():
@@ -68,10 +69,18 @@ def service(port, status):
             self.wfile.write(payload)
 
         def do_OPTIONS(self):
-            self.send(204 if self.origin() and self.path in {"/api/tags", "/api/chat"} else 403)
+            allowed=bool(self.origin() and self.path in {"/api/tags", "/api/chat"})
+            with lock:
+                state["options_accepted" if allowed else "options_rejected"]+=1
+                save()
+            self.send(204 if allowed else 403)
 
         def do_GET(self):
-            if self.origin() and self.path == "/api/tags":
+            allowed=bool(self.origin() and self.path == "/api/tags")
+            with lock:
+                state["tags_accepted" if allowed else "tags_rejected"]+=1
+                save()
+            if allowed:
                 self.send(200, json.dumps({"models": [{"name": MODEL}]}).encode())
             else:
                 self.send(403)

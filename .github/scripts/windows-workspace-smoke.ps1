@@ -55,7 +55,7 @@ function Find-Visible([string]$name,$type,[bool]$prefix=$false) {
   $nodes=$window.FindAll($scope::Descendants, [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,$type))
   foreach ($node in $nodes) {
     if ($node.Current.IsOffscreen) { continue }
-    if (($prefix -and $node.Current.Name.StartsWith($name,[StringComparison]::Ordinal)) -or
+    if (($prefix -and ([string]$node.Current.Name).StartsWith($name,[StringComparison]::Ordinal)) -or
       (-not $prefix -and $node.Current.Name -ceq $name)) { $node }
   }
 }
@@ -87,7 +87,18 @@ function Edit([string]$name,[string]$value) {
   if (-not $element.Current.IsEnabled -or $element.Current.IsPassword) { throw 'Expected an enabled noncredential field.' }
   $pattern=$element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
   $pattern.SetValue($value)
-  if ($pattern.Current.Value -cne $value) { throw 'Field value mismatch.' }
+  # React may replace the accessibility element after changing its value.
+  # Reacquire the same field by its exact app-owned selector, not the stale object.
+  Await-Workspace {
+    $current=@(Find-Visible $name $ct::Edit)
+    if (!$current.Count -and $name -ceq 'Describe your next objective...') {
+      $current=@($window.FindAll($scope::Descendants,[Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,$ct::Edit)) |
+        Where-Object { -not $_.Current.IsOffscreen -and $_.Current.HelpText -ceq $name })
+    }
+    if ($current.Count -gt 1) { throw 'Ambiguous changed edit control.' }
+    if ($current.Count -ne 1 -or $current[0].Current.IsPassword) { return $false }
+    $current[0].GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $value
+  } | Out-Null
 }
 function Start-OwnedDialog([string]$action,[string]$target='', [string]$text='',
                            [string]$expected='none',[string]$baseline='') {
@@ -196,14 +207,32 @@ try {
   $fixtureScript=(Join-Path $PSScriptRoot 'windows_workspace_fixture.py')
   $fixture=Start-Process -FilePath 'python.exe' -ArgumentList ('"'+$fixtureScript+'" --work "'+$workRoot+'"') -PassThru -WindowStyle Hidden
   Await-Workspace { (Read-State).ready } | Out-Null
-  Phase 'configure-keyless-loopback-model'
+  Phase 'keyless-loopback-endpoint-edit'
   Edit 'Ollama Local API access point' 'http://127.0.0.1:11434'
+  Phase 'keyless-loopback-endpoint-save'
   Push 'Save Ollama Local access point'
   See 'Saved access point.'
+  Phase 'keyless-loopback-ai-models'
   Push 'AI Models'
+  Phase 'keyless-loopback-discovery-request'
   Push 'Find Ollama models'
+  Await-Workspace { (Read-State).tags_accepted -ge 1 } | Out-Null
+  Phase 'keyless-loopback-discovery-visible'
+  See 'Found 1 local model(s).'
+  Phase 'keyless-loopback-select-combobox'
   $combo=One 'Choose a local Ollama model' $ct::ComboBox
-  $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+  if (-not $combo.Current.IsEnabled -or $combo.Current.IsOffscreen) { throw 'Expected enabled visible local model list.' }
+  $expand=$null
+  if ($combo.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand)) {
+    Phase 'keyless-loopback-expand-combobox'
+    if ($expand.Current.ExpandCollapseState -ne [Windows.Automation.ExpandCollapseState]::Expanded) { $expand.Expand() }
+  } else {
+    # A WebView implementation may expose a visible actionable control as
+    # Invoke rather than ExpandCollapse. Use only the exact known ComboBox.
+    Phase 'keyless-loopback-invoke-combobox'
+    Press-Workspace $combo
+  }
+  Phase 'keyless-loopback-exact-model-option'
   $option=Await-Workspace {
     # Exact accessible option inside the verified application tree only.
     $options=@(Find-Visible 'workspace-acceptance:latest' $ct::ListItem)
@@ -212,10 +241,13 @@ try {
     if ($options.Count -eq 1) { $options[0] }
   }
   if (-not $option.Current.IsEnabled -or $option.Current.IsOffscreen) { throw 'Expected enabled visible local model option.' }
+  Phase 'keyless-loopback-select-exact-model'
   $selection=$null
   if ($option.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) { $selection.Select() }
   else { Press-Workspace $option }
+  Phase 'keyless-loopback-selected-label'
   See 'Primary model: workspace-acceptance:latest (local, no API key)'
+  Phase 'keyless-loopback-return-to-workspace'
   Push 'Back to workspace'
   Mark 'configured selected keyless scripted loopback model in actual installed UI'
   Phase 'owned-output-picker'
@@ -267,8 +299,24 @@ try {
   $report.status='passed'
   Phase 'complete'
 } catch {
-  # The stage alone is safe evidence; platform exceptions can contain UI text.
+  # Raw exception messages may contain control values. Only fixed category,
+  # exception type names and script line numbers are evidence here.
   $report.status='not-verified'
+  $report.failure_line=$_.InvocationInfo.ScriptLineNumber
+  $report.failure_types=@()
+  $errorType=$_.Exception
+  for ($idx=0; $errorType -and $idx -lt 4; $idx++) {
+    $kind=$errorType.GetType().FullName
+    $report.failure_types += $(if ($kind -match '^[A-Za-z0-9_.]+$') {$kind} else {'unclassified'})
+    $errorType=$errorType.InnerException
+  }
+  if (Test-Path -LiteralPath $fixtureState -PathType Leaf) {
+    try {
+      $safe=Get-Content -Raw -LiteralPath $fixtureState -Encoding UTF8 | ConvertFrom-Json
+      $report.fixture_discovery=[ordered]@{tags_accepted=[int]$safe.tags_accepted;tags_rejected=[int]$safe.tags_rejected;
+        options_accepted=[int]$safe.options_accepted;options_rejected=[int]$safe.options_rejected;fixture_failed=[bool]$safe.failed}
+    } catch { $report.fixture_discovery='not-readable' }
+  }
   throw ('Installed Windows workspace acceptance not verified at phase: '+$report.phase)
 } finally {
   if ($script:dialogProcess -and -not $script:dialogProcess.HasExited) { $script:dialogProcess.Kill() }
