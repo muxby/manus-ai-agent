@@ -420,7 +420,7 @@ The Playwright config starts a local test server. The browser cannot exercise a 
 | Google provider | Declared but not implemented |
 | Vector memory | LanceDB installed but never populated |
 | Voice input / STT | Skeleton not wired |
-| Plugin system | Bridge exists but not wired to registry |
+| Plugin system | [Local manifest inventory](docs/local-plugin-inventory.md): choose, preview, save, or forget metadata. No installation, execution, marketplace or agent tools. |
 | WorkerPool | Imported but never used |
 | Token usage events | Defined in types but never emitted |
 | Custom endpoint management | UI button exists but no handler |

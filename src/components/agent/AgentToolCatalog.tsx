@@ -1,0 +1,68 @@
+import { useSyncExternalStore } from 'react';
+import { useAgentStore } from '../../store/useAgentStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { globalRegistry } from '../../tools/registry';
+import { getWorkspace, subscribeWorkspace } from '../../tools/workspace';
+import type { Tool } from '../../tools/types';
+
+function describeAccess(tool: Tool, hasWorkspace: boolean, isLocalModel: boolean) {
+  if (tool.name === 'Attachments.readText') return {
+    state: isLocalModel ? 'Task-scoped attachment' : 'Local Ollama required',
+    detail: 'Attach a supported text file to a task. With local Ollama, each read needs one-time approval for that file and model.',
+    ready: false,
+  };
+
+  if (tool.name === 'Workspace.listFiles' || tool.name === 'Workspace.readText') return {
+    state: hasWorkspace ? 'Workspace selected' : 'Choose a workspace folder',
+    detail: tool.name === 'Workspace.readText'
+      ? 'Reads an eligible file only from the current selection. Approval is scoped to the file and selection. Text is sent to your configured model.'
+      : 'Lists only eligible text file names in the current selection, with approval scoped to that selection.',
+    ready: hasWorkspace,
+  };
+
+  if (tool.name.startsWith('Workspace.')) return {
+    state: 'Scoped workspace tool',
+    detail: 'This tool has its own workspace selection and approval requirements. See its description.',
+    ready: false,
+  };
+
+  return {
+    state: 'Registered',
+    detail: 'Permission is checked when a task requests this tool. Manus prompts if no matching approval is already active.',
+    ready: true,
+  };
+}
+
+export const AgentToolCatalog = () => {
+  const sessionId = useAgentStore(state => state.currentSessionId);
+  const modelProvider = useSettingsStore(state => state.modelConfig.provider);
+  // Subscribe to the actual capability, not to a persisted folder name or UI draft.
+  const hasWorkspace = useSyncExternalStore(subscribeWorkspace, () => Boolean(getWorkspace(sessionId)));
+  const tools = globalRegistry.getAll();
+
+  return (
+    <div className="min-w-0 space-y-3 text-xs text-text-secondary">
+      <p>
+        These are the default agent tools. They run only from supported tasks with a configured model, required selections, and permission. This list does not run tools. Text-only mode does not use them.
+      </p>
+      <p className="text-text-tertiary">
+        Browser automation, shell commands, and OS-wide file or desktop control are not available as default agent tools.
+      </p>
+      <ul aria-label="Default agent tools" className="space-y-2">
+        {tools.map(tool => {
+          const access = describeAccess(tool, hasWorkspace, modelProvider === 'ollama');
+          return (
+            <li key={tool.name} className="space-y-1.5 rounded-xl border border-border-subtle bg-bg-primary/50 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <code className="break-all font-semibold text-text-primary">{tool.name}</code>
+                <span className={access.ready ? 'text-accent-teal' : 'text-text-tertiary'}>{access.state}</span>
+              </div>
+              <p className="break-words">{tool.description}</p>
+              <p className="break-words text-text-tertiary">{access.detail}</p>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+};
