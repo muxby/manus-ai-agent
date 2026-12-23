@@ -10,7 +10,7 @@ import { checkModelSetup, type ModelSetupResult } from './checkModelSetup';
 export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
   searchQuery,
 }) => {
-  const { modelConfig, fallbackProviderIds, setModelConfig, setFallbackProviderIds } = useSettingsStore();
+  const { modelConfig, providerAccessPoints, fallbackProviderIds, setModelConfig, setFallbackProviderIds } = useSettingsStore();
 
   const [primaryModel, setPrimaryModel] = useState(
     modelConfig?.model ?? 'claude-3-5-sonnet-20241022'
@@ -60,7 +60,11 @@ export const AIModelsSettings: React.FC<{ searchQuery: string }> = ({
       ? model.startsWith('claude') ? 'anthropic' : 'openai'
       : model.startsWith('gemini') ? 'google'
       : model.startsWith('local:') ? 'ollama' : 'anthropic';
-    setModelConfig({ ...modelConfig!, provider: provider as any, model: model.replace(/^local:/, '') });
+    setModelConfig({
+      provider,
+      model: model.replace(/^local:/, ''),
+      baseUrl: providerAccessPoints[provider]?.trim() || (modelConfig.provider === provider ? modelConfig.baseUrl : undefined),
+    });
   };
 
   const fallbackProviders = ['anthropic', 'openai', 'google', 'ollama'];

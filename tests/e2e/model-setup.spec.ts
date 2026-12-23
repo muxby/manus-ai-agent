@@ -19,8 +19,8 @@ test('AI Models checks configuration offline and only discovers local models on 
   await page.addInitScript(() => localStorage.setItem('ai-agent-settings', JSON.stringify({
     state: {
       onboarding_complete: true, shownTips: [],
-      modelConfig: { provider: 'anthropic', model: 'claude-3-5-sonnet-20241022', maxTokens: 4096, temperature: 0.7 },
-      fallbackProviderIds: [],
+      modelConfig: { provider: 'anthropic', model: 'claude-3-5-sonnet-20241022', baseUrl: 'https://old.invalid', maxTokens: 4096, temperature: 0.7 },
+      providerAccessPoints: { anthropic: 'https://old.invalid' }, fallbackProviderIds: [],
     },
     version: 0,
   })));
@@ -35,6 +35,7 @@ test('AI Models checks configuration offline and only discovers local models on 
   await expect(page.getByText('Found 1 local model(s).')).toBeVisible();
   await page.locator('select').filter({ has: page.locator('option[value="local:test-local"]') }).selectOption('local:test-local');
   await expect(page.getByText(/No readable API key was found|Could not check local credential storage/)).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ai-agent-settings')!).state.modelConfig.baseUrl)).toBeUndefined();
   await check.click();
   await expect(page.getByText(/Server availability and model installation were not checked/)).toBeVisible();
   expect(discoveryCalls).toBe(1);

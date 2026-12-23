@@ -2,6 +2,8 @@
 // Prevents additional console window on Windows in release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod safe_archive;
+
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -246,7 +248,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use walkdir::WalkDir;
 use zip::write::FileOptions;
-use zip::{ZipArchive, ZipWriter};
+use zip::ZipWriter;
 
 #[tauri::command]
 fn create_zip(source_paths: Vec<String>, output_path: String) -> Result<String, String> {
@@ -309,30 +311,8 @@ fn create_zip(source_paths: Vec<String>, output_path: String) -> Result<String, 
 
 #[tauri::command]
 fn extract_zip(zip_path: String, destination: String) -> Result<String, String> {
-    let file = File::open(&zip_path).map_err(|e| format!("Failed to open zip: {}", e))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| format!("Invalid zip: {}", e))?;
-
-    let dest = Path::new(&destination);
-    fs::create_dir_all(dest).map_err(|e| format!("Failed to create destination dir: {}", e))?;
-
-    let mut extracted_count = 0;
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i).map_err(|e| format!("Failed to read entry {}: {}", i, e))?;
-        let outpath = dest.join(file.name());
-
-        if file.name().ends_with('/') {
-            fs::create_dir_all(&outpath).map_err(|e| e.to_string())?;
-        } else {
-            if let Some(parent) = outpath.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let mut outfile = File::create(&outpath).map_err(|e| e.to_string())?;
-            std::io::copy(&mut file, &mut outfile).map_err(|e| e.to_string())?;
-            extracted_count += 1;
-        }
-    }
-
-    Ok(format!("Extracted {} file(s) → {}", extracted_count, destination))
+    let count = safe_archive::extract(Path::new(&zip_path), Path::new(&destination))?;
+    Ok(format!("Extracted {} file(s) → {}", count, destination))
 }
 
 #[tauri::command]

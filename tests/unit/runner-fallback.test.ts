@@ -65,6 +65,30 @@ describe('agent:start provider selection', () => {
     expect(terminals()).toMatchObject([{type: 'final_answer', content: 'done'}]);
     expect(JSON.stringify(mock.events)).not.toContain('sensitive SDK detail');
   });
+  it('uses the selected provider’s own endpoint, not a stale primary URL', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ state: {
+      modelConfig: { provider: 'openai', model: 'test', baseUrl: 'https://old.invalid' },
+      providerAccessPoints: { openai: 'https://chosen.invalid' },
+      fallbackProviderIds: [],
+    } }) });
+    mock.provider.mockReturnValue(answer);
+    await start();
+    expect(mock.provider).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      provider: 'openai', baseUrl: 'https://chosen.invalid',
+    }));
+  });
+
+  it('requires an explicit provider-scoped address for a legacy unbound override', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ state: {
+      modelConfig: { provider: 'google', model: 'test', baseUrl: 'https://unbound.invalid' },
+      providerAccessPoints: { openai: 'https://unbound.invalid' },
+      fallbackProviderIds: [],
+    } }) });
+    await start();
+    expect(mock.provider).not.toHaveBeenCalled();
+    expect(mock.getKey).not.toHaveBeenCalled();
+    expect(terminals()).toMatchObject([{ type: 'error', message: expect.stringContaining('Confirm the access point') }]);
+  });
   it('reports a single terminal event if all candidates fail or return an empty stream', async () => {
     mock.provider.mockReturnValueOnce({async *chat() {}}).mockReturnValue(failing);
     await start();

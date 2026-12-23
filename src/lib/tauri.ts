@@ -119,8 +119,9 @@ export const archive = {
   async createZip(sources: string[], output: string): Promise<string> {
     return `[Mock] Created zip at ${output} from ${sources.length} sources`;
   },
-  async extractZip(zipPath: string, dest: string): Promise<string> {
-    return `[Mock] Extracted ${zipPath} to ${dest}`;
+  async extractZip(_zipPath: string, _dest: string): Promise<string> {
+    // Do not report a fake extraction or expose the native command without a workspace grant.
+    throw new Error('Archive extraction is unavailable through this tool until native workspace authorization is connected.');
   },
   async copyItems(sources: string[], dest: string): Promise<string> {
     return `[Mock] Copied ${sources.length} items to ${dest}`;

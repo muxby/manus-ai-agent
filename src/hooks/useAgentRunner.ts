@@ -88,8 +88,13 @@ async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: Mod
   if (!registryProvider) return null;
 
   const isPrimary = providerId === primaryConfig.provider;
-  const apiKey = providerId === 'ollama' ? '' : await getApiKey(providerId);
   const accessPoint = readSettingsState().providerAccessPoints?.[providerId]?.trim();
+  // Old settings could retain another provider's address after switching models.
+  // Never send a task or key to a custom URL without a provider-scoped choice.
+  if (isPrimary && !accessPoint && primaryConfig.baseUrl && primaryConfig.baseUrl !== registryProvider.baseUrl) {
+    throw new Error('Confirm the access point for the selected provider in Settings → API Keys before running a task.');
+  }
+  const apiKey = providerId === 'ollama' ? '' : await getApiKey(providerId);
 
   if (providerId !== 'ollama' && !apiKey) {
     return null;
@@ -101,7 +106,7 @@ async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: Mod
     provider: providerId,
     model: providerId === 'ollama' ? model.replace(/^local:/, '') : model,
     apiKey,
-    baseUrl: isPrimary ? primaryConfig.baseUrl || accessPoint || registryProvider.baseUrl : accessPoint || registryProvider.baseUrl,
+    baseUrl: accessPoint || registryProvider.baseUrl,
     maxTokens: primaryConfig.maxTokens || 4096,
     temperature: primaryConfig.temperature ?? 0.7,
   };
