@@ -45,11 +45,25 @@ describe('report a real primitive result or continue doing work',()=>{
     expect(x.events.some(e=>e.type==='final_answer')).toBe(false);
   });
   it('null restores normal reasoning and allows a different proposed action with the ordinary registry path',async()=>{
-    const x=setup([count,'null',next,final],[2,'red-crane']);
+    const x=setup([count,'null','null',next,final],[2,'red-crane']);
     expect(await x.agent.run(objective)).toBe('completed second task.');
-    expect(x.options.map(o=>o?.scalar)).toEqual([undefined,'integer',undefined,undefined]);
+    expect(x.options.map(o=>o?.scalar)).toEqual([undefined,'integer','integer',undefined,undefined]);
     expect(x.execute.mock.calls.map(c=>c[0])).toEqual(['Utility.wordCount','Utility.slugify']);
-    expect(x.messages[2].at(-1)?.content).toBe('Observation: 2');
+    expect(x.messages[3].at(-1)?.content).toBe('Observation: 2');
+  });
+  it('confirms a premature continuation once without replaying the tool',async()=>{
+    const x=setup([count,'null','2']);
+    expect(await x.agent.run(objective)).toBe('2');
+    expect(x.options.map(o=>o?.scalar)).toEqual([undefined,'integer','integer']);
+    expect(x.messages[2][0].content).toContain('If a substantive part of the user objective is still unfinished');
+    expect(x.messages[2][0].content).toContain('confirm with null');
+    expect(x.execute).toHaveBeenCalledTimes(1);
+  });
+  it('does not turn a null followed by a malformed report into a final answer',async()=>{
+    const x=setup([count,'null','wrong']);
+    await expect(x.agent.run(objective)).rejects.toThrow(/did not accurately report/);
+    expect(x.events.some(e=>e.type==='final_answer')).toBe(false);
+    expect(x.execute).toHaveBeenCalledTimes(1);
   });
   it('does not shortcut explicit additional work or custom formatting',()=>{
     for (const tail of ['Then square it.','Explain the result.','Compare to last time.','Return it as a table.',

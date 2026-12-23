@@ -22,6 +22,18 @@ function forkedTextGraph(): WorkflowGraph {
   return graph;
 }
 
+function joinedTextGraph(): WorkflowGraph {
+  // Join id 1 sorts ahead of ids 2 and 3: it must still wait for both parents.
+  const graph = chain('JoinText', 'CreateSlug', 'NormalizeWhitespace');
+  graph.edges = [
+    { id: 'slug', source: '0', target: '2' },
+    { id: 'normalize', source: '0', target: '3' },
+    { id: 'first', source: '3', target: '1', targetHandle: 'first' },
+    { id: 'second', source: '2', target: '1', targetHandle: 'second' },
+  ];
+  return graph;
+}
+
 describe('manual local workflow preflight', () => {
   it('accepts the exact text-to-word-count graph', () => {
     expect(validateTextWorkflow(sampleGraph)).toBeNull();
@@ -48,7 +60,7 @@ describe('manual local workflow preflight', () => {
       .toMatch(/at most 6/);
   });
 
-  it('allows forks but rejects joins, unreachable cycles, missing endpoints, duplicates and non-leaf counts', () => {
+  it('allows forks but rejects implicit joins, unreachable cycles, missing endpoints, duplicates and non-leaf counts', () => {
     const valid = chain('NormalizeWhitespace', 'CreateSlug', 'NormalizeWhitespace');
     const edge = (source: string, target: string) => ({ id: source + target, source, target });
     for (const edges of [
@@ -65,6 +77,28 @@ describe('manual local workflow preflight', () => {
     const duplicate = [valid.nodes[0], valid.nodes[1], valid.nodes[1], valid.nodes[3]];
     expect(validateTextWorkflow({ ...valid, nodes: duplicate })).toMatch(/one parent/);
     expect(validateTextWorkflow(chain('NormalizeWhitespace', 'ToolCall', 'CreateSlug'))).toMatch(/last step/);
+  });
+
+  it('validates explicit Join text ports and rejects all other fan-in shapes', () => {
+    const graph = joinedTextGraph();
+    expect(validateTextWorkflow(graph)).toBeNull();
+    const reopened = parseDraft(serializeDraft(graph))!;
+    expect(reopened.nodes.some(node => node.type === 'JoinText')).toBe(true);
+    expect(reopened.edges.filter(edge => edge.target === '1').map(edge => edge.targetHandle)).toEqual(['first','second']);
+    expect(validateTextWorkflow(reopened)).toBeNull();
+
+    for (const edges of [
+      graph.edges.slice(0, -1),
+      graph.edges.map(edge => edge.id === 'second' ? { ...edge, targetHandle: 'first' } : edge),
+      graph.edges.map(edge => edge.id === 'second' ? { ...edge, targetHandle: null } : edge),
+      graph.edges.map(edge => edge.id === 'second' ? { ...edge, targetHandle: 'third' } : edge),
+      graph.edges.map(edge => edge.id === 'second' ? { ...edge, source: '3' } : edge),
+      graph.edges.map(edge => edge.id === 'slug' ? { ...edge, source: '1' } : edge), // cycle via second input
+      graph.edges.map(edge => edge.id === 'slug' ? { ...edge, targetHandle: 'first' } : edge),
+    ]) expect(validateTextWorkflow({ ...graph, edges })).not.toBeNull();
+
+    const countParent = graph.nodes.map(node => node.id === '2' ? { ...node, type: 'ToolCall' as const } : node);
+    expect(validateTextWorkflow({ ...graph, nodes: countParent })).toMatch(/last step/);
   });
 
   it('rejects empty and oversized text before executing anything', async () => {
@@ -216,6 +250,114 @@ describe('manual workflow and attachment permission boundaries', () => {
     run.stop();
     await expect(run.outcome).resolves.toEqual({ status: 'cancelled' });
     expect(pending).toHaveBeenCalledTimes(4);
+  });
+
+  it('runs ordered join only after both approved parents; ports, not execution order, determine output', async () => {
+    const requests: string[] = [];
+    permissionManager.addPermission({
+      id: 'test-workflow-remembered-permission', tool_category: 'workflow:join-text',
+      granted: true, granted_at: 0, scope: 'always',
+    });
+    onRequest((request, respond) => {
+      expect(request.onceOnly).toBe(true);
+      expect(request.actionDescription).not.toContain('Bright Day');
+      requests.push(request.toolName);
+      respond({ granted: true, scope: 'once' });
+    });
+    expect(globalRegistry.getByName('Workflow.joinText')).toBeUndefined();
+    const graph = joinedTextGraph();
+    graph.nodes.reverse(); graph.edges.reverse();
+    await expect(startTextWorkflow(graph, '  Bright Day  Ahead  ', ({ step }) => {
+      if (step === 1) graph.edges = []; // Executable graph is already compiled.
+    }).outcome).resolves.toEqual({ status: 'text', output: 'Bright Day Ahead\nbright-day-ahead' });
+    const flipped = joinedTextGraph();
+    flipped.edges = flipped.edges.map(edge => ({ ...edge,
+      targetHandle: edge.targetHandle === 'first' ? 'second' : edge.targetHandle === 'second' ? 'first' : edge.targetHandle }));
+    await expect(startTextWorkflow(flipped, 'Bright Day Ahead').outcome)
+      .resolves.toEqual({ status: 'text', output: 'bright-day-ahead\nBright Day Ahead' });
+    const count = joinedTextGraph();
+    count.nodes.push({ id: '4', type: 'ToolCall', position: { x: 0, y: 0 }, data: { label: 'Word count' } });
+    count.edges.push({ id: 'count', source: '1', target: '4' });
+    await expect(startTextWorkflow(count, 'Bright Day Ahead').outcome).resolves.toEqual({ status: 'done', words: 4 });
+    const order = ['Utility.slugify','Workflow.normalizeWhitespace','Workflow.joinText'];
+    expect(requests).toEqual([...order, ...order, ...order, 'Utility.wordCount']);
+    const workflowLogs = (await auditService.getLogs()).filter(log => log.session_id === 'local-text-workflow');
+    expect(workflowLogs.some(log => log.actor === 'manual-workflow' && log.tool_name === 'Workflow.joinText' && log.success)).toBe(true);
+    expect(JSON.stringify(workflowLogs)).not.toContain('Bright Day Ahead');
+  });
+
+  it('discard all leaves on denied or cancelled join, even after an earlier branch completed', async () => {
+    const graph = joinedTextGraph();
+    graph.nodes.push({ id: '00', type: 'NormalizeWhitespace', position: { x: 0, y: 0 }, data: { label: 'Normalize whitespace' } });
+    graph.edges.push({ id: 'early', source: '0', target: '00' });
+    const denied = vi.fn((request: PermissionRequest, respond: (response: PermissionResponse) => void) =>
+      respond({ granted: request.toolName !== 'Workflow.joinText', scope: 'once' }));
+    onRequest(denied);
+    await expect(startTextWorkflow(graph, 'Private synthetic phrase').outcome).resolves.toEqual({
+      status: 'failed', message: expect.stringContaining('Step 4 (Join text) was denied'),
+    });
+    expect(denied.mock.calls.map(([request]) => request.toolName)).toEqual([
+      'Workflow.normalizeWhitespace','Utility.slugify','Workflow.normalizeWhitespace','Workflow.joinText',
+    ]);
+    permissionManager.off('request', denied);
+    const pending = vi.fn((request: PermissionRequest, respond: (response: PermissionResponse) => void) => {
+      if (request.toolName !== 'Workflow.joinText') respond({ granted: true, scope: 'once' });
+    });
+    onRequest(pending);
+    const run = startTextWorkflow(graph, 'Private synthetic phrase');
+    await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(4));
+    run.stop();
+    await expect(run.outcome).resolves.toEqual({ status: 'cancelled' });
+    expect(pending).toHaveBeenCalledTimes(4);
+  });
+
+  it('rejects combined oversized join before its approval and accepts the exact boundary', async () => {
+    const requests: string[] = [];
+    onRequest((request, respond) => {
+      requests.push(request.toolName);
+      respond({ granted: true, scope: 'once' });
+    });
+    const first = 'x'.repeat(MAX_WORKFLOW_INPUT / 2);
+    await expect(startTextWorkflow(joinedTextGraph(), first).outcome).resolves.toMatchObject({
+      status: 'failed', message: 'Join text would exceed the workflow text limit.',
+    });
+    expect(requests).toEqual(['Utility.slugify','Workflow.normalizeWhitespace']);
+    const bounded = 'x'.repeat(MAX_WORKFLOW_INPUT / 2 - 1) + '!';
+    await expect(startTextWorkflow(joinedTextGraph(), bounded).outcome).resolves.toEqual({
+      status: 'text', output: bounded + '\n' + bounded.slice(0,-1),
+    });
+    expect(requests).toEqual(['Utility.slugify','Workflow.normalizeWhitespace',
+      'Utility.slugify','Workflow.normalizeWhitespace','Workflow.joinText']);
+  });
+
+  it('keeps Join text local-only, validates exact fields, and snapshots inputs before waiting for consent', async () => {
+    const ctx = { sessionId: 'join-shape-check', workingDirectory: '', signal: new AbortController().signal, onProgress: () => {} };
+    const input = { first: 'First branch', second: 'Second branch' };
+    const single = { text: '  One   branch  ' };
+    const request = vi.fn((req: PermissionRequest, respond: (res: PermissionResponse) => void) => {
+      if (req.toolName === 'Workflow.joinText') input.first = 'changed while waiting';
+      else single.text = 'changed while waiting';
+      respond({ granted: true, scope: 'once' });
+    });
+    onRequest(request);
+    await expect(globalRegistry.execute('Workflow.joinText', input, ctx)).resolves.toMatchObject({ success: false });
+    let getterCalls = 0;
+    const accessor = { second: 'x' };
+    Object.defineProperty(accessor, 'first', { enumerable: true, get: () => { getterCalls++; return 'x'; } });
+    for (const invalid of [{ first: 'x' }, { first: 'x', second: 'y', text: 'z' },
+      { first: 1, second: 'y' }, accessor, { first: 'x'.repeat(MAX_WORKFLOW_INPUT), second: '' }]) {
+      await expect(globalRegistry.execute('Workflow.joinText', invalid, ctx, scope))
+        .resolves.toMatchObject({ success: false, error: 'Invalid workflow text.' });
+    }
+    expect(getterCalls).toBe(0);
+    expect(request).not.toHaveBeenCalled();
+    await expect(globalRegistry.execute('Workflow.joinText', input, ctx, scope)).resolves.toMatchObject({
+      success: true, output: 'First branch\nSecond branch',
+    });
+    await expect(globalRegistry.execute('Workflow.normalizeWhitespace', single, ctx, scope)).resolves.toMatchObject({
+      success: true, output: 'One branch',
+    });
+    expect(request.mock.calls.map(([req]) => req.toolName)).toEqual(['Workflow.joinText','Workflow.normalizeWhitespace']);
   });
 
   it('stops if a step reports oversized output before a later step can run', async () => {

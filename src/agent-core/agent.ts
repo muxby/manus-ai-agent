@@ -195,14 +195,22 @@ export class Agent {
         } else if (verdict.kind === 'continue') {
           // No task text, tool proposal or consent is inferred from this choice.
           // Restore the original full context on the next ordinary agent step.
-          report = undefined;
+          if (!report.retry && iteration + 2 < maxIterations) {
+            // A tiny model can misread the old action format as additional work.
+            // Ask once for confirmation. A repeated null (or prior repair) is
+            // honored, not silently converted to the observed scalar.
+            report.retry = 'continuation';
+            this.emit({type:'status_change',status:'thinking',message:'Confirming whether the observed result completes the task.',iteration});
+          } else {
+            report = undefined;
+          }
           continue;
         } else {
-          if (report.retried || iteration + 1 >= maxIterations) {
+          if (report.retry || iteration + 1 >= maxIterations) {
             this._abortCtrl = null;
             throw Error('The model did not accurately report the observed tool result. No final answer was produced.');
           }
-          report.retried = true;
+          report.retry = 'mismatch';
           this.emit({type:'self_correction',originalError:'Unverified model report discarded.',iteration});
           continue;
         }

@@ -2,7 +2,7 @@ import { addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react';
 import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/react';
 
 export const WORKFLOW_DRAFT_KEY = 'manus-workflow-draft';
-const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'CreateSlug', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
+const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
 type WorkflowNode = Node<{ label: string }, WorkflowNodeKind>;
 export type WorkflowGraph = { nodes: WorkflowNode[]; edges: Edge[] };
@@ -88,6 +88,7 @@ type Edit =
   | { type: 'edges'; changes: EdgeChange<Edge>[] }
   | { type: 'connect'; connection: Connection }
   | { type: 'add'; node: WorkflowNode }
+  | { type: 'replace'; graph: WorkflowGraph }
   | { type: 'delete'; nodeIds: string[]; edgeIds: string[] }
   | { type: 'undo' }
   | { type: 'redo' };
@@ -113,6 +114,7 @@ export function workflowReducer(state: WorkflowHistory, action: Edit): WorkflowH
   const { present } = state;
   switch (action.type) {
     case 'add': return edit(state, { ...present, nodes: [...present.nodes, action.node] });
+    case 'replace': return edit(state, diagram(action.graph));
     case 'connect': return edit(state, { ...present, edges: addEdge(action.connection, present.edges) });
     // React Flow emits removal changes for edges and nodes separately. onDelete sends
     // one edit below so Undo always restores an entire deletion and its connections.
