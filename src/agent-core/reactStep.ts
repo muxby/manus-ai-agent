@@ -10,7 +10,7 @@ function unwrapFence(text: string, languages: string): string {
 }
 
 export function parseReactStep(response: string): ParsedReactStep {
-  const text = unwrapFence(response.replace(/\r\n/g, '\n').trim(), 'text|plaintext|markdown');
+  const text = unwrapFence(response.replace(/\r\n?/g, '\n').trim(), 'text|plaintext|markdown');
   // Recognize line-leading control words even if the model changes case or
   // adds Markdown bullets, quotes, or emphasis. Never treat inline prose
   // or escaped newlines inside a JSON string as another directive.
