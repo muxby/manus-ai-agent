@@ -220,7 +220,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
             <Network size={14} />
             {isRefreshingLocal ? 'Looking for local models…' : 'Find Ollama models'}
           </button>
-          <span className="break-all text-xs text-text-tertiary">Access point: {displayedLocalAddress}</span>
+          <span className="break-all text-xs text-text-tertiary">{`Access point: ${displayedLocalAddress}`}</span>
           {endpointChoice.ok===false&&<p role="status" className="text-xs text-red-400">{endpointChoice.message}</p>}
           {currentScan&&currentScan.state!=='pending'&&<p role="status" className={`text-xs ${currentScan.state==='failed'?'text-red-400':'text-text-secondary'}`}>{currentScan.message}</p>}
           {localOptions.length > 0 && (
@@ -233,7 +233,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
           )}
           {isLocal&&!selectedLocalModel&&<p role="status" className="text-xs text-amber-300">Choose a listed Ollama model tag. No model check has been run.</p>}
           {selectedLocalModel && <>
-            <span className="text-xs text-text-secondary">Primary model: {selectedLocalModel} (loopback, no Manus API key)</span>
+            <span className="text-xs text-text-secondary">{`Primary model: ${selectedLocalModel} (loopback, no Manus API key)`}</span>
             <label className="flex flex-col gap-1 text-xs text-text-secondary">
               Local response style
               <select aria-label="Local response style" value={localOptionsForRun.temperature}

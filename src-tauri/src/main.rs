@@ -11,6 +11,7 @@ mod scoped_text;
 mod workspace_origin;
 mod workspace_output;
 mod workspace_scope;
+mod workspace_start_directory;
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import {
   KeyRound,
@@ -116,6 +116,7 @@ const APIKeyRow: React.FC<{
   const source=accessPointDraft(config.provider,config.defaultAccessPoint,providerAccessPoints[config.provider],modelConfig.provider,modelConfig.baseUrl);
   const [inputVal, setInputVal] = useState('');
   const [accessPointVal, setAccessPointVal] = useState(source.value);
+  const endpointRef = useRef<HTMLInputElement>(null);
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -129,19 +130,26 @@ const APIKeyRow: React.FC<{
   const busy=saving||deleting;
   const emptyAddress=!accessPointVal.trim();
 
+  const editEndpoint = (event: React.FormEvent<HTMLInputElement>) => {
+    setAccessPointVal(event.currentTarget.value);
+    setStatusMsg(null);
+  };
+
   const handleSave = async () => {
-    // A blank invalid/legacy row must not silently bind a default address,
-    // including when the user is entering a key. Default is an explicit draft.
-    if (busy||emptyAddress) return;
+    // Preserve the reviewed, nonblank draft requirement. Native accessibility
+    // text entry may dispatch input before React change handling, so read the
+    // actual field without substituting a stale or implicit default endpoint.
+    const draft = endpointRef.current?.value ?? accessPointVal;
+    if (busy || !draft.trim()) return;
     setSaving(true);
     setStatusMsg(null);
     try {
-      const accessPoint = providerAccessPoint(accessPointVal, config.provider);
+      const accessPoint = providerAccessPoint(draft, config.provider);
       const key = config.noKey ? '' : inputVal.trim();
       if (key) await setApiKey(config.provider, key);
       setProviderAccessPoint(config.provider, accessPoint);
       setAccessPointVal(accessPoint);
-      setStatusMsg(key ? 'Saved key and access point.' : 'Saved access point.');
+      setStatusMsg(config.noKey ? `Saved access point: ${accessPoint}` : key ? 'Saved key and access point.' : 'Saved access point.');
       setInputVal('');
       setShow(false);
     } catch (error: any) {
@@ -199,10 +207,12 @@ const APIKeyRow: React.FC<{
             autoComplete="off"
             spellCheck={false}
             placeholder={config.defaultAccessPoint}
+            ref={endpointRef}
             value={accessPointVal}
             aria-describedby={`provider-endpoint-disclosure-${config.provider}`}
             disabled={busy}
-            onChange={(event) => {setAccessPointVal(event.target.value);setStatusMsg(null);}}
+            onInput={editEndpoint}
+            onChange={editEndpoint}
             className="w-full bg-bg-tertiary border border-border-subtle focus:border-accent-purple/40 outline-none rounded-lg py-1.5 px-3 text-sm text-text-primary transition-all font-mono placeholder:text-text-tertiary"
           />
           <div id={`provider-endpoint-disclosure-${config.provider}`} className="space-y-1">

@@ -16,7 +16,7 @@ test('ordinary browser never solicits a key or pretends to use the OS keychain; 
   await otherDraft.fill('https://api.openai.com/v1/');
   await page.getByRole('textbox',{name:'Ollama Local API access point'}).fill('http://127.0.0.1:12345/');
   await page.getByRole('button',{name:'Save Ollama Local access point'}).click();
-  await expect(page.getByRole('status').filter({hasText:'Saved access point.'})).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'Saved access point: http://127.0.0.1:12345'})).toBeVisible();
   await expect(otherDraft).toHaveValue('https://api.openai.com/v1/');
 });
 

@@ -11,7 +11,7 @@ vi.mock('../../src/lib/ipc', () => ({invoke: host.invoke}));
 
 import { permissionManager } from '../../src/agent-core/security/permissions';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, newTextProposal,
-  outputFolderCancelNotice, outputTarget, OUTPUT_MAX_FOLDER_UTF16 } from '../../src/tools/workspace/output';
+  outputFolderCancelNotice, outputTarget, OUTPUT_MAX_FOLDER_UTF16, OUTPUT_BROWSE_START_MAX_UTF16 } from '../../src/tools/workspace/output';
 import { globalRegistry } from '../../src/tools/registry';
 import { auditService } from '../../src/agent-core/security/audit';
 
@@ -99,6 +99,36 @@ describe('workspace output frontend gate (desktop IPC fixture)', () => {
     ]);
     expect(outputFolderCancelNotice(true)).toContain('disconnects the previous folder, even if you cancel');
     expect(outputFolderCancelNotice(false)).toBe('No output folder selected.');
+  });
+
+  it('passes explicit browse text only to the picker and grants only the actual selected target', async () => {
+    const startDirectory = '/synthetic/private-browse-parent';
+    host.invoke.mockResolvedValueOnce(null);
+    await expect(chooseOutputFolder(sessionId, startDirectory)).resolves.toBeUndefined();
+    expect(getOutputFolder(sessionId)).toBeUndefined();
+    expect(host.invoke.mock.calls).toEqual([['workspace_pick_output',{sessionId,startDirectory}]]);
+    await expect(create()).resolves.toMatchObject({success:false});
+    host.invoke.mockClear();
+    host.invoke.mockResolvedValueOnce({id,target:'/sandbox/actually-selected'});
+    await expect(chooseOutputFolder(sessionId, startDirectory)).resolves.toEqual({sessionId,id,target:'/sandbox/actually-selected'});
+    expect(host.invoke.mock.calls).toEqual([['workspace_pick_output',{sessionId,startDirectory}]]);
+    responses({granted:true,scope:'once'});
+    await expect(create()).resolves.toMatchObject({success:true,output:{name:'fixture.txt'}});
+    expect(host.invoke).toHaveBeenLastCalledWith('workspace_create_new_text',{sessionId,runId,id,name:'fixture.txt',text});
+    expect(JSON.stringify(await auditService.getLogs())).not.toContain(startDirectory);
+    expect(JSON.stringify(getOutputFolder(sessionId))).not.toContain(startDirectory);
+  });
+
+  it('omits blank starting location and sends no malformed browse text across native IPC', async () => {
+    await chooseOutputFolder(sessionId, '');
+    expect(host.invoke).toHaveBeenLastCalledWith('workspace_pick_output',{sessionId});
+    await disconnectOutputFolder(sessionId);
+    host.invoke.mockClear();
+    for (const invalid of ['/' + 'x'.repeat(OUTPUT_BROWSE_START_MAX_UTF16), '/bad\u202e', '/bad\n']) {
+      await expect(chooseOutputFolder(sessionId, invalid)).rejects.toThrow('Use an existing ordinary absolute folder');
+      expect(getOutputFolder(sessionId)).toBeUndefined();
+    }
+    expect(host.invoke).not.toHaveBeenCalled();
   });
 
   it('keeps malformed selections unavailable even if defensive revocation fails', async () => {

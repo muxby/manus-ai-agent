@@ -40,7 +40,7 @@ import type { LucideIcon } from 'lucide-react';
 import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
 import { isTauri } from '@tauri-apps/api/core';
-import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
+import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice, OUTPUT_BROWSE_START_MAX_UTF16 } from '../../tools/workspace/output';
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
@@ -378,14 +378,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const desktopOutput = isTauri();
   const [outputNotice, setOutputNotice] = useState('');
   const [choosingOutput, setChoosingOutput] = useState(false);
+  // A transient DOM-only optional native picker location. Reset on session
+  // change and before opening; never add it to any draft or transcript.
+  const outputBrowseStartRef = useRef<HTMLInputElement>(null);
   const pickOutput = async () => {
     const owner = currentSessionId;
     const sessionId = owner || crypto.randomUUID();
     const replacedSelection = Boolean(getOutputFolder(owner));
+    const startDirectory = outputBrowseStartRef.current?.value;
+    if (outputBrowseStartRef.current) outputBrowseStartRef.current.value = '';
     setChoosingOutput(true);
     setOutputNotice('');
     try {
-      const selected = await chooseOutputFolder(sessionId);
+      const selected = await chooseOutputFolder(sessionId, startDirectory);
       if (!selected) {
         if (useAgentStore.getState().currentSessionId === owner) {
           setOutputNotice(outputFolderCancelNotice(replacedSelection));
@@ -1163,7 +1168,8 @@ ${objective}` +
             move behind an "Options" disclosure that remembers its state.
           */}
           {/* Scroll optional controls, not the text field and Send button. */}
-          <div className="relative mb-3 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain border-b border-border-subtle/70 pb-3 pr-1 [&>*]:shrink-0">
+          <div role="region" aria-label="Composer controls and folder access" tabIndex={0}
+            className="relative mb-3 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain border-b border-border-subtle/70 pb-3 pr-1 focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent-purple [&>*]:shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/50 p-1">
                 {COMMAND_MODES.map((mode) => (
@@ -1317,20 +1323,29 @@ ${objective}` +
                 <FolderOpen size={14} />{folder ? 'Change workspace folder' : 'Choose workspace folder'}
               </button>
               {folder && <>
-                <span>{folder.label} · {folder.files.size} eligible text {folder.files.size === 1 ? 'file' : 'files'} · read only</span>
+                <span>{`${folder.label} · ${folder.files.size} eligible text ${folder.files.size === 1 ? 'file' : 'files'} · read only`}</span>
                 <button type="button" className="underline" onClick={forgetFolder}>Disconnect folder</button>
               </>}
               {folderFeedback && <span role="status">{folderFeedback}</span>}
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               {desktopOutput ? <>
+                <label className="flex min-w-[12rem] flex-1 flex-col gap-1">
+                  <span>Browse from folder (optional)</span>
+                  <input key={currentSessionId ?? "no-session"} ref={outputBrowseStartRef} type="text"
+                    aria-label="Browse from folder (optional)" maxLength={OUTPUT_BROWSE_START_MAX_UTF16}
+                    autoComplete="off" spellCheck={false} disabled={choosingOutput}
+                    placeholder="Absolute folder path"
+                    className="min-w-0 rounded border border-border-subtle bg-bg-primary px-2 py-1 text-text-primary disabled:opacity-50" />
+                  <span>Opens the native picker there; no access until you choose a folder.</span>
+                </label>
                 <button type="button" disabled={choosingOutput} onClick={() => void pickOutput()}
                   title={outputFolder ? 'Changing folders disconnects the previous output folder, even if you cancel.' : 'Choose a folder for new text files only.'}
                   className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50">
                   <FolderOpen size={14} />{outputFolder ? 'Change output folder' : 'Choose output folder'}
                 </button>
                 {outputFolder && <>
-                  <span className="break-all">{outputFolder.target} · create new .txt only</span>
+                  <span className="break-all">{`${outputFolder.target} · create new .txt only`}</span>
                   <button type="button" className="underline" onClick={() => void forgetOutput()}>Disconnect output folder</button>
                 </>}
               </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
