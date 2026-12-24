@@ -460,3 +460,104 @@ test('an unreadable newer stored draft is not silently overwritten or loaded ove
   expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toContain('NormalizeWhitespace');
   await expect(page.getByRole('dialog',{name:'Permission Required',exact:true})).toHaveCount(0);
 });
+
+test('named local workflow presets save inert copies, reject stale selections and load only on an explicit editor action', async ({page})=>{
+  const posts:string[]=[];
+  page.on('request',request=>{if(request.method()==='POST')posts.push(request.url());});
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  const open=page.getByRole('button',{name:'Workflow presets',exact:true});
+  const dialog=page.getByRole('dialog',{name:'Workflow presets',exact:true});
+  const name=dialog.getByRole('textbox',{name:'Preset name',exact:true});
+  const chooser=dialog.getByRole('combobox',{name:'Saved preset',exact:true});
+  const save=dialog.getByRole('button',{name:'Save new preset',exact:true});
+  const load=dialog.getByRole('button',{name:'Load preset into editor',exact:true});
+  const remove=dialog.getByRole('button',{name:'Remove selected preset',exact:true});
+  const nodes=page.locator('.react-flow__node'),edges=page.locator('.react-flow__edge');
+  const input=page.getByLabel('Input text',{exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const approval=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const key='manus-workflow-presets-v1';
+  const draft='manus-workflow-draft';
+  await input.fill('private-preset-run-canary');
+  await open.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('No presets saved on this device.')).toBeVisible();
+  await expect(page.locator('#workflow-run-text')).toBeDisabled();
+  await name.fill('Word count template');
+  await save.click();
+  await expect(dialog.getByText(/Preset copy saved on this device/)).toBeVisible();
+  const first=await page.evaluate(key=>localStorage.getItem(key)!,key);
+  expect(first).not.toContain('private-preset-run-canary');
+  expect(await page.evaluate(key=>localStorage.getItem(key),draft)).toBeNull();
+  await dialog.getByRole('button',{name:'Close presets',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(input).toHaveValue('private-preset-run-canary');
+
+  // Save a second inert/incomplete distinct diagram without replacing the first.
+  await page.getByRole('button',{name:'Add Normalize whitespace',exact:true}).click();
+  await expect(nodes).toHaveCount(3);
+  await open.click();
+  await name.fill('Unconnected sketch');
+  await save.click();
+  await expect(chooser.getByRole('option',{name:'Word count template',exact:true})).toHaveCount(1);
+  await expect(chooser.getByRole('option',{name:'Unconnected sketch',exact:true})).toHaveCount(1);
+  await chooser.selectOption('Word count template');
+  await expect(dialog.getByText(/2 nodes · 1 connection/)).toBeVisible();
+  await load.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes).toHaveCount(2);
+  await expect(edges).toHaveCount(1);
+  await expect(input).toHaveValue('');
+  await expect(run).toBeDisabled();
+  await expect(approval).toHaveCount(0);
+  expect(await page.evaluate(key=>localStorage.getItem(key),draft)).toBeNull();
+  await page.getByRole('button',{name:'Undo',exact:true}).click();
+  await expect(nodes).toHaveCount(3);
+  await open.click();
+  await chooser.selectOption('Word count template');
+  await load.click();
+  await expect(nodes).toHaveCount(2);
+
+  // A user must explicitly start and approve the existing manual run.
+  await input.fill('three safe words');
+  await run.click();
+  await expect(approval.getByText('Utility.wordCount',{exact:true})).toBeVisible();
+  await approval.getByRole('button',{name:/^Allow once/}).click();
+  await expect(page.getByText('Word count: 3',{exact:true})).toBeVisible();
+
+  // Replace library in the same window (no storage event). A selected stale
+  // item must not load, remove or save over the latest exact library.
+  await open.click();
+  await chooser.selectOption('Word count template');
+  const latest=JSON.stringify({version:1,entries:[{name:'Fresh repeat',diagram:JSON.stringify({
+    version:1,nodes:[
+      {id:'root',type:'UserMessage',position:{x:100,y:50},data:{label:'Input'}},
+      {id:'loop',type:'Loop',position:{x:100,y:180},data:{label:'Repeat',repeatCount:2}},
+    ],edges:[{id:'link',source:'root',target:'loop'}],
+  })}]});
+  await page.evaluate(({key,latest})=>localStorage.setItem(key,latest),{key,latest});
+  await load.click();
+  await expect(dialog.getByRole('alert')).toContainText('Saved presets changed');
+  await expect(chooser).toHaveValue('');
+  await expect(chooser.getByRole('option',{name:'Fresh repeat',exact:true})).toHaveCount(1);
+  await expect(nodes.getByText('Word count',{exact:true})).toHaveCount(1);
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(latest);
+  await chooser.selectOption('Fresh repeat');
+  await load.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('combobox',{name:'Total copies 1',exact:true})).toHaveValue('2');
+  await expect(input).toHaveValue('');
+  await expect(page.getByText('Word count: 3',{exact:true})).toHaveCount(0);
+  await expect(run).toBeDisabled();
+  await expect(approval).toHaveCount(0);
+
+  await open.click();
+  await chooser.selectOption('Fresh repeat');
+  page.once('dialog',d=>d.accept());
+  await remove.click();
+  await expect(dialog.getByText('No presets saved on this device.')).toBeVisible();
+  await dialog.getByRole('button',{name:'Close presets',exact:true}).click();
+  await expect(nodes.getByText('Repeat text (fixed count)',{exact:true})).toHaveCount(1);
+  expect(await page.evaluate(key=>localStorage.getItem(key),draft)).toBeNull();
+  expect(posts).toEqual([]);
+});

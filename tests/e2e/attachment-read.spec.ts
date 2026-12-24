@@ -180,14 +180,86 @@ test('revoking part of a queued batch stops the original task before inference',
   await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
 });
 
-test('unbound explicit attachment read and a cloud attachment task fail before any model request',async({page})=>{
+async function composerRecords(page:Page) {
+  return page.evaluate(()=>{
+    const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+    return {
+      sessions:(read('manus-agent-store')?.sessions||[]).map((s:{id:string})=>s.id),
+      tasks:(read('manus-task-queue-store')?.tasks||[]).map((t:{id:string})=>t.id),
+      messages:Object.values(read('manus-transcript-store')?.messagesBySession||{}).flat().length,
+    };
+  });
+}
+const localRequired='Attached files require local Ollama with tools enabled. Select a local model or explicitly use text-only mode.';
+const readObjective='Use Attachments.readText to read test-note.txt.';
+
+test('cloud attachment preflight preserves the draft and selected file until a local model is chosen',async({page})=>{
   const {attach,submit,requests,blockedCloud}=await open(page,'openai');
-  await submit('Use Attachments.readText to read test-note.txt.');
+  // Keep the existing unbound runtime refusal as a separate defense.
+  await submit(readObjective);
   await expect(page.getByText(expired,{exact:false}).first()).toBeVisible();
   await attach();
-  await submit('Use Attachments.readText to read test-note.txt.');
-  await expect(page.getByText(/Attached files require local Ollama with tools enabled/).first()).toBeVisible();
+  const before=await composerRecords(page);
+  await submit(readObjective);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  const send=page.getByRole('button',{name:'Send objective'});
+  await expect(page.getByRole('status').filter({hasText:localRequired}).first()).toBeVisible();
+  await expect(editor).toHaveValue(readObjective);
+  await expect(page.getByRole('button',{name:filename,exact:true})).toBeVisible();
+  await expect(send).toBeDisabled();
+  expect(await composerRecords(page)).toEqual(before);
   expect(requests).toHaveLength(0);
   expect(blockedCloud).toEqual([]);
   await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+
+  // Actual Settings UI with the fixture loopback catalog. No paid/real model.
+  await page.getByRole('button',{name:/^settings/i}).click();
+  await page.getByRole('button',{name:'AI Models',exact:true}).click();
+  await page.getByRole('button',{name:'Find Ollama models'}).click();
+  const model=page.locator('select').filter({has:page.locator('option[value="local:attachment-fixture"]')});
+  await model.selectOption('local:attachment-fixture');
+  await expect(page.getByRole('status').filter({hasText:/Ollama is reachable and lists model tag attachment-fixture/})).toBeVisible();
+  await page.getByRole('button',{name:'Back to workspace'}).click();
+  await expect(editor).toHaveValue(readObjective);
+  await expect(page.getByRole('button',{name:filename,exact:true})).toBeVisible();
+  await expect(send).toBeEnabled();
+  expect(await composerRecords(page)).toEqual(before);
+
+  // Recover the original selection without attaching or typing again.
+  await send.click();
+  const dialog=page.getByRole('dialog',{name:'Permission Required'});
+  await expect(dialog).toBeVisible();
+  expect(requests).toHaveLength(1);
+  expect(JSON.stringify(requests[0])).not.toContain(contents);
+  await dialog.getByRole('button',{name:/^Allow once/}).click();
+  await expect(page.getByText(contents,{exact:true}).first()).toBeVisible();
+  expect(requests).toHaveLength(2);
+  expect(requests[1].at(-1)?.content).toContain(contents);
+  expect(blockedCloud).toEqual([]);
+});
+
+test('incompatible attachments cannot create a new task from Enter or preview; explicit text-only remains available',async({page})=>{
+  const {attach,requests,blockedCloud}=await open(page,'openai');
+  await attach();
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await editor.fill(readObjective);
+  const before=await composerRecords(page);
+  const preview=page.getByRole('button',{name:'Preview Brief',exact:true});
+  if(!await preview.isVisible())await page.getByRole('button',{name:'Options',exact:true}).click();
+  await preview.click();
+  await expect(page.getByRole('button',{name:'Run Brief',exact:true})).toBeDisabled();
+  await expect(page.getByText(localRequired,{exact:true}).last()).toBeVisible();
+  await page.getByRole('button',{name:'Continue Editing'}).click();
+  await editor.press('Enter');
+  await expect(editor).toHaveValue(readObjective);
+  await expect(page.getByRole('button',{name:filename,exact:true})).toBeVisible();
+  expect(await composerRecords(page)).toEqual(before);
+  expect(requests).toHaveLength(0);expect(blockedCloud).toEqual([]);
+  await editor.fill('/text Explain why attachment access is omitted.');
+  await expect(page.getByRole('button',{name:'Send objective'})).toBeEnabled();
+  await expect(page.getByText('Text-only mode does not read attachments.',{exact:true})).toBeVisible();
+  // Do not submit a cloud request. The existing text-only local fixture tests
+  // its no-file/no-tool execution; this test checks the preflight precedence.
+  expect(await composerRecords(page)).toEqual(before);
+  expect(requests).toHaveLength(0);expect(blockedCloud).toEqual([]);
 });
