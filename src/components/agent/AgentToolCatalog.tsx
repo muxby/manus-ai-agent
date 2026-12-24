@@ -15,6 +15,12 @@ function describeAccess(tool: Tool, hasWorkspace: boolean, hasOutput: boolean, i
     ready: false,
   };
 
+  if (tool.name === 'Workspace.readLines') return {
+    state: !isLocalModel ? 'Select local Ollama for line reads' : hasWorkspace ? 'Selected file lines' : 'Choose a folder for line reads',
+    detail: 'Selected file only, an exact 1–100 line range, one-time approval for that local model, and bounded text output.',
+    ready: hasWorkspace && isLocalModel,
+  };
+
   if (tool.name === 'Workspace.listFiles' || tool.name === 'Workspace.readText') return {
     state: hasWorkspace ? 'Workspace selected' : 'Choose a workspace folder',
     detail: tool.name === 'Workspace.readText'

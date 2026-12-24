@@ -1,9 +1,9 @@
 import type { Tool } from './types';
-import { PrettyJsonTool, SlugifyTool, TextTruncateTool, WordCountTool } from '../tools/utilities';
+import { PrettyJsonTool, SlugifyTool, TextHashTool, TextTruncateTool, WordCountTool } from '../tools/utilities';
 
 // Only these local, side-effect-free transforms depend entirely on their
 // JSON input. A dynamically registered tool with the same name isn't one.
-const pure = new Set<Tool>([PrettyJsonTool, SlugifyTool, TextTruncateTool, WordCountTool]);
+const pure = new Set<Tool>([PrettyJsonTool, SlugifyTool, TextHashTool, TextTruncateTool, WordCountTool]);
 export function pureCallKey(tool: Tool | undefined, input: Record<string, unknown>): string | undefined {
   if (!tool || !pure.has(tool)) return;
   const keys=Object.keys(input);

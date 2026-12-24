@@ -2,7 +2,15 @@ import { addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react';
 import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/react';
 
 export const WORKFLOW_DRAFT_KEY = 'manus-workflow-draft';
-const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
+export const MAX_DRAFT_BYTES = 256 * 1024;
+export const MAX_DRAFT_NODES = 64;
+export const MAX_DRAFT_EDGES = 128;
+const MAX_LABEL_LENGTH = 256;
+export const MAX_DRAFT_POSITION = 1_000_000;
+const schemaError = 'Invalid workflow diagram. Use version 1 JSON with supported node types, valid IDs, positions, and connections only.';
+const sizeError = 'Workflow JSON must be at most 256 KiB.';
+const shapeError = 'Workflow diagrams support up to 64 nodes and 128 connections, with labels of at most 256 characters.';
+const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
 type WorkflowNode = Node<{ label: string }, WorkflowNodeKind>;
 export type WorkflowGraph = { nodes: WorkflowNode[]; edges: Edge[] };
@@ -35,45 +43,175 @@ export function serializeDraft(graph: WorkflowGraph) {
   return JSON.stringify({ version: 1, ...diagram(graph) });
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const only = (value: Record<string, unknown>, fields: readonly string[]) => Object.keys(value).every(key => fields.includes(key));
+const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const validHandle = (value: unknown): value is string | null | undefined => value == null || validId(value);
+const validCoordinate = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= MAX_DRAFT_POSITION;
+export function validDraftPosition(value: unknown): value is { x: number; y: number } {
+  return record(value) && only(value, ['x', 'y']) && validCoordinate(value.x) && validCoordinate(value.y);
 }
+type DraftError = { ok: false; message: string };
+export type DraftRead = { ok: true; graph: WorkflowGraph } | DraftError;
+export type DraftWrite = { ok: true; json: string } | DraftError;
+const failure = (message: string): DraftError => ({ ok: false, message });
 
-function id(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0;
-}
-
-function handle(value: unknown): value is string | null | undefined {
-  return value == null || typeof value === 'string';
-}
-
-export function parseDraft(raw: string): WorkflowGraph | null {
+/** Treat saved localStorage and external JSON equally as inert, untrusted data. */
+export function decodeDraft(raw: string): DraftRead {
+  if (typeof raw !== 'string' || raw.length > MAX_DRAFT_BYTES ||
+      new TextEncoder().encode(raw).byteLength > MAX_DRAFT_BYTES) return failure(sizeError);
   let saved: unknown;
-  try { saved = JSON.parse(raw); } catch { return null; }
-  if (!record(saved) || saved.version !== 1 || !Array.isArray(saved.nodes) || !Array.isArray(saved.edges)) {
-    return null;
-  }
+  try { saved = JSON.parse(raw); } catch { return failure(schemaError); }
+  if (!record(saved) || !only(saved, ['version', 'nodes', 'edges']) || saved.version !== 1 ||
+      !Array.isArray(saved.nodes) || !Array.isArray(saved.edges)) return failure(schemaError);
+  if (saved.nodes.length > MAX_DRAFT_NODES || saved.edges.length > MAX_DRAFT_EDGES) return failure(shapeError);
+
   const nodes: WorkflowNode[] = [];
   const edges: Edge[] = [];
   const nodeIds = new Set<string>();
   const edgeIds = new Set<string>();
   for (const n of saved.nodes as unknown[]) {
-    if (!record(n) || !id(n.id) || nodeIds.has(n.id) || !isWorkflowNodeKind(n.type) ||
-        !record(n.position) || typeof n.position.x !== 'number' || !Number.isFinite(n.position.x) ||
-        typeof n.position.y !== 'number' || !Number.isFinite(n.position.y) ||
-        !record(n.data) || typeof n.data.label !== 'string') return null;
+    if (!record(n) || !only(n, ['id', 'type', 'position', 'data']) ||
+        !validId(n.id) || nodeIds.has(n.id) || !isWorkflowNodeKind(n.type) ||
+        !validDraftPosition(n.position) || !record(n.data) || !only(n.data, ['label']) ||
+        typeof n.data.label !== 'string' || /[\u0000-\u001f\u007f]/.test(n.data.label)) return failure(schemaError);
+    if (n.data.label.length > MAX_LABEL_LENGTH) return failure(shapeError);
     nodeIds.add(n.id);
     nodes.push({ id: n.id, type: n.type, position: { x: n.position.x, y: n.position.y }, data: { label: n.data.label } });
   }
   for (const e of saved.edges as unknown[]) {
-    if (!record(e) || !id(e.id) || edgeIds.has(e.id) || !id(e.source) || !id(e.target) ||
+    if (!record(e) || !only(e, ['id', 'source', 'target', 'sourceHandle', 'targetHandle', 'animated']) ||
+        !validId(e.id) || edgeIds.has(e.id) || !validId(e.source) || !validId(e.target) ||
         !nodeIds.has(e.source) || !nodeIds.has(e.target) ||
-        !handle(e.sourceHandle) || !handle(e.targetHandle)) return null;
+        !validHandle(e.sourceHandle) || !validHandle(e.targetHandle) ||
+        (Object.hasOwn(e, 'animated') && typeof e.animated !== 'boolean')) return failure(schemaError);
     edgeIds.add(e.id);
     edges.push({ id: e.id, source: e.source, target: e.target,
       sourceHandle: e.sourceHandle ?? null, targetHandle: e.targetHandle ?? null, animated: e.animated === true });
   }
-  return { nodes, edges };
+  return { ok: true, graph: { nodes, edges } };
+}
+
+export function parseDraft(raw: string): WorkflowGraph | null {
+  const result = decodeDraft(raw);
+  return 'graph' in result ? result.graph : null;
+}
+
+/** Validate the same canonical fields before either persisting or exporting. */
+export function prepareDraft(graph: WorkflowGraph, pretty = false): DraftWrite {
+  if (graph.nodes.length > MAX_DRAFT_NODES || graph.edges.length > MAX_DRAFT_EDGES) return failure(shapeError);
+  try {
+    const compact = serializeDraft(graph);
+    const json = pretty ? JSON.stringify(JSON.parse(compact), null, 2) : compact;
+    const result = decodeDraft(json);
+    return 'message' in result ? result : { ok: true, json };
+  } catch { return failure(schemaError); }
+}
+
+export type LoadedWorkflowDraft = {
+  graph: WorkflowGraph;
+  saved: string | null;
+  error: string;
+  rejected: boolean;
+};
+
+export function loadStoredDraft(storage: Pick<Storage, 'getItem'>): LoadedWorkflowDraft {
+  try {
+    const raw = storage.getItem(WORKFLOW_DRAFT_KEY);
+    if (raw === null) return { graph: sampleGraph, saved: null, error: '', rejected: false };
+    const decoded = decodeDraft(raw);
+    if ('graph' in decoded) return { graph: decoded.graph, saved: serializeDraft(decoded.graph), error: '', rejected: false };
+    // Never put raw contents into a UI error or rewrite storage on restore.
+    return { graph: sampleGraph, saved: null, error: 'Could not read the saved draft. Showing the sample diagram.', rejected: true };
+  } catch {
+    return { graph: sampleGraph, saved: null, error: 'Local storage is unavailable. Showing the sample diagram.', rejected: false };
+  }
+}
+
+const replacementError = 'The saved draft has changed on this device. Reopen Workflows to review it; nothing was changed.';
+
+export function saveStoredDraft(storage: Pick<Storage, 'getItem' | 'setItem'>, graph: WorkflowGraph, recovering = false): DraftWrite {
+  const prepared = prepareDraft(graph);
+  if ('message' in prepared) return prepared;
+  try {
+    if (recovering) {
+      const current = storage.getItem(WORKFLOW_DRAFT_KEY);
+      if (current !== null && parseDraft(current)) return failure(replacementError);
+    }
+    storage.setItem(WORKFLOW_DRAFT_KEY, prepared.json);
+    return prepared;
+  } catch { return failure('Could not save on this device. Your diagram is still open.'); }
+}
+
+/** Only remove an unreadable stored value; never clear a valid replacement. */
+export function clearUnreadableDraft(storage: Pick<Storage, 'getItem' | 'removeItem'>): { ok: true } | DraftError {
+  try {
+    const current = storage.getItem(WORKFLOW_DRAFT_KEY);
+    if (current !== null) {
+      if (parseDraft(current)) return failure(replacementError);
+      storage.removeItem(WORKFLOW_DRAFT_KEY);
+    }
+    return { ok: true };
+  } catch { return failure('Could not clear the saved draft. Your open diagram is unchanged.'); }
+}
+
+/** Find a bounded deterministic slot for keyboard/button insertion.
+ * Pointer drops keep their exact canvas positions. The grid merely avoids
+ * placing another ordinary node directly on existing nodes.
+ */
+export function nextWorkflowNodePosition(graph: WorkflowGraph): { x: number; y: number } | null {
+  if (graph.nodes.length >= MAX_DRAFT_NODES || graph.nodes.some(node => !validDraftPosition(node.position))) return null;
+  const anchor = graph.nodes[0]?.position ?? { x: 100, y: 50 };
+  if (!validDraftPosition(anchor)) return null;
+  const size = 17, stepX = 260, stepY = 140, margin = 300;
+  const clamp = (value: number, step: number) => Math.max(-MAX_DRAFT_POSITION + margin,
+    Math.min(MAX_DRAFT_POSITION - margin - step * (size - 1), value));
+  const startX = clamp(anchor.x, stepX), startY = clamp(anchor.y, stepY);
+  // At most 64 ordinary nodes can block at most four slots each.
+  // Vertical slots are tried first so a simple chain grows downward.
+  for (let col = 0; col < size; col++) {
+    for (let row = 0; row < size; row++) {
+      const position = { x: startX + col * stepX, y: startY + row * stepY };
+      if (!graph.nodes.some(node => Math.abs(node.position.x - position.x) < 220 &&
+          Math.abs(node.position.y - position.y) < 110)) return position;
+    }
+  }
+  return null;
+}
+
+type ManualConnection = { connection: Connection; message?: never } | { message: string; connection?: never };
+
+/** The form edits the same bounded diagram as pointer connections.
+ * It never authorizes or starts a workflow. Reject impossible handle pairs,
+ * occupied inputs, duplicated parents and cycles up front.
+ */
+export function prepareManualConnection(graph: WorkflowGraph, source: string, target: string, port: string | null): ManualConnection {
+  if (graph.edges.length >= MAX_DRAFT_EDGES || graph.nodes.length > MAX_DRAFT_NODES) return { message: 'Diagram limit: remove a step or connection before adding another.' };
+  if (!validId(source) || !validId(target)) return { message: 'Choose an existing source and destination step.' };
+  const from = graph.nodes.find(node => node.id === source);
+  const to = graph.nodes.find(node => node.id === target);
+  if (!from || !to) return { message: 'Choose an existing source and destination step.' };
+  if (source === target) return { message: 'A step cannot connect to itself.' };
+  if (from.type === 'ToolCall' || to.type === 'UserMessage') return { message: 'Choose a source with an output and a destination with an input.' };
+  if (to.type === 'JoinText') {
+    if (port !== 'first' && port !== 'second') return { message: 'Choose the First or Second Join text input.' };
+  } else if (port !== null) return { message: 'Only Join text has named inputs.' };
+
+  const incoming = graph.edges.filter(edge => edge.target === target);
+  if (incoming.some(edge => edge.source === source)) return { message: 'This source is already connected to that step.' };
+  if (incoming.some(edge => (edge.targetHandle ?? null) === port) || (to.type !== 'JoinText' && incoming.length)) {
+    return { message: 'That input already has a connection. Remove it before adding another.' };
+  }
+  const visited = new Set<string>();
+  const pending = [target];
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (id === source) return { message: 'That connection would create a cycle.' };
+    if (visited.has(id)) continue;
+    visited.add(id);
+    for (const edge of graph.edges) if (edge.source === id && !visited.has(edge.target)) pending.push(edge.target);
+  }
+  return { connection: { source, target, sourceHandle: null, targetHandle: port } };
 }
 
 export type WorkflowHistory = {
@@ -98,6 +236,7 @@ export function createHistory(graph: WorkflowGraph): WorkflowHistory {
 }
 
 function edit(state: WorkflowHistory, present: WorkflowGraph, positionChange = false, dragging = false): WorkflowHistory {
+  if (present.nodes.length > MAX_DRAFT_NODES || present.edges.length > MAX_DRAFT_EDGES) return state;
   if (serializeDraft(present) === serializeDraft(state.present)) {
     // A pointer-down may set dragging without actually moving the node. Do not
     // treat that as having recorded a history entry yet.
@@ -115,7 +254,15 @@ export function workflowReducer(state: WorkflowHistory, action: Edit): WorkflowH
   switch (action.type) {
     case 'add': return edit(state, { ...present, nodes: [...present.nodes, action.node] });
     case 'replace': return edit(state, diagram(action.graph));
-    case 'connect': return edit(state, { ...present, edges: addEdge(action.connection, present.edges) });
+    case 'connect': {
+      // React Flow's default ID concatenates the source, target and handle
+      // IDs. Two legal imported IDs can exceed the persisted ID limit.
+      if (present.edges.length >= MAX_DRAFT_EDGES) return state;
+      const used = new Set(present.edges.map(edge => edge.id));
+      let index = 1;
+      while (used.has('edge_' + index)) index++;
+      return edit(state, { ...present, edges: addEdge({ ...action.connection, id: 'edge_' + index }, present.edges) });
+    }
     // React Flow emits removal changes for edges and nodes separately. onDelete sends
     // one edit below so Undo always restores an entire deletion and its connections.
     case 'nodes': {

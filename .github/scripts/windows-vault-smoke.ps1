@@ -2,8 +2,32 @@
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows' -or $env:GITHUB_REPOSITORY -cne 'muxby/manus-ai-agent' -or
-    $env:GITHUB_EVENT_NAME -ne 'pull_request' -or $env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+    $env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$' -or
+    $env:PR_NUMBER -cnotmatch '^[1-9][0-9]*$' -or
     (git rev-parse HEAD) -cne $env:EXPECTED_SHA) { throw 'This test requires its gated disposable Windows runner.' }
+# Recheck the exact event inside the disposable runner before any fixture work.
+# The workflow has independently verified the current open draft via the API.
+$event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+$pr = $event.pull_request
+$previousBranches = @(
+    'manus-sprint-native-vault-20261223', 'manus-sprint-native-lifecycle-20261223',
+    'manus-sprint-native-observation-20261223', 'manus-sprint-native-validated-20261223',
+    'manus-sprint-native-grounded-20261223', 'manus-sprint-native-release-20261223',
+    'manus-sprint-next-features-20261223', 'manus-sprint-independent-features-20261223',
+    'manus-sprint-independent-ui-20261224', 'manus-sprint-scoped-workflow-export-20261224'
+)
+$branchApproved = ($previousBranches -ccontains $pr.head.ref) -or
+    ($pr.number -eq 25 -and $pr.head.ref -ceq 'manus-sprint-native-capture-v3-20261223')
+$repoId = $event.repository.id
+if ($null -eq $pr -or $event.action -cnotin @('opened','synchronize') -or
+    $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
+    ($repoId -isnot [int] -and $repoId -isnot [long]) -or $repoId -le 0 -or
+    $pr.head.repo.id -ne $repoId -or $pr.base.repo.id -ne $repoId -or
+    $pr.head.repo.full_name -cne 'muxby/manus-ai-agent' -or $pr.base.repo.full_name -cne 'muxby/manus-ai-agent' -or
+    $pr.draft -ne $true -or $pr.base.ref -cne 'main' -or
+    $pr.number -ne [long]$env:PR_NUMBER -or $pr.head.sha -cne $env:EXPECTED_SHA -or -not $branchApproved) {
+    throw 'Native vault test refused: expected an approved same-repository draft event and exact checked-out head.'
+}
 
 $evidence = Join-Path $PWD 'native-smoke-evidence/windows-vault.json'
 [void][IO.Directory]::CreateDirectory((Split-Path -Parent $evidence))

@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { permissionManager, type PermissionRequest, type PermissionResponse } from '../../src/agent-core/security/permissions';
 import { auditService } from '../../src/agent-core/security/audit';
 import { globalRegistry } from '../../src/tools/registry';
-import { MAX_WORKFLOW_STEPS, MAX_WORKFLOW_INPUT, startTextWorkflow, validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
+import { readWorkflowTransfer, writeWorkflowTransfer } from '../../src/components/workflows/workflowTransfer';
+import { getWorkflowTextTool } from '../../src/tools/workflowTextTools';
+import { MAX_WORKFLOW_STEPS, MAX_WORKFLOW_INPUT, canStopTextWorkflow, stopTextWorkflow, startTextWorkflow, validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
 import { type WorkflowGraph, type WorkflowNodeKind, parseDraft, sampleGraph, serializeDraft } from '../../src/components/workflows/workflowDraft';
 
 function chain(...types: WorkflowNodeKind[]): WorkflowGraph {
@@ -37,6 +39,18 @@ function joinedTextGraph(): WorkflowGraph {
 describe('manual local workflow preflight', () => {
   it('accepts the exact text-to-word-count graph', () => {
     expect(validateTextWorkflow(sampleGraph)).toBeNull();
+  });
+
+  it('accepts line-cleanup steps in a v1 diagram, including after export/import normalization', () => {
+    const graph = chain('TrimNonblankLines', 'DeduplicateLines', 'ToolCall');
+    expect(validateTextWorkflow(graph)).toBeNull();
+    const portable = writeWorkflowTransfer(graph);
+    if (!('json' in portable)) throw Error(portable.message);
+    const loaded = readWorkflowTransfer(portable.json);
+    if (!('graph' in loaded)) throw Error(loaded.message);
+    const reopened = loaded.graph;
+    expect(reopened.nodes.map(node => node.type)).toEqual(['UserMessage','TrimNonblankLines','DeduplicateLines','ToolCall']);
+    expect(validateTextWorkflow(reopened)).toBeNull();
   });
 
   it('rejects reversed, unconnected or cyclic graphs', () => {
@@ -154,6 +168,132 @@ describe('manual workflow and attachment permission boundaries', () => {
     await vi.waitFor(() => expect(pending).toHaveBeenCalledOnce());
     run.stop();
     await expect(run.outcome).resolves.toEqual({ status: 'cancelled' });
+  });
+
+  it('stops only its own pending workflow; late approvals cannot execute or affect another run', async () => {
+    const pending = vi.fn((_request: PermissionRequest, _respond: (response: PermissionResponse) => void) => {});
+    onRequest(pending);
+    const wordCount = vi.spyOn(getWorkflowTextTool('Utility.wordCount')!.tool, 'execute');
+    const first = startTextWorkflow(sampleGraph, 'must not run');
+    let second: ReturnType<typeof startTextWorkflow> | undefined;
+    try {
+      await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(1));
+      second = startTextWorkflow(sampleGraph, 'second run has words');
+      await vi.waitFor(() => expect(pending).toHaveBeenCalledTimes(2));
+
+      const [requestA, allowA] = pending.mock.calls[0];
+      const [requestB, allowB] = pending.mock.calls[1];
+      expect(requestA.signal).not.toBe(requestB.signal);
+      expect(canStopTextWorkflow(requestA.signal)).toBe(true);
+      expect(canStopTextWorkflow(requestB.signal)).toBe(true);
+      expect(stopTextWorkflow(requestA.signal)).toBe(true);
+      expect(canStopTextWorkflow(requestA.signal)).toBe(false);
+      allowA({ granted: true, scope: 'once' }); // Stale UI reply after abort.
+      await expect(first.outcome).resolves.toEqual({ status: 'cancelled' });
+      expect(wordCount).not.toHaveBeenCalled();
+      expect(stopTextWorkflow(requestA.signal)).toBe(false);
+      expect(canStopTextWorkflow(requestB.signal)).toBe(true);
+
+      allowB({ granted: true, scope: 'once' });
+      await expect(second.outcome).resolves.toEqual({ status: 'done', words: 4 });
+      expect(wordCount).toHaveBeenCalledOnce();
+      expect(wordCount.mock.calls[0][0]).toEqual({ text: 'second run has words' });
+      expect(canStopTextWorkflow(requestB.signal)).toBe(false);
+      expect(stopTextWorkflow(requestB.signal)).toBe(false);
+    } finally {
+      first.stop();
+      second?.stop();
+      wordCount.mockRestore();
+    }
+  });
+
+  it('cleans a mixed-newline Unicode list in order with fresh approval for each fixed local step', async () => {
+    const graph = chain('TrimNonblankLines', 'DeduplicateLines');
+    const requests: string[] = [];
+    const input = '  Alpha \r\n \t\rAlpha\r\n alpha \nنقطة\nنقطة\r  🙂 \n Alpha';
+    const expected = 'Alpha\nalpha\nنقطة\n🙂';
+    permissionManager.addPermission({ id:'test-workflow-remembered-permission', tool_category:'workflow:trim-nonblank-lines',
+      granted:true, granted_at:0, scope:'always' });
+    permissionManager.addPermission({ id:'test-workflow-remembered-system', tool_category:'workflow:deduplicate-lines',
+      granted:true, granted_at:0, scope:'always' });
+    onRequest((req, respond) => {
+      requests.push(req.toolName);
+      expect(req.onceOnly).toBe(true);
+      expect(req.actionDescription).not.toContain('نقطة');
+      respond({granted:true, scope:'once'});
+    });
+
+    for (const run of [graph, parseDraft(serializeDraft(graph))!]) {
+      await expect(startTextWorkflow(run, input).outcome).resolves.toEqual({status:'text',output:expected});
+    }
+    const counting = chain('TrimNonblankLines', 'DeduplicateLines', 'ToolCall');
+    await expect(startTextWorkflow(counting, input).outcome).resolves.toEqual({status:'done',words:4});
+    expect(requests).toEqual([
+      'Workflow.trimNonblankLines','Workflow.deduplicateLines',
+      'Workflow.trimNonblankLines','Workflow.deduplicateLines',
+      'Workflow.trimNonblankLines','Workflow.deduplicateLines','Utility.wordCount',
+    ]);
+    for (const name of ['Workflow.trimNonblankLines','Workflow.deduplicateLines']) {
+      expect(globalRegistry.getByName(name)).toBeUndefined();
+      const logs = (await auditService.getLogs()).filter(log => log.session_id === 'local-text-workflow');
+      expect(logs.some(log => log.actor === 'manual-workflow' && log.tool_name === name && log.success)).toBe(true);
+      expect(JSON.stringify(logs)).not.toContain('نقطة');
+    }
+  });
+
+  it('keeps exact spaces, case and first blank occurrence when deduplicating without trimming', async () => {
+    onRequest((_req, respond) => respond({granted:true,scope:'once'}));
+    await expect(startTextWorkflow(chain('DeduplicateLines'), ' a \r\nA\r a \n\nA\r').outcome)
+      .resolves.toEqual({status:'text',output:' a \nA\n'});
+    await expect(startTextWorkflow(chain('TrimNonblankLines'), ' \t a   b \r\n \t\r \u2003ب \u2003\n a   b').outcome)
+      .resolves.toEqual({status:'text',output:'a   b\nب\na   b'});
+    // The fixed implementation can return an empty string after a prior transform.
+    await expect(startTextWorkflow(chain('CreateSlug','TrimNonblankLines','DeduplicateLines'), '---').outcome)
+      .resolves.toEqual({status:'text',output:''});
+  });
+
+  it('never publishes partial list output after denial or cancellation and asks again on rerun', async () => {
+    const graph = chain('TrimNonblankLines','DeduplicateLines','ToolCall');
+    const deny = vi.fn((req: PermissionRequest, respond: (res: PermissionResponse) => void) =>
+      respond({granted:req.toolName==='Workflow.trimNonblankLines',scope:'once'}));
+    onRequest(deny);
+    expect(await startTextWorkflow(graph,' a \n a \n b ').outcome).toEqual({
+      status:'failed', message:expect.stringContaining('Step 2 (Remove duplicate lines) was denied'),
+    });
+    expect(deny.mock.calls.map(([req])=>req.toolName)).toEqual(['Workflow.trimNonblankLines','Workflow.deduplicateLines']);
+    permissionManager.off('request',deny);
+    const pending = vi.fn((req: PermissionRequest, respond: (res: PermissionResponse) => void) => {
+      if (req.toolName==='Workflow.trimNonblankLines') respond({granted:true,scope:'once'});
+    });
+    onRequest(pending);
+    const run = startTextWorkflow(graph,' a \n a \n b ');
+    await vi.waitFor(()=>expect(pending).toHaveBeenCalledTimes(2));
+    run.stop();
+    await expect(run.outcome).resolves.toEqual({status:'cancelled'});
+    expect(pending).toHaveBeenCalledTimes(2);
+    permissionManager.off('request',pending);
+    const allowed = vi.fn((_req: PermissionRequest, respond: (res: PermissionResponse) => void) =>
+      respond({granted:true,scope:'once'}));
+    onRequest(allowed);
+    await expect(startTextWorkflow(graph,' a \n a \n b ').outcome).resolves.toEqual({status:'done',words:2});
+    expect(allowed.mock.calls.map(([req])=>req.toolName)).toEqual(['Workflow.trimNonblankLines','Workflow.deduplicateLines','Utility.wordCount']);
+  });
+
+  it('keeps line cleanup workflow-only and rejects invalid shapes and over-limit input before approval', async () => {
+    const prompt = vi.fn((_req: PermissionRequest, respond: (res: PermissionResponse) => void) => respond({granted:true,scope:'once'}));
+    onRequest(prompt);
+    const ctx = {sessionId:'line-cleanup-scope',workingDirectory:'',signal:new AbortController().signal,onProgress:()=>{}};
+    for (const name of ['Workflow.trimNonblankLines','Workflow.deduplicateLines']) {
+      await expect(globalRegistry.execute(name,{text:'sample'},ctx)).resolves.toMatchObject({success:false});
+      for (const input of [{text:'a',extra:true},{text:17},{text:'x'.repeat(MAX_WORKFLOW_INPUT+1)}]) {
+        await expect(globalRegistry.execute(name,input,ctx,scope)).resolves.toMatchObject({success:false,error:'Invalid workflow text.'});
+      }
+    }
+    expect(prompt).not.toHaveBeenCalled();
+    const boundary = 'x'.repeat(MAX_WORKFLOW_INPUT);
+    await expect(startTextWorkflow(chain('TrimNonblankLines','DeduplicateLines'),boundary).outcome)
+      .resolves.toEqual({status:'text',output:boundary});
+    expect(prompt).toHaveBeenCalledTimes(2);
   });
 
   it('runs actual approved text transforms in edge order, and a rerun asks again', async () => {

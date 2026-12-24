@@ -3,6 +3,8 @@
  * Task 3: Uses SecretManager instead of hardcoded keytar service name
  */
 
+import { sha256Text } from './localTextDigest';
+import {validateFlatJsonSchema,type FlatValidation} from './localFlatJsonSchema';
 import { extractMarkupText, parseWebUrl, truncateText, validateJsonText } from './localTextUtilities';
 import { convertColor, convertIntegerBase, decodeBase64Text, encodeBase64Text } from './localConversions';
 import { isTerminal, type RunScope } from '../agent-core/runScope';
@@ -380,25 +382,7 @@ export const util = {
     return decodeBase64Text(data);
   },
   async textHash(text: string, algorithm?: string): Promise<string> {
-    if (algorithm === 'md5') {
-      // Simple implementation for browser
-      let hash = 0;
-      for (let i = 0; i < text.length; i++) { hash = ((hash << 5) - hash) + text.charCodeAt(i) | 0; }
-      return Math.abs(hash).toString(16).padStart(8, '0');
-    }
-    if (algorithm === 'sha1') {
-      let hash = 0;
-      for (let i = 0; i < text.length; i++) { hash = ((hash << 5) - hash) + text.charCodeAt(i) | 0; }
-      return Math.abs(hash).toString(16).padStart(8, '0') + '00000';
-    }
-    // sha256 - browser-compatible hex encoding
-    const enc = new TextEncoder();
-    const data = enc.encode(text);
-    let hash2 = 0;
-    for (let i = 0; i < data.length; i++) {
-      hash2 = ((hash2 << 5) - hash2 + data[i]) | 0;
-    }
-    return Math.abs(hash2).toString(16).padStart(8, '0') + Math.abs(data.reduce((h, b) => ((h << 5) - h + b) | 0, 0)).toString(16).padStart(8, '0');
+    return sha256Text(text,algorithm);
   },
   async textDiff(textA: string, textB: string): Promise<string> {
     const aLines = textA.split('\n');
@@ -439,19 +423,8 @@ export const util = {
   async htmlToText(html: string): Promise<string> {
     return extractMarkupText(html);
   },
-  async jsonSchemaValidate(dataStr: string, schemaStr: string): Promise<string> {
-    try {
-      const schema = JSON.parse(schemaStr);
-      const data = JSON.parse(dataStr);
-      if (!data || typeof data !== 'object') return "Valid JSON but not an object";
-      const schemaKeys = Object.keys(schema);
-      const dataKeys = Object.keys(data);
-      const missing = schemaKeys.filter(k => !dataKeys.includes(k));
-      if (missing.length === 0) return "Valid — data matches schema structure.";
-      return `Missing fields in data: ${missing.join(', ')}`;
-    } catch (e: any) {
-      return `Invalid: ${e.message}`;
-    }
+  async jsonSchemaValidate(dataStr: string, schemaStr: string): Promise<FlatValidation> {
+    return validateFlatJsonSchema(schemaStr,dataStr);
   },
   async numberBaseConvert(input: string, fromBase?: number, toBase?: number): Promise<string> {
     return convertIntegerBase(input, fromBase, toBase);
