@@ -1,6 +1,6 @@
 import React from 'react';
 import { Pause, Play, RotateCcw, Square, Trash2 } from 'lucide-react';
-import { TaskQueueItem, useTaskQueueStore } from '../../store/useTaskQueueStore';
+import { TaskQueueItem, taskRequiresAttachmentSelection, useTaskQueueStore } from '../../store/useTaskQueueStore';
 
 interface TaskQueuePanelProps {
   currentSessionId?: string | null;
@@ -93,7 +93,7 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
                 </div>
 
                 <div className="flex items-center gap-1">
-                  {task.status === 'paused' && (
+                  {task.status === 'paused' && !taskRequiresAttachmentSelection(task) && (
                     <button
                       onClick={() => resumeTask(task.id)}
                       className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-teal"
@@ -103,7 +103,7 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
                       <Play size={13} />
                     </button>
                   )}
-                  {(task.status === 'failed' || task.status === 'cancelled') && (
+                  {(task.status === 'failed' || task.status === 'cancelled') && !taskRequiresAttachmentSelection(task) && (
                     <button
                       onClick={() => requeueTask(task.id)}
                       className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-purple"
@@ -112,6 +112,9 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
                     >
                       <RotateCcw size={13} />
                     </button>
+                  )}
+                  {['failed','cancelled','paused'].includes(task.status) && taskRequiresAttachmentSelection(task) && (
+                    <span className="text-xs text-text-tertiary" title="Select the files again and submit a new objective">Attach again</span>
                   )}
                   {(task.status === 'queued' || task.status === 'running' || task.status === 'paused') && (
                     <button

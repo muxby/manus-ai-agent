@@ -108,7 +108,7 @@ export const HistoryView: React.FC = () => {
         {/* Activity Calendar */}
         <section>
            <h2 className="text-sm font-bold text-text-secondary uppercase tracking-wider mb-4 flex items-center gap-2">
-              <Activity size={16} /> Activity Timeline
+              <Activity size={16} /> Saved Session Timeline
            </h2>
            <div className="bg-bg-secondary border border-border-subtle p-6 rounded-2xl">
               <ActivityGrid sessions={sessions} />
@@ -119,7 +119,7 @@ export const HistoryView: React.FC = () => {
         <section className="grid grid-cols-2 gap-6">
            <div className="bg-bg-secondary border border-border-subtle p-6 rounded-2xl flex flex-col h-80">
               <h2 className="text-sm font-bold text-text-secondary uppercase tracking-wider mb-6 flex items-center gap-2">
-                 <Zap size={16} /> Completed Sessions by Creation Day
+                 <Zap size={16} /> Completed Sessions by Saved Timestamp
               </h2>
               <div className="flex-1">
                  <ResponsiveContainer width="100%" height="100%">
@@ -139,7 +139,7 @@ export const HistoryView: React.FC = () => {
 
            <div className="bg-bg-secondary border border-border-subtle p-6 rounded-2xl flex flex-col h-80">
               <h2 className="text-sm font-bold text-text-secondary uppercase tracking-wider mb-6 flex items-center gap-2">
-                 <Activity size={16} /> Sessions Per Day (7 Days)
+                 <Activity size={16} /> Saved Session Timestamps (7 Days)
               </h2>
               <div className="flex-1">
                  <ResponsiveContainer width="100%" height="100%">
@@ -198,7 +198,7 @@ export const HistoryView: React.FC = () => {
 
            <div className="bg-bg-secondary border border-border-subtle p-6 rounded-2xl flex flex-col h-80">
               <h2 className="text-sm font-bold text-text-secondary uppercase tracking-wider mb-6 flex items-center gap-2">
-                 <Settings size={16} /> Recorded Model Usage
+                 <Settings size={16} /> Saved Model Records
               </h2>
               <p className="mb-2 text-xs text-text-tertiary">Counts saved usage records, not requests or tokens. Older records may name the configured model rather than the serving model.</p>
               {stats.modelData.length === 0 ? <p className="text-sm text-text-tertiary">No model usage recorded.</p> :

@@ -1,4 +1,5 @@
 import { selectTeam, type TeamPlan } from './reviewTeam';
+import { MAX_ATTACHMENT_FILES } from '../tools/attachments';
 
 const BRIEF_FAMILY = 'Manus composer payload: agent-brief/';
 const BRIEF_V1 = BRIEF_FAMILY + 'v1\n';
@@ -7,6 +8,7 @@ export interface ComposerBrief {
   objective: string;
   context: string;
   reviewMode?: 'Review' | 'Research';
+  attachmentCount?: number;
 }
 
 export function encodeComposerBrief(brief: ComposerBrief): string {
@@ -32,10 +34,24 @@ function decodeComposerBrief(payload: string): ComposerBrief | undefined {
   if (!data || typeof data !== 'object' ||
     !('objective' in data) || typeof data.objective !== 'string' || !data.objective.trim() ||
     !('context' in data) || typeof data.context !== 'string' ||
+    ('attachmentCount' in data && (typeof data.attachmentCount !== 'number' || !Number.isSafeInteger(data.attachmentCount)
+      || data.attachmentCount < 1 || data.attachmentCount > MAX_ATTACHMENT_FILES)) ||
     ('reviewMode' in data && data.reviewMode !== 'Review' && data.reviewMode !== 'Research')) {
     throw Error('Invalid composer brief. Please submit the task again.');
   }
   return data as ComposerBrief;
+}
+
+// Only the verified queued composer envelope is trusted to describe selected
+// attachments. Legacy metadata with no count cannot restore a File capability.
+const legacyAttachmentSuffix = 'Use Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.';
+export function composerAttachmentCount(payload: string): number | null {
+  const brief=decodeComposerBrief(payload);
+  if(!brief)return payload.startsWith('Manus command brief\n') && payload.includes('\nAttached references:\n')
+    && payload.includes(legacyAttachmentSuffix+'\nUser objective:\n') ? null : 0;
+  if(brief.attachmentCount!==undefined)return brief.attachmentCount;
+  return brief.context.includes('\nAttached references:\n') && brief.context.endsWith(legacyAttachmentSuffix)
+    ? null : 0;
 }
 
 export function planAgentTask(payload: string, source: 'direct' | 'verified-composer-queue'): TeamPlan {

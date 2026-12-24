@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { encodeComposerBrief, planAgentTask, renderComposerBrief } from '../../src/agent-core/composerBrief';
+import { composerAttachmentCount, encodeComposerBrief, planAgentTask, renderComposerBrief } from '../../src/agent-core/composerBrief';
 import { encodeQueuedRun, decodeQueuedRun } from '../../src/agent-core/sessionHistory';
 import { composerTextOnly, decodeTextOnly } from '../../src/agent-core/textOnly';
 import { selectTeam } from '../../src/agent-core/reviewTeam';
@@ -40,6 +40,19 @@ describe('typed composer metadata',()=>{
     for (const bad of ['Manus composer payload: agent-brief/v1\n{','Manus composer payload: agent-brief/v1\n{}','Manus composer payload: agent-brief/v1\n{"objective":"x","context":"c","reviewMode":"invalid"}','Manus composer payload: agent-brief/v2\n{}']) {
       expect(()=>planAgentTask(bad,source)).toThrow('Invalid composer brief');
       expect(planAgentTask(bad,'direct').reviewers).toEqual([]);
+    }
+  });
+  it('retains exact structured attachment count and refuses legacy selected-file metadata without a new selection',()=>{
+    const base={objective:'Read reference',context:'Manus command brief'};
+    expect(composerAttachmentCount(encodeComposerBrief({...base,attachmentCount:2}))).toBe(2);
+    expect(composerAttachmentCount(encodeComposerBrief({...base,objective:'Attached references:\n- note.txt'}))).toBe(0);
+    const legacy=encodeComposerBrief({...base,context:base.context+'\nAttached references:\n- note.txt (1 KB)\nUse Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.'});
+    expect(composerAttachmentCount(legacy)).toBeNull();
+    expect(composerAttachmentCount(renderComposerBrief({
+      ...base,context:base.context+'\nAttached references:\n- note.txt (1 KB)\nUse Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.',
+    }))).toBeNull();
+    for(const invalid of [0,5,-1,1.5,'1',null]) {
+      expect(()=>composerAttachmentCount(encodeComposerBrief({...base,attachmentCount:invalid as number}))).toThrow('Invalid composer brief');
     }
   });
   it('retains text-only team directives and attachment omission',()=>{

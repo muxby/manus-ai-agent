@@ -31,9 +31,13 @@ if ($EvidencePath) {
 $diag = [ordered]@{action=$Action; status='running'; phase='initialize'; main_verified=$false;
     native_dialog_verified=$false; native_foreground_exact=$false; uia_root_exact=$false; uia_title_exact=$false;
     field_anchors=0; field_candidates=0; field_nested_edit=$false; field_actionable=$false; field_value_exact=$false;
-    field_owned_edit_controls=0; field_owned_combo_controls=0; field_folder_text_labels=0;
-    field_named_folder_anchors=0; field_related_folder_anchors=0; field_label_conflicts=0;
+    field_owned_edit_controls=0; field_owned_combo_controls=0; field_folder_text_labels=0; field_filename_text_labels=0;
+    field_named_folder_anchors=0; field_related_folder_anchors=0; field_named_filename_anchors=0; field_related_filename_anchors=0;
+    field_exact_host_anchors=0; field_host_child_edits=0; field_label_conflicts=0;
+    field_visible_edit_controls=0; field_writable_visible_edit_controls=0; field_unlabeled_edit_controls=0;
+    field_exact_synthetic_item_matches=0; field_exact_synthetic_item_selectable=0;
     field_selected_id=$false; field_selected_folder_name=$false; field_selected_folder_relation=$false; field_selected_combo_value=$false;
+    field_selected_filename_name=$false; field_selected_filename_relation=$false; field_selected_filename_host=$false;
     button_candidates=0; button_actionable=$false; button_invoked=$false; dialog_dismissed=$false;
     confirmation_text_exact=$false; file_boundary_exact=$false; transient_unavailable=0}
 function Save-Probe { if ($EvidencePath) { $diag | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8 } }
@@ -127,93 +131,178 @@ try {
         $id -join ':'
     }
     function Find-PathEdit($Dialog) {
-        # The actual folder-only Common Item Dialog may not expose Open/Save
-        # AutomationId 1148. Keep that exact legacy selector, and support only
-        # the native accessible label for the Folder field. A static label is
-        # not enough: an Edit/ComboBox must itself carry the exact accessible
-        # Name or be explicitly LabeledBy that exact same-dialog Text element.
-        # Never use a search/address field, sibling proximity, arbitrary Edit,
-        # raw coordinates, or keyboard fallback.
+        # Microsoft documents the Common Item Dialog's File name role; its
+        # provider may expose Folder labels or a FileNameControlHost container,
+        # not an Edit with legacy AutomationId 1148. Only these named semantic
+        # anchors within the exact owned/foreground dialog are supported.
+        # No search/address fields, coordinates, keyboard, arbitrary edits or
+        # generic container-child selection. Reject conflicting/ambiguous
+        # semantics even if one plausible candidate can be found.
         $folderNames = @('Folder','Folder:','Folder name','Folder name:')
-        $legacyNames = $folderNames + @('File name','File name:')
-        $folderLabels = @{}; $knownLabels = @{}
+        $filenameNames = @('File name','File name:')
+        $legacyNames = $folderNames + $filenameNames
+        $hostName = 'FileNameControlHost'
+        $folderLabels = @{}; $filenameLabels = @{}; $knownLabels = @{}
         foreach ($name in $legacyNames) {
             $labelCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
                 (Condition $ae::NameProperty $name), (Condition $ae::ControlTypeProperty $ct::Text),
                 (Condition $ae::ProcessIdProperty $OwnerPid)))
-            foreach ($label in $Dialog.FindAll($scope::Descendants,$labelCondition)) {
+            $labels = @($Dialog.FindAll($scope::Descendants,$labelCondition))
+            if ($labels.Count -gt 32) { throw 'Too many native label candidates.' }
+            foreach ($label in $labels) {
                 if ($label.Current.Name -cne $name -or $label.Current.IsOffscreen) { continue }
                 $key = Runtime-Key $label
                 $knownLabels[$key] = $true
                 if ($name -cin $folderNames) { $folderLabels[$key] = $true }
+                else { $filenameLabels[$key] = $true }
             }
         }
         $diag.field_folder_text_labels = $folderLabels.Count
-        $typeCondition = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@(
-            (Condition $ae::ControlTypeProperty $ct::Edit), (Condition $ae::ControlTypeProperty $ct::ComboBox)))
+        $diag.field_filename_text_labels = $filenameLabels.Count
+
+        # A native provider can expose the FileNameControlHost as a Pane,
+        # Group, Custom control, ComboBox or the Edit itself. Its exact name
+        # and/or AutomationId, never only its control type, identifies the role.
+        $anchorCondition = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@(
+            (Condition $ae::ControlTypeProperty $ct::Edit),
+            (Condition $ae::ControlTypeProperty $ct::ComboBox),
+            (Condition $ae::AutomationIdProperty $hostName),
+            (Condition $ae::NameProperty $hostName)))
         $condition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
-            $typeCondition, (Condition $ae::ProcessIdProperty $OwnerPid)))
+            $anchorCondition, (Condition $ae::ProcessIdProperty $OwnerPid)))
         $controls = @($Dialog.FindAll($scope::Descendants,$condition))
+        if ($controls.Count -gt 128) { throw 'Too many native input candidates.' }
         $diag.field_owned_edit_controls = @($controls | Where-Object { $_.Current.ControlType -eq $ct::Edit }).Count
         $diag.field_owned_combo_controls = @($controls | Where-Object { $_.Current.ControlType -eq $ct::ComboBox }).Count
-        $diag.field_anchors=0; $diag.field_named_folder_anchors=0; $diag.field_related_folder_anchors=0; $diag.field_label_conflicts=0
-        $diag.field_nested_edit=$false; $diag.field_selected_id=$false; $diag.field_selected_folder_name=$false; $diag.field_selected_folder_relation=$false; $diag.field_selected_combo_value=$false
-        $diag.field_actionable=$false
+        foreach ($counter in @('field_anchors','field_named_folder_anchors','field_related_folder_anchors','field_named_filename_anchors',
+            'field_related_filename_anchors','field_exact_host_anchors','field_host_child_edits','field_label_conflicts',
+            'field_visible_edit_controls','field_writable_visible_edit_controls','field_unlabeled_edit_controls',
+            'field_exact_synthetic_item_matches','field_exact_synthetic_item_selectable','field_candidates')) { $diag[$counter]=0 }
+        foreach ($flag in @('field_nested_edit','field_selected_id','field_selected_folder_name','field_selected_folder_relation',
+            'field_selected_combo_value','field_selected_filename_name','field_selected_filename_relation',
+            'field_selected_filename_host','field_actionable')) { $diag[$flag]=$false }
+
+        # Supplemental diagnostics compare only the random expected fixture
+        # folder leaf, not any surrounding personal or machine file names.
+        # They do NOT authorize navigation or selecting an item.
+        $itemType = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@(
+            (Condition $ae::ControlTypeProperty $ct::ListItem),(Condition $ae::ControlTypeProperty $ct::TreeItem),
+            (Condition $ae::ControlTypeProperty $ct::DataItem)))
+        $itemCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+            $itemType,(Condition $ae::ProcessIdProperty $OwnerPid),(Condition $ae::NameProperty (Split-Path -Leaf $Target))))
+        $items = @($Dialog.FindAll($scope::Descendants,$itemCondition))
+        if ($items.Count -gt 16) { throw 'Too many exact synthetic folder items.' }
+        foreach ($item in $items) {
+            if ($item.Current.Name -cne (Split-Path -Leaf $Target) -or $item.Current.IsOffscreen) { continue }
+            $diag.field_exact_synthetic_item_matches++
+            $itemPattern=$null
+            if ($item.Current.IsEnabled -and $item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$itemPattern)) {
+                $diag.field_exact_synthetic_item_selectable++
+            }
+        }
+        function Label-Relation($Element) {
+            $linked = $Element.GetCurrentPropertyValue($ae::LabeledByProperty,$true)
+            if ($linked -isnot [Windows.Automation.AutomationElement]) {
+                return @{present=$false; folder=$false; filename=$false; known=$false}
+            }
+            $key = Runtime-Key $linked
+            @{present=$true; folder=$folderLabels.ContainsKey($key); filename=$filenameLabels.ContainsKey($key); known=$knownLabels.ContainsKey($key)}
+        }
         $edits = @{}; $sources = @{}
         foreach ($anchor in $controls) {
             $info = $anchor.Current
-            $legacyId = $info.AutomationId -ceq '1148'
+            $isInput = $info.ControlType -eq $ct::Edit -or $info.ControlType -eq $ct::ComboBox
+            $legacyId = $isInput -and $info.AutomationId -ceq '1148'
             if ($legacyId) { $diag.field_anchors++ }
-            $exactFolderName = $info.Name -cin $folderNames
-            # UIA Name is the accessible label when a provider has no static
-            # LabeledBy element. If a relation exists it must point to a known
-            # exact label in this already-verified dialog; disagreements fail.
-            $linked = $anchor.GetCurrentPropertyValue($ae::LabeledByProperty,$true)
-            $hasRelation = $linked -is [Windows.Automation.AutomationElement]
-            $folderRelation = $false; $knownRelation = $false
-            if ($hasRelation) {
-                $key = Runtime-Key $linked
-                $folderRelation = $folderLabels.ContainsKey($key)
-                $knownRelation = $knownLabels.ContainsKey($key)
+            $exactHost = $info.Name -ceq $hostName -or $info.AutomationId -ceq $hostName
+            if ($exactHost) { $diag.field_exact_host_anchors++ }
+            $exactFolderName = $isInput -and $info.Name -cin $folderNames
+            $exactFilenameName = $isInput -and $info.Name -cin $filenameNames
+            $relation = Label-Relation $anchor
+            $blank = [string]::IsNullOrEmpty($info.Name)
+            if ($info.ControlType -eq $ct::Edit) {
+                if ($blank) { $diag.field_unlabeled_edit_controls++ }
+                if (!$info.IsOffscreen) {
+                    $diag.field_visible_edit_controls++
+                    $vp=$null
+                    if ($info.IsEnabled -and !$info.IsPassword -and $anchor.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$vp) -and !$vp.Current.IsReadOnly) {
+                        $diag.field_writable_visible_edit_controls++
+                    }
+                }
             }
-            $viaName = $exactFolderName -and (!$hasRelation -or $folderRelation)
-            $viaRelation = $folderRelation -and ($exactFolderName -or [string]::IsNullOrEmpty($info.Name))
-            $viaLegacy = $legacyId -and ($info.Name -cin $legacyNames -or [string]::IsNullOrEmpty($info.Name)) -and (!$hasRelation -or $knownRelation)
-            if (($exactFolderName -or $folderRelation -or $legacyId) -and !($viaName -or $viaRelation -or $viaLegacy)) {
+            # Both a supported accessible Name and an explicit LabeledBy
+            # relationship must agree if the native provider supplies both.
+            $viaName = $exactFolderName -and (!$relation.present -or $relation.folder)
+            $viaRelation = $isInput -and $relation.folder -and ($exactFolderName -or $blank)
+            $viaFilenameName = $exactFilenameName -and (!$relation.present -or $relation.filename)
+            $viaFilenameRelation = $isInput -and $relation.filename -and ($exactFilenameName -or $blank)
+            $viaLegacy = $legacyId -and ($info.Name -cin $legacyNames -or $blank) -and
+                  (!$relation.present -or (($relation.folder -and ($exactFolderName -or $blank)) -or ($relation.filename -and ($exactFilenameName -or $blank))))
+            $hostType = $isInput -or $info.ControlType -eq $ct::Pane -or $info.ControlType -eq $ct::Group -or $info.ControlType -eq $ct::Custom
+            $viaHost = $exactHost -and $hostType -and
+                ($blank -or $info.Name -ceq $hostName -or $info.Name -cin $legacyNames) -and
+                (!$relation.present -or ($relation.folder -and ($blank -or $info.Name -ceq $hostName -or $info.Name -cin $folderNames)) -or
+                 ($relation.filename -and ($blank -or $info.Name -ceq $hostName -or $info.Name -cin $filenameNames)))
+            $recognized = $viaName -or $viaRelation -or $viaFilenameName -or $viaFilenameRelation -or $viaLegacy -or $viaHost
+            if (($exactFolderName -or $exactFilenameName -or $relation.folder -or $relation.filename -or $legacyId -or $exactHost) -and !$recognized) {
                 $diag.field_label_conflicts++
                 continue
             }
-            if (!($viaName -or $viaRelation -or $viaLegacy)) { continue }
+            if (!$recognized) { continue }
             if ($viaName) { $diag.field_named_folder_anchors++ }
             if ($viaRelation) { $diag.field_related_folder_anchors++ }
+            if ($viaFilenameName) { $diag.field_named_filename_anchors++ }
+            if ($viaFilenameRelation) { $diag.field_related_filename_anchors++ }
             $nested = $false; $directCombo = $false
             $targets = @($anchor)
-            if ($info.ControlType -eq $ct::ComboBox) {
+            if ($info.ControlType -ne $ct::Edit) {
                 $editCondition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
                     (Condition $ae::ControlTypeProperty $ct::Edit), (Condition $ae::ProcessIdProperty $OwnerPid)))
                 $children = @($anchor.FindAll($scope::Descendants,$editCondition))
-                if ($children.Count) { $targets=$children; $nested=$true }
-                else {
+                if ($viaHost) { $diag.field_host_child_edits += $children.Count }
+                if ($children.Count -gt 1) { throw 'Ambiguous exact folder input host.' }
+                if ($children.Count -eq 1) {
+                    $child = $children[0]
+                    $childInfo = $child.Current
+                    $childLabel = Label-Relation $child
+                    $childBlank = [string]::IsNullOrEmpty($childInfo.Name)
+                    $childHost = $childInfo.Name -ceq $hostName
+                    if ((!$childBlank -and !$childHost -and $childInfo.Name -cnotin $legacyNames) -or
+                        ($childLabel.present -and
+                         !($childLabel.folder -and ($childBlank -or $childHost -or $childInfo.Name -cin $folderNames)) -and
+                         !($childLabel.filename -and ($childBlank -or $childHost -or $childInfo.Name -cin $filenameNames)))) {
+                        $diag.field_label_conflicts++
+                        continue
+                    }
+                    $targets = @($child); $nested=$true
+                } elseif ($info.ControlType -eq $ct::ComboBox -and
+                          ($viaName -or $viaRelation -or $viaFilenameName -or $viaFilenameRelation -or $viaLegacy)) {
                     # A labeled editable combo can itself expose ValuePattern.
-                    # Only if it has no separate Edit, use that exact anchor;
-                    # the final read/write ValuePattern gate still applies.
+                    # FileNameControlHost alone does not authorize a generic
+                    # container ValuePattern; require a unique actual Edit.
                     $directCombo=$true
+                } else {
+                    continue
                 }
             }
             foreach ($edit in $targets) {
                 $key = Runtime-Key $edit
                 $edits[$key] = $edit
                 if (!$sources.ContainsKey($key)) {
-                    $sources[$key] = @{id=$false; name=$false; relation=$false; nested=$false; combo=$false}
+                    $sources[$key] = @{id=$false; name=$false; relation=$false; filenameName=$false; filenameRelation=$false; host=$false; nested=$false; combo=$false}
                 }
                 $sources[$key].id = $sources[$key].id -or $viaLegacy
                 $sources[$key].name = $sources[$key].name -or $viaName
                 $sources[$key].relation = $sources[$key].relation -or $viaRelation
+                $sources[$key].filenameName = $sources[$key].filenameName -or $viaFilenameName
+                $sources[$key].filenameRelation = $sources[$key].filenameRelation -or $viaFilenameRelation
+                $sources[$key].host = $sources[$key].host -or $viaHost
                 $sources[$key].nested = $sources[$key].nested -or $nested
                 $sources[$key].combo = $sources[$key].combo -or $directCombo
             }
         }
         $diag.field_candidates = $edits.Count
+        if ($diag.field_label_conflicts -gt 0) { throw 'Conflicting native folder input semantics.' }
         $edit = Unique $edits.Values
         if (!$edit -or $edit.Current.IsOffscreen -or -not $edit.Current.IsEnabled -or $edit.Current.IsPassword) { return }
         $pattern = $null
@@ -223,6 +312,9 @@ try {
             $diag.field_selected_id = [bool]$source.id
             $diag.field_selected_folder_name = [bool]$source.name
             $diag.field_selected_folder_relation = [bool]$source.relation
+            $diag.field_selected_filename_name = [bool]$source.filenameName
+            $diag.field_selected_filename_relation = [bool]$source.filenameRelation
+            $diag.field_selected_filename_host = [bool]$source.host
             $diag.field_selected_combo_value = [bool]$source.combo
             $diag.field_actionable = $true
             $edit
@@ -326,7 +418,11 @@ try {
         $edit = Wait-Control { Assert-Dialog $dialog $title; Find-PathEdit $dialog }
         Stage 'set-exact-path-field'
         Assert-Dialog $dialog $title
-        $value = $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $current = Find-PathEdit $dialog
+        if (!$current -or (Runtime-Key $current) -cne (Runtime-Key $edit)) {
+            throw 'Exact native input changed before path entry.'
+        }
+        $value = $current.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
         $value.SetValue($Target)
         Stage 'verify-exact-path-field'
         [void](Wait-Control {

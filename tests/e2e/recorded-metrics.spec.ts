@@ -37,15 +37,117 @@ for (const populated of [false,true]) {
     }
     await page.getByRole('button',{name:'Activity',exact:true}).click();
     await expect(page.getByRole('heading',{name:'Activity Dashboard'})).toBeVisible();
-    await expect(page.getByText(populated ? '14 s' : 'Not recorded',{exact:true})).toBeVisible();
+    const averageCard=page.getByText('Avg. completed task duration',{exact:true}).locator('..');
+    await expect(averageCard.getByText(populated ? '14 s' : 'Not recorded',{exact:true})).toBeVisible();
     if (!populated) await expect(page.getByText('No tool calls recorded.')).toBeVisible();
     await page.getByRole('button',{name:'Close activity dashboard'}).click();
     await page.getByRole('button',{name:'Application settings',exact:true}).click();
     await page.getByRole('button',{name:'Health',exact:true}).click();
     await expect(page.getByRole('heading',{name:'System Health Metrics'})).toBeVisible();
-    await expect(page.getByText(populated ? '9 s' : 'Not recorded',{exact:true})).toBeVisible();
-    await expect(page.getByText('Not measured',{exact:true})).toBeVisible();
-    await expect(page.getByText('Unavailable',{exact:true})).toBeVisible();
+    const duration=page.getByRole('heading',{name:'Completed task duration',exact:true}).locator('..');
+    await expect(duration.getByText(populated ? '9 s' : 'Not recorded',{exact:true})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'Model API latency',exact:true}).locator('..').getByText('Not measured',{exact:true})).toBeVisible();
+    await expect(page.getByRole('heading',{name:'App process RSS',exact:true}).locator('..').getByText('Unavailable',{exact:true})).toBeVisible();
     await expect(page.getByText(/245ms|940ms|124MB|4m 32s/)).toHaveCount(0);
   });
 }
+
+test('retained legacy estimates are unpriced, while verified local records keep a distinct label', async ({page}) => {
+  const url=process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+  await page.route('**/*',r=>new URL(r.request().url()).origin===new URL(url).origin?r.continue():r.abort());
+  await page.addInitScript(()=>{
+    const save=(key:string,state:object)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+    const timestamp=Date.now()-300000;
+    const baseUrl='http://127.0.0.1:11984';
+    save('ai-agent-settings',{onboarding_complete:true,shownTips:[],modelConfig:{provider:'ollama',model:'qwen2.5:1.5b',baseUrl,maxTokens:4096},providerAccessPoints:{ollama:baseUrl}});
+    save('manus-agent-store',{currentSessionId:'mixed',sessions:[
+      {id:'mixed',title:'Mixed usage',timestamp,status:'completed'},
+      {id:'local',title:'Local usage only',timestamp,status:'completed'},
+      {id:'empty',title:'No usage',timestamp,status:'idle'}
+    ]});
+    const row=(id:string,sessionId:string,provider:string,model:string,promptTokens:number,completionTokens:number|null,estimatedCostUsd:number,extra:object={})=>({
+      id,sessionId,provider,model,promptTokens,completionTokens,estimatedCostUsd,createdAt:timestamp,...extra
+    });
+    save('manus-cost-store',{records:[
+      row('old-local','mixed','ollama','qwen2.5:1.5b',3,5,99.123),
+      row('old-cloud','mixed','openai','gpt-4o',7,11,42.987),
+      row('new-local','mixed','ollama','qwen2.5:1.5b',10,2,0,{apiFeeBasis:'verified-loopback-ollama',tokenCountBasis:'task-answer-estimate'}),
+      row('local-2','local','ollama','qwen2.5:1.5b',13,null,0,{apiFeeBasis:'verified-loopback-ollama',tokenCountBasis:'provider-reported'}),
+      row('orphan','removed','openai','orphan-model',99000,99000,10000)
+    ]});
+  });
+  await page.goto(url);
+  const sidebar=page.locator('[aria-label="Saved usage summary"]');
+  const tokenRow=sidebar.getByText('Saved tokens (session)',{exact:true}).locator('..');
+  const feeRow=sidebar.getByText('API fee estimate',{exact:true}).locator('..');
+  const selectSession=async(title:string)=>{
+    const row=page.getByTitle('Session options',{exact:true}).locator('..').filter({has:page.getByText(title,{exact:true})});
+    await row.getByText(title,{exact:true}).click();
+  };
+  await expect(tokenRow.getByText('38',{exact:true})).toBeVisible();
+  await expect(feeRow.getByText('Not priced',{exact:true})).toBeVisible();
+  await expect(sidebar).not.toContainText(' / ');
+  await page.getByTitle('Operations Center',{exact:true}).click();
+  const operations=page.locator('section').filter({has:page.getByRole('heading',{name:'Operations Center',exact:true})});
+  await operations.getByRole('button',{name:'Costs',exact:true}).click();
+  await expect(operations.getByText('1 verified loopback local record · 2 unpriced',{exact:true})).toBeVisible();
+  await expect(operations.getByText('12 tokens · Task/answer text estimate',{exact:true})).toBeVisible();
+  await expect(operations.getByText('8 tokens · Legacy count; basis unknown',{exact:true})).toBeVisible();
+  await expect(operations.getByText('18 tokens · Legacy count; basis unknown',{exact:true})).toBeVisible();
+  await expect(operations).not.toContainText(/99\.123|42\.987|orphan-model/);
+  await selectSession('Local usage only');
+  await expect(tokenRow.getByText('13',{exact:true})).toBeVisible();
+  await expect(feeRow.getByText('$0 local estimate',{exact:true})).toBeVisible();
+  await expect(sidebar.getByText(/Saved counts \(partial\)/)).toBeVisible();
+  await selectSession('No usage');
+  await expect(tokenRow.getByText('Not recorded',{exact:true})).toBeVisible();
+  await expect(feeRow.getByText('Not recorded',{exact:true})).toBeVisible();
+  const retained=await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-cost-store')!).state.records);
+  expect(retained.find((r:{id:string})=>r.id==='old-local').estimatedCostUsd).toBe(99.123);
+  expect(retained.find((r:{id:string})=>r.id==='old-cloud').estimatedCostUsd).toBe(42.987);
+});
+
+test('actual local-only composer run persists verified app-loopback fee and explicit text-token estimate',async({page})=>{
+  const url=process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+  const origin=new URL(url).origin;
+  const provider='http://127.0.0.1:11984';
+  let models=0, chats=0;
+  const outside:string[]=[];
+  await page.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===origin) return route.continue();
+    if(u.origin!==provider || !['/api/tags','/api/chat'].includes(u.pathname)) {outside.push(u.origin);return route.abort();}
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(req.method()==='GET'&&u.pathname==='/api/tags'){
+      ++models;return route.fulfill({headers,json:{models:[{name:'fixture'}]}});
+    }
+    if(req.method()!=='POST'||u.pathname!=='/api/chat')return route.abort();
+    ++chats;
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},
+      body:JSON.stringify({done:false,message:{content:'Usage fixture complete.'}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  await page.addInitScript(baseUrl=>{
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+      onboarding_complete:true,shownTips:[],fallbackProviderIds:['openai'],
+      modelConfig:{provider:'ollama',model:'fixture',baseUrl,maxTokens:4096,temperature:0},providerAccessPoints:{ollama:baseUrl},
+    }}));
+  },provider);
+  await page.goto(url);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  await composer.fill('/text Reply with a short sentence.');
+  await composer.press('Enter');
+  await expect(page.locator('[data-index] .prose').getByText('Usage fixture complete.',{exact:true})).toBeVisible();
+  const latest=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-cost-store')??'{}').state?.records?.[0]);
+  await expect.poll(latest).toMatchObject({
+    provider:'ollama',model:'fixture',estimatedCostUsd:0,apiFeeBasis:'verified-loopback-ollama',
+    tokenCountBasis:'task-answer-estimate'
+  });
+  const record=await latest();
+  expect(record.promptTokens).toBeGreaterThan(0);
+  expect(record.completionTokens).toBeGreaterThan(0);
+  expect(JSON.stringify(record)).not.toContain(provider);
+  expect(models).toBeGreaterThan(0);expect(chats).toBe(1);expect(outside).toEqual([]);
+  const fee=page.locator('[aria-label="Saved usage summary"]').getByText('API fee estimate',{exact:true}).locator('..');
+  await expect(fee.getByText('$0 local estimate',{exact:true})).toBeVisible();
+});

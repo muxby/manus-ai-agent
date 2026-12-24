@@ -20,7 +20,9 @@ jobs:
        (github.event.action == 'opened' || github.event.action == 'synchronize') &&
        github.event.pull_request.draft == true &&
        github.event.pull_request.head.repo.id == github.event.repository.id &&
-       github.event.pull_request.head.ref == 'manus-sprint-native-capture-v3-20261223')
+       (github.event.pull_request.head.ref == 'manus-sprint-native-capture-v3-20261223' ||
+        (github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-sprint-attachment-workflow-usage-20261224') ||
+        (github.event.action == 'synchronize' && github.repository == 'muxby/manus-ai-agent' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.number == 26 && github.event.pull_request.head.ref == 'manus-sprint-native-windows-workspace-v2-20261224')))
     runs-on: windows-2025
     timeout-minutes: 75
     env:
@@ -43,7 +45,11 @@ jobs:
                 ($event.action -cne 'opened' -and $event.action -cne 'synchronize') -or
                 $pr.draft -ne $true -or $null -eq $pr.head.repo.id -or
                 $pr.head.repo.id -ne $event.repository.id -or
-                $pr.head.ref -cne 'manus-sprint-native-capture-v3-20261223') {
+                ($pr.head.ref -cne 'manus-sprint-native-capture-v3-20261223' -and
+                 ($event.action -cne 'opened' -or $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
+                  $pr.base.ref -cne 'main' -or $pr.head.ref -cne 'manus-sprint-attachment-workflow-usage-20261224') -and
+                 ($event.action -cne 'synchronize' -or $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
+                  $pr.base.ref -cne 'main' -or $pr.number -ne 26 -or $pr.head.ref -cne 'manus-sprint-native-windows-workspace-v2-20261224'))) {
               throw 'This event is not the exact same-repository draft native-preview PR.'
             }
             $sha = $pr.head.sha

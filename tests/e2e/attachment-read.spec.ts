@@ -6,22 +6,26 @@ const provider = 'http://127.0.0.1:11988';
 const filename = 'test-note.txt';
 const contents = 'LIME-MAPLE-834: Alpine moss grows slowly.';
 type Message = { role: string; content: string };
-const protocolFailure = 'The model could not produce a valid step. No action or answer from the rejected step was used.';
+const expired = 'The original attachment selection is no longer available for this task. Select the files again and submit a new task.';
 const propose = 'Action: Attachments.readText\nAction Input: '+JSON.stringify({name:filename});
 
-async function open(page: Page) {
+async function open(page: Page, modelProvider:'ollama'|'openai'='ollama') {
   const requests: Message[][] = [];
-  await page.addInitScript(baseUrl => {
+  const blockedCloud: string[]=[];
+  await page.addInitScript(({baseUrl,modelProvider}) => {
     localStorage.setItem('ai-agent-settings', JSON.stringify({version:0,state:{
       onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
-      modelConfig:{provider:'ollama',model:'attachment-fixture',baseUrl,maxTokens:256,temperature:0},
+      modelConfig:{provider:modelProvider,model:'attachment-fixture',baseUrl:modelProvider==='ollama'?baseUrl:'https://api.openai.com/v1',maxTokens:256,temperature:0},
       providerAccessPoints:{ollama:baseUrl},
     }}));
-  },provider);
+  },{baseUrl:provider,modelProvider});
   await page.route('**/*', async route => {
     const req = route.request(), u = new URL(req.url());
     if (u.origin === origin) return route.continue();
-    if (u.origin !== provider) return route.abort();
+    if (u.origin !== provider) {
+      if(u.hostname==='api.openai.com')blockedCloud.push(req.method());
+      return route.abort();
+    }
     const headers = {'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS',
       'access-control-allow-headers':'content-type'};
     if (req.method() === 'OPTIONS') return route.fulfill({headers,status:204});
@@ -48,7 +52,7 @@ async function open(page: Page) {
     const editor = page.getByPlaceholder('Describe your next objective...');
     await editor.fill(value); await editor.press('Enter');
   };
-  return {attach, submit, requests};
+  return {attach, submit, requests, blockedCloud};
 }
 
 for (const consent of ['allow','deny'] as const) {
@@ -89,27 +93,24 @@ test('reloading loses access, and text-only never grants it', async ({page}) => 
   await expect(page.getByRole('button',{name:'Auto-run Off'})).toBeVisible();
   await expect(page.getByRole('button',{name:'Revoke '+filename})).toHaveCount(0);
   await page.getByRole('button',{name:'Auto-run Off'}).click();
-  // Deliberately propose the unavailable tool on every retry. The runtime must
-  // reject it before exposing an actionable proposal, never ask for access, and
-  // finish with an honest error rather than inventing a tool observation.
-  await expect(page.getByText(protocolFailure,{exact:false}).first()).toBeVisible();
-  expect(requests).toHaveLength(3);
-  for (const [attempt, messages] of requests.entries()) {
-    expect(messages[0].content).not.toContain('**Attachments.readText**');
-    expect(messages.some(message => message.content.startsWith('Observation:'))).toBe(false);
-    if (attempt > 0) {
-      expect(messages.at(-1)!.content).toContain('The proposed tool was not offered for this step.');
-    }
-  }
-  expect(JSON.stringify(requests)).not.toContain(contents);
+  // An expired queued File selection is never sent to a provider, even
+  // if auto-run is turned on or the old objective appears in saved chat.
+  await expect(page.getByText(expired,{exact:false}).first()).toBeVisible();
+  await expect(page.getByText('Attach again',{exact:true})).toBeVisible();
+  await expect(page.getByTitle('Mark ready to rerun')).toHaveCount(0);
+  const state=await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')!).state.tasks[0]);
+  expect(state.status).toBe('failed');
+  expect(state.attempts).toBe(0);
+  expect(state.error).toBe(expired);
+  expect(requests).toHaveLength(0);
   const eventTypes = await page.evaluate(() => {
     const state = JSON.parse(localStorage.getItem('manus-transcript-store') || '{}').state;
     const events = Object.values(state?.eventsBySession ?? {}).flat() as Array<{type:string}>;
     return events.map(event => event.type);
   });
-  expect(eventTypes).toContain('error');
   expect(eventTypes).not.toContain('tool_call');
   expect(eventTypes).not.toContain('tool_result');
+  expect(eventTypes).not.toContain('final_answer');
   await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
   const priorRequests = requests.length;
   await attach();
@@ -120,4 +121,31 @@ test('reloading loses access, and text-only never grants it', async ({page}) => 
   expect(requests).toHaveLength(priorRequests+1);
   expect(JSON.stringify(requests.at(-1))).not.toContain(filename);
   expect(JSON.stringify(requests.at(-1))).not.toContain(contents);
+});
+
+test('revoking part of a queued batch stops the original task before inference',async({page})=>{
+  const {submit,requests}=await open(page);
+  await page.getByRole('button',{name:'Auto-run On'}).click();
+  await page.getByLabel('Attach text files',{exact:true}).setInputFiles([
+    {name:filename,mimeType:'text/plain',buffer:Buffer.from(contents)},
+    {name:'other.txt',mimeType:'text/plain',buffer:Buffer.from('OTHER-FILE-CONTENT')},
+  ]);
+  await submit('Use the attached files to check both references.');
+  await page.getByRole('button',{name:'Revoke '+filename}).click();
+  await page.getByRole('button',{name:'Auto-run Off'}).click();
+  await expect(page.getByText(expired,{exact:false}).first()).toBeVisible();
+  expect(requests).toHaveLength(0);
+  await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+});
+
+test('unbound explicit attachment read and a cloud attachment task fail before any model request',async({page})=>{
+  const {attach,submit,requests,blockedCloud}=await open(page,'openai');
+  await submit('Use Attachments.readText to read test-note.txt.');
+  await expect(page.getByText(expired,{exact:false}).first()).toBeVisible();
+  await attach();
+  await submit('Use Attachments.readText to read test-note.txt.');
+  await expect(page.getByText(/Attached files require local Ollama with tools enabled/).first()).toBeVisible();
+  expect(requests).toHaveLength(0);
+  expect(blockedCloud).toEqual([]);
+  await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
 });

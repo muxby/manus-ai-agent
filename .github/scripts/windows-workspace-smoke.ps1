@@ -211,10 +211,14 @@ function Read-DialogProbe {
     $safe=[ordered]@{action=$script:dialogAction; status=[string]$raw.status; phase=[string]$raw.phase}
     foreach ($flag in @('main_verified','native_dialog_verified','native_foreground_exact','uia_root_exact','uia_title_exact',
         'field_nested_edit','field_actionable','field_value_exact','field_selected_id','field_selected_folder_name',
-        'field_selected_folder_relation','field_selected_combo_value','button_actionable','button_invoked','dialog_dismissed',
+        'field_selected_folder_relation','field_selected_combo_value','field_selected_filename_name',
+        'field_selected_filename_relation','field_selected_filename_host','button_actionable','button_invoked','dialog_dismissed',
         'confirmation_text_exact','file_boundary_exact')) { $safe[$flag]=$raw.$flag -is [bool] -and $raw.$flag }
     foreach ($count in @('field_anchors','field_candidates','field_owned_edit_controls','field_owned_combo_controls',
-        'field_folder_text_labels','field_named_folder_anchors','field_related_folder_anchors','field_label_conflicts',
+        'field_folder_text_labels','field_filename_text_labels','field_named_folder_anchors','field_related_folder_anchors',
+        'field_named_filename_anchors','field_related_filename_anchors','field_exact_host_anchors','field_host_child_edits',
+        'field_label_conflicts','field_visible_edit_controls','field_writable_visible_edit_controls','field_unlabeled_edit_controls',
+        'field_exact_synthetic_item_matches','field_exact_synthetic_item_selectable',
         'button_candidates','transient_unavailable')) { $safe[$count]=[Math]::Max(0,[int]($raw.$count)) }
     if ($raw.native) {
       $safe.native=[ordered]@{main_enabled=$raw.native.main_enabled -is [bool] -and $raw.native.main_enabled; foreground_exact=$raw.native.foreground_exact -is [bool] -and $raw.native.foreground_exact}
@@ -239,7 +243,9 @@ function Finish-OwnedDialog {
         !$probe.button_actionable -or !$probe.button_invoked -or !$probe.dialog_dismissed) { throw 'Owned native selection/confirmation evidence incomplete.' }
     if ($script:dialogAction -in @('pick','pick-read')) {
       if (!$probe.field_actionable -or !$probe.field_value_exact -or $probe.field_candidates -ne 1 -or
-          !($probe.field_selected_id -or $probe.field_selected_folder_name -or $probe.field_selected_folder_relation)) {
+          $probe.field_label_conflicts -ne 0 -or
+          !($probe.field_selected_id -or $probe.field_selected_folder_name -or $probe.field_selected_folder_relation -or
+            $probe.field_selected_filename_name -or $probe.field_selected_filename_relation -or $probe.field_selected_filename_host)) {
         throw 'Exact native folder-field evidence incomplete.'
       }
     } elseif (!$probe.confirmation_text_exact -or !$probe.file_boundary_exact) { throw 'Exact native confirmation evidence incomplete.' }
