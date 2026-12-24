@@ -20,6 +20,18 @@ test.beforeEach(async ({ page }) => {
     summariesBySession: {chosen:'RAW_SUMMARY_ONLY'} });
     save('manus-workspace-index', { documents:[{id:'memory:fixture',source:'memory',title:'fixture',content:'NON_SESSION_INDEX_ONLY',updatedAt:t}] });
     const copied: string[] = [];
+    const states = JSON.parse(localStorage.getItem('manus-agent-store')!);
+    states.state.sessions.push(
+      {id:'large', title:'Large notes', timestamp:t+3, status:'idle'},
+      {id:'pages', title:'Many pages', timestamp:t+4, status:'idle'},
+      {id:'cancel', title:'Cancel PDF', timestamp:t+5, status:'idle'},
+    );
+    localStorage.setItem('manus-agent-store', JSON.stringify(states));
+    const messages = JSON.parse(localStorage.getItem('manus-transcript-store')!);
+    messages.state.messagesBySession.large = [m('large-1', 'user', '🌳'.repeat(35_000), 1)];
+    messages.state.messagesBySession.pages = [m('pages-1', 'user', 'Line of notes\n'.repeat(2000), 1)];
+    messages.state.messagesBySession.cancel = [m('cancel-1', 'user', 'Line of notes\n'.repeat(1000), 1)];
+    localStorage.setItem('manus-transcript-store', JSON.stringify(messages));
     Object.defineProperty(window, 'manusExportCopies', { value:copied });
     Object.defineProperty(navigator, 'clipboard', {
       configurable:true,
@@ -44,9 +56,12 @@ async function download(page: Page, format: string, title = 'Selected <Notes>') 
   await dialog.getByLabel('Format', { exact: true }).selectOption(format);
   const preview = await dialog.locator('pre').innerText();
   const result = page.waitForEvent('download');
-  await dialog.getByRole('button', { name: /save to disk/i }).click();
+  await dialog.getByRole('button', { name: 'Request download', exact: true }).click();
   const file = await result;
   expect(await file.failure()).toBeNull();
+  await expect(dialog.getByRole('status')).toContainText('Download requested.');
+  await expect(dialog.getByRole('status')).toContainText('cannot confirm the file was saved');
+  await dialog.getByRole('button', {name:'Done', exact:true}).click();
   await expect(dialog).toBeHidden();
   return { data: await readFile((await file.path())!), filename: file.suggestedFilename(), preview };
 }
@@ -117,4 +132,51 @@ test('workspace, command palette and operations export the same selected redacte
   verifyChat(data);
   expect(Object.keys(JSON.parse(data))).toEqual(['format','session','messages']);
   expect(result.suggestedFilename()).toBe('Manus-Selected _Notes_.json');
+});
+
+test('large PDF is blocked, complete text-format download remains available', async ({page}) => {
+  const dialog = await openExport(page, 'Large notes');
+  await dialog.getByLabel('Format', {exact:true}).selectOption('pdf');
+  await expect(dialog.getByRole('alert')).toContainText('PDF text exceeds 128 KiB');
+  await expect(dialog.getByRole('button', {name:'Request download'})).toBeDisabled();
+  await dialog.getByLabel('Format', {exact:true}).selectOption('json');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(dialog.getByText(/Showing only the first 32,768/)).toBeVisible();
+  expect((await dialog.locator('pre').innerText()).length).toBeLessThanOrEqual(32_768);
+  const result = page.waitForEvent('download');
+  await dialog.getByRole('button',{name:'Request download'}).click();
+  const file = await result;
+  const transcript = JSON.parse(await readFile((await file.path())!, 'utf8'));
+  expect(transcript.messages[0].content).toBe('🌳'.repeat(35_000));
+  await expect(dialog.getByRole('status')).toContainText('Download requested.');
+});
+
+test('oversized PDF page count fails without downloading a partial file', async ({page}) => {
+  test.setTimeout(60_000);
+  const dialog = await openExport(page, 'Many pages');
+  await dialog.getByLabel('Format', {exact:true}).selectOption('pdf');
+  let downloads = 0; page.on('download',()=> downloads++);
+  await dialog.getByRole('button',{name:'Request download'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('PDF would exceed 32 pages', {timeout:40_000});
+  expect(downloads).toBe(0);
+  await expect(dialog.getByRole('button',{name:'Request download'})).toBeEnabled();
+  await dialog.getByLabel('Format',{exact:true}).selectOption('csv');
+  const requested = page.waitForEvent('download');
+  await dialog.getByRole('button',{name:'Request download'}).click();
+  const file = await requested;
+  expect(await file.failure()).toBeNull();
+  expect(downloads).toBe(1);
+});
+
+test('cancel closes active PDF preparation without issuing a download', async ({page}) => {
+  const dialog = await openExport(page, 'Cancel PDF');
+  await dialog.getByLabel('Format', {exact:true}).selectOption('pdf');
+  let downloads = 0; page.on('download',()=> downloads++);
+  await dialog.getByRole('button',{name:'Request download'}).click();
+  await dialog.getByRole('button',{name:'Cancel preparation'}).click();
+  await expect(dialog).toBeHidden();
+  await page.waitForTimeout(250);
+  expect(downloads).toBe(0);
+  // The underlying session controls can be used again immediately.
+  await expect(await openExport(page, 'Selected <Notes>')).toBeVisible();
 });

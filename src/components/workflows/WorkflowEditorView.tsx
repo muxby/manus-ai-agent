@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -7,17 +7,20 @@ import {
   Panel,
   ReactFlowProvider,
   useReactFlow,
+  type Connection,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
 import { nodeTypes } from './CustomNodes';
 import { WorkflowTransferDialog } from './WorkflowTransferDialog';
-import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2 } from 'lucide-react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
+import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 
 import {
   createHistory, isWorkflowNodeKind, sampleGraph, loadStoredDraft, saveStoredDraft, clearUnreadableDraft,
   serializeDraft, workflowReducer, MAX_DRAFT_NODES, MAX_DRAFT_EDGES, MAX_DRAFT_POSITION, validDraftPosition,
+  nextWorkflowNodePosition, prepareManualConnection,
 } from './workflowDraft';
 import type { WorkflowGraph } from './workflowDraft';
 import { MAX_WORKFLOW_INPUT, MAX_WORKFLOW_STEPS, startTextWorkflow, validateTextWorkflow } from './textWorkflow';
@@ -30,9 +33,11 @@ function loadDraft() {
   catch { return { graph: sampleGraph, saved: null, error: 'Local storage is unavailable. Showing the sample diagram.', rejected: false }; }
 }
 
-const Sidebar = ({ disabled }: { disabled: boolean }) => {
+const Sidebar = ({ disabled, full, onAdd }: {
+  disabled: boolean; full: boolean; onAdd: (type: string) => void;
+}) => {
   const onDragStart = (event: React.DragEvent, nodeType: string) => {
-    if (disabled) { event.preventDefault(); return; }
+    if (disabled || full) { event.preventDefault(); return; }
     event.dataTransfer.setData('application/reactflow', nodeType);
     event.dataTransfer.effectAllowed = 'move';
   };
@@ -40,6 +45,8 @@ const Sidebar = ({ disabled }: { disabled: boolean }) => {
   const steps = [
     { type: 'UserMessage', label: 'Text input', icon: MessageSquare, color: 'text-blue-500' },
     { type: 'NormalizeWhitespace', label: 'Normalize whitespace', icon: AlignLeft, color: 'text-accent-teal' },
+    { type: 'TrimNonblankLines', label: 'Trim nonblank lines', icon: ListFilter, color: 'text-accent-teal' },
+    { type: 'DeduplicateLines', label: 'Remove duplicate lines', icon: ListChecks, color: 'text-pink-500' },
     { type: 'CreateSlug', label: 'Create slug', icon: Link2, color: 'text-pink-500' },
     { type: 'JoinText', label: 'Join text', icon: Link2, color: 'text-accent-teal' },
     { type: 'ToolCall', label: 'Word count', icon: Terminal, color: 'text-purple-500' },
@@ -52,24 +59,98 @@ const Sidebar = ({ disabled }: { disabled: boolean }) => {
   return (
     <aside aria-label="Step Library" className="w-64 shrink-0 overflow-y-auto bg-bg-secondary border-r border-border-subtle p-4 flex flex-col gap-4">
        <div className="font-bold text-sm tracking-tight border-b border-border-subtle pb-2">Step Library</div>
+       <p className="text-[10px] text-text-tertiary">Drag a step, or use its Add button. Connect steps is available without dragging.</p>
        <div className="flex flex-col gap-2">
          {steps.map(s => (
            <div
              key={s.type}
-             className="flex items-center gap-3 p-3 bg-bg-primary border border-border-subtle rounded-lg cursor-grab hover:border-accent-purple/50 transition-colors"
+             className="flex items-center gap-2 p-2 bg-bg-primary border border-border-subtle rounded-lg cursor-grab hover:border-accent-purple/50 transition-colors"
              onDragStart={(e) => onDragStart(e, s.type)}
-             draggable={!disabled}
-             aria-disabled={disabled}
+             draggable={!disabled && !full}
+             aria-disabled={disabled || full}
            >
               <s.icon size={16} className={s.color} />
               <span className="text-xs font-semibold">{s.label}</span>
-              {s.diagramOnly && <span className="ml-auto text-[9px] text-text-tertiary">Diagram only</span>}
+              {s.diagramOnly && <span className="text-[9px] text-text-tertiary">Diagram only</span>}
+              <button type="button" aria-label={`Add ${s.label}`} title={`Add ${s.label}`} draggable={false}
+                disabled={disabled || full} onClick={() => onAdd(s.type)}
+                className="ml-auto shrink-0 rounded border border-border-subtle p-1 text-text-primary hover:bg-bg-tertiary focus-visible:outline-2 focus-visible:outline-accent-purple disabled:opacity-50">
+                <Plus size={14} aria-hidden="true" />
+              </button>
            </div>
          ))}
        </div>
     </aside>
   );
 };
+
+const nodeLabels: Record<string, string> = {
+  UserMessage: 'Text input', ToolCall: 'Word count', NormalizeWhitespace: 'Normalize whitespace',
+  CreateSlug: 'Create slug', JoinText: 'Join text', TrimNonblankLines: 'Trim nonblank lines',
+  DeduplicateLines: 'Remove duplicate lines', Condition: 'Condition', Loop: 'Loop',
+  Parallel: 'Parallel Form', SubWorkflow: 'Sub-Workflow',
+};
+
+function ConnectionDialog({ graph, onConnect, onClose, returnFocus }: {
+  graph: WorkflowGraph; onConnect: (connection: Connection) => string | null;
+  onClose: () => void; returnFocus: () => void;
+}) {
+  const sourceId = useId();
+  const targetId = useId();
+  const portId = useId();
+  const [source, setSource] = useState('');
+  const [target, setTarget] = useState('');
+  const [port, setPort] = useState('');
+  const [error, setError] = useState('');
+  const joining = graph.nodes.find(node => node.id === target)?.type === 'JoinText';
+  const choice = prepareManualConnection(graph, source, target, joining ? port || null : null);
+  const choices = graph.nodes.map((node, index) => ({
+    id: node.id, type: node.type,
+    label: `${index + 1}. ${nodeLabels[node.type] ?? node.type} (x ${Math.round(node.position.x)}, y ${Math.round(node.position.y)})`,
+  }));
+  const field = 'w-full rounded-lg border border-border-subtle bg-bg-primary p-2 text-sm text-text-primary';
+  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+    <DialogContent className="max-h-[90vh] w-full max-w-md overflow-auto border-border-subtle bg-bg-secondary text-text-primary"
+      onCloseAutoFocus={event => { event.preventDefault(); returnFocus(); }}>
+      <DialogTitle className="text-lg font-bold">Connect steps</DialogTitle>
+      <DialogDescription className="text-text-secondary">Choose an output and an input. This only edits the diagram; it does not save or run it.</DialogDescription>
+      <form className="flex flex-col gap-3" onSubmit={event => {
+        event.preventDefault();
+        if (!choice.connection) return;
+        const problem = onConnect(choice.connection);
+        if (problem) setError(problem);
+      }}>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={sourceId} className="text-xs font-semibold">From step</label>
+          <select id={sourceId} className={field} value={source} onChange={event => { setSource(event.target.value); setError(''); }}>
+            <option value="">Choose output</option>
+            {choices.filter(node => node.type !== 'ToolCall').map(node =>
+              <option key={node.id} value={node.id}>{node.label}</option>)}
+          </select>
+        </div>
+        <div className="flex flex-col gap-1">
+          <label htmlFor={targetId} className="text-xs font-semibold">To step</label>
+          <select id={targetId} className={field} value={target} onChange={event => { setTarget(event.target.value); setPort(''); setError(''); }}>
+            <option value="">Choose input</option>
+            {choices.filter(node => node.type !== 'UserMessage').map(node =>
+              <option key={node.id} value={node.id}>{node.label}</option>)}
+          </select>
+        </div>
+        {joining && <div className="flex flex-col gap-1">
+          <label htmlFor={portId} className="text-xs font-semibold">Join input</label>
+          <select id={portId} className={field} value={port} onChange={event => { setPort(event.target.value); setError(''); }}>
+            <option value="">Choose port</option>
+            <option value="first">First</option>
+            <option value="second">Second</option>
+          </select>
+        </div>}
+        <p role="status" className="text-xs text-text-secondary">{error || choice.message || 'Ready to add this connection.'}</p>
+        <button type="submit" disabled={!choice.connection}
+          className="self-end rounded-lg bg-accent-teal px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">Add connection</button>
+      </form>
+    </DialogContent>
+  </Dialog>;
+}
 
 const Editor = () => {
   const [loaded] = useState(loadDraft);
@@ -81,7 +162,9 @@ const Editor = () => {
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
-  const [fitAfterImport, setFitAfterImport] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const connectButton = useRef<HTMLButtonElement>(null);
+  const [fitAfterLayoutChange, setFitAfterLayoutChange] = useState(false);
   const [progress, setProgress] = useState<{ step: number; total: number; label: string } | null>(null);
   const [lastRun, setLastRun] = useState<{
     diagram: string;
@@ -98,13 +181,13 @@ const Editor = () => {
   const setView = useAgentStore(state => state.setView);
   const { screenToFlowPosition, fitView } = useReactFlow<WorkflowGraph['nodes'][number], WorkflowGraph['edges'][number]>();
   useEffect(() => {
-    if (!fitAfterImport) return;
+    if (!fitAfterLayoutChange) return;
     const frame = requestAnimationFrame(() => {
       void fitView();
-      setFitAfterImport(false);
+      setFitAfterLayoutChange(false);
     });
     return () => cancelAnimationFrame(frame);
-  }, [fitAfterImport, present, fitView]);
+  }, [fitAfterLayoutChange, present, fitView]);
   const serialized = useMemo(() => serializeDraft(present), [present]);
   // Editing a diagram invalidates previous output permanently. Undoing the
   // edit restores the diagram, not an old run result.
@@ -113,7 +196,7 @@ const Editor = () => {
   }, [serialized]);
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
-  const canRun = !running && !graphProblem && Boolean(textInput.trim());
+  const canRun = !running && !transferOpen && !connectOpen && !graphProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
   const status = error || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
 
@@ -121,7 +204,7 @@ const Editor = () => {
     (event: React.DragEvent) => {
       event.preventDefault();
       const type = event.dataTransfer.getData('application/reactflow');
-      if (activeRun.current || !isWorkflowNodeKind(type)) return;
+      if (activeRun.current || transferOpen || connectOpen || !isWorkflowNodeKind(type)) return;
 
       if (present.nodes.length >= MAX_DRAFT_NODES) {
         setError('Diagram limit: remove a node before adding another.');
@@ -135,8 +218,30 @@ const Editor = () => {
         node: { id: `node_${crypto.randomUUID()}`, type, position, data: { label: `New ${type}` } },
       });
     },
-    [screenToFlowPosition, present.nodes.length],
+    [screenToFlowPosition, present.nodes.length, transferOpen, connectOpen],
   );
+
+  const addStep = (type: string) => {
+    if (activeRun.current || transferOpen || connectOpen || !isWorkflowNodeKind(type)) return;
+    const position = nextWorkflowNodePosition(present);
+    if (!position) { setError('No free diagram slot. Remove a node before adding another.'); return; }
+    setError('');
+    dispatch({
+      type: 'add',
+      node: { id: `node_${crypto.randomUUID()}`, type, position, data: { label: `New ${type}` } },
+    });
+    setFitAfterLayoutChange(true);
+  };
+
+  const addManualConnection = (connection: Connection): string | null => {
+    if (activeRun.current || !connectOpen) return 'Wait for the current run or editor action to finish.';
+    const checked = prepareManualConnection(present, connection.source, connection.target, connection.targetHandle);
+    if (!checked.connection) return checked.message;
+    setError('');
+    dispatch({ type: 'connect', connection: checked.connection });
+    setConnectOpen(false);
+    return null;
+  };
 
   const editWhileIdle = (action: Parameters<typeof workflowReducer>[1]) => {
     if (!activeRun.current) dispatch(action);
@@ -170,7 +275,7 @@ const Editor = () => {
   };
 
   const run = async () => {
-    if (activeRun.current || transferOpen || !canRun) return;
+    if (activeRun.current || transferOpen || connectOpen || !canRun) return;
     setLastRun(null);
     setStopping(false);
     stopRequested.current = null;
@@ -205,7 +310,7 @@ const Editor = () => {
     setProgress(null);
     setError('');
     setTransferOpen(false);
-    setFitAfterImport(true);
+    setFitAfterLayoutChange(true);
   };
 
   const close = () => {
@@ -261,7 +366,7 @@ const Editor = () => {
          </div>
        )}
        <div className="flex-1 flex overflow-hidden">
-          <Sidebar disabled={running} />
+          <Sidebar disabled={running || transferOpen || connectOpen} full={present.nodes.length >= MAX_DRAFT_NODES} onAdd={addStep} />
           <div className="flex-1 h-full" style={{ background: '#0a0a0a' }}>
              <ReactFlow
                nodes={present.nodes}
@@ -269,7 +374,7 @@ const Editor = () => {
                onNodesChange={changes => editWhileIdle({ type: 'nodes', changes })}
                onEdgesChange={changes => editWhileIdle({ type: 'edges', changes })}
                onConnect={connection => {
-                 if (activeRun.current) return;
+                 if (activeRun.current || transferOpen || connectOpen) return;
                  if (present.edges.length >= MAX_DRAFT_EDGES) { setError('Diagram limit: remove a connection before adding another.'); return; }
                  setError('');
                  editWhileIdle({ type: 'connect', connection });
@@ -303,9 +408,16 @@ const Editor = () => {
                    <div className="font-bold border-b border-border-subtle/50 pb-1 mb-1 flex items-center gap-2">
                      <Settings2 size={14}/> Manual workflow
                    </div>
+                   <button ref={connectButton} type="button" disabled={running || transferOpen || connectOpen || present.nodes.length < 2 || present.edges.length >= MAX_DRAFT_EDGES}
+                     onClick={() => { if (!activeRun.current) setConnectOpen(true); }}
+                     className="mb-1 rounded border border-border-subtle bg-bg-primary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50">Connect steps</button>
                    <p id="workflow-run-requirements" className="text-[10px]">
                      {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} local steps. Fork text into branches; only Join text may receive two parents, one at First and one at Second. A join inserts one line break. Word count ends its branch. Steps run one-by-one with approval; no AI model is used.`}
                    </p>
+                   <details className="text-[10px] text-text-tertiary">
+                     <summary className="cursor-pointer">Line cleanup steps</summary>
+                     <p>Trim nonblank lines trims each line and removes blank lines. Remove duplicate lines keeps the first exact occurrence in original order; case and spaces matter. Both use LF line breaks.</p>
+                   </details>
                    <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>
                    <textarea
                      id="workflow-run-text"
@@ -349,6 +461,8 @@ const Editor = () => {
              </ReactFlow>
           </div>
        </div>
+       {connectOpen && <ConnectionDialog graph={present} onConnect={addManualConnection} onClose={() => setConnectOpen(false)}
+         returnFocus={() => connectButton.current?.focus()} />}
        {transferOpen && <WorkflowTransferDialog graph={present} onImport={importDiagram} onClose={() => setTransferOpen(false)} />}
     </div>
   );

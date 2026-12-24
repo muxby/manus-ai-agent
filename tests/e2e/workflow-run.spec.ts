@@ -289,3 +289,71 @@ test('an explicit Join text restores named input ports and requires approval aft
   await expect(output).toHaveCount(0);
   expect(posts).toEqual([]);
 });
+
+test('clean up a local line list with ordered approval, deny and fresh rerun', async ({ page }) => {
+  const posts: string[] = [];
+  const external: string[] = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).origin === new URL(url).origin) return route.continue();
+    external.push(route.request().url()); return route.abort();
+  });
+  await page.addInitScript(() => {
+    if (localStorage.getItem('manus-workflow-draft') !== null) return;
+    localStorage.setItem('manus-workflow-draft', JSON.stringify({
+      version:1,
+      nodes:[
+        {id:'input',type:'UserMessage',position:{x:250,y:50},data:{label:'Text input'}},
+        {id:'trim',type:'TrimNonblankLines',position:{x:250,y:150},data:{label:'Trim nonblank lines'}},
+        {id:'dedup',type:'DeduplicateLines',position:{x:250,y:250},data:{label:'Remove duplicate lines'}},
+      ],
+      edges:[{id:'a',source:'input',target:'trim'},{id:'b',source:'trim',target:'dedup'}],
+    }));
+  });
+  await page.goto(url);
+  await page.getByRole('button', {name:/skip setup/i}).click();
+  await page.getByRole('button', {name:'Workflows',exact:true}).click();
+  const library = page.getByRole('complementary', {name:'Step Library'});
+  const nodes = page.locator('.react-flow__node');
+  for (const label of ['Trim nonblank lines','Remove duplicate lines']) {
+    await expect(library.getByText(label,{exact:true})).toBeVisible();
+    await expect(nodes.getByText(label,{exact:true})).toHaveCount(1);
+  }
+  const input = page.getByLabel('Input text',{exact:true});
+  const run = page.getByRole('button',{name:'Run Now',exact:true});
+  const prompt = page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const output = page.getByLabel('Final text',{exact:true});
+  await expect(run).toBeDisabled();
+  const fixture = ' Alpha \n \nAlpha\n alpha\nنقطة\n نقطة \n 🙂 ';
+  await input.fill(fixture);
+  for (const deny of [true,false]) {
+    await run.click();
+    await expect(prompt.getByText('Workflow.trimNonblankLines',{exact:true})).toBeVisible();
+    await expect(prompt.getByRole('button',{name:/^Allow always/})).toHaveCount(0);
+    await expect(output).toHaveCount(0);
+    await prompt.getByRole('button',{name:/^Allow once/}).click();
+    await expect(prompt.getByText('Workflow.deduplicateLines',{exact:true})).toBeVisible();
+    await expect(prompt.getByRole('button',{name:/^Allow this session/})).toHaveCount(0);
+    await expect(output).toHaveCount(0);
+    await prompt.getByRole('button',{name:deny?/^Deny/:/^Allow once/}).click();
+    if(deny) {
+      await expect(page.getByText(/Step 2 \(Remove duplicate lines\) was denied/)).toBeVisible();
+      await expect(output).toHaveCount(0);
+    } else {
+      await expect.poll(()=>output.textContent()).toBe('Alpha\nalpha\nنقطة\n🙂');
+    }
+  }
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  const saved = await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
+  expect(saved).toContain('TrimNonblankLines');
+  expect(saved).toContain('DeduplicateLines');
+  expect(saved).not.toContain('نقطة');
+  await page.reload();
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(nodes.getByText('Remove duplicate lines',{exact:true})).toHaveCount(1);
+  await expect(input).toHaveValue('');
+  await expect(output).toHaveCount(0);
+  await expect(run).toBeDisabled();
+  expect(posts).toEqual([]);
+  expect(external).toEqual([]);
+});
