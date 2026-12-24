@@ -1,5 +1,7 @@
 """Hosted installed .deb acceptance; real WebView and owned native dialogs, fixture LLM only."""
 import json
+import os
+from contextlib import nullcontext
 from pathlib import Path
 import re
 import socket
@@ -13,8 +15,15 @@ from selenium.webdriver.common.options import ArgOptions
 
 from workspace_native_cases import configure_fixture, fixture_provider, hosted_only, run_workspace_cases, verify_webview, assert_retired_native_ipc
 from workspace_native_dialog import GtkDialogs, NativeDialogError
+from workflow_native_cases import WorkflowNativeError, run_manual_workflow_cases
 
-work, binary, report = (Path(x) for x in sys.argv[1:])
+# Default invocation remains the existing guarded GTK workspace acceptance.
+# An explicitly selected workflow-only gate may reuse the same installed app
+# and private host, without configuring a provider or exercising OS file IPC.
+if len(sys.argv) not in (4, 5) or (len(sys.argv) == 5 and sys.argv[4] != "workflow-only"):
+    raise RuntimeError("Unsupported installed-app acceptance suite")
+workflow_only = len(sys.argv) == 5
+work, binary, report = (Path(x) for x in sys.argv[1:4])
 evidence = json.loads(report.read_text())
 app_pid = None
 driver = None
@@ -34,6 +43,8 @@ class Checkpoints(list):
 checks = Checkpoints(evidence["checks"])
 evidence["checks"] = checks
 evidence["status"] = "running"
+if workflow_only:
+    evidence["method"] = "installed native GTK WebView; explicit local text workflow; no model or provider fixture"
 
 
 def phase(label):
@@ -101,18 +112,24 @@ try:
                     "--object-path", "/org/a11y/bus", "--method", "org.a11y.Bus.GetAddress"],
                    stdout=subprocess.DEVNULL, check=True, timeout=12)
     checks.append("private Xvfb/DBus accessibility and loopback-only network")
-    phase("private-gtk-chooser-preferences")
     if work / "home" != Path.cwd() or work / "home" != Path.home():
-        raise RuntimeError("GTK fixture preferences require private HOME and CWD")
-    for key, value in (("startup-mode", "cwd"), ("location-mode", "filename-entry")):
-        args = ["org.gtk.Settings.FileChooser", key]
-        subprocess.run(["gsettings", "set", *args, value], check=True, timeout=6)
-        observed = subprocess.check_output(["gsettings", "get", *args], text=True, timeout=6)
-        if observed.strip() != repr(value):
-            raise RuntimeError("Private GTK chooser preference did not take effect")
-    checks.append("private GTK chooser starts in disposable HOME with visible Location entry")
+        raise RuntimeError("Installed acceptance requires private HOME and CWD")
+    if workflow_only:
+        runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+        home = (work / "home").resolve(strict=True)
+        if home == runner_temp or not home.is_relative_to(runner_temp):
+            raise RuntimeError("Workflow acceptance requires disposable runner storage")
+    else:
+        phase("private-gtk-chooser-preferences")
+        for key, value in (("startup-mode", "cwd"), ("location-mode", "filename-entry")):
+            args = ["org.gtk.Settings.FileChooser", key]
+            subprocess.run(["gsettings", "set", *args, value], check=True, timeout=6)
+            observed = subprocess.check_output(["gsettings", "get", *args], text=True, timeout=6)
+            if observed.strip() != repr(value):
+                raise RuntimeError("Private GTK chooser preference did not take effect")
+        checks.append("private GTK chooser starts in disposable HOME with visible Location entry")
     phase("installed-app")
-    with fixture_provider() as requests, (work / "webdriver.log").open("wb") as log:
+    with (nullcontext() if workflow_only else fixture_provider()) as requests, (work / "webdriver.log").open("wb") as log:
         wm = subprocess.Popen(["openbox", "--sm-disable"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         wd = None
         try:
@@ -128,22 +145,26 @@ try:
             app_pid = wait(verified_focused_window_pid)
             dialogs = GtkDialogs(app_pid, binary)
             checks.append("exact installed executable owns the foreground native Manus view")
-            # A disposable hosted process; no legacy function receives arguments.
-            phase("native-ipc-retirement")
-            rejected = assert_retired_native_ipc(driver)
-            evidence["retired_required_argument_commands_rejected"] = rejected["retired"]
-            evidence["native_app_acl_denied"] = rejected["app_acl_denied"]
-            evidence["native_unknown_command_denied"] = rejected["unknown"]
-            evidence["native_core_event_acl_denied"] = rejected["core_event_acl_denied"]
-            checks.append("installed WebView IPC rejected the retired commands and unneeded core event emission by explicit ACL; both version queries still worked")
-            phase("configure-fixture")
-            configure_fixture(driver)
-            if requests:
-                raise RuntimeError("Discovery unexpectedly requested a model answer")
-            checks.append("configured deterministic local fixture using visible app settings")
-            phase("native-file-actions")
-            run_workspace_cases(driver, dialogs, work / "home", checks, phase)
-            evidence["fixture_chat_requests"] = len(requests)
+            if workflow_only:
+                evidence["manual_workflow"] = run_manual_workflow_cases(driver, dialogs, checks, phase)
+                save()
+            else:
+                # A disposable hosted process; no legacy function receives arguments.
+                phase("native-ipc-retirement")
+                rejected = assert_retired_native_ipc(driver)
+                evidence["retired_required_argument_commands_rejected"] = rejected["retired"]
+                evidence["native_app_acl_denied"] = rejected["app_acl_denied"]
+                evidence["native_unknown_command_denied"] = rejected["unknown"]
+                evidence["native_core_event_acl_denied"] = rejected["core_event_acl_denied"]
+                checks.append("installed WebView IPC rejected the retired commands and unneeded core event emission by explicit ACL; both version queries still worked")
+                phase("configure-fixture")
+                configure_fixture(driver)
+                if requests:
+                    raise RuntimeError("Discovery unexpectedly requested a model answer")
+                checks.append("configured deterministic local fixture using visible app settings")
+                phase("native-file-actions")
+                run_workspace_cases(driver, dialogs, work / "home", checks, phase)
+                evidence["fixture_chat_requests"] = len(requests)
             driver.quit()
             driver = None
             wait(lambda: not Path(f"/proc/{app_pid}").exists(), 15)
@@ -161,9 +182,9 @@ try:
 except Exception as error:
     # Evidence intentionally excludes paths, screenshots, request bodies and raw service logs.
     evidence.update(status="failed", failure_type=type(error).__name__)
-    if isinstance(error, NativeDialogError):
+    if isinstance(error, (NativeDialogError, WorkflowNativeError)):
         evidence["failure_category"] = error.category
-        if error.evidence:
+        if isinstance(error, NativeDialogError) and error.evidence:
             evidence["confirmation_check"] = error.evidence
     print("FAIL:", evidence["stage"], evidence.get("failure_category", type(error).__name__), flush=True)
     raise SystemExit(1)

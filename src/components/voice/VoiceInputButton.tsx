@@ -4,6 +4,7 @@ import { MAX_SECONDS, MICROPHONE_ENDED, VOICE_ORIGIN, VoiceRecorder, checkSpeech
 
 import { useAgentStore } from '../../store/useAgentStore';
 import { VoiceRequestOwner } from '../../agent-core/voice/requestOwner';
+import { isVoiceDictationShortcut, VOICE_DICTATION_SHORTCUT_LABEL } from '../../lib/appShortcuts';
 
 function recordingProblem(error:unknown):string {
   if (error instanceof DOMException) {
@@ -79,7 +80,8 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
   }, [state, finish]);
   useEffect(() => {
     const hotkey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.code === 'Space' && !e.repeat && !document.querySelector('[aria-modal="true"]')) {
+      if (isVoiceDictationShortcut(e) && useAgentStore.getState().view === 'workspace' &&
+          !document.querySelector('[aria-modal="true"]')) {
         e.preventDefault(); openPanel(); trigger.current?.focus(); // Opens controls only; never turns on a microphone.
       }
     };
@@ -160,7 +162,7 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
   const secondary = 'rounded-lg border border-border-subtle px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover-overlay disabled:opacity-60';
   const button = 'rounded-lg bg-accent-purple/15 px-3 py-1.5 text-sm font-medium text-accent-purple disabled:opacity-60';
   return <div className="relative flex items-center" ref={group}>
-    <button type="button" ref={trigger} aria-label="Voice dictation" title="Voice dictation (Ctrl+Space)" aria-expanded={open}
+    <button type="button" ref={trigger} aria-label="Voice dictation" title={`Voice dictation (${VOICE_DICTATION_SHORTCUT_LABEL})`} aria-expanded={open}
       className="p-2.5 rounded-xl text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay" onClick={() => open ? close() : openPanel()}><Mic size={18}/></button>
     {open && <section aria-label="Local voice dictation" className="absolute z-50 bottom-full right-0 mb-3 w-80 max-w-[80vw] rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-primary shadow-xl">
       <div className="flex items-center justify-between"><strong>Local voice dictation</strong><button type="button" aria-label="Close and discard recording" onClick={() => {close(); trigger.current?.focus();}}><X size={16}/></button></div>

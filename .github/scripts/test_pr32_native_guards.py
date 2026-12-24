@@ -23,7 +23,7 @@ NEXT_BRANCHES = (NEXT_BRANCH, NEXT_BRANCH_02)
 
 
 def event(action="synchronize", ref=BRANCH, number=32):
-    repo = {"id": 71, "full_name": REPO}
+    repo = {"id": 71, "full_name": REPO, "private": True}
     return {
         "action": action, "repository": dict(repo),
         "pull_request": {"number": number, "draft": True,
@@ -63,10 +63,11 @@ def boolean(expression):
         return False
 
 
-def actions(expression, e, runner="Linux"):
+def actions(expression, e, runner="Linux", *, event_name="pull_request", github_ref=None, needs_result="skipped", verified_sha=""):
     """Actual extracted expression, including Actions case-insensitive strings."""
     expression = expression.strip().removeprefix("${{").removesuffix("}}").strip()
-    values = {"github.event_name": "pull_request", "github.repository": e["repository"]["full_name"],
+    values = {"github.event_name": event_name, "github.repository": e["repository"]["full_name"],
+              "github.ref": github_ref if github_ref is not None else ("refs/pull/"+str(e["pull_request"]["number"])+"/merge" if event_name=="pull_request" else "refs/heads/main"),
               "runner.os": runner, "steps.package_verified.outcome": "success"}
     def substitute(match):
         key = match.group(0)
@@ -74,7 +75,7 @@ def actions(expression, e, runner="Linux"):
         if type(value) is str:
             value = value.casefold()
         return repr(value)
-    expression = re.sub(r"\b(?:github\.event\.[\w.]+|github\.event_name|github\.repository|runner\.os|steps\.package_verified\.outcome)\b",
+    expression = re.sub(r"\b(?:github\.event\.[\w.]+|github\.event_name|github\.repository|github\.ref|runner\.os|steps\.package_verified\.outcome)\b",
                         substitute, expression)
     expression = re.sub(r"'([^']*)'", lambda m: repr(m.group(1).casefold()), expression)
     # Lowercased string literals, not Python boolean constants.

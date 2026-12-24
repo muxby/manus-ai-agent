@@ -3,6 +3,7 @@ import { Server, Plus, Trash2 } from 'lucide-react';
 import { SettingsSection, useSettingsFilter } from './SharedUI';
 import { ManualMCPCall } from './ManualMCPCall';
 import type {ManualManifest} from '../../agent-core/mcp/ManualToolContract';
+import type { CommitManualMcpDraft } from '../../lib/manualMcpComposerDraft';
 import { discoverLocalMCP, type MCPDiscovery, type MCPSchemaPreview } from '../../agent-core/mcp';
 import {
   LOCAL_MCP_STORAGE_KEY as storageKey, MAX_LOCAL_MCP_ENDPOINTS as maxSaved, loadLocalMcpInventory,
@@ -34,7 +35,7 @@ function readSaved(): InventoryView {
   }
 }
 
-export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQuery }) => {
+export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft?:CommitManualMcpDraft }> = ({ searchQuery,onComposerDraft }) => {
   const [inventoryView, setInventoryView] = useState(readSaved);
   const saved = inventoryView.inventory?.entries ?? [];
   const storageError = inventoryView.storageError;
@@ -195,7 +196,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
                     {tool.manual && <button type="button" disabled={!!running || manual?.manifest===tool.manual} className={actionClass+' mt-2'} onClick={()=>selectManual(tool.manual)}>
                       Prepare manual call
                     </button>}
-                    {manual && manual.manifest===tool.manual && <ManualMCPCall key={tool.name} manifest={manual.manifest} selectionSignal={manual.signal} onClose={()=>selectManual()} />}
+                    {manual && manual.manifest===tool.manual && <ManualMCPCall key={tool.name} manifest={manual.manifest} selectionSignal={manual.signal} onComposerDraft={onComposerDraft} onClose={()=>selectManual()} />}
                   </li>)}
                 </ul>
                 {report.hasMoreTools && <p>Showing a limited preview from the first page.</p>}

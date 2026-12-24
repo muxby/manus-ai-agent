@@ -1,10 +1,15 @@
-import React,{useLayoutEffect,useRef,useState} from 'react';
+import React,{useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react';
 import {executeManualMCP,type MCPManualResult} from '../../agent-core/mcp';
 import {prepareManualProposal,type ManualManifest,type ManualProposal} from '../../agent-core/mcp/ManualToolContract';
+import { composerDrafts } from '../../lib/composerDrafts';
+import { useAgentStore } from '../../store/useAgentStore';
+import { prepareManualMcpDraft, discardManualMcpDraft, type CommitManualMcpDraft, type ManualMcpDraftReview } from '../../lib/manualMcpComposerDraft';
 
 const action='rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-xs font-semibold text-text-secondary hover:text-text-primary disabled:opacity-40';
 
-export function ManualMCPCall({manifest,selectionSignal,onClose}:{manifest:ManualManifest;selectionSignal:AbortSignal;onClose:()=>void}) {
+export function ManualMCPCall({manifest,selectionSignal,onClose,onComposerDraft}:{
+  manifest:ManualManifest;selectionSignal:AbortSignal;onClose:()=>void;onComposerDraft?:CommitManualMcpDraft;
+}) {
   const [args,setArgs]=useState('{}');
   const [proposal,setProposal]=useState<ManualProposal>();
   const [trusted,setTrusted]=useState(false);
@@ -12,8 +17,52 @@ export function ManualMCPCall({manifest,selectionSignal,onClose}:{manifest:Manua
   const [result,setResult]=useState<MCPManualResult>();
   const [status,setStatus]=useState('');
   const active=useRef<AbortController|null>(null);
-  useLayoutEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
+  const scope=useSyncExternalStore(composerDrafts.subscribe,composerDrafts.getScope,composerDrafts.getScope);
+  const selectedSessionTitle=useAgentStore(state=>state.sessions.find(session=>session.id===state.currentSessionId)?.title);
+  const [helpReview,setHelpReview]=useState<ManualMcpDraftReview|null>(null);
+  const reviewRef=useRef<ManualMcpDraftReview|null>(null);
+  const [helpNotice,setHelpNotice]=useState('');
+  // Draft help is offered only before local call data or a result exists,
+  // since navigating to the composer unmounts this manual panel.
+  const canPrepareHelp=Boolean(onComposerDraft)&&args==='{}'&&!proposal&&!trusted&&!result&&!busy&&
+    !selectionSignal.aborted&&composerDrafts.isCurrent(scope);
+  function clearHelp(){
+    if(reviewRef.current)discardManualMcpDraft(reviewRef.current);
+    reviewRef.current=null;setHelpReview(null);
+  }
+  useLayoutEffect(()=>()=>{active.current?.abort();active.current=null;
+    if(reviewRef.current)discardManualMcpDraft(reviewRef.current);
+    reviewRef.current=null;
+  },[]);
+  useLayoutEffect(()=>{
+    if(reviewRef.current){clearHelp();setHelpNotice('The selected MCP contract changed. Prepare a new summary.');}
+  },[manifest,selectionSignal]);
+  useLayoutEffect(()=>{
+    if(reviewRef.current&&reviewRef.current.scope!==scope){
+      clearHelp();setHelpNotice('The selected composer session changed. Prepare a new summary.');
+    }
+  },[scope]);
+  function prepareHelp(){
+    if(!canPrepareHelp||active.current)return;
+    clearHelp();setHelpNotice('');
+    try{
+      const reviewed=prepareManualMcpDraft(manifest,selectionSignal);
+      reviewRef.current=reviewed;setHelpReview(reviewed);
+    }catch(error){setHelpNotice(error instanceof Error?error.message:'Could not prepare argument help.');}
+  }
+  function addReviewedHelp(){
+    const reviewed=reviewRef.current;
+    if(!reviewed||reviewed!==helpReview||!canPrepareHelp||active.current||
+        reviewed.scope!==scope||!onComposerDraft){
+      clearHelp();setHelpNotice('The selected contract or composer session changed. Prepare a new summary.');return;
+    }
+    const added=onComposerDraft(reviewed,manifest,selectionSignal);
+    clearHelp();
+    setHelpNotice(added.ok?'Summary added to the reviewed composer draft. Nothing was sent.':
+      'message' in added?added.message:'Could not add the reviewed summary.');
+  }
   function prepare() {
+    clearHelp();setHelpNotice('');
     setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');
     try {
       // Reject over-budget drafts before JSON.parse; the contract additionally
@@ -26,6 +75,7 @@ export function ManualMCPCall({manifest,selectionSignal,onClose}:{manifest:Manua
   }
   async function run() {
     if(!proposal || !trusted || active.current || selectionSignal.aborted)return;
+    clearHelp();setHelpNotice('');
     const exact=proposal, controller=new AbortController();
     active.current=controller;setBusy(true);setProposal(undefined);setTrusted(false);setStatus('Rechecking the exact local MCP contract…');
     try{
@@ -54,9 +104,27 @@ export function ManualMCPCall({manifest,selectionSignal,onClose}:{manifest:Manua
       <span className="font-mono">{field.key}</span> · {field.type} · {field.required?'required':'optional'}
       {field.enum && ' · choices: '+JSON.stringify(field.enum).replace(/[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))}
     </li>)}</ul>
+    <div className="space-y-2 rounded-md border border-border-subtle bg-bg-primary p-3">
+      <p className="font-semibold text-text-primary">Argument help in the normal composer</p>
+      <p>The normal agent cannot invoke MCP. Review a structural summary from this reported contract and add it only as a local composer draft. No argument, result, endpoint, server description or enum value is included. If you later submit the draft, the chosen model receives its text; actual MCP validation and execution stay here in Settings.</p>
+      <button type="button" className={action} disabled={!canPrepareHelp} onClick={prepareHelp}>Prepare argument-help draft</button>
+      {!canPrepareHelp&&<p>{!onComposerDraft?'Complete setup before using composer help.':
+        !composerDrafts.isCurrent(scope)?'Select a live composer session first.':
+        'Argument help is available before entering or validating arguments or receiving a result. Your current manual call data stays here.'}</p>}
+      {helpReview&&<div className="space-y-2 rounded-md border border-accent-purple/40 p-3">
+        <p className="font-semibold text-text-primary">Reviewed draft destination: {helpReview.scope.owner===null?'New session draft':selectedSessionTitle||'Selected session draft'}</p>
+        <pre aria-label="Exact argument-help draft" dir="ltr" className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-bg-tertiary p-2 font-mono">{helpReview.text}</pre>
+        <p>Adding appends this exact summary to the current session draft and opens the composer. It does not send a message, register or call an MCP tool.</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={action} disabled={!canPrepareHelp||helpReview.scope!==scope} onClick={addReviewedHelp}>Add reviewed summary to composer</button>
+          <button type="button" className={action} onClick={()=>{clearHelp();setHelpNotice('');}}>Discard help draft</button>
+        </div>
+      </div>}
+      {helpNotice&&<p role="status">{helpNotice}</p>}
+    </div>
     <label className="block space-y-1">Tool arguments (JSON)
       <textarea rows={4} className="w-full rounded-lg border border-border-subtle bg-bg-tertiary p-2 font-mono" value={args}
-        disabled={busy} onChange={event=>{setArgs(event.target.value);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');}} />
+        disabled={busy} onChange={event=>{clearHelp();setHelpNotice('');setArgs(event.target.value);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');}} />
     </label>
     <div className="flex flex-wrap gap-2">
       <button type="button" className={action} disabled={busy} onClick={prepare}>Validate and preview call</button>
