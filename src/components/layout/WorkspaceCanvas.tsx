@@ -1155,7 +1155,8 @@ ${objective}` +
             move behind an "Options" disclosure that remembers its state.
           */}
           {/* Scroll optional controls, not the text field and Send button. */}
-          <div className="relative mb-3 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain border-b border-border-subtle/70 pb-3 pr-1 [&>*]:shrink-0">
+          <div role="region" aria-label="Composer controls and folder access" tabIndex={0}
+            className="relative mb-3 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-contain border-b border-border-subtle/70 pb-3 pr-1 focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent-purple [&>*]:shrink-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/50 p-1">
                 {COMMAND_MODES.map((mode) => (
@@ -1309,7 +1310,7 @@ ${objective}` +
                 <FolderOpen size={14} />{folder ? 'Change workspace folder' : 'Choose workspace folder'}
               </button>
               {folder && <>
-                <span>{folder.label} · {folder.files.size} eligible text {folder.files.size === 1 ? 'file' : 'files'} · read only</span>
+                <span>{`${folder.label} · ${folder.files.size} eligible text ${folder.files.size === 1 ? 'file' : 'files'} · read only`}</span>
                 <button type="button" className="underline" onClick={forgetFolder}>Disconnect folder</button>
               </>}
               {folderFeedback && <span role="status">{folderFeedback}</span>}
@@ -1322,7 +1323,7 @@ ${objective}` +
                   <FolderOpen size={14} />{outputFolder ? 'Change output folder' : 'Choose output folder'}
                 </button>
                 {outputFolder && <>
-                  <span className="break-all">{outputFolder.target} · create new .txt only</span>
+                  <span className="break-all">{`${outputFolder.target} · create new .txt only`}</span>
                   <button type="button" className="underline" onClick={() => void forgetOutput()}>Disconnect output folder</button>
                 </>}
               </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}

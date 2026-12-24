@@ -35,6 +35,7 @@ $fixture=$null; $script:dialogProcess=$null
 $writeFolder=Join-Path $tempRoot ('manus-workspace-output-'+[Guid]::NewGuid().ToString('N'))
 $readFolder=Join-Path $tempRoot ('manus-workspace-output-'+[Guid]::NewGuid().ToString('N'))
 $file=Join-Path $writeFolder 'fixture-created.txt'
+$displayWriteFolder=$writeFolder
 $utf8=[Text.UTF8Encoding]::new($false)
 $body="Manus fixture write 100%.`n"
 $readText="Manus fixture read. Violet crane.`n"
@@ -72,6 +73,77 @@ function Press-Workspace($element) {
   $element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 function Push([string]$name,[bool]$prefix=$false) { Press-Workspace (One $name $ct::Button $prefix) }
+# At normal window height the optional composer controls scroll separately
+# from the text field. Use only the app-owned named region and its exact
+# descendants, not global scrolling, coordinates or a hidden control invoke.
+function Exact-Descendant($parent,[string[]]$names,$type=$null) {
+  $items=@(foreach ($name in $names) {
+    $condition=[Windows.Automation.PropertyCondition]::new($ae::NameProperty,$name)
+    if ($type) {
+      $condition=[Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@(
+        $condition, [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,$type)))
+    }
+    $parent.FindAll($scope::Descendants,$condition) | Where-Object { $_.Current.Name -ceq $name }
+  })
+  if ($items.Count -gt 1) { throw 'Ambiguous exact composer control.' }
+  if ($items.Count -eq 1) { $items[0] }
+}
+function Composer-Region {
+  $region=Exact-Descendant $window 'Composer controls and folder access'
+  if ($region -and -not $region.Current.IsOffscreen) { $region }
+}
+function Visible-ComposerDescendant([string[]]$names,$type) {
+  $region=Composer-Region
+  if (!$region) { return }
+  $target=Exact-Descendant $region $names $type
+  if ($target -and -not $target.Current.IsOffscreen) { $target }
+}
+function Reveal-ComposerControl([string[]]$names,$type) {
+  $diag=[ordered]@{region_visible=$false; initial_target_in_tree=$false; initially_visible=$false;
+    scroll_item_supported=$false; region_scroll_supported=$false; pages=0; revealed=$false}
+  $report.composer_reveal=$diag
+  $region=Await-Workspace { Composer-Region }
+  $diag.region_visible=$true
+  $target=Exact-Descendant $region $names $type
+  $diag.initial_target_in_tree=$null -ne $target
+  $diag.initially_visible=$target -and -not $target.Current.IsOffscreen
+  if ($diag.initially_visible) { $diag.revealed=$true; Save-WorkspaceEvidence; return $target }
+  $scrollItem=$null
+  if ($target -and $target.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scrollItem)) {
+    $diag.scroll_item_supported=$true
+    $scrollItem.ScrollIntoView()
+    for ($i=0; $i -lt 8; $i++) {
+      Start-Sleep -Milliseconds 150
+      $shown=Visible-ComposerDescendant $names $type
+      if ($shown) { $diag.revealed=$true; Save-WorkspaceEvidence; return $shown }
+    }
+  }
+  # A WebView2 version may expose scrolling on the region rather than the
+  # individual descendant. Page through that exact region, bounded. Every
+  # action still depends on the expected named element becoming visible.
+  $region=Await-Workspace { Composer-Region }
+  $scroller=$null
+  if (!$region.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$scroller) -or
+      !$scroller.Current.VerticallyScrollable) {
+    Save-WorkspaceEvidence
+    throw 'Exact composer control is not visible and its region cannot be scrolled.'
+  }
+  $diag.region_scroll_supported=$true
+  $scroller.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll,0)
+  for ($i=0; $i -lt 20; $i++) {
+    Start-Sleep -Milliseconds 180
+    $shown=Visible-ComposerDescendant $names $type
+    if ($shown) { $diag.revealed=$true; Save-WorkspaceEvidence; return $shown }
+    $region=Await-Workspace { Composer-Region }
+    $scroller=$null
+    if (!$region.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$scroller) -or
+        !$scroller.Current.VerticallyScrollable -or $scroller.Current.VerticalScrollPercent -ge 100) { break }
+    $scroller.Scroll([Windows.Automation.ScrollAmount]::NoAmount,[Windows.Automation.ScrollAmount]::LargeIncrement)
+    $diag.pages++
+  }
+  Save-WorkspaceEvidence
+  throw 'Exact composer control could not be revealed within its named region.'
+}
 function Edit([string]$name,[string]$value) {
   $element=Await-Workspace {
     $items=@(Find-Visible $name $ct::Edit)
@@ -110,11 +182,15 @@ function Start-OwnedDialog([string]$action,[string]$target='', [string]$text='',
       ' -ExpectedFileState '+(Quote $expected)+' -BaselineBase64 '+(Quote $baseline)
   $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
   $script:dialogProcess=Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded" -PassThru -WindowStyle Hidden
+  $report.native_dialog_helper=[ordered]@{completed=$false; exit_code=$null}
+  Save-WorkspaceEvidence
 }
 function Finish-OwnedDialog {
-  if (-not $script:dialogProcess.WaitForExit(28000) -or $script:dialogProcess.ExitCode -ne 0) {
-    throw 'Expected native owned dialog selector or action not verified.'
-  }
+  $exited=$script:dialogProcess.WaitForExit(28000)
+  $code=if ($exited) {[int]$script:dialogProcess.ExitCode} else {$null}
+  $report.native_dialog_helper=[ordered]@{completed=$exited; exit_code=$code}
+  Save-WorkspaceEvidence
+  if (!$exited -or $code -ne 0) { throw 'Expected native owned dialog selector or action not verified.' }
   $script:dialogProcess=$null
 }
 function Assert-NoOwnedDialog { Start-OwnedDialog 'assert-none'; Finish-OwnedDialog }
@@ -175,7 +251,7 @@ function NoPersistent-Approval {
 function Write-Case([string]$case,[string]$proposal,[string]$choice,[bool]$alreadyCreated,[bool]$expectCreated) {
   $denials=DenialCount 'Workspace.createText'
   Submit $case 'Workspace.createText'
-  See 'Workspace.createText'; See 'Exact destination'; See $file; See 'Full text preview'
+  See 'Workspace.createText'; See 'Exact destination'; See ($displayWriteFolder+'\fixture-created.txt'); See 'Full text preview'
   # UIA may normalize trailing whitespace; the OS confirmation helper checks
   # actual target and visible content, and disk bytes are compared independently.
   See ($proposal.TrimEnd())
@@ -268,11 +344,26 @@ try {
   Phase 'keyless-loopback-return-to-workspace'
   Push 'Back to workspace'
   Mark 'configured selected keyless scripted loopback model in actual installed UI'
-  Phase 'owned-output-picker'
+  Phase 'owned-output-picker-reveal'
+  $outputPicker=Reveal-ComposerControl 'Choose output folder' $ct::Button
+  Phase 'owned-output-picker-start'
   Start-OwnedDialog 'pick' $writeFolder
-  Push 'Choose output folder'
+  Phase 'owned-output-picker-invoke'
+  Press-Workspace $outputPicker
+  Phase 'owned-output-picker-native-dialog'
   Finish-OwnedDialog
-  [void](One 'Disconnect output folder' $ct::Button)
+  Phase 'owned-output-picker-selected-control'
+  [void](Reveal-ComposerControl 'Disconnect output folder' $ct::Button)
+  Phase 'owned-output-picker-selected-target'
+  # Rust canonicalize uses the extended-length drive path on Windows. Accept
+  # only the two exact spellings of this same disposable physical directory.
+  # Retain the actually rendered form for the later in-app consent preview.
+  if ($writeFolder -cnotmatch '^[A-Za-z]:\\') { throw 'Expected an isolated drive path.' }
+  $extendedFolder='\\?\'+$writeFolder
+  $folderSuffix=' '+[char]0x00b7+' create new .txt only'
+  $selected=Reveal-ComposerControl @(($writeFolder+$folderSuffix), ($extendedFolder+$folderSuffix)) $ct::Text
+  $displayWriteFolder=if ($selected.Current.Name -ceq ($extendedFolder+$folderSuffix)) {$extendedFolder} else {$writeFolder}
+  $report.selected_output_display_extended=$displayWriteFolder -ceq $extendedFolder
   Mark 'actual app-owned output folder picker accepted isolated target'
   Phase 'in-app-write-denial'
   Write-Case 'WINDOWS_WORKSPACE_DENY' "deny must not create a file.`n" 'deny' $false $false
@@ -287,14 +378,21 @@ try {
   Write-Case 'WINDOWS_WORKSPACE_COLLISION' "must not replace the first file.`n" 'yes' $true $true
   Mark 'second approval could not overwrite existing exact bytes'
   Phase 'disconnect-output-folder'
-  Push 'Disconnect output folder'
-  [void](One 'Choose output folder' $ct::Button)
+  Press-Workspace (Reveal-ComposerControl 'Disconnect output folder' $ct::Button)
+  [void](Reveal-ComposerControl 'Choose output folder' $ct::Button)
   Mark 'output selection disconnected'
-  Phase 'owned-webview-read-picker'
+  Phase 'owned-webview-read-picker-reveal'
+  $readPicker=Reveal-ComposerControl 'Choose workspace folder' $ct::Button
+  Phase 'owned-webview-read-picker-start'
   Start-OwnedDialog 'pick-read' $readFolder
-  Push 'Choose workspace folder'
+  Phase 'owned-webview-read-picker-invoke'
+  Press-Workspace $readPicker
+  Phase 'owned-webview-read-picker-native-dialog'
   Finish-OwnedDialog
-  [void](One 'Disconnect folder' $ct::Button)
+  Phase 'owned-webview-read-picker-selected-control'
+  [void](Reveal-ComposerControl 'Disconnect folder' $ct::Button)
+  Phase 'owned-webview-read-picker-selected-target'
+  [void](Reveal-ComposerControl ((Split-Path -Leaf $readFolder)+' '+[char]0x00b7+' 1 eligible text file '+[char]0x00b7+' read only') $ct::Text)
   Mark 'verified app-owned read-only directory picker'
   Phase 'read-denial'
   $denials=DenialCount 'Workspace.readText'
@@ -310,8 +408,8 @@ try {
   Push 'Allow once' $true
   Wait-Observed 'WINDOWS_WORKSPACE_READ_ALLOW'
   if (-not (Read-State).read_verified) { throw 'Exact selected bytes not observed.' }
-  Push 'Disconnect folder'
-  [void](One 'Choose workspace folder' $ct::Button)
+  Press-Workspace (Reveal-ComposerControl 'Disconnect folder' $ct::Button)
+  [void](Reveal-ComposerControl 'Choose workspace folder' $ct::Button)
   Mark 'approved read sent exact selected synthetic text and selection disconnected'
   Expect-File $true
   $report.status='passed'
@@ -330,6 +428,14 @@ try {
       saved_expected_endpoint=@(Find-Visible 'Saved access point: http://127.0.0.1:11434' $ct::Text).Count -gt 0;
       service_unreachable=@(Find-Visible 'Could not reach Ollama at http://127.0.0.1:11434.' $ct::Text $true).Count -gt 0;
       model_found=@(Find-Visible 'Found 1 local model(s).' $ct::Text).Count -gt 0
+    }
+    $report.output_picker_ui=[ordered]@{
+      focus_required=@(Find-Visible 'Bring the Manus window to the front before opening a workspace file dialog.' $ct::Text).Count -gt 0;
+      no_selection=@(Find-Visible 'No output folder selected.' $ct::Text $true).Count -gt 0;
+      origin_refused=@(Find-Visible 'Output folders are available only from the local Manus page.' $ct::Text).Count -gt 0;
+      folder_unavailable=@(Find-Visible 'Could not open that output folder.' $ct::Text).Count -gt 0;
+      chooser_visible=@(Find-Visible 'Choose output folder' $ct::Button).Count -gt 0;
+      disconnect_visible=@(Find-Visible 'Disconnect output folder' $ct::Button).Count -gt 0
     }
   } catch { $report.discovery_ui='not-readable' }
   $report.failure_line=$_.InvocationInfo.ScriptLineNumber
