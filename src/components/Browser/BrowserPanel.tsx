@@ -1,169 +1,201 @@
+import React,{useEffect,useRef,useState} from 'react';
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, ImagePlus, Trash2 } from 'lucide-react';
+import { BrowserHistoryTimeline,type HistoryItem } from './BrowserHistoryTimeline';
+import { MAX_REFERENCE_FILES,MAX_REFERENCE_TOTAL_BYTES,MAX_REFERENCE_TOTAL_PIXELS,REFERENCE_LABEL_LIMIT,prepareLocalReference,referenceError,referenceSourceLabel } from './localReferenceImage';
+import { canonicalManualBrowserAddress,INVALID_MANUAL_ADDRESS,MAX_MANUAL_BROWSER_ADDRESS_BYTES,requestSystemBrowserOpen,systemBrowserAvailable } from '../../lib/manualBrowser';
 
+// This is intentionally a manual reference viewer, not a browser engine.
+// No arbitrary address navigation, agent event listeners, or remote iframe.
+export const BrowserPanel:React.FC=()=>{
+  const [items,setItems]=useState<HistoryItem[]>([]);
+  const itemsRef=useRef<HistoryItem[]>([]);
+  const [selectedId,setSelectedId]=useState<string|undefined>();
+  const [labelDraft,setLabelDraft]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState('');
+  const [error,setError]=useState('');
+  const [address,setAddress]=useState('');
+  const [opening,setOpening]=useState(false);
+  const [openNotice,setOpenNotice]=useState('');
+  const [openError,setOpenError]=useState('');
+  const browserAvailable=systemBrowserAvailable();
+  let canonicalAddress:string|undefined;
+  try{if(address)canonicalAddress=canonicalManualBrowserAddress(address);}catch{/* invalid stays inactive */}
+  const openRequest=useRef<AbortController|null>(null);
+  const picker=useRef<HTMLInputElement>(null);
+  const pending=useRef<AbortController|null>(null);
+  const mounted=useRef(false);
+  const serial=useRef(0);
 
+  const replaceItems=(next:HistoryItem[])=>{
+    itemsRef.current=next;
+    setItems(next);
+  };
+  const cancelPending=()=>{
+    pending.current?.abort();
+    pending.current=null;
+  };
+  useEffect(()=>{
+    mounted.current=true;
+    return ()=>{
+      mounted.current=false;
+      cancelPending();
+      openRequest.current?.abort();openRequest.current=null;
+      itemsRef.current.forEach(item=>URL.revokeObjectURL(item.previewUrl));
+      itemsRef.current=[];
+    };
+  },[]);
 
-import React, { useState, useEffect } from 'react';
-import { listen } from '../../lib/tauri';
-import { BrowserAnnotationOverlay, AnnotatedElement } from './BrowserAnnotationOverlay';
-import { BrowserHistoryTimeline, HistoryItem } from './BrowserHistoryTimeline';
-import { Globe, ArrowLeft, ArrowRight, RotateCw, MousePointer2, PlaySquare, Eye } from 'lucide-react';
-
-export type BrowserMode = 'watch' | 'interactive' | 'annotation';
-
-export const BrowserPanel: React.FC = () => {
-  const [mode, setMode] = useState<BrowserMode>('watch');
-  const [url, setUrl] = useState('https://example.com');
-  const [title, setTitle] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [screenshot, setScreenshot] = useState<string | null>(null);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [annotations, setAnnotations] = useState<AnnotatedElement[]>([]);
-  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
-
-  useEffect(() => {
-    const unlisteners: (() => void)[] = [];
-
-    // Mock Tauri listeners for browser events
-    listen('browser:url', (e: any) => setUrl(e.payload)).then(fn => unlisteners.push(fn as any));
-    listen('browser:title', (e: any) => setTitle(e.payload)).then(fn => unlisteners.push(fn as any));
-    listen('browser:loading', (e: any) => setIsLoading(e.payload)).then(fn => unlisteners.push(fn as any));
-    listen('browser:screenshot', (e: any) => {
-      setScreenshot(e.payload);
-      // Automatically add to history if we have a valid URL
-      setHistory(prev => {
-        const last = prev[prev.length - 1];
-        if (last && last.url === url && last.status === 'loading') {
-          return [...prev.slice(0, -1), { ...last, screenshotBase64: e.payload, status: 'success' }];
-        } else if (!last || last.screenshotBase64 !== e.payload) {
-          return [...prev, {
-            id: Date.now().toString(),
-            url,
-            timestamp: Date.now(),
-            screenshotBase64: e.payload,
-            status: 'success'
-          }];
-        }
-        return prev;
-      });
-    }).then(fn => unlisteners.push(fn as any));
-
-    return () => unlisteners.forEach(fn => fn());
-  }, [url]);
-
-  const handleModeChange = (newMode: BrowserMode) => {
-    setMode(newMode);
+  const selectedIndex=items.findIndex(item=>item.id===selectedId);
+  const selected=items[selectedIndex];
+  const choose=(item:HistoryItem|undefined)=>{
+    setSelectedId(item?.id);
+    setLabelDraft(item?.label??'');
+    setError('');
+  };
+  const addReference=async(file:File)=>{
+    if(pending.current)return;
+    if(itemsRef.current.length>=MAX_REFERENCE_FILES){
+      setError('At most four references per review. Remove one before adding another.');
+      return;
+    }
+    const controller=new AbortController();
+    pending.current=controller;setBusy(true);setNotice('');setError('');
+    try{
+      const budget={
+        bytes:MAX_REFERENCE_TOTAL_BYTES-itemsRef.current.reduce((n,item)=>n+item.bytes,0),
+        pixels:MAX_REFERENCE_TOTAL_PIXELS-itemsRef.current.reduce((n,item)=>n+item.width*item.height,0),
+      };
+      const prepared=await prepareLocalReference(file,budget,controller.signal);
+      if(!mounted.current||pending.current!==controller||controller.signal.aborted){
+        URL.revokeObjectURL(prepared.previewUrl);return;
+      }
+      const item:HistoryItem={...prepared,id:`reference-${++serial.current}`,label:prepared.fileName,timestamp:Date.now()};
+      replaceItems([...itemsRef.current,item]);
+      choose(item);setNotice('Local reference added. Nothing was opened online or sent to the agent.');
+    }catch(err){
+      if(mounted.current&&pending.current===controller&&!controller.signal.aborted)setError(referenceError(err));
+    }finally{
+      if(mounted.current&&pending.current===controller){pending.current=null;setBusy(false);}
+    }
+  };
+  const removeSelected=()=>{
+    if(!selected)return;
+    const next=itemsRef.current.filter(item=>item.id!==selected.id);
+    URL.revokeObjectURL(selected.previewUrl);
+    replaceItems(next);
+    choose(next[Math.min(selectedIndex,next.length-1)]);
+    setNotice('Reference removed from this review; the original file was not changed.');
+  };
+  const clearReview=()=>{
+    cancelPending();setBusy(false);
+    itemsRef.current.forEach(item=>URL.revokeObjectURL(item.previewUrl));
+    replaceItems([]);choose(undefined);
+    setNotice('Local references cleared. Original files were not changed.');
+  };
+  const setSource=()=>{
+    if(!selected)return;
+    try{
+      const label=referenceSourceLabel(labelDraft);
+      const updated={...selected,label};
+      replaceItems(itemsRef.current.map(item=>item.id===updated.id?updated:item));
+      choose(updated);setNotice('Source label saved for this review only; no address was opened.');
+    }catch(err){setError(referenceError(err));}
   };
 
-  const handleElementClick = (element: AnnotatedElement) => {
-    console.log('Element clicked in annotation mode:', element);
-    // Emit this back to the agent backend
-    // invoke('browser_element_clicked', { element });
+  const openSystemBrowser=async()=>{
+    if(!canonicalAddress||!browserAvailable||openRequest.current)return;
+    const controller=new AbortController();
+    openRequest.current=controller;setOpening(true);setOpenNotice('');setOpenError('');
+    try{
+      await requestSystemBrowserOpen(canonicalAddress,controller.signal);
+      if(mounted.current&&openRequest.current===controller)setOpenNotice('System browser open requested. Manus cannot see whether the page loaded.');
+    }catch{
+      if(mounted.current&&openRequest.current===controller&&!controller.signal.aborted)setOpenError('The system browser request could not be completed.');
+    }finally{
+      if(mounted.current&&openRequest.current===controller){openRequest.current=null;setOpening(false);}
+    }
   };
-
+  const iconButton='rounded-lg border border-border-subtle p-2 text-text-secondary hover:bg-bg-tertiary disabled:cursor-not-allowed disabled:opacity-40';
   return (
-    <div className="flex flex-col h-full bg-white dark:bg-gray-900 border-l border-gray-200 dark:border-gray-800">
-      {/* Browser Toolbar */}
-      <div className="flex items-center gap-4 p-3 border-b border-gray-200 dark:border-gray-800 bg-gray-50 dark:bg-gray-950">
+    <section aria-label="Browser references" className="flex h-full min-h-0 flex-col overflow-y-auto bg-bg-primary text-text-primary">
+      <div className="shrink-0 space-y-3 border-b border-border-subtle bg-bg-secondary/60 p-3">
         <div className="flex items-center gap-2">
-          <button className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-200 dark:hover:bg-gray-800 transition-colors">
-            <ArrowLeft size={16} />
-          </button>
-          <button className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-200 dark:hover:bg-gray-800 transition-colors">
-            <ArrowRight size={16} />
-          </button>
-          <button className="p-1.5 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 rounded hover:bg-gray-200 dark:hover:bg-gray-800 transition-colors">
-            <RotateCw size={16} className={isLoading ? "animate-spin text-blue-500" : ""} />
-          </button>
+          <Globe size={16} className="text-accent-purple"/>
+          <h2 className="text-sm font-semibold">Browser references</h2>
         </div>
-
-        <div className="flex-1 flex items-center bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-md px-3 py-1.5 text-sm">
-          <Globe size={14} className="text-gray-400 mr-2" />
-          <input
-            type="text"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            className="flex-1 bg-transparent border-none outline-none text-gray-700 dark:text-gray-200"
-            readOnly={mode !== 'interactive'}
-          />
-        </div>
-
-        <div className="flex bg-gray-200 dark:bg-gray-800 p-1 rounded-md">
-          <button
-            onClick={() => handleModeChange('watch')}
-            className={`px-3 py-1 text-xs font-medium rounded flex items-center gap-2 transition-all ${mode === 'watch' ? 'bg-white dark:bg-gray-700 shadow-sm text-blue-600 dark:text-blue-400' : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'}`}
-          >
-            <Eye size={14} /> Watch
-          </button>
-          <button
-            onClick={() => handleModeChange('interactive')}
-            className={`px-3 py-1 text-xs font-medium rounded flex items-center gap-2 transition-all ${mode === 'interactive' ? 'bg-white dark:bg-gray-700 shadow-sm text-emerald-600 dark:text-emerald-400' : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'}`}
-          >
-            <MousePointer2 size={14} /> Interactive
-          </button>
-          <button
-            onClick={() => handleModeChange('annotation')}
-            className={`px-3 py-1 text-xs font-medium rounded flex items-center gap-2 transition-all ${mode === 'annotation' ? 'bg-white dark:bg-gray-700 shadow-sm text-purple-600 dark:text-purple-400' : 'text-gray-500 hover:text-gray-700 dark:hover:text-gray-300'}`}
-          >
-            <PlaySquare size={14} /> Analyze
-          </button>
-        </div>
-      </div>
-
-      {/* Main Content Area */}
-      <div className="flex-1 relative bg-gray-100 dark:bg-black overflow-hidden flex items-center justify-center">
-        {mode === 'interactive' && (
-          <iframe
-            src={url}
-            className="w-full h-full border-none bg-white"
-            title="Embedded Browser"
-            sandbox="allow-same-origin allow-scripts allow-popups allow-forms"
-          />
-        )}
-
-        {(mode === 'watch' || mode === 'annotation') && (
-          <div className="relative w-full h-full flex items-center justify-center">
-            {screenshot ? (
-              <img
-                src={screenshot}
-                alt="Browser Screenshot"
-                className="max-w-full max-h-full object-contain transition-opacity duration-300 shadow-xl"
-              />
-            ) : (
-              <div className="flex flex-col items-center justify-center text-gray-400">
-                <Globe size={48} className="mb-4 opacity-50" />
-                <p>Waiting for agent to browse...</p>
-              </div>
-            )}
-
-            {mode === 'annotation' && screenshot && (
-              <BrowserAnnotationOverlay
-                elements={annotations}
-                onElementClick={handleElementClick}
-                width={800} // This should ideally match the image aspect ratio
-                height={600}
-              />
-            )}
+        <p className="text-xs leading-5 text-text-tertiary">
+          Live in-app browsing and agent browser control are unavailable. Open addresses manually in the desktop system browser or review screenshots locally. References clear when you leave this panel or change sessions.
+        </p>
+        <div className="space-y-1">
+          <label htmlFor="manual-web-address" className="text-xs font-medium text-text-secondary">Web address (system browser)</label>
+          <div className="flex items-center gap-1.5">
+            <input id="manual-web-address" type="text" value={address} maxLength={MAX_MANUAL_BROWSER_ADDRESS_BYTES}
+              placeholder="https://example.test" disabled={opening}
+              onChange={event=>{setAddress(event.target.value);setOpenNotice('');setOpenError('');}}
+              className="min-w-0 flex-1 rounded-lg border border-border-subtle bg-bg-primary px-2 py-1.5 text-xs text-text-secondary"/>
+            <button type="button" disabled={!browserAvailable||!canonicalAddress||opening} aria-label="Open system browser"
+              onClick={()=>void openSystemBrowser()} className="flex items-center gap-1 rounded-lg border border-border-subtle px-2 py-1.5 text-xs text-text-secondary hover:bg-bg-tertiary disabled:opacity-40">
+              <ExternalLink size={13}/>{opening?'Requesting…':'Open'}
+            </button>
           </div>
-        )}
-      </div>
-
-      {/* Footer Timeline */}
-      <div className="border-t border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900">
-        <BrowserHistoryTimeline
-          items={history}
-          onItemClick={(item) => item.screenshotBase64 && setLightboxImage(item.screenshotBase64)}
-        />
-      </div>
-
-      {/* Lightbox for Timeline */}
-      {lightboxImage && (
-        <div
-          className="fixed inset-0 z-[100] bg-black/80 flex items-center justify-center p-8 backdrop-blur-sm cursor-zoom-out"
-          onClick={() => setLightboxImage(null)}
-        >
-          <img src={lightboxImage} alt="Historical view" className="max-w-full max-h-full rounded-lg shadow-2xl" />
+          {!browserAvailable&&<p className="text-[11px] text-text-tertiary">System browser opening is unavailable in this preview.</p>}
+          {address&&!canonicalAddress&&<p role="alert" className="text-[11px] text-red-400">{INVALID_MANUAL_ADDRESS}</p>}
+          {canonicalAddress&&canonicalAddress!==address&&<p className="text-[11px] break-all text-text-tertiary">Address to open: {canonicalAddress}</p>}
+          {openNotice&&<p role="status" className="text-xs text-text-tertiary">{openNotice}</p>}
+          {openError&&<p role="alert" className="text-xs text-red-400">{openError}</p>}
         </div>
-      )}
-    </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" aria-label="Previous reference" title="Previous local reference" disabled={selectedIndex<=0} className={iconButton} onClick={()=>choose(items[selectedIndex-1])}><ArrowLeft size={15}/></button>
+          <button type="button" aria-label="Next reference" title="Next local reference" disabled={selectedIndex<0||selectedIndex>=items.length-1} className={iconButton} onClick={()=>choose(items[selectedIndex+1])}><ArrowRight size={15}/></button>
+          <button type="button" disabled={busy||items.length>=MAX_REFERENCE_FILES} onClick={()=>picker.current?.click()}
+            className="flex items-center gap-1.5 rounded-lg bg-accent-purple px-2.5 py-2 text-xs font-medium text-white disabled:opacity-50">
+            <ImagePlus size={14}/>{busy?'Preparing…':'Add image'}
+          </button>
+          <input ref={picker} type="file" aria-label="Select browser reference image" accept="image/png,image/jpeg,.png,.jpg,.jpeg" className="hidden"
+            onChange={event=>{const file=event.target.files?.[0];event.target.value='';if(file)void addReference(file);}}/>
+          {busy&&<button type="button" className="text-xs text-text-secondary underline" onClick={()=>{cancelPending();setBusy(false);setNotice('Reference preparation cancelled.');}}>Cancel preparation</button>}
+        </div>
+        <div className="space-y-1">
+          <label htmlFor="browser-reference-source" className="text-xs font-medium text-text-secondary">Image source label (not opened)</label>
+          <div className="flex gap-1.5">
+            <input id="browser-reference-source" value={labelDraft} disabled={!selected} maxLength={REFERENCE_LABEL_LIMIT}
+              placeholder="Choose an image first" onChange={event=>setLabelDraft(event.target.value)}
+              onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();setSource();}}}
+              className="min-w-0 flex-1 rounded-lg border border-border-subtle bg-bg-primary px-2 py-1.5 text-xs text-text-secondary disabled:opacity-50"/>
+            <button type="button" disabled={!selected||labelDraft===selected.label} onClick={setSource}
+              className="rounded-lg border border-border-subtle px-2 text-xs text-text-secondary disabled:opacity-40 hover:bg-bg-tertiary">Set label</button>
+          </div>
+        </div>
+        {notice&&<p role="status" className="text-xs leading-5 text-text-tertiary">{notice}</p>}
+        {error&&<p role="alert" className="text-xs leading-5 text-red-400">{error}</p>}
+      </div>
+
+      <div className="flex min-h-24 flex-1 items-center justify-center overflow-auto p-3">
+        {selected&&selected.previewUrl.startsWith('blob:')?<figure className="flex max-h-full min-h-0 w-full flex-col items-center gap-2">
+          <img key={selected.id} src={selected.previewUrl} alt="Selected local browser reference" draggable={false}
+            className="max-h-[min(48vh,100%)] max-w-full rounded-lg border border-border-subtle object-contain"
+            onError={()=>setError('This preview is unavailable. Remove it and select a valid image again.')}/>
+          <figcaption className="max-w-full shrink-0 text-center text-xs text-text-tertiary break-words">
+            {selected.fileName} · {selected.width} × {selected.height} · {Math.max(1,Math.round(selected.bytes/1024))} KiB
+          </figcaption>
+        </figure>:<div className="space-y-2 p-4 text-center text-xs text-text-tertiary">
+          <Globe size={34} className="mx-auto opacity-50"/>
+          <p>{selected?'Reference preview unavailable.':'No image selected.'}</p>
+          <p>Choose a PNG or JPEG, up to 4 MiB per file.</p>
+        </div>}
+      </div>
+
+      <div className="shrink-0 border-t border-border-subtle bg-bg-secondary/60">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pt-2 text-xs text-text-tertiary">
+          <span>{items.length} / {MAX_REFERENCE_FILES} local references</span>
+          <div className="flex gap-2">
+            <button type="button" disabled={!selected} onClick={removeSelected} className="text-text-secondary underline disabled:opacity-40">Remove selected</button>
+            <button type="button" disabled={!items.length&&!busy} onClick={clearReview} className="flex items-center gap-1 text-text-secondary underline disabled:opacity-40"><Trash2 size={12}/>Clear review</button>
+          </div>
+        </div>
+        <BrowserHistoryTimeline items={items} selectedId={selectedId} onItemClick={choose}/>
+      </div>
+    </section>
   );
 };
-

@@ -124,3 +124,66 @@ test('saved metadata edit cannot overwrite duplicates or newer records',async({p
   await expect(page.getByText(fresh.description,{exact:true})).toBeVisible();
   expect(network).toEqual([]);
 });
+
+// Transfer remains strictly metadata-only; the file, preview and confirmation
+// are all visible application interactions, never runtime plugin registration.
+const inventoryBackup=(entries:unknown[])=>({format:'manus-plugin-inventory',version:1,entries});
+test('explicit plugin inventory backup and import preview merge only new inert metadata',async({page})=>{
+  const network=await open(page);
+  await choose(page,fixture({...manifest,entryPoint:'ignored.js',privateKey:'IGNORED_PRIVATE_FIELD'}));
+  await page.getByRole('button',{name:'Save metadata'}).click();
+  await page.getByRole('button',{name:'Transfer inventory'}).click();
+  const dialog=page.getByRole('dialog',{name:'Transfer manifest inventory'});
+  const payload=await dialog.getByLabel('Inventory export JSON').inputValue();
+  expect(JSON.parse(payload)).toEqual(inventoryBackup([manifest]));
+  expect(payload).not.toMatch(/ignored\.js|IGNORED_PRIVATE_FIELD|entryPoint/);
+  const downloaded=page.waitForEvent('download');
+  await dialog.getByRole('button',{name:'Download inventory JSON'}).click();
+  const download=await downloaded;expect(download.suggestedFilename()).toBe('manus-plugin-inventory.json');
+  expect(JSON.parse(await (await import('node:fs/promises')).readFile((await download.path())!,'utf-8'))).toEqual(inventoryBackup([manifest]));
+  await dialog.getByRole('button',{name:'Import inventory JSON'}).click();
+  const row={name:'Second reference',version:'2.0.0',description:'Inert <img src="https://fixture.invalid/not-loaded"> text.'};
+  const picker=dialog.getByLabel('Choose inventory backup JSON');
+  const data=fixture(inventoryBackup([manifest,row]),'inventory.json');
+  await picker.setInputFiles(data);
+  const preview=dialog.getByLabel('Inventory import preview');
+  await expect(preview).toContainText('1 new · 1 identical already saved');
+  await expect(preview.getByRole('list',{name:'Metadata to add'})).toContainText(row.description);
+  await expect(preview.locator('img')).toHaveCount(0);
+  expect(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!),key)).toEqual({version:1,entries:[manifest]});
+  await dialog.getByRole('button',{name:'Discard inventory preview'}).click();
+  await expect(preview).toHaveCount(0);
+  await picker.setInputFiles(data);
+  await dialog.getByRole('button',{name:'Add new metadata'}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('Added 1 new metadata entry. No plugin was installed.')).toBeVisible();
+  expect(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!),key)).toEqual({version:1,entries:[manifest,row]});
+  await page.reload();await page.getByRole('button',{name:'Plugins',exact:true}).click();
+  await expect(page.getByRole('listitem').filter({hasText:row.name})).toContainText(row.description);
+  expect(network).toEqual([]);
+});
+
+test('inventory transfer rejects executable fields, conflicting identities and stale preview without writes',async({page})=>{
+  const network=await open(page);
+  await choose(page,fixture(manifest));await page.getByRole('button',{name:'Save metadata'}).click();
+  await page.getByRole('button',{name:'Transfer inventory'}).click();
+  const dialog=page.getByRole('dialog',{name:'Transfer manifest inventory'});
+  await dialog.getByRole('button',{name:'Import inventory JSON'}).click();
+  const picker=dialog.getByLabel('Choose inventory backup JSON');
+  const row={name:'Local other',version:'2.0.0',description:'No hidden fields.'};
+  await picker.setInputFiles(fixture(inventoryBackup([{...row,entrypoint:'invalid.js'}])));
+  await expect(dialog.getByRole('alert')).toContainText('only name');
+  await expect(dialog.getByRole('button',{name:'Add new metadata'})).toHaveCount(0);
+  await picker.setInputFiles(fixture(inventoryBackup([row,{...manifest,description:'Conflict'}])));
+  await expect(dialog.getByRole('alert')).toContainText('conflicts');
+  expect(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!),key)).toEqual({version:1,entries:[manifest]});
+  await picker.setInputFiles(fixture(inventoryBackup([row])));
+  await expect(dialog.getByLabel('Inventory import preview')).toContainText('1 new');
+  const unrelated={name:'A newer record',version:'5.0.0',description:'Preserve newer storage.'};
+  await page.evaluate(({k,manifest,unrelated})=>localStorage.setItem(k,JSON.stringify({version:1,entries:[manifest,unrelated]})),{k:key,manifest,unrelated});
+  await dialog.getByRole('button',{name:'Add new metadata'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('changed since preview');
+  expect(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!),key)).toEqual({version:1,entries:[manifest,unrelated]});
+  await expect(dialog.getByRole('button',{name:'Add new metadata'})).toHaveCount(0);
+  expect(network).toEqual([]);
+});

@@ -1,12 +1,12 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { SQLiteDatabase, database } from '../db/sqlite';
-import { SessionRepository } from '../db/repositories/SessionRepository';
-import { MessageRepository } from '../db/repositories/MessageRepository';
+import { SessionRepository, type Session } from '../db/repositories/SessionRepository';
+import { MessageRepository, type Message } from '../db/repositories/MessageRepository';
 import { ToolCallRepository } from '../db/repositories/ToolCallRepository';
 import { ArtifactRepository } from '../db/repositories/ArtifactRepository';
 import { VectorStore } from '../db/vector';
-import type { Session } from '../db/schema';
+import { scopedLegacySessionSnapshot, type LegacySessionSnapshot } from '../lib/sessionPresentation';
 
 let vectorInstance: VectorStore | null = null;
 let initPromise: Promise<void> | null = null;
@@ -43,22 +43,16 @@ export function useDatabase() {
 
 export function useSession(id: string) {
   const { isReady, db } = useDatabase();
-  const [session, setSession] = useState<Session | null>(null);
-  const [messages, setMessages] = useState<any[]>([]);
+  const [snapshot,setSnapshot]=useState<LegacySessionSnapshot<Session,Message>>({owner:'',session:null,messages:[]});
 
   const fetchSessionData = useCallback(() => {
     if (!id) {
-      setSession(null);
-      setMessages([]);
+      setSnapshot({owner:'',session:null,messages:[]});
       return;
     }
 
     if (isReady && db) {
-      const sess = db.sessions.findById(id);
-      setSession(sess as any);
-
-      const msgs = db.messages.findBySession(id);
-      setMessages(msgs as any);
+      setSnapshot({owner:id,session:db.sessions.findById(id),messages:db.messages.findBySession(id)});
     }
   }, [isReady, db, id]);
 
@@ -70,5 +64,7 @@ export function useSession(id: string) {
     return () => clearInterval(interval);
   }, [fetchSessionData]);
 
-  return { session, messages, refetch: fetchSessionData };
+  // React may render once with the previous fetch while switching sessions.
+  // Do not expose another session's legacy row/messages, even transiently.
+  return {...scopedLegacySessionSnapshot(id,snapshot),refetch:fetchSessionData};
 }

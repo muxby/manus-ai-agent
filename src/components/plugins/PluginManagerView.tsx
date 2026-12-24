@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, FileJson, Package, Pencil, Trash2, Upload } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
+import { PluginInventoryTransferDialog } from './PluginInventoryTransferDialog';
 import {
   forgetManifest, loadInventory, PLUGIN_INVENTORY_KEY, readPluginManifest, saveManifest, updateManifest, type ManifestMetadata,
 } from '../../lib/pluginInventory';
@@ -21,6 +22,7 @@ export function PluginManagerView() {
   const [edit, setEdit] = useState<{original: ManifestMetadata; draft: ManifestMetadata} | null>(null);
   const [reading, setReading] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [storageError, setStorageError] = useState('');
+  const [transferOpen,setTransferOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null), operation = useRef(0);
   useEffect(() => {
     const reload = () => {
@@ -96,7 +98,8 @@ export function PluginManagerView() {
       </section>
       {(storageError || error) && <p role="alert" className="text-sm text-amber-400">{storageError || error}</p>}
       {notice && <p role="status" className="text-sm text-accent-teal">{notice}</p>}
-      <section className={panel} aria-labelledby="plugin-saved-title"><h2 id="plugin-saved-title" className="text-lg font-bold">Saved manifests</h2>
+      <section className={panel} aria-labelledby="plugin-saved-title"><div className="flex flex-wrap items-center justify-between gap-2"><h2 id="plugin-saved-title" className="text-lg font-bold">Saved manifests</h2>
+        <button type="button" className={subtle+' disabled:opacity-40'} disabled={!!edit||!!preview||reading||Boolean(storageError)} onClick={()=>setTransferOpen(true)}>Transfer inventory</button></div>
         {edit && <form onSubmit={commitEdit} aria-label="Edit saved metadata" className="mt-4 space-y-3 rounded-lg border border-accent-purple/40 bg-bg-tertiary p-4">
           <h3 className="text-sm font-bold text-accent-purple">Edit local metadata</h3>
           <p className="text-xs text-text-secondary">Change the saved reference only. This does not modify the source manifest or configure or install a plugin.</p>
@@ -129,5 +132,6 @@ export function PluginManagerView() {
       </section>
       <aside className="text-sm text-text-tertiary"><strong className="text-text-secondary">Not available in this build:</strong> marketplace downloads, unpacked or executable plugins, plugin configuration, and adding plugin tools to the agent. A saved manifest is a reference, not an installed plugin.</aside>
     </div></main>
+    {transferOpen&&<PluginInventoryTransferDialog onClose={()=>setTransferOpen(false)} onImported={(next,added)=>{setEntries(next);setError('');setNotice('Added '+added+' new metadata entr'+(added===1?'y':'ies')+'. No plugin was installed.');}}/>}
   </div>;
 }

@@ -4,6 +4,7 @@ import { auditService } from '../../src/agent-core/security/audit';
 import { globalRegistry } from '../../src/tools/registry';
 import { readWorkflowTransfer, writeWorkflowTransfer } from '../../src/components/workflows/workflowTransfer';
 import { getWorkflowTextTool } from '../../src/tools/workflowTextTools';
+import { MAX_WORKFLOW_LITERAL } from '../../src/lib/workflowLiteral';
 import { MAX_WORKFLOW_STEPS, MAX_WORKFLOW_INPUT, canStopTextWorkflow, stopTextWorkflow, startTextWorkflow, validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
 import { type WorkflowGraph, type WorkflowNodeKind, parseDraft, sampleGraph, serializeDraft } from '../../src/components/workflows/workflowDraft';
 
@@ -294,6 +295,116 @@ describe('manual workflow and attachment permission boundaries', () => {
     await expect(startTextWorkflow(chain('TrimNonblankLines','DeduplicateLines'),boundary).outcome)
       .resolves.toEqual({status:'text',output:boundary});
     expect(prompt).toHaveBeenCalledTimes(2);
+  });
+
+  it('requires a valid configured literal before any workflow approval and interprets it literally, not as regex', async () => {
+    const graph = chain('FilterLines');
+    const listener = vi.fn((req: PermissionRequest, respond: (res: PermissionResponse) => void) => {
+      expect(req.toolName).toBe('Workflow.filterLines');
+      expect(req.onceOnly).toBe(true);
+      expect(req.actionDescription).toContain('Matching literal: "[x].*".');
+      expect(req.actionDescription).not.toContain('private-run-canary');
+      respond({granted:true,scope:'once'});
+    });
+    onRequest(listener);
+    expect(globalRegistry.getByName('Workflow.filterLines')).toBeUndefined();
+    const wrongKind = chain('NormalizeWhitespace');
+    wrongKind.nodes[1].data.filterLiteral = '[x].*';
+    expect(validateTextWorkflow(wrongKind)).toMatch(/matching literal belongs only/);
+    await expect(startTextWorkflow(wrongKind, 'one line').outcome).resolves.toMatchObject({status:'failed'});
+    for (const filterLiteral of [undefined,'','x'.repeat(MAX_WORKFLOW_LITERAL+1),'a\nb','a\u202eb']) {
+      graph.nodes[1].data.filterLiteral = filterLiteral;
+      expect(validateTextWorkflow(graph)).toMatch(/Configure each Keep matching lines/);
+      await expect(startTextWorkflow(graph,'one line').outcome).resolves.toMatchObject({status:'failed'});
+    }
+    expect(listener).not.toHaveBeenCalled();
+    graph.nodes[1].data.filterLiteral = '[x].*';
+    const input = ' private-run-canary [x].*  \r\n[x] different\r\n  [x].*\n[X].*';
+    const run = startTextWorkflow(graph,input,()=>{ graph.nodes[1].data.filterLiteral = '[X].*'; });
+    await expect(run.outcome).resolves.toEqual({status:'text',output:' private-run-canary [x].*  \n  [x].*'});
+    expect(listener).toHaveBeenCalledOnce();
+    const logs = (await auditService.getLogs()).filter(log=>log.session_id==='local-text-workflow');
+    expect(logs.some(log=>log.actor==='manual-workflow'&&log.tool_name==='Workflow.filterLines'&&log.success)).toBe(true);
+    expect(JSON.stringify(logs)).not.toContain('private-run-canary');
+    expect(JSON.stringify(logs)).not.toContain('[x].*');
+  });
+
+  it('keeps empty, whitespace and duplicate line behavior deterministic with a bounded literal', async () => {
+    onRequest((req,respond)=>{expect(req.onceOnly).toBe(true);respond({granted:true,scope:'once'});});
+    const graph = chain('FilterLines');
+    graph.nodes[1].data.filterLiteral=' a';
+    await expect(startTextWorkflow(graph,' a\r\nA\r a\n no match').outcome)
+      .resolves.toEqual({status:'text',output:' a\n a'});
+    graph.nodes[1].data.filterLiteral='🙂';
+    await expect(startTextWorkflow(graph,'🙂\n😃\r\n  🙂 ').outcome)
+      .resolves.toEqual({status:'text',output:'🙂\n  🙂 '});
+    graph.nodes[1].data.filterLiteral='x'.repeat(MAX_WORKFLOW_LITERAL);
+    const max = 'x'.repeat(MAX_WORKFLOW_INPUT);
+    await expect(startTextWorkflow(graph,max).outcome).resolves.toEqual({status:'text',output:max});
+    const count = chain('FilterLines','ToolCall');
+    count.nodes[1].data.filterLiteral='absent';
+    await expect(startTextWorkflow(count,'three ordinary words').outcome).resolves.toEqual({status:'done',words:0});
+  });
+
+  it('snapshots the exact filter tool input before permission and rejects other fields or malformed literals', async () => {
+    const context = {sessionId:'filter-shape',workingDirectory:'',signal:new AbortController().signal,onProgress:()=>{}};
+    const input = {text:' keep original \nnew value',literal:'original'};
+    const request = vi.fn((req: PermissionRequest, respond: (res: PermissionResponse) => void)=>{
+      expect(req.actionDescription).toContain('Matching literal: "original".');
+      expect(req.actionDescription).not.toContain('keep original');
+      input.literal='new'; input.text='new value';
+      respond({granted:true,scope:'once'});
+    });
+    onRequest(request);
+    await expect(globalRegistry.execute('Workflow.filterLines',input,context)).resolves.toMatchObject({success:false});
+    let getterCalls=0;
+    const accessor={text:'word'};Object.defineProperty(accessor,'literal',{enumerable:true,get(){getterCalls++;return 'word'}});
+    for(const bad of [{text:'a'}, {text:'a',literal:'',extra:true}, {text:'a',literal:9}, {text:'a',literal:'\r'},
+      {text:'a',literal:'z'.repeat(MAX_WORKFLOW_LITERAL+1)}, {text:'z'.repeat(MAX_WORKFLOW_INPUT+1),literal:'z'},accessor]){
+      await expect(globalRegistry.execute('Workflow.filterLines',bad,context,scope)).resolves.toMatchObject({success:false,error:'Invalid workflow text.'});
+    }
+    expect(getterCalls).toBe(0);
+    expect(request).not.toHaveBeenCalled();
+    await expect(globalRegistry.execute('Workflow.filterLines',input,context,scope))
+      .resolves.toMatchObject({success:true,output:' keep original '});
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('denying or stopping a configured filter prevents downstream work; rerun needs fresh approvals', async () => {
+    const graph=chain('TrimNonblankLines','FilterLines','ToolCall');
+    graph.nodes[2].data.filterLiteral='a';
+    const deny=vi.fn((req:PermissionRequest,respond:(res:PermissionResponse)=>void)=>
+      respond({granted:req.toolName!=='Workflow.filterLines',scope:'once'}));
+    onRequest(deny);
+    const text=' a \n b\n a ';
+    await expect(startTextWorkflow(graph,text).outcome).resolves.toMatchObject({status:'failed',message:expect.stringContaining('Step 2 (Keep matching lines) was denied')});
+    expect(deny.mock.calls.map(([req])=>req.toolName)).toEqual(['Workflow.trimNonblankLines','Workflow.filterLines']);
+    permissionManager.off('request',deny);
+    const pending=vi.fn((req:PermissionRequest,respond:(res:PermissionResponse)=>void)=>{
+      if(req.toolName!=='Workflow.filterLines') respond({granted:true,scope:'once'});
+    });
+    onRequest(pending);
+    const run=startTextWorkflow(graph,text);
+    await vi.waitFor(()=>expect(pending).toHaveBeenCalledTimes(2));
+    run.stop();
+    pending.mock.calls[1][1]({granted:true,scope:'once'});
+    await expect(run.outcome).resolves.toEqual({status:'cancelled'});
+    expect(pending).toHaveBeenCalledTimes(2);
+    permissionManager.off('request',pending);
+    const approve=vi.fn((_req:PermissionRequest,respond:(res:PermissionResponse)=>void)=>respond({granted:true,scope:'once'}));
+    onRequest(approve);
+    await expect(startTextWorkflow(graph,text).outcome).resolves.toEqual({status:'done',words:2});
+    expect(approve.mock.calls.map(([req])=>req.toolName)).toEqual(['Workflow.trimNonblankLines','Workflow.filterLines','Utility.wordCount']);
+  });
+
+  it('does not publish an unexpected filter result or execute the next step', async () => {
+    const graph=chain('FilterLines','ToolCall');
+    graph.nodes[1].data.filterLiteral='keep';
+    const execute=vi.spyOn(globalRegistry,'execute').mockResolvedValueOnce({success:true,output:'wrong',duration_ms:0});
+    try {
+      await expect(startTextWorkflow(graph,'keep').outcome).resolves.toMatchObject({status:'failed',message:'Keep matching lines returned an unexpected result.'});
+      expect(execute).toHaveBeenCalledOnce();
+    } finally { execute.mockRestore(); }
   });
 
   it('runs actual approved text transforms in edge order, and a rerun asks again', async () => {

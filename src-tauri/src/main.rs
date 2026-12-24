@@ -4,6 +4,7 @@
 
 mod agent_lifecycle;
 mod credential_scope;
+mod external_browser;
 mod native_window_preview;
 mod safe_archive;
 mod scoped_text;
@@ -44,7 +45,7 @@ struct QueryResult {
 
 // ─── Database Commands ──────────────────────────────────────────────
 
-#[tauri::command]
+#[allow(dead_code)]
 fn db_init(path: String, state: State<DbState>) -> Result<String, String> {
     let conn = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
 
@@ -123,7 +124,7 @@ fn db_init(path: String, state: State<DbState>) -> Result<String, String> {
     Ok("Database initialized".to_string())
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn db_execute(query: String, state: State<DbState>) -> Result<QueryResult, String> {
     let guard = state.conn.lock().map_err(|e| e.to_string())?;
     let conn = guard.as_ref().ok_or("Database not initialized")?;
@@ -151,7 +152,7 @@ fn db_execute(query: String, state: State<DbState>) -> Result<QueryResult, Strin
     Ok(QueryResult { columns, rows })
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn query_database(query: String, state: State<DbState>) -> Result<String, String> {
     let result = db_execute(query, state)?;
     serde_json::to_string(&result).map_err(|e| e.to_string())
@@ -159,12 +160,12 @@ fn query_database(query: String, state: State<DbState>) -> Result<String, String
 
 // ─── File System Commands ───────────────────────────────────────────
 
-#[tauri::command]
+#[allow(dead_code)]
 fn read_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| format!("Failed to read {}: {}", path, e))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn write_file(path: String, content: String) -> Result<(), String> {
     if let Some(parent) = std::path::Path::new(&path).parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -172,7 +173,7 @@ fn write_file(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, &content).map_err(|e| format!("Failed to write {}: {}", path, e))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn list_directory(path: String) -> Result<Vec<String>, String> {
     let entries =
         std::fs::read_dir(&path).map_err(|e| format!("Failed to read directory {}: {}", path, e))?;
@@ -196,7 +197,7 @@ use walkdir::WalkDir;
 use zip::write::FileOptions;
 use zip::ZipWriter;
 
-#[tauri::command]
+#[allow(dead_code)]
 fn create_zip(source_paths: Vec<String>, output_path: String) -> Result<String, String> {
     let file = File::create(&output_path).map_err(|e| format!("Failed to create zip: {}", e))?;
     let mut zip = ZipWriter::new(file);
@@ -255,13 +256,13 @@ fn create_zip(source_paths: Vec<String>, output_path: String) -> Result<String, 
     Ok(format!("Created {} with {} file(s) → {}", output_path, count, output_path))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn extract_zip(zip_path: String, destination: String) -> Result<String, String> {
     let count = safe_archive::extract(Path::new(&zip_path), Path::new(&destination))?;
     Ok(format!("Extracted {} file(s) → {}", count, destination))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn copy_items(sources: Vec<String>, destination: String) -> Result<String, String> {
     let dest = Path::new(&destination);
     if sources.len() > 1 && !dest.is_dir() {
@@ -354,7 +355,7 @@ fn get_system_memory() -> Result<String, String> {
 
 // ─── Screenshot Capture ───────────────────────────────────────────
 
-#[tauri::command]
+#[allow(dead_code)]
 fn capture_screenshot() -> Result<String, String> {
     // Capture full screen using xcap or screenshots crate
     // For cross-platform safety, return a placeholder error on unsupported platforms
@@ -378,7 +379,7 @@ fn capture_screenshot() -> Result<String, String> {
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn capture_window_screenshot(_window_id: Option<String>) -> Result<String, String> {
     // Capture a specific window by ID — useful for multi-monitor setups
     capture_screenshot()
@@ -388,7 +389,7 @@ fn capture_window_screenshot(_window_id: Option<String>) -> Result<String, Strin
 
 use std::time::SystemTime;
 
-#[tauri::command]
+#[allow(dead_code)]
 fn get_file_info(path: String) -> Result<String, String> {
     let metadata = fs::metadata(&path).map_err(|e| format!("Cannot stat {}: {}", path, e))?;
 
@@ -432,7 +433,7 @@ fn get_file_info(path: String) -> Result<String, String> {
 
 // ─── Directory Size ────────────────────────────────────────────────
 
-#[tauri::command]
+#[allow(dead_code)]
 fn get_directory_size(path: String) -> Result<String, String> {
     let mut total_size: u64 = 0;
 
@@ -467,7 +468,7 @@ fn get_directory_size(path: String) -> Result<String, String> {
 
 // ─── Batch File Operations ────────────────────────────────────────
 
-#[tauri::command]
+#[allow(dead_code)]
 fn batch_delete(paths: Vec<String>) -> Result<String, String> {
     let mut deleted = Vec::new();
     let mut errors = Vec::new();
@@ -499,7 +500,7 @@ fn batch_delete(paths: Vec<String>) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn batch_rename(pairs: Vec<(String, String)>) -> Result<String, String> {
     let mut renamed = Vec::new();
 
@@ -520,7 +521,7 @@ fn batch_rename(pairs: Vec<(String, String)>) -> Result<String, String> {
 
 // ─── Process Info / Task Manager ──────────────────────────────────
 
-#[tauri::command]
+#[allow(dead_code)]
 fn get_running_processes() -> Result<String, String> {
     let mut sys = System::new_all();
     sys.refresh_processes();
@@ -550,7 +551,7 @@ fn get_running_processes() -> Result<String, String> {
 
 // ─── Disk Usage Per Drive ─────────────────────────────────────────
 
-#[tauri::command]
+#[allow(dead_code)]
 fn get_disk_usage() -> Result<String, String> {
     let mut sys = System::new_all();
     sys.refresh_memory();
@@ -586,7 +587,7 @@ fn get_disk_usage() -> Result<String, String> {
 
 
 
-#[tauri::command]
+#[allow(dead_code)]
 async fn download_file(url: String, dest_path: String) -> Result<String, String> {
     let response = reqwest::get(&url).await.map_err(|e| format!("Download failed: {}", e))?;
 
@@ -610,7 +611,7 @@ async fn download_file(url: String, dest_path: String) -> Result<String, String>
 
 // ─── Process Management ──────────────────────────────────────────────
 
-#[tauri::command]
+#[allow(dead_code)]
 fn kill_process(pid: u32) -> Result<String, String> {
     let mut sys = System::new_all();
     sys.refresh_processes();
@@ -625,7 +626,7 @@ fn kill_process(pid: u32) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn get_system_uptime() -> Result<String, String> {
     let _sys = System::new_all();
     let uptime_secs = System::uptime();
@@ -654,7 +655,7 @@ fn get_system_uptime() -> Result<String, String> {
     serde_json::to_string(&info).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn get_env_vars() -> Result<String, String> {
     let vars: Vec<(String, String)> = std::env::vars().collect();
     #[derive(serde::Serialize)]
@@ -663,7 +664,7 @@ fn get_env_vars() -> Result<String, String> {
     serde_json::to_string(&envs).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn get_system_info() -> Result<String, String> {
     let mut sys = System::new_all();
     sys.refresh_memory();
@@ -707,8 +708,23 @@ fn get_app_version() -> String {
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
-    open::that(&url).map_err(|e| format!("Failed to open URL: {}", e))
+fn open_external_url(window: tauri::WebviewWindow, url: String) -> Result<(), String> {
+    let current = window.url().map_err(|_| "System browser request unavailable.")?;
+    let virtual_scheme = if cfg!(any(windows, target_os = "android")) {
+        let config = window.config().app.windows.iter().find(|config| config.label == "main")
+            .ok_or("System browser request unavailable.")?;
+        Some(if config.use_https_scheme { "https" } else { "http" })
+    } else { None };
+    if !external_browser::allow_invocation(window.label(),window.is_focused().unwrap_or(false),
+        current.scheme(),current.host_str(),current.port(),
+        !current.username().is_empty() || current.password().is_some(),virtual_scheme) {
+        return Err("System browser request unavailable.".into());
+    }
+    let address = external_browser::canonical_http_address(&url)?;
+    // Open the canonical HTTP(S) address in the default browser, not a path
+    // or arbitrary registered protocol. An OS acknowledgement does not
+    // confirm the external page loaded. Never echo raw URL/error details.
+    open::that(address).map_err(|_| "System browser request failed.".into())
 }
 
 // ─── Agent Commands ──────────────────────────────────────────────────
@@ -830,7 +846,7 @@ fn emit_agent_event(
 
 use std::io::{BufReader, BufRead};
 
-#[tauri::command]
+#[allow(dead_code)]
 fn read_file_lines(path: String, start_line: Option<usize>, end_line: Option<usize>) -> Result<String, String> {
     let file = File::open(&path).map_err(|e| format!("Cannot open {}: {}", path, e))?;
     let reader = BufReader::new(file);
@@ -853,7 +869,7 @@ fn read_file_lines(path: String, start_line: Option<usize>, end_line: Option<usi
     Ok(numbered.join("\n"))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn file_hash(path: String, algorithm: String) -> Result<String, String> {
     use std::io::Read;
     use sha2::Digest as Sha2Digest;
@@ -882,7 +898,7 @@ fn file_hash(path: String, algorithm: String) -> Result<String, String> {
     Ok(format!("{}  {}", hash, path))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn pretty_json(input: String) -> Result<String, String> {
     let value: serde_json::Value = serde_json::from_str(&input)
         .map_err(|e| format!("Invalid JSON: {}", e))?;
@@ -890,7 +906,7 @@ fn pretty_json(input: String) -> Result<String, String> {
         .map_err(|e| format!("Formatting failed: {}", e))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn validate_json(input: String) -> Result<String, String> {
     match serde_json::from_str::<serde_json::Value>(&input) {
         Ok(v) => Ok(format!("Valid JSON. Keys: {}", count_keys(&v))),
@@ -906,7 +922,7 @@ fn count_keys(v: &serde_json::Value) -> usize {
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn regex_match(pattern: String, text: String, flags: Option<String>) -> Result<String, String> {
     let mut regex_pattern = pattern.clone();
     if flags.as_deref().unwrap_or("").contains('i') {
@@ -927,7 +943,7 @@ fn regex_match(pattern: String, text: String, flags: Option<String>) -> Result<S
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn generate_password(length: Option<usize>, include_special: Option<bool>) -> Result<String, String> {
     let len = length.unwrap_or(24).min(128);
     let special = include_special.unwrap_or(true);
@@ -958,12 +974,12 @@ fn generate_password(length: Option<usize>, include_special: Option<bool>) -> Re
     Ok(password)
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn generate_uuid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 async fn url_shorten(url: String) -> Result<String, String> {
     let tiny_url = format!("https://tinyurl.com/api-create.php?url={}", url);
     let response = reqwest::get(&tiny_url)
@@ -977,7 +993,7 @@ async fn url_shorten(url: String) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 async fn url_expand(short_url: String) -> Result<String, String> {
     let client = reqwest::Client::new();
     let response = client.head(&short_url)
@@ -988,7 +1004,7 @@ async fn url_expand(short_url: String) -> Result<String, String> {
     Ok(final_url)
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn qr_generate(data: String, size: Option<u32>) -> Result<String, String> {
     let _size = size.unwrap_or(200).min(1000);
     let qr = qrcode::QrCode::new(data.as_bytes())
@@ -1000,7 +1016,7 @@ fn qr_generate(data: String, size: Option<u32>) -> Result<String, String> {
     Ok(image)
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn text_hash(content: String, algorithm: String) -> Result<String, String> {
     use sha2::Digest as Sha2Digest;
     use sha1::Digest as Sha1Digest;
@@ -1021,7 +1037,7 @@ fn text_hash(content: String, algorithm: String) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn base64_encode(content: String, url_safe: Option<bool>) -> Result<String, String> {
     let encoded = base64_encode_impl(content.as_bytes());
     if url_safe.unwrap_or(false) {
@@ -1031,7 +1047,7 @@ fn base64_encode(content: String, url_safe: Option<bool>) -> Result<String, Stri
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn base64_decode(input: String) -> Result<String, String> {
     let padded = pad_base64(&input);
     base64_decode_impl(&padded)
@@ -1092,7 +1108,7 @@ fn base64_decode_impl(input: &str) -> Result<String, String> {
     String::from_utf8(result).map_err(|e| format!("Invalid base64: {}", e))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn text_diff(text_a: String, text_b: String) -> Result<String, String> {
     use similar::{ChangeTag, TextDiff};
 
@@ -1109,7 +1125,7 @@ fn text_diff(text_a: String, text_b: String) -> Result<String, String> {
     Ok(output.join(""))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn word_count(text: String) -> Result<String, String> {
     let lines = text.lines().count();
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -1122,7 +1138,7 @@ fn word_count(text: String) -> Result<String, String> {
     ))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn cron_next_fire(cron_expr: String, count: Option<usize>) -> Result<String, String> {
     let count = count.unwrap_or(5);
     // Very basic cron parser: min hour day month dow
@@ -1198,7 +1214,7 @@ fn field_matches(field: &str, value: i64) -> bool {
     false
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn timezone_convert(utc_timestamp: i64, _from_tz: String, to_tz: String) -> Result<String, String> {
     let dt = chrono::DateTime::from_timestamp(utc_timestamp, 0)
         .ok_or("Invalid timestamp")?;
@@ -1211,7 +1227,7 @@ fn timezone_convert(utc_timestamp: i64, _from_tz: String, to_tz: String) -> Resu
     ))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn color_convert(color: String, target_format: String) -> Result<String, String> {
     // Parse hex, rgb, or hsl input
     let (r, g, b) = parse_color(&color)?;
@@ -1322,7 +1338,7 @@ fn hue_to_rgb(p: f64, q: f64, mut t: f64) -> u8 {
     (255.0 * p) as u8
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn json_schema_validate(schema_str: String, data_str: String) -> Result<String, String> {
     let schema: serde_json::Value = serde_json::from_str(&schema_str)
         .map_err(|e| format!("Invalid schema JSON: {}", e))?;
@@ -1347,7 +1363,7 @@ fn json_schema_validate(schema_str: String, data_str: String) -> Result<String, 
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn url_parse(url_str: String) -> Result<String, String> {
     let url = url::Url::parse(&url_str)
         .map_err(|e| format!("Invalid URL: {}", e))?;
@@ -1362,7 +1378,7 @@ fn url_parse(url_str: String) -> Result<String, String> {
     ))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn slugify(text: String) -> String {
     let s = text.to_lowercase();
     let slug: String = s.chars()
@@ -1375,7 +1391,7 @@ fn slugify(text: String) -> String {
     slug
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn generate_random_int(min_val: Option<i64>, max_val: Option<i64>) -> Result<i64, String> {
     let min = min_val.unwrap_or(0);
     let max = max_val.unwrap_or(i64::MAX);
@@ -1388,7 +1404,7 @@ fn generate_random_int(min_val: Option<i64>, max_val: Option<i64>) -> Result<i64
     Ok(value)
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn generate_random_float(min_val: Option<f64>, max_val: Option<f64>) -> Result<f64, String> {
     use std::time::SystemTime;
     let min = min_val.unwrap_or(0.0);
@@ -1399,7 +1415,7 @@ fn generate_random_float(min_val: Option<f64>, max_val: Option<f64>) -> Result<f
     Ok(min + normalized * (max - min))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn detect_language(text: String) -> Result<String, String> {
     // Simple frequency-based language detection for English, Spanish, French, German
     let lower = text.to_lowercase();
@@ -1445,7 +1461,7 @@ fn detect_language(text: String) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn html_to_text(html: String) -> Result<String, String> {
     let text = html
         .replace("&nbsp;", " ")
@@ -1477,7 +1493,7 @@ fn html_to_text(html: String) -> Result<String, String> {
     Ok(text)
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn text_truncate(text: String, max_length: usize, suffix: Option<String>) -> Result<String, String> {
     let suffix = suffix.unwrap_or_else(|| "...".to_string());
     if text.chars().count() <= max_length {
@@ -1487,7 +1503,7 @@ fn text_truncate(text: String, max_length: usize, suffix: Option<String>) -> Res
     Ok(format!("{}{}", truncated, suffix))
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn number_base_convert(input: String, from_base: u32, to_base: u32) -> Result<String, String> {
     let value = u64::from_str_radix(&input.replace("0x", "").replace("0b", "").replace("0o", ""), from_base)
         .map_err(|_| format!("Cannot parse '{}' as base {}", input, from_base))?;
@@ -1510,7 +1526,7 @@ use enigo::{
     Enigo, Key, Settings, Keyboard, Mouse, Direction, Button, Axis, Coordinate,
 };
 
-#[tauri::command]
+#[allow(dead_code)]
 fn mouse_move(x: i32, y: i32) -> Result<(), String> {
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| e.to_string())?;
@@ -1518,7 +1534,7 @@ fn mouse_move(x: i32, y: i32) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn mouse_click(button: String) -> Result<(), String> {
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
     let btn = match button.as_str() {
@@ -1530,7 +1546,7 @@ fn mouse_click(button: String) -> Result<(), String> {
     enigo.button(btn, Direction::Click).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn mouse_scroll(clicks: i32, direction: String) -> Result<(), String> {
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
     let length = match direction.as_str() {
@@ -1541,7 +1557,7 @@ fn mouse_scroll(clicks: i32, direction: String) -> Result<(), String> {
     enigo.scroll(length, Axis::Vertical).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn keyboard_type(text: String) -> Result<(), String> {
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| e.to_string())?;
@@ -1549,7 +1565,7 @@ fn keyboard_type(text: String) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+#[allow(dead_code)]
 fn keyboard_shortcut(
     key: String,
     modifiers: Vec<String>,
@@ -1641,92 +1657,28 @@ fn main() {
                 output.reset_window();
             }
         })
+        // Least-privilege desktop IPC: every exposed command has a current,
+        // intentional consumer. Legacy OS-wide file, desktop/Enigo, SQL,
+        // process, download, and native duplicate utility implementations stay
+        // internal until an independently reviewed scoped feature needs them.
+        // Renderer-only ToolRegistry and UI approvals are not the OS boundary.
         .invoke_handler(tauri::generate_handler![
             native_window_preview::capture_native_window_preview,
             native_window_preview::native_window_preview_state,
-            // Database
-            db_init,
-            db_execute,
-            query_database,
-            // File system
-            read_file,
-            write_file,
-            list_directory,
-            // File archive
-            create_zip,
-            extract_zip,
-            copy_items,
-            // File operations
-            get_file_info,
-            get_directory_size,
-            batch_delete,
-            batch_rename,
-            // System info
             get_system_memory,
-            get_running_processes,
-            get_disk_usage,
-            get_system_uptime,
-            get_env_vars,
-            get_system_info,
-            kill_process,
-            // Screenshot
-            capture_screenshot,
-            capture_window_screenshot,
-            // Network
-            download_file,
-            // System
             get_app_version,
             open_external_url,
-            // Cursor / Mouse / Keyboard
-            mouse_move,
-            mouse_click,
-            mouse_scroll,
-            keyboard_type,
-            keyboard_shortcut,
-            // Scoped output files
             workspace_output::workspace_pick_output,
             workspace_output::workspace_revoke_output,
             workspace_output::workspace_create_new_text,
-            // Agent
             agent_start,
             agent_abort,
             is_agent_running,
             emit_agent_event,
-            // Vault
             vault_set,
             vault_has,
             vault_get,
             vault_delete,
-            // Utility
-            read_file_lines,
-            file_hash,
-            pretty_json,
-            validate_json,
-            regex_match,
-            generate_password,
-            generate_uuid,
-            slugify,
-            word_count,
-            text_truncate,
-            text_hash,
-            base64_encode,
-            base64_decode,
-            text_diff,
-            detect_language,
-            html_to_text,
-            number_base_convert,
-            json_schema_validate,
-            url_parse,
-            // Network / external
-            url_shorten,
-            url_expand,
-            // Advanced
-            qr_generate,
-            cron_next_fire,
-            timezone_convert,
-            color_convert,
-            generate_random_int,
-            generate_random_float,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

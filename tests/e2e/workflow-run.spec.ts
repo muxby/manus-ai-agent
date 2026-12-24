@@ -357,3 +357,70 @@ test('clean up a local line list with ordered approval, deny and fresh rerun', a
   expect(posts).toEqual([]);
   expect(external).toEqual([]);
 });
+
+
+test('configure a literal line filter, deny and rerun, persist only its diagram configuration', async ({ page }) => {
+  const posts: string[]=[];
+  page.on('request',req=>{if(req.method()==='POST')posts.push(req.url())});
+  await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
+  await page.addInitScript(()=>{
+    if(localStorage.getItem('manus-workflow-draft')!==null)return;
+    localStorage.setItem('manus-workflow-draft',JSON.stringify({version:1,nodes:[
+      {id:'input',type:'UserMessage',position:{x:100,y:50},data:{label:'Text input'}},
+      {id:'filter',type:'FilterLines',position:{x:100,y:150},data:{label:'Keep matching lines',filterLiteral:''}},
+    ],edges:[{id:'match',source:'input',target:'filter'}]}));
+  });
+  await page.goto(url);
+  await page.getByRole('button',{name:/skip setup/i}).click();
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(page.getByRole('complementary',{name:'Step Library'}).getByRole('button',{name:'Add Keep matching lines',exact:true})).toBeVisible();
+  const nodes=page.locator('.react-flow__node');
+  await expect(nodes.getByText('Keep matching lines',{exact:true})).toHaveCount(1);
+  const literal=page.getByRole('textbox',{name:'Matching literal 1',exact:true});
+  const input=page.getByLabel('Input text',{exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const output=page.getByLabel('Final text',{exact:true});
+  const permission=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  await input.fill('private-run-canary [x].*  \n[x] not literal\n[x].* two\n[X].*');
+  await expect(run).toBeDisabled();
+  await expect(page.getByText(/Configure each Keep matching lines/)).toBeVisible();
+  await literal.fill('[x].*');
+  await expect(run).toBeEnabled();
+  for(const deny of [true,false]){
+    await run.click();
+    await expect(permission.getByText('Workflow.filterLines',{exact:true})).toBeVisible();
+    await expect(permission.getByText(/Matching literal: "\[x\]\.\*"\./)).toBeVisible();
+    await expect(permission).not.toContainText('private-run-canary');
+    await expect(permission.getByRole('button',{name:/^Allow always/})).toHaveCount(0);
+    await expect(output).toHaveCount(0);
+    await permission.getByRole('button',{name:deny?/^Deny/:/^Allow once/}).click();
+    if(deny){
+      await expect(page.getByText('Permission denied. Nothing was run.')).toBeVisible();
+      await expect(output).toHaveCount(0);
+    }else{
+      await expect.poll(()=>output.textContent()).toBe('private-run-canary [x].*  \n[x].* two');
+    }
+  }
+  await literal.fill('not a match');
+  await expect(output).toHaveCount(0);
+  await page.getByRole('button',{name:'Undo',exact:true}).click();
+  await expect(literal).toHaveValue('[x].*');
+  await expect(output).toHaveCount(0);
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
+  expect(saved).toContain('"filterLiteral":"[x].*"');
+  expect(saved).not.toContain('private-run-canary');
+  await page.getByRole('button',{name:'Transfer diagram',exact:true}).click();
+  const transfer=page.getByRole('dialog',{name:'Transfer diagram',exact:true});
+  const exported=await transfer.getByLabel('Diagram JSON').inputValue();
+  expect(exported).toContain('"filterLiteral": "[x].*"');
+  expect(exported).not.toContain('private-run-canary');
+  await transfer.getByRole('button',{name:'Close',exact:true}).click();
+  await page.reload();
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(literal).toHaveValue('[x].*');
+  await expect(input).toHaveValue('');
+  await expect(output).toHaveCount(0);
+  await expect(run).toBeDisabled();
+  expect(posts).toEqual([]);
+});

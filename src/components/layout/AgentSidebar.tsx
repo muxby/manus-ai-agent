@@ -23,14 +23,15 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useNativeMemory } from '../../hooks/useNativeMemory';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import { useSessionSearch } from '../../hooks/useSessionSearch';
+import { sessionTagOptions, validateSessionTitle } from '../../lib/sessionPresentation';
 import { SessionContextMenu } from './SessionContextMenu';
 import { ConfirmDialog, PromptDialog } from '../ui/SessionDialogs';
 import { ExportDialog } from '../Export/ExportDialog';
 import { snapshotTranscript, type TranscriptExport } from '../../lib/sessionTranscriptExport';
 import { useTranscriptStore } from '../../store/useTranscriptStore';
 import { sessionHasPendingTasks, useTaskQueueStore } from '../../store/useTaskQueueStore';
-import { SessionFolders } from './SessionFolders';
-import { SessionFolder } from './SessionFolders';
+import { SessionFolders, MoveSessionFolderDialog } from './SessionFolders';
+import { sessionIdsForFolder, type FolderSelection } from '../../lib/sessionFolders';
 
 /** 2481 -> "2.5K", 1_250_000 -> "1.3M". Keeps the footer readout to a fixed width. */
 function formatTokenCount(tokens: number): string {
@@ -57,6 +58,7 @@ const SessionItem = React.memo(({
 
   return (
     <div
+      data-session-id={session.id}
       onClick={handleClick}
       onContextMenu={handleContext}
       className={`
@@ -115,23 +117,31 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   onShowPromptLibrary,
   onShowTemplates,
 }) => {
-  const { sessions, currentSessionId, setCurrentSession, addSession, updateSession, toggleSessionFavorite, status } = useAgentStore();
+  const { sessions, currentSessionId, setCurrentSession, addSession, renameSession, copySessionLabels, toggleSessionFavorite, status } = useAgentStore();
   const { flags } = useFeatureFlags();
   const costRecords = useCostStore((state) => state.records);
   const modelConfig = useSettingsStore((state) => state.modelConfig);
   const [searchQuery, setSearchQuery] = useState('');
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState<AgentSession['status'] | 'all'>('all');
+  const [selectedTags,setSelectedTags]=useState<string[]>([]);
+  const [showAllTags,setShowAllTags]=useState(false);
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [isPending, startTransition] = useTransition();
   const memUsage = useNativeMemory();
-  const [folders, setFolders] = useState<SessionFolder[]>([]);
+  const folders=useAgentStore(state=>state.sessionFolders);
+  const [folderSelection,setFolderSelection]=useState<FolderSelection>('all');
+  const [folderMoveTarget,setFolderMoveTarget]=useState<string|null>(null);
+  useEffect(()=>{if(!flags.enableSessionFolders){setFolderMoveTarget(null);setFolderSelection('all');}},[flags.enableSessionFolders]);
+  const folderIds=useMemo(()=>flags.enableSessionFolders?sessionIdsForFolder(folders,sessions,folderSelection):undefined,
+    [flags.enableSessionFolders,folders,sessions,folderSelection]);
 
   // Context menu state
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; session: AgentSession } | null>(null);
 
   // Rename/delete run through in-app dialogs — `prompt()` is a no-op in WebView2.
   const [renameTarget, setRenameTarget] = useState<AgentSession | null>(null);
+  const [renameError,setRenameError]=useState('');
   const [deleteTarget, setDeleteTarget] = useState<AgentSession | null>(null);
   const [deleteError, setDeleteError] = useState('');
   const deleteSessionBusy = useTaskQueueStore(state => !!deleteTarget && sessionHasPendingTasks(state.tasks, deleteTarget.id)) ||
@@ -143,7 +153,14 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   const { grouped, filteredCount, totalCount } = useSessionSearch(deferredSearchQuery, {
     favoriteOnly,
     status: statusFilter,
+    tags: selectedTags,
+    sessionIds: folderIds,
   });
+  const tagOptions=useMemo(()=>sessionTagOptions(sessions),[sessions]);
+  const visibleTags=tagOptions.filter((tag,index)=>showAllTags||index<6||selectedTags.includes(tag.key));
+  // A deleted last session must not silently clear a selected filter.
+  const staleTags=selectedTags.filter(key=>!tagOptions.some(tag=>tag.key===key)).map(key=>({key,label:key,count:0}));
+  const filtersActive=favoriteOnly||statusFilter!=='all'||!!searchQuery.trim()||selectedTags.length>0||(flags.enableSessionFolders&&folderSelection!=='all');
   const favoriteCount = useMemo(() => sessions.filter(session => session.favorite).length, [sessions]);
 
   // Cumulative saved counts never imply the current model's context fill.
@@ -188,7 +205,10 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
 
   const handleContextAction = useCallback((actionId: string) => {
     if (!contextMenu) return;
-    const session = contextMenu.session;
+    // The menu can outlive a rename/delete. Resolve the actual selected ID
+    // again before an edit, copy, export, or delete, not its captured title.
+    const session=useAgentStore.getState().sessions.find(item=>item.id===contextMenu.session.id);
+    if(!session){setContextMenu(null);return;}
 
     switch (actionId) {
       case 'favorite': {
@@ -196,24 +216,22 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         break;
       }
       case 'rename': {
+        setRenameError('');
         setRenameTarget(session);
         break;
       }
       case 'duplicate': {
-        const newId = `session_${Date.now()}`;
-        addSession({
-          id: newId,
-          title: `${session.title} (copy)`,
-          status: 'idle',
-          timestamp: Date.now(),
-          tags: session.tags,
-          favorite: false,
-        });
+        const newId=copySessionLabels(session.id);
+        if(newId)setCurrentSession(newId);
         break;
       }
       case 'export': {
         const messages = useTranscriptStore.getState().messagesBySession;
         setExportData(snapshotTranscript(session, Object.hasOwn(messages, session.id) ? messages[session.id] : []));
+        break;
+      }
+      case 'folder': {
+        if(flags.enableSessionFolders)setFolderMoveTarget(session.id);
         break;
       }
       case 'delete': {
@@ -223,7 +241,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
       }
     }
     setContextMenu(null);
-  }, [contextMenu, addSession, toggleSessionFavorite]);
+  }, [contextMenu, copySessionLabels, setCurrentSession, toggleSessionFavorite,flags.enableSessionFolders]);
 
   const parentRef = useRef<HTMLDivElement>(null);
 
@@ -255,6 +273,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           <input
             type="text"
             placeholder="Search sessions..."
+            aria-label="Search session titles and tags"
             className="w-full bg-bg-tertiary border border-border-subtle focus:border-accent-purple/40 outline-none rounded-lg py-2 pl-9 pr-4 text-xs text-text-secondary transition-all"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -263,12 +282,14 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
 
         <div className="flex items-center justify-between gap-2 text-[10px] text-text-tertiary">
           <span>{filteredCount} of {totalCount} sessions</span>
-          {(favoriteOnly || statusFilter !== 'all' || searchQuery.trim()) && (
+          {filtersActive && (
             <button
               onClick={() => {
                 setFavoriteOnly(false);
                 setStatusFilter('all');
                 setSearchQuery('');
+                setSelectedTags([]);
+                setFolderSelection('all');
               }}
               className="font-medium text-accent-purple hover:text-accent-purple/80"
               type="button"
@@ -281,6 +302,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         <div className="flex flex-wrap gap-1.5">
           <button
             onClick={() => setFavoriteOnly(prev => !prev)}
+            aria-pressed={favoriteOnly}
             className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
               favoriteOnly
                 ? 'border-amber-300/50 bg-amber-300/10 text-amber-300'
@@ -300,6 +322,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
             <button
               key={filter.id}
               onClick={() => setStatusFilter(filter.id as AgentSession['status'] | 'all')}
+              aria-pressed={statusFilter===filter.id}
               className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
                 statusFilter === filter.id
                   ? 'border-accent-purple/50 bg-accent-purple/20 text-accent-purple'
@@ -312,41 +335,39 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           ))}
         </div>
 
-        {/* Tags */}
-        <div className="flex flex-wrap gap-1.5 mt-2">
-          {['Research', 'Coding', 'Writing', 'Analysis', 'Automation'].map(tag => (
-            <button
-              key={tag}
-              onClick={() => setSearchQuery(prev => prev.includes(tag) ? prev.replace(tag, '').trim() : `${prev} ${tag}`.trim())}
-              className={`px-2 py-0.5 text-[10px] font-medium rounded-full border transition-colors ${
-                searchQuery.includes(tag)
-                  ? 'bg-accent-purple/20 text-accent-purple border-accent-purple/50'
-                  : 'bg-bg-tertiary text-text-tertiary border-border-subtle hover:text-text-secondary hover:border-accent-purple/30'
-              }`}
-            >
-              {tag}
-            </button>
-          ))}
-        </div>
+        {/* Actual stored tags are independent exact filters; all selected
+            tags must match, along with the separate title/tag search text. */}
+        {(tagOptions.length>0||staleTags.length>0) && (
+          <div className="flex flex-wrap gap-1.5 mt-2" role="group" aria-label="Session tag filters">
+            {[...visibleTags,...staleTags].map(tag => (
+              <button
+                key={tag.key}
+                type="button"
+                aria-label={`Filter by tag ${tag.label}`}
+                aria-pressed={selectedTags.includes(tag.key)}
+                title={`${tag.count} matching saved sessions`}
+                onClick={()=>setSelectedTags(prev=>prev.includes(tag.key)?prev.filter(key=>key!==tag.key):[...prev,tag.key])}
+                className={`px-2 py-0.5 text-[10px] font-medium rounded-full border transition-colors ${
+                  selectedTags.includes(tag.key)
+                    ? 'bg-accent-purple/20 text-accent-purple border-accent-purple/50'
+                    : 'bg-bg-tertiary text-text-tertiary border-border-subtle hover:text-text-secondary hover:border-accent-purple/30'
+                }`}
+              >
+                {tag.label}
+              </button>
+            ))}
+            {tagOptions.length>6 && <button type="button" aria-expanded={showAllTags}
+              className="px-1 text-[10px] text-text-tertiary hover:text-text-secondary"
+              onClick={()=>setShowAllTags(value=>!value)}>{showAllTags?'Fewer tags':'More tags'}</button>}
+          </div>
+        )}
       </div>
 
-      {/* Session Folders */}
-      {flags.enableSessionFolders && folders.length > 0 && (
-        <div className="border-t border-border-subtle/50 mt-2 pt-2">
-          <SessionFolders
-            folders={folders}
-            onFoldersChange={setFolders}
-            onMoveSession={(sessionId, folderId) => {
-              setFolders(prev => prev.map(f => ({
-                ...f,
-                sessionIds: folderId === f.id
-                  ? [...f.sessionIds.filter(id => id !== sessionId), sessionId]
-                  : f.sessionIds.filter(id => id !== sessionId)
-              })));
-            }}
-            currentSessionId={currentSessionId}
-            onSelectSession={setCurrentSession}
-          />
+      {/* Session folders constrain the same search/date list. Empty folders
+          and the first creation action are visible, not gated on membership. */}
+      {flags.enableSessionFolders&&(
+        <div className="border-t border-border-subtle/50 shrink-0 overflow-y-auto max-h-[40%]">
+          <SessionFolders selection={folderSelection} onSelect={setFolderSelection}/>
         </div>
       )}
 
@@ -404,7 +425,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           <div className="flex flex-col items-center justify-center p-8 opacity-20 text-center">
             <Zap size={32} className="mb-2" />
             <span className="text-xs uppercase tracking-widest font-bold">
-              {searchQuery ? 'No matches' : 'No sessions'}
+              {filtersActive ? 'No matches' : 'No sessions'}
             </span>
           </div>
         )}
@@ -504,9 +525,12 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         x={contextMenu?.x ?? 0}
         y={contextMenu?.y ?? 0}
         visible={!!contextMenu}
+        showFolderAction={flags.enableSessionFolders}
         onClose={() => setContextMenu(null)}
         onAction={handleContextAction}
       />
+
+      {flags.enableSessionFolders&&<MoveSessionFolderDialog sessionId={folderMoveTarget} onClose={()=>setFolderMoveTarget(null)}/>}
 
       <PromptDialog
         open={!!renameTarget}
@@ -514,11 +538,15 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         label="Give this session a name you'll recognize later."
         initialValue={renameTarget?.title ?? ''}
         confirmLabel="Rename"
+        validateValue={value=>{const result=validateSessionTitle(value);return result.ok===false?result.error:undefined;}}
+        error={renameError}
         onConfirm={(title) => {
-          if (renameTarget) updateSession(renameTarget.id, { title });
-          setRenameTarget(null);
+          if (!renameTarget)return;
+          const result=renameSession(renameTarget.id,title);
+          if(result.ok===false){setRenameError(result.error);return;}
+          setRenameTarget(null);setRenameError('');
         }}
-        onCancel={() => setRenameTarget(null)}
+        onCancel={() => {setRenameTarget(null);setRenameError('');}}
       />
 
       <ConfirmDialog

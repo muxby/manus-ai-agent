@@ -169,6 +169,102 @@ def verify_webview(driver):
         raise RuntimeError("Only the single installed Manus WebView may receive renderer actions")
 
 
+def assert_retired_native_ipc(driver):
+    """Real installed-WebView rejection test; never call a legacy implementation.
+
+    All listed legacy handlers had at least one nonoptional command argument.
+    Supplying *none* is intentional: even accidental registration must fail
+    before the Rust body. An argument error does NOT pass this assertion.
+    Never include previously no-argument or all-optional commands here.
+    Those (including environment, process inventory and screenshot APIs) are
+    checked only by the static registry allowlist regression.
+    """
+    hosted_only()
+    verify_webview(driver)
+    required_argument_commands = [
+        "db_init", "db_execute", "query_database",
+        "read_file", "write_file", "list_directory", "create_zip", "extract_zip",
+        "copy_items", "get_file_info", "get_directory_size", "batch_delete", "batch_rename",
+        "download_file", "kill_process", "read_file_lines", "file_hash",
+        "url_shorten", "url_expand",
+        "mouse_move", "mouse_click", "mouse_scroll", "keyboard_type", "keyboard_shortcut",
+    ]
+    result = driver.execute_async_script("""
+      const commands = arguments[0];
+      const done = arguments[arguments.length - 1];
+      const bridge = window.__TAURI_INTERNALS__;
+      const timer = setTimeout(() => done({category:'timeout'}), 10000);
+      const finish = result => { clearTimeout(timer); done(result); };
+      if (typeof bridge?.invoke !== 'function') {
+        finish({category:'missing-bridge'}); return;
+      }
+      (async () => {
+        // Positive sentinels rule out a disconnected bridge masquerading as
+        // command rejection; never request an environment or file value.
+        const before = await bridge.invoke('get_app_version');
+        if (typeof before !== 'string' || !/^\\d+\\.\\d+\\.\\d+$/.test(before)) {
+          return {category:'invalid-version-sentinel'};
+        }
+        const appVersion = await bridge.invoke('plugin:app|version', {});
+        if (appVersion !== before) return {category:'invalid-core-version-sentinel'};
+        let aclDenied = 0;
+        let unknown = 0;
+        for (const command of commands) {
+          try {
+            await bridge.invoke(command, {});
+            return {category:'unexpected-success'};
+          } catch (error) {
+            const message = String(error);
+            // A missing argument means registration still exists; fail without
+            // ever supplying that argument. Do not echo arbitrary error data.
+            if (message === 'Command ' + command + ' not allowed by ACL') {
+              aclDenied++;
+            } else if (message === 'Command ' + command + ' not found') {
+              unknown++;
+            } else {
+              return {category:'not-expected-command-rejection'};
+            }
+          }
+        }
+        // Unknown commands establish lack of registration, not effective ACL.
+        // Require positive evidence of the new explicit app ACL too.
+        if (!aclDenied) return {category:'app-acl-not-observed'};
+        let coreAclDenied = 0;
+        for (const command of ['plugin:event|emit', 'plugin:event|emit_to']) {
+          try {
+            // Both former core default permissions require an event name.
+            // Never supply it or a payload, so regression cannot emit anything.
+            await bridge.invoke(command, {});
+            return {category:'unexpected-core-event-success'};
+          } catch (error) {
+            if (String(error) !== 'Command ' + command + ' not allowed by ACL') {
+              return {category:'core-event-acl-not-observed'};
+            }
+            coreAclDenied++;
+          }
+        }
+        const after = await bridge.invoke('get_app_version');
+        const afterCore = await bridge.invoke('plugin:app|version', {});
+        return before === after && appVersion === afterCore
+          ? {category:'passed', rejected:aclDenied+unknown, aclDenied, unknown, coreAclDenied}
+          : {category:'version-sentinel-changed'};
+      })().then(finish, () => finish({category:'bridge-error'}));
+    """, required_argument_commands)
+    verify_webview(driver)
+    if (not isinstance(result, dict) or result.get("category") != "passed"
+            or result.get("rejected") != len(required_argument_commands)
+            or type(result.get("aclDenied")) is not int or not 1 <= result["aclDenied"] <= len(required_argument_commands)
+            or type(result.get("unknown")) is not int or result["unknown"] != len(required_argument_commands) - result["aclDenied"]
+            or result.get("coreAclDenied") != 2):
+        raise RuntimeError("Installed native legacy IPC or explicit ACL did not fail closed")
+    return {
+        "retired": result["rejected"],
+        "app_acl_denied": result["aclDenied"],
+        "unknown": result["unknown"],
+        "core_event_acl_denied": result["coreAclDenied"],
+    }
+
+
 def configure_fixture(driver):
     from selenium.webdriver.support.select import Select
     verify_webview(driver)

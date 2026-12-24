@@ -1,6 +1,7 @@
 import { globalRegistry } from '../../tools/registry';
 import { getWorkflowTextTool, MAX_WORKFLOW_INPUT } from '../../tools/workflowTextTools';
 import type { WorkflowGraph } from './workflowDraft';
+import { keepWorkflowMatchingLines, MAX_WORKFLOW_LITERAL, validWorkflowLiteral } from '../../lib/workflowLiteral';
 
 export { MAX_WORKFLOW_INPUT };
 export const MAX_WORKFLOW_STEPS = 6;
@@ -9,13 +10,14 @@ const toolNames = {
   NormalizeWhitespace: 'Workflow.normalizeWhitespace',
   TrimNonblankLines: 'Workflow.trimNonblankLines',
   DeduplicateLines: 'Workflow.deduplicateLines',
+  FilterLines: 'Workflow.filterLines',
   CreateSlug: 'Utility.slugify',
   ToolCall: 'Utility.wordCount',
   JoinText: 'Workflow.joinText',
 } as const;
 
 type TransformKind = keyof typeof toolNames;
-type Step = { id: string; parents: readonly string[]; name: (typeof toolNames)[TransformKind]; label: string };
+type Step = { id: string; parents: readonly string[]; name: (typeof toolNames)[TransformKind]; label: string; literal?: string };
 type Plan = { root: string; steps: readonly Step[]; leaves: readonly string[]; problem?: never }
   | { steps?: never; problem: string };
 
@@ -30,7 +32,13 @@ function compileTextWorkflow(graph: WorkflowGraph): Plan {
     return { problem: 'Use at most ' + MAX_WORKFLOW_STEPS + ' steps after Text input.' };
   }
   if (graph.nodes.some(node => node.type !== 'UserMessage' && !isTransform(node.type))) {
-    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Create slug, Join text, and Word count can run.' };
+    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Keep matching lines, Create slug, Join text, and Word count can run.' };
+  }
+  if (graph.nodes.some(node => node.type !== 'FilterLines' && node.data && Object.hasOwn(node.data, 'filterLiteral'))) {
+    return { problem: 'A matching literal belongs only to a Keep matching lines step.' };
+  }
+  if (graph.nodes.some(node => node.type === 'FilterLines' && !validWorkflowLiteral(node.data?.filterLiteral))) {
+    return { problem: `Configure each Keep matching lines step with a nonempty single-line literal of at most ${MAX_WORKFLOW_LITERAL} characters.` };
   }
   const starts = graph.nodes.filter(node => node.type === 'UserMessage');
   if (starts.length !== 1 || graph.nodes.length < 2) return { problem: 'Use exactly one Text input and at least one text step.' };
@@ -95,7 +103,8 @@ function compileTextWorkflow(graph: WorkflowGraph): Plan {
       const name = toolNames[kind];
       const tool = getWorkflowTextTool(name);
       if (!tool) return { problem: 'This build does not include one of the workflow tools.' };
-      steps.push({ id, parents: inputs, name, label: tool.label });
+      const literal = kind === 'FilterLines' ? byId.get(id)!.data.filterLiteral : undefined;
+      steps.push({ id, parents: inputs, name, label: tool.label, ...(literal !== undefined ? { literal } : {}) });
       if (!next.length) leaves.push(id);
     }
     for (const child of next) {
@@ -162,7 +171,7 @@ export function startTextWorkflow(
         if (signal.aborted) return { status: 'cancelled' };
         const first = values.get(step.parents[0]);
         if (!first || first.status !== 'text') return { status: 'failed', message: 'A branch dependency is missing text.' };
-        let input: { text: string } | { first: string; second: string };
+        let input: { text: string } | { text: string; literal: string } | { first: string; second: string };
         if (step.name === 'Workflow.joinText') {
           const second = values.get(step.parents[1]);
           if (step.parents.length !== 2 || !second || second.status !== 'text') {
@@ -174,7 +183,10 @@ export function startTextWorkflow(
           input = { first: first.output, second: second.output };
         } else {
           if (step.parents.length !== 1) return { status: 'failed', message: 'A text step needs exactly one parent.' };
-          input = { text: first.output };
+          if (step.name === 'Workflow.filterLines') {
+            if (!validWorkflowLiteral(step.literal)) return { status: 'failed', message: 'The filter literal is invalid.' };
+            input = { text: first.output, literal: step.literal };
+          } else input = { text: first.output };
         }
         onStep({ step: index + 1, total: steps.length, label: step.label });
         const result = await globalRegistry.execute(step.name, input, {
@@ -202,6 +214,9 @@ export function startTextWorkflow(
           }
           if ('first' in input && result.output !== input.first + '\n' + input.second) {
             return { status: 'failed', message: 'Join text returned an unexpected ordered result.' };
+          }
+          if ('literal' in input && result.output !== keepWorkflowMatchingLines(input.text, input.literal)) {
+            return { status: 'failed', message: 'Keep matching lines returned an unexpected result.' };
           }
           value = { status: 'text', output: result.output };
         }

@@ -10,6 +10,11 @@
     "devUrl": "http://127.0.0.1:1420",
     "frontendDist": "../dist"
   },
+  "bundle": {
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  },
   "app": {
     "windows": [
       {
@@ -28,6 +33,7 @@
       }
     ],
     "security": {
+      "capabilities": ["default"],
       "csp": null
     }
   }

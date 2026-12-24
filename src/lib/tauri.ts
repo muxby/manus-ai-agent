@@ -114,13 +114,6 @@ export async function write_clipboard_text(args: { content: string }): Promise<v
   }
 }
 
-export async function read_clipboard_text(): Promise<string> {
-  if (navigator.clipboard) {
-    return navigator.clipboard.readText();
-  }
-  return '';
-}
-
 // Archive operations
 export const archive = {
   async createZip(sources: string[], output: string): Promise<string> {
