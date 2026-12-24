@@ -20,6 +20,45 @@ const NormalizeTextTool: Tool = {
   },
 };
 
+// Use the same explicit line boundary convention in both list operations.
+const lines = (text: string) => text.split(/\r\n?|\n/u);
+
+const TrimNonblankLinesTool: Tool = {
+  name: 'Workflow.trimNonblankLines',
+  category: 'System',
+  description: 'Trim whitespace at both ends of every line and remove blank lines. Normalize CRLF/CR to LF.',
+  requiresConfirmation: true,
+  isDestructive: false,
+  schema: {
+    type: 'object',
+    properties: { text: { type: 'string', maxLength: MAX_WORKFLOW_INPUT } },
+    required: ['text'],
+    additionalProperties: false,
+  },
+  async execute(input: { text: string }) {
+    const output = lines(input.text).map(line => line.trim()).filter(line => line.length > 0).join('\n');
+    return { success: true, output, duration_ms: 0 };
+  },
+};
+
+const DeduplicateLinesTool: Tool = {
+  name: 'Workflow.deduplicateLines',
+  category: 'System',
+  description: 'Remove exact duplicate lines, preserving the first occurrence and original order. Case and whitespace matter; blank lines are ordinary lines. Normalize CRLF/CR to LF.',
+  requiresConfirmation: true,
+  isDestructive: false,
+  schema: {
+    type: 'object',
+    properties: { text: { type: 'string', maxLength: MAX_WORKFLOW_INPUT } },
+    required: ['text'],
+    additionalProperties: false,
+  },
+  async execute(input: { text: string }) {
+    const output = [...new Set(lines(input.text))].join('\n');
+    return { success: true, output, duration_ms: 0 };
+  },
+};
+
 const JoinTextTool: Tool = {
   name: 'Workflow.joinText',
   category: 'System',
@@ -67,6 +106,10 @@ export function prepareWorkflowTextInput(name: string, input: unknown): Workflow
 const work = [
   { tool: NormalizeTextTool, label: 'Normalize whitespace', permission: 'workflow:normalize-whitespace',
     action: 'normalize whitespace in this workflow’s text locally' },
+  { tool: TrimNonblankLinesTool, label: 'Trim nonblank lines', permission: 'workflow:trim-nonblank-lines',
+    action: 'trim each line and remove blank lines from this workflow’s text locally, using LF line breaks' },
+  { tool: DeduplicateLinesTool, label: 'Remove duplicate lines', permission: 'workflow:deduplicate-lines',
+    action: 'remove exact duplicate lines from this workflow’s text locally, preserving first occurrence and order; case and whitespace matter, including blank lines' },
   { tool: SlugifyTool, label: 'Create slug', permission: 'workflow:slugify',
     action: 'create a slug from this workflow’s text locally' },
   { tool: JoinTextTool, label: 'Join text', permission: 'workflow:join-text',

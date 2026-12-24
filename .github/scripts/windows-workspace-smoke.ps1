@@ -27,11 +27,20 @@ $ae=[Windows.Automation.AutomationElement]
 $scope=[Windows.Automation.TreeScope]
 $head=(git rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $head -notmatch '^[0-9a-f]{40}$') { throw 'Exact checkout not verified.' }
+if ($env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:MANUS_NATIVE_WINDOWS_WORKSPACE -cne 'true' -or
+    -not (Test-Path -LiteralPath $env:GITHUB_EVENT_PATH -PathType Leaf)) { throw 'Workspace acceptance requires the explicit owned draft event.' }
+$event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+if ($event.action -cnotin @('opened','synchronize') -or $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
+    $event.pull_request.number -ne 26 -or $event.pull_request.draft -ne $true -or $event.pull_request.base.ref -cne 'main' -or
+    [long]($event.repository.id) -le 0 -or $event.pull_request.head.repo.id -ne $event.repository.id -or
+    $event.pull_request.head.repo.full_name -cne $event.repository.full_name -or
+    $event.pull_request.head.ref -cne 'manus-sprint-native-windows-workspace-v2-20261224' -or
+    $event.pull_request.head.sha -cne $head) { throw 'Unexpected workspace draft scope or source revision.' }
 $report=[ordered]@{source_commit=$head;installed_executable_sha256=(Get-FileHash -LiteralPath $InstalledExe -Algorithm SHA256).Hash;
   method='installed NSIS WebView2; owned UIA; scripted loopback model (not AI inference)';status='running';phase='start';passed=@()}
 $evidencePath=Join-Path (Resolve-Path 'native-smoke-evidence').Path 'windows-workspace-fixture.json'
 $fixtureState=Join-Path $workRoot 'workspace-fixture-state.json'
-$fixture=$null; $script:dialogProcess=$null
+$fixture=$null; $script:dialogProcess=$null; $script:dialogProbePath=$null; $script:dialogAction=$null
 $writeFolder=Join-Path $tempRoot ('manus-workspace-output-'+[Guid]::NewGuid().ToString('N'))
 $readFolder=Join-Path $tempRoot ('manus-workspace-output-'+[Guid]::NewGuid().ToString('N'))
 $file=Join-Path $writeFolder 'fixture-created.txt'
@@ -176,21 +185,57 @@ function Start-OwnedDialog([string]$action,[string]$target='', [string]$text='',
                            [string]$expected='none',[string]$baseline='') {
   if ($script:dialogProcess -and -not $script:dialogProcess.HasExited) { throw 'Previous owned dialog operation still active.' }
   function Quote([string]$value) { "'" + $value.Replace("'","''") + "'" }
+  $script:dialogProbePath=Join-Path $workRoot ('dialog-evidence-'+[Guid]::NewGuid().ToString('N')+'.json')
+  $script:dialogAction=$action
   $command='& '+(Quote (Join-Path $PSScriptRoot 'workspace-native-dialog.ps1'))+
-      ' -OwnerPid '+$OwnerPid+' -InstalledExe '+(Quote $InstalledExe)+' -Action '+(Quote $action)+
-      ' -Target '+(Quote $target)+' -Text '+(Quote $text)+
+      ' -OwnerPid '+$OwnerPid+' -OwnerHwnd '+($hwnd.ToInt64())+' -InstalledExe '+(Quote $InstalledExe)+' -Action '+(Quote $action)+
+      ' -EvidencePath '+(Quote $script:dialogProbePath)+' -Target '+(Quote $target)+' -Text '+(Quote $text)+
       ' -ExpectedFileState '+(Quote $expected)+' -BaselineBase64 '+(Quote $baseline)
   $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
   $script:dialogProcess=Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded" -PassThru -WindowStyle Hidden
   $report.native_dialog_helper=[ordered]@{completed=$false; exit_code=$null}
   Save-WorkspaceEvidence
 }
+function Read-DialogProbe {
+  # Child evidence is diagnostic metadata only. Project only fixed categories
+  # and typed flags/counts, never raw UI text, handles or user/test paths.
+  if (!$script:dialogProbePath -or -not (Test-Path -LiteralPath $script:dialogProbePath -PathType Leaf)) { return }
+  try {
+    $raw=Get-Content -Raw -LiteralPath $script:dialogProbePath -Encoding UTF8 | ConvertFrom-Json
+    if ($raw.action -cne $script:dialogAction -or $raw.status -cnotin @('running','passed','not-verified') -or
+        $raw.phase -cnotin @('initialize','load-native-probe','verify-original-main','validate-synthetic-target','wait-native-dialog',
+          'wait-exact-path-field','set-exact-path-field','verify-exact-path-field','wait-exact-button','invoke-exact-button',
+          'wait-native-dismissal','verify-exact-confirmation-text','verify-file-at-native-boundary','assert-no-owned-dialog','complete')) { return }
+    $safe=[ordered]@{action=$script:dialogAction; status=[string]$raw.status; phase=[string]$raw.phase}
+    foreach ($flag in @('main_verified','native_dialog_verified','native_foreground_exact','uia_root_exact','uia_title_exact',
+        'field_nested_edit','field_actionable','field_value_exact','button_actionable','button_invoked','dialog_dismissed',
+        'confirmation_text_exact','file_boundary_exact')) { $safe[$flag]=$raw.$flag -is [bool] -and $raw.$flag }
+    foreach ($count in @('field_anchors','field_candidates','button_candidates','transient_unavailable')) { $safe[$count]=[Math]::Max(0,[int]($raw.$count)) }
+    if ($raw.native) {
+      $safe.native=[ordered]@{main_enabled=$raw.native.main_enabled -is [bool] -and $raw.native.main_enabled; foreground_exact=$raw.native.foreground_exact -is [bool] -and $raw.native.foreground_exact}
+      foreach ($count in @('title_in_process','direct_owned','owned_dialog_class','owned_visible_dialog','owned_exact_title','exact_visible_matches')) {
+        $safe.native[$count]=[Math]::Max(0,[int]($raw.native.$count))
+      }
+    }
+    $safe
+  } catch { return }
+}
 function Finish-OwnedDialog {
   $exited=$script:dialogProcess.WaitForExit(28000)
   $code=if ($exited) {[int]$script:dialogProcess.ExitCode} else {$null}
-  $report.native_dialog_helper=[ordered]@{completed=$exited; exit_code=$code}
+  $probe=Read-DialogProbe
+  $report.native_dialog_helper=[ordered]@{completed=$exited; exit_code=$code; probe=$probe}
   Save-WorkspaceEvidence
-  if (!$exited -or $code -ne 0) { throw 'Expected native owned dialog selector or action not verified.' }
+  if (!$exited -or $code -ne 0 -or !$probe -or $probe.status -cne 'passed' -or $probe.phase -cne 'complete' -or !$probe.main_verified) {
+    throw 'Expected native owned dialog selector or action not verified.'
+  }
+  if ($script:dialogAction -ne 'assert-none') {
+    if (!$probe.native_dialog_verified -or !$probe.native_foreground_exact -or !$probe.uia_root_exact -or
+        !$probe.button_actionable -or !$probe.button_invoked -or !$probe.dialog_dismissed) { throw 'Owned native selection/confirmation evidence incomplete.' }
+    if ($script:dialogAction -in @('pick','pick-read')) {
+      if (!$probe.field_actionable -or !$probe.field_value_exact) { throw 'Exact native folder-field evidence incomplete.' }
+    } elseif (!$probe.confirmation_text_exact -or !$probe.file_boundary_exact) { throw 'Exact native confirmation evidence incomplete.' }
+  }
   $script:dialogProcess=$null
 }
 function Assert-NoOwnedDialog { Start-OwnedDialog 'assert-none'; Finish-OwnedDialog }

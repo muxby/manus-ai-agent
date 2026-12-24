@@ -153,8 +153,10 @@ function Assert-OwnedWorkspaceDraft {
     throw 'Workspace direct-network test requires an owned draft event.'
   }
   $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
-  if ($event.action -notin @('opened','synchronize') -or $event.pull_request.draft -ne $true -or
-      $event.pull_request.base.ref -cne 'main' -or $event.pull_request.head.repo.id -ne $event.repository.id -or
+  if ($event.action -cnotin @('opened','synchronize') -or $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
+      $event.pull_request.number -ne 26 -or $event.pull_request.draft -ne $true -or $event.pull_request.base.ref -cne 'main' -or
+      [long]($event.repository.id) -le 0 -or $event.pull_request.head.repo.id -ne $event.repository.id -or
+      $event.pull_request.head.repo.full_name -cne $event.repository.full_name -or
       $event.pull_request.head.ref -cne 'manus-sprint-native-windows-workspace-v2-20261224' -or
       $event.pull_request.head.sha -cne $head) { throw 'Unexpected workspace draft scope or source revision.' }
 }
