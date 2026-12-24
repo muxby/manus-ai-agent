@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test';
 
 test('removing an attachment never changes the draft or sends a stale file reference', async ({ page }) => {
-  await page.goto('http://localhost:3000');
+  const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+  await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort());
+  await page.goto(url);
   await page.getByRole('button', { name: /skip setup/i }).click();
   const editor = page.getByPlaceholder('Describe your next objective...');
   const send = page.getByRole('button', { name: 'Send objective', exact: true });
@@ -55,7 +57,9 @@ test('removing an attachment never changes the draft or sends a stale file refer
   // Inspect the versioned composer envelope, not JSON's escaped representation.
   const header = 'Manus composer payload: agent-brief/v1\n';
   expect(queued.startsWith(header)).toBe(true);
-  const { objective, context } = JSON.parse(queued.slice(header.length));
+  const { objective, context, attachmentCount } = JSON.parse(queued.slice(header.length));
+  expect(attachmentCount).toBe(1);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('manus-task-queue-store')!).state.tasks[0].attachmentCount)).toBe(1);
   expect(objective).toBe(draft);
   expect(context).toContain('Attached references:\n- submitted.txt');
   for (const privateOrRemoved of ['dropped.txt', 'removed.txt', 'keep.txt', 'SAMPLE-FILE-CONTENT']) {

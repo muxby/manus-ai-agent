@@ -238,3 +238,78 @@ test('build and run a workflow using accessible Add and Connect controls without
   await expect(outputs).toHaveCount(0);
   expect(posts).toEqual([]);
 });
+
+
+test('two open workflow editors preserve unsaved edits and reject overwriting a newer saved diagram', async ({ page }) => {
+  const open = page.getByRole('button', {name:'Workflows',exact:true});
+  await open.click();
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByText('Saved on this device')).toBeVisible();
+  await page.getByRole('button',{name:'Add Normalize whitespace',exact:true}).click();
+  const ours = page.locator('.react-flow__node');
+  await expect(ours.getByText('Normalize whitespace',{exact:true})).toHaveCount(1);
+  const input = page.getByLabel('Input text',{exact:true});
+  await input.fill('unsaved run text');
+
+  const other = await page.context().newPage();
+  try {
+    await other.route('**/*',route=>new URL(route.request().url()).origin===new URL(url).origin ? route.continue():route.abort());
+    await other.goto(url);
+    const skip=other.getByRole('button',{name:/skip setup/i});
+    if(await skip.isVisible()) await skip.click();
+    await other.getByRole('button',{name:'Workflows',exact:true}).click();
+    await other.getByRole('button',{name:'Add Create slug',exact:true}).click();
+    await other.getByRole('button',{name:'Save',exact:true}).click();
+    await expect(other.getByText('Saved on this device')).toBeVisible();
+    const latest = await other.evaluate(()=>localStorage.getItem('manus-workflow-draft'));
+    expect(latest).toContain('CreateSlug');
+    expect(latest).not.toContain('NormalizeWhitespace');
+
+    // The first window sees the real cross-tab storage event but keeps its draft.
+    const reload = page.getByRole('button',{name:'Reload saved diagram',exact:true});
+    await expect(reload).toBeVisible();
+    await expect(ours.getByText('Normalize whitespace',{exact:true})).toHaveCount(1);
+    await page.getByRole('button',{name:'Save',exact:true}).click();
+    await expect(page.getByText(/saved draft has changed/)).toBeVisible();
+    expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBe(latest);
+
+    page.once('dialog',dialog=>dialog.dismiss());
+    await reload.click();
+    await expect(ours.getByText('Normalize whitespace',{exact:true})).toHaveCount(1);
+    await expect(input).toHaveValue('unsaved run text');
+
+    page.once('dialog',dialog=>dialog.accept());
+    await reload.click();
+    await expect(reload).toHaveCount(0);
+    await expect(ours.getByText('Create slug',{exact:true})).toHaveCount(1);
+    await expect(ours.getByText('Normalize whitespace',{exact:true})).toHaveCount(0);
+    await expect(input).toHaveValue('');
+    await expect(page.getByRole('button',{name:'Undo',exact:true})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Run Now',exact:true})).toBeDisabled();
+    await expect(page.getByRole('dialog',{name:'Permission Required',exact:true})).toHaveCount(0);
+    await expect(page.getByText('Saved on this device')).toBeVisible();
+    expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBe(latest);
+  } finally { await other.close(); }
+});
+
+test('an unreadable newer stored draft is not silently overwritten or loaded over current edits', async ({ page }) => {
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await page.getByRole('button',{name:'Add Normalize whitespace',exact:true}).click();
+  await page.evaluate(()=>localStorage.setItem('manus-workflow-draft','{new invalid'));
+  // Same-window writes do not emit a storage event; Save still rechecks.
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByText(/saved draft has changed/)).toBeVisible();
+  const reload=page.getByRole('button',{name:'Reload saved diagram',exact:true});
+  await expect(reload).toBeVisible();
+  page.once('dialog',dialog=>dialog.accept());
+  await reload.click();
+  await expect(page.getByText('The latest saved draft is unreadable. Your open diagram is unchanged.')).toBeVisible();
+  await expect(page.locator('.react-flow__node').getByText('Normalize whitespace',{exact:true})).toHaveCount(1);
+  await expect(page.getByRole('button',{name:'Clear unreadable draft',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBe('{new invalid');
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByText('Saved on this device')).toBeVisible();
+  expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toContain('NormalizeWhitespace');
+  await expect(page.getByRole('dialog',{name:'Permission Required',exact:true})).toHaveCount(0);
+});

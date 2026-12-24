@@ -42,7 +42,7 @@ import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
-import { ATTACHMENT_EXTENSIONS, attachmentFiles, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
+import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentUnavailable, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
@@ -56,6 +56,7 @@ import { TaskQueueItem, useTaskQueueStore } from '../../store/useTaskQueueStore'
 import { useAgentRuntimeStore } from '../../store/useAgentRuntimeStore';
 import { AgentProfile, useAgentProfileStore } from '../../store/useAgentProfileStore';
 import { estimateTokens, useCostStore } from '../../store/useCostStore';
+import { recordedProviderAt, validTokenCount } from '../../lib/recordedUsage';
 import { useApprovalStore } from '../../store/useApprovalStore';
 import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
@@ -497,21 +498,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           } else if (event.type === 'error' && event.code === 'permission_denied') {
             addMessage(eventSessionId, createTranscriptMessage('system', event.message, 'diagnostic'));
           } else if (event.type === 'token_usage') {
-            const providerEvent = [...events].reverse().find((candidate) => (
-              candidate.type === 'orchestrator_event' &&
-              candidate.eventType === 'task_delegated' &&
-              typeof (candidate.data as { provider?: unknown })?.provider === 'string'
-            ));
-            const providerData = providerEvent?.type === 'orchestrator_event'
-              ? providerEvent.data as { provider?: string; model?: string }
-              : undefined;
-
             addCostRecord({
               sessionId: eventSessionId,
-              provider: providerData?.provider || modelConfig.provider,
-              model: providerData?.model || modelConfig.model,
-              promptTokens: event.prompt || 0,
-              completionTokens: event.completion || 0,
+              ...recordedProviderAt(events,event),
+              promptTokens: validTokenCount(event.prompt),
+              completionTokens: validTokenCount(event.completion),
+              tokenCountBasis: 'provider-reported',
             });
           } else if (event.type === 'breakpoint_hit') {
             const requestId = event.id || `approval_${eventSessionId}_${event.timestamp || Date.now()}`;
@@ -531,21 +523,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
            const updatedEvents = [...(eventsBySession[eventSessionId] || []), normalizeAgentEvent(lastEvent, eventSessionId)];
            if (sessions.some(session => session.id === eventSessionId)) setSummary(eventSessionId, summarizeTranscript(updatedEvents));
            if (!events.some((event) => event.type === 'token_usage')) {
-             const providerEvent = [...events].reverse().find((candidate) => (
-               candidate.type === 'orchestrator_event' &&
-               candidate.eventType === 'task_delegated' &&
-               typeof (candidate.data as { provider?: unknown })?.provider === 'string'
-             ));
-             const providerData = providerEvent?.type === 'orchestrator_event'
-               ? providerEvent.data as { provider?: string; model?: string }
-               : undefined;
-
              addCostRecord({
                sessionId: eventSessionId,
-               provider: providerData?.provider || modelConfig.provider,
-               model: providerData?.model || modelConfig.model,
-               promptTokens: estimateTokens(activeTaskPayloadRef.current),
+               ...recordedProviderAt(events,lastEvent),
+               promptTokens: activeTaskPayloadRef.current ? estimateTokens(activeTaskPayloadRef.current) : null,
                completionTokens: estimateTokens(lastEvent.content),
+               tokenCountBasis: 'task-answer-estimate',
              });
            }
            if (activeTaskId) completeTask(activeTaskId);
@@ -585,8 +568,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     eventsBySession,
     sessions,
     failTask,
-    modelConfig.model,
-    modelConfig.provider,
     setSummary,
     updateSession,
   ]);
@@ -752,13 +733,20 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        });
      }
 
+     const attachmentCount = !textOnlyTask && attachedFiles.length ? attachedFiles.length : undefined;
      const taskId = enqueueTask({
        sessionId,
        title: taskTitle,
        payload: taskPayload,
        profileId: activeProfile?.id,
+       attachmentCount,
      });
-     if (!textOnlyTask && attachedFiles.length) stageAttachmentFiles(sessionId, taskId, attachedFiles);
+     if (attachmentCount && !stageAttachmentFiles(sessionId, taskId, attachedFiles)) {
+       failTask(taskId, attachmentUnavailable);
+       if (shouldRunImmediately) updateSession(sessionId, {status:'failed',timestamp:Date.now()});
+       setAttachmentDraft(prev=>({...prev,notice:attachmentUnavailable}));
+       return;
+     }
      addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId });
      rememberObjective(objective);
 
@@ -853,7 +841,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       attachedFiles.length > 0 ? 'Use Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.' : '',
     ].filter(Boolean).join('\n');
     const reviewMode = selectedMode.id === 'review' ? 'Review' : selectedMode.id === 'research' ? 'Research' : undefined;
-    return { objective, context, reviewMode };
+    return { objective, context, reviewMode, attachmentCount: attachedFiles.length || undefined };
   };
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0);
@@ -1352,10 +1340,10 @@ ${objective}` +
             )}
             {taskAttachments.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
-                <span>Files selected for queued or running tasks:</span>
+                <span>Files selected for queued or running tasks. Revoking one requires a new submission with fresh files.</span>
                 {taskAttachments.map(({ task, file }) => (
                   <button key={`${task.id}/${file.name}`} type="button" className="underline hover:text-red-300"
-                    title="Stop additional reads for this task; text already sent cannot be recalled"
+                    title="Invalidate this task’s original attachment selection; text already sent cannot be recalled"
                     onClick={() => {
                       revokeAttachmentFiles(task.sessionId, task.id, file.name);
                       refreshAttachmentAccess(n => n + 1);

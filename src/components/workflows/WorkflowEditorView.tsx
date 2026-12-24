@@ -19,18 +19,19 @@ import { useAgentStore } from '../../store/useAgentStore';
 
 import {
   createHistory, isWorkflowNodeKind, sampleGraph, loadStoredDraft, saveStoredDraft, clearUnreadableDraft,
+  sameDraftObservation, WORKFLOW_DRAFT_KEY,
   serializeDraft, workflowReducer, MAX_DRAFT_NODES, MAX_DRAFT_EDGES, MAX_DRAFT_POSITION, validDraftPosition,
   nextWorkflowNodePosition, prepareManualConnection,
 } from './workflowDraft';
-import type { WorkflowGraph } from './workflowDraft';
+import type { LoadedWorkflowDraft, WorkflowGraph } from './workflowDraft';
 import { MAX_WORKFLOW_INPUT, MAX_WORKFLOW_STEPS, startTextWorkflow, validateTextWorkflow } from './textWorkflow';
 
 type WorkflowRun = ReturnType<typeof startTextWorkflow>;
 type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
 
-function loadDraft() {
+function loadDraft(): LoadedWorkflowDraft {
   try { return loadStoredDraft(window.localStorage); }
-  catch { return { graph: sampleGraph, saved: null, error: 'Local storage is unavailable. Showing the sample diagram.', rejected: false }; }
+  catch { return { graph: sampleGraph, saved: null, error: 'Local storage is unavailable. Showing the sample diagram.', rejected: false, observation: { kind: 'unavailable' } }; }
 }
 
 const Sidebar = ({ disabled, full, onAdd }: {
@@ -155,9 +156,11 @@ function ConnectionDialog({ graph, onConnect, onClose, returnFocus }: {
 const Editor = () => {
   const [loaded] = useState(loadDraft);
   const [{ present, past, future }, dispatch] = useReducer(workflowReducer, loaded.graph, createHistory);
-  const [saved, setSaved] = useState(loaded.saved);
+  const [observedDraft, setObservedDraft] = useState(loaded.observation);
   const [error, setError] = useState(loaded.error);
-  const [rejectedDraft, setRejectedDraft] = useState(loaded.rejected);
+  const [draftConflict, setDraftConflict] = useState(false);
+  const saved = observedDraft.kind === 'valid' ? observedDraft.canonical : null;
+  const rejectedDraft = observedDraft.kind === 'unreadable';
   const [textInput, setTextInput] = useState('');
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -178,6 +181,17 @@ const Editor = () => {
     activeRun.current = null;
     stopRequested.current = null;
   }, []);
+  useEffect(() => {
+    // Another tab may write this key while an open editor owns unsaved work.
+    // Warn only; never reload its diagram or erase current edits automatically.
+    const checkStoredDraft = (event: StorageEvent) => {
+      if (event.key !== WORKFLOW_DRAFT_KEY && event.key !== null) return;
+      const latest = loadDraft().observation;
+      if (latest.kind !== 'unavailable' && !sameDraftObservation(observedDraft, latest)) setDraftConflict(true);
+    };
+    window.addEventListener('storage', checkStoredDraft);
+    return () => window.removeEventListener('storage', checkStoredDraft);
+  }, [observedDraft]);
   const setView = useAgentStore(state => state.setView);
   const { screenToFlowPosition, fitView } = useReactFlow<WorkflowGraph['nodes'][number], WorkflowGraph['edges'][number]>();
   useEffect(() => {
@@ -250,10 +264,14 @@ const Editor = () => {
   const save = () => {
     if (activeRun.current) return;
     try {
-      const result = saveStoredDraft(window.localStorage, present, rejectedDraft);
-      if ('message' in result) { setError(result.message); return; }
-      setSaved(result.json);
-      setRejectedDraft(false);
+      const result = saveStoredDraft(window.localStorage, present, observedDraft);
+      if ('message' in result) {
+        setError(result.message);
+        if (result.conflict) setDraftConflict(true);
+        return;
+      }
+      setObservedDraft({ kind: 'valid', canonical: result.json });
+      setDraftConflict(false);
       setError('');
     } catch {
       setError('Could not save on this device. Your diagram is still open.');
@@ -265,13 +283,44 @@ const Editor = () => {
         !window.confirm('Clear the unreadable saved diagram? The open diagram will not change.')) return;
     try {
       const result = clearUnreadableDraft(window.localStorage);
-      if ('message' in result) { setError(result.message); return; }
-      setSaved(null);
-      setRejectedDraft(false);
+      if ('message' in result) {
+        setError(result.message);
+        if (result.conflict) setDraftConflict(true);
+        return;
+      }
+      setObservedDraft({ kind: 'empty' });
+      setDraftConflict(false);
       setError('');
     } catch {
       setError('Could not clear the saved draft. Your open diagram is unchanged.');
     }
+  };
+
+  const reloadSavedDiagram = () => {
+    if (activeRun.current || transferOpen || connectOpen ||
+        !window.confirm('Read the latest saved diagram? If readable, it replaces your open diagram, undo history, run text and results.')) return;
+    const latest = loadDraft();
+    if (latest.observation.kind === 'unavailable') {
+      setError('Could not read the saved draft on this device. Your open diagram is unchanged.');
+      return;
+    }
+    if (latest.observation.kind === 'unreadable') {
+      // Do not replace good unsaved work with the fallback sample merely
+      // because another window stored an invalid value. Enable explicit
+      // recovery instead, leaving the open diagram and its history intact.
+      setObservedDraft(latest.observation);
+      setDraftConflict(false);
+      setError('The latest saved draft is unreadable. Your open diagram is unchanged.');
+      return;
+    }
+    dispatch({ type: 'reset', graph: latest.graph });
+    setObservedDraft(latest.observation);
+    setDraftConflict(false);
+    setError('');
+    setTextInput('');
+    setLastRun(null);
+    setProgress(null);
+    setFitAfterLayoutChange(true);
   };
 
   const run = async () => {
@@ -358,6 +407,13 @@ const Editor = () => {
           </div>
        </div>
 
+       {draftConflict && (
+         <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-bg-secondary px-4 py-2 text-xs text-text-secondary">
+           <span>The stored diagram changed while this editor was open. Your open edits are untouched. Export them with Transfer diagram, or reload the latest saved version.</span>
+           <button type="button" className="rounded border border-border-subtle px-3 py-1 font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50"
+             disabled={running || transferOpen || connectOpen} onClick={reloadSavedDiagram}>Reload saved diagram</button>
+         </div>
+       )}
        {rejectedDraft && (
          <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-bg-secondary px-4 py-2 text-xs text-text-secondary">
            <span>The unreadable saved draft was not modified. Save explicitly replaces it, or clear it without changing the open diagram.</span>

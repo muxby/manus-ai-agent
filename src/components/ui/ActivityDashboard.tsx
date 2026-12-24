@@ -105,7 +105,7 @@ export const ActivityDashboard: React.FC<ActivityDashboardProps> = ({ onClose })
             className="bg-bg-tertiary/30 border border-border-subtle rounded-xl p-5"
           >
             <div className="flex items-center justify-between mb-6">
-              <h3 className="text-sm font-semibold text-text-primary">Session starts · last 7 days</h3>
+              <h3 className="text-sm font-semibold text-text-primary">Saved session timestamps · last 7 days</h3>
               <TrendingUp size={14} className="text-accent-teal" />
             </div>
             <div className="flex gap-2">

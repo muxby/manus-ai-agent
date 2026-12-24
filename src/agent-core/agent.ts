@@ -17,7 +17,8 @@ import { prepareUtilityInput } from '../tools/utilityInput';
 import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralArgs } from './namedUtility';
 import { pureCallKey } from './pureObservation';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
-import { attachmentFiles, ReadAttachmentTool } from '../tools/attachments';
+import { activeAttachmentFiles, attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent,
+  attachmentUnavailable, ReadAttachmentTool, requestsAttachmentRead } from '../tools/attachments';
 import { CreateWorkspaceTextTool, getOutputFolder } from '../tools/workspace/output';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
 
@@ -39,6 +40,7 @@ export class Agent {
   private onEvent: (event: AgentEvent) => void;
   private _abortCtrl: { controller: AbortController; signal: AbortSignal } | null = null;
   private sessionId: string = '';
+  private attachmentScopeActive = false;
 
   constructor(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -61,6 +63,19 @@ export class Agent {
     task: string, context: Partial<ToolContext> = {}, history: readonly PriorConversationMessage[] = [],
     objective: string = task,
   ): Promise<string> {
+    if(this.attachmentScopeActive || (context.attachmentTaskId && this._abortCtrl))
+      throw Error('A task with attachment access is already running on this agent.');
+    if(!context.attachmentTaskId)return this.runInternal(task,context,history,objective);
+    // Do not retain approved file observations even if an Agent is reused.
+    const isolated=new WorkingMemory();
+    this.memory=isolated;
+    this.attachmentScopeActive=true;
+    try{return await this.runInternal(task,context,[],objective);}
+    finally{isolated.clear();this.attachmentScopeActive=false;this._abortCtrl=null;}
+  }
+
+  private async runInternal(task:string, context:Partial<ToolContext>,
+    history:readonly PriorConversationMessage[], objective:string):Promise<string> {
     this.sessionId = context.sessionId || `session_${Date.now()}`;
     const config = agentConfigService.getConfig(this.sessionId);
     const maxIterations = config.maxIterations;
@@ -82,6 +97,17 @@ export class Agent {
       signal: activeSignal,
     };
 
+    if(!toolContext.attachmentTaskId && requestsAttachmentRead(objective))throw Error(attachmentUnavailable);
+    const expectedAttachmentRecipient = toolContext.attachmentTaskId ? attachmentRecipient(toolContext) : undefined;
+    if(toolContext.attachmentTaskId && !expectedAttachmentRecipient)throw Error(attachmentLocalRequired);
+    const checkAttachmentScope = () => {
+      if(toolContext.attachmentTaskId && (!attachmentScopeCurrent(toolContext)
+        || attachmentRecipient(toolContext)!==expectedAttachmentRecipient)) {
+        this._abortCtrl=null;
+        throw Error(attachmentUnavailable);
+      }
+    };
+    checkAttachmentScope();
     this._abortCtrl = { controller: internalCtrl, signal: activeSignal };
 
     this.emit({ type: 'status_change', status: 'thinking' });
@@ -89,7 +115,7 @@ export class Agent {
 
     // Retrieve relevant memories
     let memories: any[] = [];
-    if (this.vectorMemory) {
+    if (this.vectorMemory && !toolContext.attachmentTaskId) {
       try {
         memories = await this.vectorMemory.retrieve(task, 5);
       } catch {
@@ -98,7 +124,7 @@ export class Agent {
     }
 
     const available = this.registry.getAll().filter(tool =>
-      (tool !== ReadAttachmentTool || attachmentFiles(this.sessionId, toolContext.attachmentTaskId).length > 0)
+      (tool !== ReadAttachmentTool || activeAttachmentFiles(toolContext).length > 0)
       && (tool !== CreateWorkspaceTextTool || (!!toolContext.runId && !!getOutputFolder(this.sessionId)))
       && (!workspaceTools.includes(tool) || !!getWorkspace(this.sessionId)));
     const byName = new Map(available.map(tool => [tool.name, tool]));
@@ -133,6 +159,7 @@ export class Agent {
         return 'Agent execution was aborted.';
       }
 
+      checkAttachmentScope();
       this.emit({ type: 'status_change', status: 'thinking', iteration });
 
       const messages = this.memory.getMessages();
@@ -161,6 +188,7 @@ export class Agent {
         ...messages,
       ];
 
+      checkAttachmentScope();
       let responseText = '';
       try {
         const stream = report
@@ -186,6 +214,7 @@ export class Agent {
         return 'Agent execution was aborted.';
       }
 
+      checkAttachmentScope();
       let step: ParsedReactStep;
       if (report) {
         const verdict = checkReport(report, responseText);
@@ -253,10 +282,11 @@ export class Agent {
           throw Error('The requested tool (' + firstTool.name + ') did not complete. No result was verified. Check the required inputs and try again.');
         }
         this.emit({ type: 'thought', content: step.thought, iteration });
+        checkAttachmentScope();
         this.emit({ type: 'final_answer', content: step.finalAnswer, iteration });
         this.memory.add({ role: 'assistant', content: step.finalAnswer });
 
-        if (this.vectorMemory) {
+        if (this.vectorMemory && !toolContext.attachmentTaskId) {
           try {
             await this.vectorMemory.storeMemory(
               `Task: ${task}\nAnswer: ${step.finalAnswer}`,
@@ -296,6 +326,7 @@ export class Agent {
         });
 
         this.emit({ type: 'status_change', status: 'acting' });
+        checkAttachmentScope();
         let result: ToolResult;
         try {
           result = await this.registry.execute(step.action, step.actionInput, toolContext);
@@ -307,6 +338,7 @@ export class Agent {
           activeSignal.throwIfAborted();
         }
 
+        checkAttachmentScope();
         const observation = result.success
           ? typeof result.output === 'string'
             ? result.output
@@ -331,6 +363,9 @@ export class Agent {
           return message;
         }
 
+        // A revocation triggered during result delivery must not send the
+        // approved bytes to another model request or a guessed final.
+        checkAttachmentScope();
         this.memory.add({
           role: 'assistant',
           content: `Thought: ${step.thought}\nAction: ${step.action}\nAction Input: ${JSON.stringify(step.actionInput)}`,

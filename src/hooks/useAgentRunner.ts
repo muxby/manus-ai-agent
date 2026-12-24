@@ -7,10 +7,12 @@ import { collectSessionHistory, conversationScope, decodeQueuedRun } from '../ag
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
-import { planAgentTask } from '../agent-core/composerBrief';
+import { composerAttachmentCount, planAgentTask } from '../agent-core/composerBrief';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
+import { attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent, attachmentUnavailable,
+  bindAttachmentFiles, releaseAttachmentRun, requestsAttachmentRead } from '../tools/attachments';
 import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
@@ -18,6 +20,7 @@ import { providerRegistry } from '../providers/ProviderRegistry';
 import { cloudCredentialEndpoint } from '../providers/cloudCredentialEndpoint';
 import { isRuntimeProvider, requireRuntimeProvider } from '../providers/runtimeProviders';
 import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint } from '../providers/localOllama';
+import { apiFeeBasisForAttempt } from '../lib/recordedUsage';
 
 type ProviderId = ModelConfig['provider'];
 
@@ -153,17 +156,21 @@ export function useAgentRunner() {
       scopeRef.current = runScope;
       const isCurrent = () => !disposed && acRef.current === ac && !ac.signal.aborted;
       let delivery = Promise.resolve();
-      const emitIfCurrent = (event: AgentEvent) => {
+      const emitIfCurrent = (event: AgentEvent, beforePublish?: () => void) => {
         if (!isCurrent()) return;
         const entry = { ...event, timestamp: Date.now() };
         // Finish must not overtake a pending tool/status event for this run.
         const pending = delivery.then(async () => {
-          if (isCurrent()) await agentIPC.emitEvent(runId, entry);
+          if (isCurrent()) {
+            beforePublish?.();
+            await agentIPC.emitEvent(runId, entry);
+          }
         });
         delivery = pending.catch(() => { /* a terminal publisher reports bridge failures */ });
         return pending;
       };
       let rustAbortUnlisten: (() => void) | undefined;
+      let attachmentTaskId: string | undefined;
 
       try {
         rustAbortUnlisten = await listen('agent:event', (evt) => {
@@ -179,9 +186,10 @@ export function useAgentRunner() {
         // being registered. Recheck the owned bridge scope before any I/O.
         if (!isCurrent() || !await agentIPC.isRunning(runId) || !isCurrent()) return;
         const queued = decodeQueuedRun(payload);
-        if (queued && !useTaskQueueStore.getState().tasks.some(task =>
+        const queueItem=queued ? useTaskQueueStore.getState().tasks.find(task=>
           task.id === queued.taskId && task.sessionId === sessionId && task.status === 'running'
-          && task.payload === queued.text)) {
+          && task.payload === queued.text) : undefined;
+        if (queued && !queueItem) {
           throw Error('The queued task no longer matches this session. Please submit it again.');
         }
         const text = queued?.text ?? payload;
@@ -190,7 +198,14 @@ export function useAgentRunner() {
           ? selectTeam(textOnly.objective, { composerMode: textOnly.reviewMode })
           : planAgentTask(text, queued ? 'verified-composer-queue' : 'direct');
         if (!plan.objective) throw new Error('Enter a task after the team command.');
+        const expectedAttachments = queued ? composerAttachmentCount(text) : 0;
+        if(expectedAttachments===null || expectedAttachments!==(queueItem?.attachmentCount??0))throw Error(attachmentUnavailable);
+        attachmentTaskId = expectedAttachments ? queued?.taskId : undefined;
+        if(!textOnly && !attachmentTaskId && requestsAttachmentRead(plan.objective))throw Error(attachmentUnavailable);
         const primaryConfig = loadModelConfig();
+        if(attachmentTaskId && (textOnly || primaryConfig.provider!=='ollama'))throw Error(attachmentLocalRequired);
+        if(attachmentTaskId && !bindAttachmentFiles(sessionId,attachmentTaskId,runId,expectedAttachments))throw Error(attachmentUnavailable);
+        const fileScope={sessionId,runId,attachmentTaskId,signal:ac.signal};
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
@@ -214,6 +229,7 @@ export function useAgentRunner() {
         ).filter((config): config is ModelConfig => Boolean(config));
 
         if (!isCurrent()) return;
+        if(attachmentTaskId && !attachmentScopeCurrent(fileScope))throw Error(attachmentUnavailable);
         if (candidateConfigs.length === 0) {
           await emitIfCurrent({
             type: 'error',
@@ -244,7 +260,20 @@ export function useAgentRunner() {
         // After a response begins createRunProvider pins that provider for this
         // run, including all follow-up observations. Identify it in consent.
         let attachmentDestination: string | undefined;
+        // Ollama tasks have exactly one checked local candidate, so the
+        // attachment recipient is known before the first model request.
         let workspaceDestination: WorkspaceDestination | undefined;
+        if(attachmentTaskId && checkedLocal){
+          const endpoint=providerAccessPoint(checkedLocal.baseUrl??'','ollama');
+          if(endpoint)workspaceDestination={provider:'ollama',model:checkedLocal.model,endpoint};
+        }
+        const liveAttachmentContext={...fileScope,workspaceDestination:()=>isCurrent()?workspaceDestination:undefined};
+        const expectedRecipient=attachmentTaskId ? attachmentRecipient(liveAttachmentContext) : undefined;
+        if(attachmentTaskId && !expectedRecipient)throw Error(attachmentLocalRequired);
+        const assertAttachmentCurrent=()=>{
+          if(attachmentTaskId && (!attachmentScopeCurrent(fileScope)
+            || attachmentRecipient(liveAttachmentContext)!==expectedRecipient))throw Error(attachmentUnavailable);
+        };
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
           const { provider, model, baseUrl } = candidateConfigs[index];
           try {
@@ -260,12 +289,20 @@ export function useAgentRunner() {
             workspaceDestination = undefined;
             attachmentDestination = undefined;
           }
+          assertAttachmentCurrent();
           await emitIfCurrent({
             type: 'orchestrator_event',
             eventType: 'task_delegated',
             agentId: 'model-fallback',
             task: `Using ${candidates[index].label}`,
-            data: { provider, model, attempt: index + 1, totalCandidates: candidates.length },
+            data: { provider, model, attempt: index + 1, totalCandidates: candidates.length,
+              apiFeeBasis: apiFeeBasisForAttempt({
+                selectedProvider:primaryConfig.provider, attemptProvider:provider,
+                configuredEndpoint:baseUrl, validatedEndpoint:workspaceDestination?.endpoint,
+                availabilityConfirmed:checkedLocal === candidateConfigs[index],
+                onlyCandidate:providerOrder.length === 1 && candidates.length === 1,
+              }),
+            },
             timestamp: Date.now(),
           });
         }, async (index) => {
@@ -278,13 +315,13 @@ export function useAgentRunner() {
           });
         });
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
-        const history = queued ? collectSessionHistory(
+        const history = queued && !attachmentTaskId ? collectSessionHistory(
           useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
         ) : [];
         const finalContext = (usedTools: boolean) => ({
           taskId: queued?.taskId,
           // Don't replay even the final summary if it can include tool-derived content.
-          conversationScope: usedTools ? undefined : scope,
+          conversationScope: usedTools || attachmentTaskId ? undefined : scope,
         });
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
@@ -316,7 +353,7 @@ export function useAgentRunner() {
         });
         agentRef.current = agent;
         await agent.run(plan.primaryTask, {
-          sessionId, runId, signal: ac.signal, attachmentTaskId: queued?.taskId,
+          sessionId, runId, signal: ac.signal, attachmentTaskId,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history, plan.objective);
@@ -327,8 +364,10 @@ export function useAgentRunner() {
         }
         if (!heldFinal) return;
         const final = heldFinal;
-        if (!plan.reviewers.length) {
-          await emitIfCurrent(final);
+        if (!plan.reviewers.length || attachmentTaskId) {
+          // No extra helper/reviewer receives file-derived content. Recheck
+          // the exact original selection immediately before bridge publication.
+          await emitIfCurrent(final,attachmentTaskId ? assertAttachmentCurrent : undefined);
           return;
         }
         // Never send failed/denied tool attempts into another generation
@@ -347,6 +386,7 @@ export function useAgentRunner() {
         });
       } finally {
         rustAbortUnlisten?.();
+        if(attachmentTaskId)releaseAttachmentRun(sessionId,attachmentTaskId,runId);
         if (acRef.current === ac) cleanupRun();
       }
     }).then((fn) => {
