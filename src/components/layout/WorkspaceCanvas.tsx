@@ -41,7 +41,7 @@ import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice, OUTPUT_BROWSE_START_MAX_UTF16 } from '../../tools/workspace/output';
-import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentUnavailable, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
+import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
 import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
@@ -707,6 +707,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const handleSend = () => {
      if(!objective||draftScope.owner!==currentSessionId||!composerDrafts.isCurrent(draftScope)||
         useAgentStore.getState().currentSessionId!==currentSessionId||composerDrafts.snapshot(draftScope).text!==inputValue)return;
+     // The displayed primary may change before a key/click handler runs.
+     // Do not enqueue a task that necessarily lacks attachment access.
+     if (attachmentSubmissionProblem(useSettingsStore.getState().modelConfig.provider,
+       attachedFiles.length,!!textOnlyTask))return;
      if (!memoryNoteDraftMatchesSelection(useAgentStore.getState().currentSessionId, currentSessionId,
        noteDraftRef.current, selectedNote, noteSelectRef.current?.value ?? '')) {
        setNoteNotice('The note selection is not ready. Select the note again or remove it before sending.');
@@ -862,6 +866,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   };
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
+  const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask);
   const currentBrief = !objective ? '' : textOnlyTask
     ? `Text-only request (tools disabled)
 User objective:
@@ -1381,8 +1386,8 @@ ${objective}` +
             {attachmentNotice && <p role="status" className="text-xs text-text-tertiary">{attachmentNotice}</p>}
             {attachedFiles.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs text-text-tertiary">
-                  {textOnlyTask ? 'Text-only mode does not read attachments.' : 'Each read requires approval for the configured loopback Ollama recipient. ' + LOOPBACK_READ_DISCLOSURE}
+                <span className="text-xs text-text-tertiary" role={attachmentProblem ? 'status' : undefined}>
+                  {attachmentProblem || (textOnlyTask ? 'Text-only mode does not read attachments.' : 'Each read requires approval for the configured loopback Ollama recipient. ' + LOOPBACK_READ_DISCLOSURE)}
                 </span>
                 {attachedFiles.map((file, index) => (
                   <button
@@ -1464,11 +1469,12 @@ ${objective}` +
                 />
                 <button
                   onClick={handleSend}
-                  disabled={!objective}
+                  disabled={!objective||!!attachmentProblem}
+                  title={attachmentProblem}
                   aria-label="Send objective"
                   type="button"
                   className={`p-2.5 rounded-xl transition-all ${
-                    objective
+                    objective && !attachmentProblem
                       ? 'bg-accent-purple text-white shadow-lg shadow-accent-purple/20'
                       : 'text-text-tertiary hover:bg-hover-overlay'
                   }`}
@@ -1500,6 +1506,7 @@ ${objective}` +
                 <div>
                   <div className="text-sm font-semibold text-text-primary">Command Brief Preview</div>
                   <div className="text-xs text-text-tertiary">This is the exact structured payload that will be sent to the agent.</div>
+                  {attachmentProblem && <div role="status" className="text-xs text-amber-300">{attachmentProblem}</div>}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -1532,7 +1539,8 @@ ${objective}` +
                 </button>
                 <button
                   onClick={handleSend}
-                  disabled={!objective}
+                  disabled={!objective||!!attachmentProblem}
+                  title={attachmentProblem}
                   className="flex items-center gap-2 rounded-lg bg-accent-purple px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent-purple/20 disabled:cursor-not-allowed disabled:opacity-50"
                   type="button"
                 >

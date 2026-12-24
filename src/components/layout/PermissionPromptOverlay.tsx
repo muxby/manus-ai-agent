@@ -5,6 +5,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { permissionManager, PermissionRequest, PermissionResponse, PermissionScope } from '../../agent-core/security/permissions';
 import { ShieldAlert } from 'lucide-react';
 import { nextPermissionFocus } from './permissionFocus';
+import { filePermissionPreview } from './filePermissionPreview';
 
 interface PendingRequest {
    id: string;
@@ -16,6 +17,21 @@ interface PermissionPromptOverlayProps {
   canStopTask: (signal?: AbortSignal) => boolean;
   onStopTask: (signal?: AbortSignal) => void;
   stopLabel?: (signal?: AbortSignal) => string;
+}
+
+function FileTextPreview({content,requestId}:{content:string;requestId:string}) {
+  const preview=filePermissionPreview(content);
+  return <>
+    <p className="text-xs text-text-tertiary">Full text preview</p>
+    <p id="permission-file-preview-format" className="mt-1 text-xs text-text-tertiary">
+      {preview.format==='empty'?'Empty text file (0 bytes).':preview.format==='json-string'
+        ?'Read-only JSON string notation preserves the exact carriage return and line feed positions. The file contents are unchanged.'
+        :'Read-only exact text. Scroll to review the entire value.'}
+    </p>
+    <textarea key={requestId} aria-label="Exact file text preview" aria-describedby="permission-file-preview-format"
+      readOnly tabIndex={0} rows={preview.rows} value={preview.value} spellCheck={false} autoComplete="off"
+      className="my-2 block w-full max-h-40 resize-none overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-transparent p-1 font-mono text-left text-xs text-text-primary focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent-purple" />
+  </>;
 }
 
 export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = ({ canStopTask, onStopTask, stopLabel }) => {
@@ -142,10 +158,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
         {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact destination</p>
            <p className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
-           <p className="text-xs text-text-tertiary">Full text preview</p>
-           <pre tabIndex={0} aria-label="Exact file text preview" className="my-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-text-primary">
-             {currentRequest.req.preview.content || '[empty text file]'}
-           </pre>
+           <FileTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />
            <p className="text-xs text-text-tertiary">{currentRequest.req.preview.followup}</p>
         </div>}
         <div className="grid grid-cols-1 gap-3">

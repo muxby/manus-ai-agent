@@ -148,7 +148,8 @@ export const RunTimeline: React.FC<RunTimelineProps> = ({ events, summary }) => 
                         {new Date(event.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-text-tertiary">{event.detail}</p>
+                    <p role={event.label==='History context'?'status':undefined}
+                      className={`mt-1 text-[11px] leading-4 text-text-tertiary ${event.label==='History context'?'':'line-clamp-2'}`}>{event.detail}</p>
                   </div>
                 </div>
               );

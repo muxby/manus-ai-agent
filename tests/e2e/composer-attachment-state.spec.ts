@@ -2,9 +2,26 @@ import { expect, test } from '@playwright/test';
 
 test('removing an attachment never changes the draft or sends a stale file reference', async ({ page }) => {
   const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
-  await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort());
+  const provider = 'http://127.0.0.1:11986';
+  const providerRequests: string[] = [];
+  // This fixture tests tool-enabled composer state, not first-run onboarding.
+  // Select a synthetic local model so attachment-only submission is valid.
+  // Auto-run is turned off before sending. No provider request is served.
+  await page.addInitScript(endpoint => {
+    if (localStorage.getItem('ai-agent-settings')) return;
+    localStorage.setItem('ai-agent-settings', JSON.stringify({version:0,state:{
+      onboarding_complete:true, shownTips:[], fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'attachment-state-fixture',baseUrl:endpoint,maxTokens:256,temperature:0},
+      providerAccessPoints:{ollama:endpoint},
+    }}));
+  }, provider);
+  await page.route('**/*', route => {
+    const target = new URL(route.request().url());
+    if (target.origin === new URL(url).origin) return route.continue();
+    if (target.origin === provider) providerRequests.push(route.request().method() + ' ' + target.pathname);
+    return route.abort();
+  });
   await page.goto(url);
-  await page.getByRole('button', { name: /skip setup/i }).click();
   const editor = page.getByPlaceholder('Describe your next objective...');
   const send = page.getByRole('button', { name: 'Send objective', exact: true });
   const preview = page.getByRole('button', { name: 'Preview Brief', exact: true });
@@ -66,4 +83,5 @@ test('removing an attachment never changes the draft or sends a stale file refer
     expect(context).not.toContain(privateOrRemoved);
     expect(queued).not.toContain(privateOrRemoved);
   }
+  expect(providerRequests).toEqual([]);
 });

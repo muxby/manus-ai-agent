@@ -73,10 +73,10 @@ export function normalizeAgentEvent(event: AgentEvent, sessionId: string): Trans
   switch (event.type) {
     case 'status_change':
       return {
-        id: `event_${timestamp}_${event.type}_${event.status}`,
+        id: `event_${timestamp}_${event.type}_${event.status}${event.historyContextNotice ? '_history_context' : ''}`,
         sessionId,
         type: event.type,
-        label: 'Status',
+        label: event.historyContextNotice ? 'History context' : 'Status',
         detail: event.message || `Agent is ${event.status}`,
         status: event.status,
         timestamp,

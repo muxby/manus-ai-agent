@@ -3,7 +3,7 @@ import { listen, agentIPC } from '../lib/tauri';
 import { getApiKey } from '../store/useSettingsStore';
 import { useTaskQueueStore } from '../store/useTaskQueueStore';
 import { useTranscriptStore } from '../store/useTranscriptStore';
-import { collectSessionHistory, conversationScope, decodeQueuedRun } from '../agent-core/sessionHistory';
+import { collectSessionContext, conversationScope, decodeQueuedRun } from '../agent-core/sessionHistory';
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
@@ -359,9 +359,16 @@ export function useAgentRunner() {
           });
         }, assertPrivateCurrent);
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
-        const history = queued && !attachmentTaskId && !noteTaskId ? collectSessionHistory(
+        const historyContext = queued && !attachmentTaskId && !noteTaskId ? collectSessionContext(
           useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
-        ) : [];
+        ) : {messages:[],notice:undefined};
+        const history = historyContext.messages;
+        if (historyContext.notice) {
+          // App-owned, visible run status only. Do not inject this notice
+          // into any model prompt or rewrite previous chat records.
+          await emitIfCurrent({type:'status_change',status:'thinking',message:historyContext.notice,historyContextNotice:true});
+          if (!isCurrent()) return;
+        }
         const finalContext = (usedTools: boolean) => ({
           taskId: queued?.taskId,
           // Don't replay even the final summary if it can include tool-derived content.

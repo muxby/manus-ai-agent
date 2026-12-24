@@ -1,4 +1,4 @@
-"""Synthetic event tests for the exact PR32 native acceptance synchronization.
+"""Synthetic event tests for exact private native acceptance events.
 
 No GitHub calls, native launch, fixture/model execution or package work. Actual
 jq predicates execute against synthetic events. Python evaluates only extracted
@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[2]
 REPO = "muxby/manus-ai-agent"
 BRANCH = "manus-sprint-native-ipc-tauri-security-20261224"
 SHA = "0123456789abcdef0123456789abcdef01234567"
+NEXT_BRANCH = "manus-sprint-next-cycle-20261224-01"
+NEXT_BRANCH_02 = "manus-sprint-next-cycle-20261224-02"
+NEXT_BRANCHES = (NEXT_BRANCH, NEXT_BRANCH_02)
 
 
 def event(action="synchronize", ref=BRANCH, number=32):
@@ -50,7 +53,7 @@ def boolean(expression):
     # and comparisons. Reject any unexpected operator, identifier or call.
     tree = ast.parse(expression.strip(), mode="eval")
     allowed = (ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.UnaryOp,
-               ast.Not, ast.Compare, ast.Eq, ast.NotEq, ast.Gt, ast.In,
+               ast.Not, ast.USub, ast.Compare, ast.Eq, ast.NotEq, ast.Gt, ast.In,
                ast.NotIn, ast.Constant, ast.Tuple, ast.List, ast.Load)
     if not all(isinstance(node, allowed) for node in ast.walk(tree)):
         raise AssertionError("unexpected boolean syntax: " + expression)
@@ -99,8 +102,10 @@ def ps_value(e, name, extra):
         return extra[name]
     if name == "$repoId":
         return e["repository"]["id"]
-    if name.startswith("$pr."):
+    if name.startswith("$eventPr."):
         return lookup(e["pull_request"], name.split(".")[1:])
+    if name.startswith("$pr."):
+        return lookup(extra.get("__current", e["pull_request"]), name.split(".")[1:])
     if name.startswith("$event."):
         return lookup(e, name.split(".")[1:])
     return {"$true": True, "$false": False, "$null": None}.get(name)
@@ -143,7 +148,19 @@ class ExactPr32GuardTests(unittest.TestCase):
         cls.preview = (paths / "workflows/windows-native-window-preview.yml").read_text()
         cls.preview_workflow = folded(cls.preview, "  native-preview:")
         cls.vault = (paths / "scripts/windows-vault-smoke.ps1").read_text()
-        cls.vault_workflow = folded((paths / "workflows/windows-native-vault.yml").read_text(), "  windows-vault:")
+        cls.vault_workflow_source = (paths / "workflows/windows-native-vault.yml").read_text()
+        cls.vault_workflow = folded(cls.vault_workflow_source, "  windows-vault:")
+        cls.next_opened = assignment(cls.vault_workflow_source, "nextCycleOpened", "$nextCycleCurrent =")
+        cls.next_current = assignment(cls.vault_workflow_source, "nextCycleCurrent", "if ($pr.number")
+        qwen = (paths / "scripts/linux-qwen-native.sh").read_text()
+        all_qwen = re.findall(r"""jq -e --arg sha "\$sha" '([^']+)'""", qwen)
+        assert len(all_qwen) == 2
+        cls.note_query = all_qwen[1]
+        cls.next_qwen_workflow = [re.search(r"MANUS_NATIVE_QWEN_" + name + r": (\$\{\{.*\}\})", pack).group(1)
+                                  for name in ("TEAM", "NOTES", "LOOKUP")]
+        for title in ("Preserve genuine native Qwen note report evidence", "Preserve separate native verified local lookup evidence"):
+            cls.next_qwen_workflow.append(re.search(r"(?m)^        if: (.+)$", pack.split("- name: " + title, 1)[1]).group(1))
+        cls.next_qwen_workflow.append(folded(pack, "- name: Preserve separate native multi-agent evidence"))
         cls.exact27 = assignment(cls.preview, "exact27", "$exact32 =")
         cls.exact32 = assignment(cls.preview, "exact32", "$legacyOpened =")
         cls.opened = assignment(cls.preview, "legacyOpened", "$legacySynchronize =")
@@ -276,6 +293,127 @@ class ExactPr32GuardTests(unittest.TestCase):
                             ("pull_request.head.sha", ""), ("action", "opened"), ("action", "reopened")]:
             with self.subTest(workflow_path=path, value=value):
                 self.assertFalse(actions(self.preview_workflow, change(exact, path, value), "Windows"))
+
+    def strict_next_vault_api(self, e, current=None, expected_number=None, expected_sha=SHA, event_name="pull_request"):
+        # Evaluate the actual pre-checkout Powershell event and live API scopes
+        # using synthetic objects. No gh command or native UI is executed.
+        current = dict(e["pull_request"], state="open") if current is None else current
+        expected_number = e["pull_request"]["number"] if expected_number is None else expected_number
+        if type(expected_number) is not int or expected_number <= 0 or re.fullmatch(r"[0-9a-f]{40}", expected_sha) is None:
+            return False
+        extra = {"$expectedNumber": expected_number, "$expectedSha": expected_sha, "$eventName": event_name, "__current": current}
+        opened = ps_expression(self.next_opened, e, extra)
+        extra["$nextCycleOpened"] = opened
+        self.assertIn("-and -not $nextCycleCurrent) -or", self.vault_workflow_source)
+        self.assertIn("$pr.head.sha -cne $env:EXPECTED_SHA", self.vault_workflow_source)
+        self.assertIn("$env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$'", self.vault_workflow_source)
+        self.assertIn("test \"$(git rev-parse HEAD)\" = \"$EXPECTED_SHA\"", self.vault_workflow_source)
+        return ps_expression(self.next_current, e, extra)
+
+    def test_next_cycle_unique_opening_only_and_no_extra_native_lanes(self):
+        # Actual PR number is assigned by GitHub at opening. No sync admission
+        # until that exact number is independently confirmed in a later patch.
+        for branch in NEXT_BRANCHES:
+            for number in (33, 97):
+                e = event(action="opened", ref=branch, number=number)
+                for query in (self.queries[0], self.note_query):
+                    self.assertTrue(self.strict_jq(query, e))
+                for query in self.next_qwen_workflow:
+                    self.assertTrue(actions(query, e))
+                self.assertTrue(actions(self.vault_workflow, e, "Windows"))
+                self.assertTrue(self.strict_next_vault_api(e))
+                self.assertTrue(self.strict_vault(e))
+                self.assertFalse(self.strict_jq(self.queries[1], e), "workspace gate must remain unextended")
+                for query in self.linux_workflow[2:]: self.assertFalse(actions(query, e))
+                self.assertFalse(actions(self.preview_workflow, e, "Windows"))
+                self.assertFalse(self.strict_preview(e), "screen preview gate must remain unextended")
+
+    def test_next_cycle_rejects_forged_or_later_event_in_strict_layers(self):
+        for branch in NEXT_BRANCHES:
+            exact = event(action="opened", ref=branch, number=97)
+            cases = [
+                ("action", "synchronize"), ("action", "reopened"), ("action", "OPENED"),
+                ("pull_request.number", 0), ("pull_request.number", -1), ("pull_request.number", "97"), ("pull_request.number", 97.5),
+                ("pull_request.head.ref", branch.upper()), ("pull_request.head.ref", branch+"-copy"),
+                ("pull_request.base.ref", "other"), ("pull_request.base.ref", "MAIN"),
+                ("pull_request.draft", False), ("pull_request.draft", "true"),
+                ("repository.full_name", "other/repo"), ("repository.full_name", REPO.upper()),
+                ("repository.id", 0), ("repository.id", -71), ("repository.id", "71"), ("repository.id", 71.5),
+                ("pull_request.head.repo.id", 72), ("pull_request.head.repo.id", "71"),
+                ("pull_request.base.repo.id", 72), ("pull_request.base.repo.id", "71"),
+                ("pull_request.head.repo.full_name", "fork/repo"), ("pull_request.head.repo.full_name", REPO.upper()),
+                ("pull_request.base.repo.full_name", "fork/repo"), ("pull_request.base.repo.full_name", REPO.upper()),
+                ("pull_request.head.sha", "a"*40), ("pull_request.head.sha", SHA.upper()), ("pull_request.head.sha", ""),
+            ]
+            for path, value in cases:
+                with self.subTest(branch=branch, path=path, value=value):
+                    e = change(exact, path, value)
+                    for query in (self.queries[0], self.note_query): self.assertFalse(self.strict_jq(query, e))
+                    self.assertFalse(self.strict_next_vault_api(e))
+                    self.assertFalse(self.strict_vault(e))
+            # Actions has loose/case-insensitive comparisons. These unambiguous
+            # violations must be rejected even before its strict script layers.
+            for path, value in [("action", "synchronize"), ("action", "reopened"), ("pull_request.number", 0),
+                                ("pull_request.head.ref", branch+"-copy"), ("pull_request.base.ref", "other"),
+                                ("pull_request.draft", False), ("repository.full_name", "other/repo"), ("repository.id", 0),
+                                ("pull_request.head.repo.id", 72), ("pull_request.base.repo.id", 72),
+                                ("pull_request.head.repo.full_name", "fork/repo"), ("pull_request.base.repo.full_name", "fork/repo"),
+                                ("pull_request.head.sha", "")]:
+                with self.subTest(branch=branch, workflow_path=path, value=value):
+                    e = change(exact, path, value)
+                    for query in self.next_qwen_workflow: self.assertFalse(actions(query, e))
+                    self.assertFalse(actions(self.vault_workflow, e, "Windows"))
+
+    def test_next_cycle_rejects_exact_event_when_checked_out_head_differs(self):
+        for branch in NEXT_BRANCHES:
+            exact = event(action="opened", ref=branch, number=97)
+            for query in (self.queries[0], self.note_query):
+                self.assertNotEqual(subprocess.run(["jq", "-e", "--arg", "sha", "b"*40, query],
+                    input=json.dumps(exact), text=True, capture_output=True).returncode, 0)
+
+    def test_pr27_note_gates_are_unchanged_and_other_historical_branches_do_not_gain_notes(self):
+        for action in ("opened", "synchronize"):
+            prior = event(action=action, ref="manus-sprint-native-note-qwen-v2-20261224", number=27)
+            self.assertTrue(self.strict_jq(self.note_query, prior))
+            for query in (self.next_qwen_workflow[1], self.next_qwen_workflow[2], self.next_qwen_workflow[3], self.next_qwen_workflow[4]):
+                self.assertTrue(actions(query, prior))
+            other = event(action=action, ref=BRANCH, number=32)
+            self.assertFalse(self.strict_jq(self.note_query, other))
+            for query in (self.next_qwen_workflow[1], self.next_qwen_workflow[2], self.next_qwen_workflow[3], self.next_qwen_workflow[4]):
+                self.assertFalse(actions(query, other))
+
+    def test_next_cycle_vault_api_requires_current_open_same_draft_and_exact_head(self):
+        for branch in NEXT_BRANCHES:
+            exact = event(action="opened", ref=branch, number=97)
+            current = dict(exact["pull_request"], state="open")
+            self.assertTrue(self.strict_next_vault_api(exact, current, expected_number=97))
+            self.assertFalse(self.strict_next_vault_api(exact, current, expected_number=96))
+            self.assertFalse(self.strict_next_vault_api(exact, current, expected_sha="0"*40))
+            self.assertFalse(self.strict_next_vault_api(exact, current, event_name="workflow_dispatch"))
+            for path, value in [("state", "closed"), ("number", 98), ("number", "97"), ("draft", False), ("draft", "true"),
+                                ("base.ref", "other"), ("head.ref", branch.upper()), ("head.ref", branch+"-copy"),
+                                ("head.repo.id", 72), ("head.repo.id", "71"), ("base.repo.id", 72), ("base.repo.id", "71"),
+                                ("head.repo.full_name", "fork/repo"), ("base.repo.full_name", "fork/repo"), ("head.sha", "a"*40)]:
+                with self.subTest(branch=branch, api_path=path, value=value):
+                    self.assertFalse(self.strict_next_vault_api(exact, change(current, path, value), expected_number=97))
+
+    def test_current_vault_branch_must_match_this_opening_not_another_approved_literal(self):
+        # Even same PR number and SHA cannot authorize a different current ref.
+        for branch,other in ((NEXT_BRANCH,NEXT_BRANCH_02),(NEXT_BRANCH_02,NEXT_BRANCH)):
+            exact=event(action="opened",ref=branch,number=97)
+            current=dict(exact["pull_request"],state="open")
+            self.assertTrue(self.strict_next_vault_api(exact,current,expected_number=97))
+            self.assertFalse(self.strict_next_vault_api(exact,change(current,"head.ref",other),expected_number=97))
+        self.assertIn("$pr.head.ref -ceq $eventPr.head.ref", self.vault_workflow_source)
+
+    def test_unapproved_neighboring_next_cycle_branch_cannot_enter_any_native_acceptance_lane(self):
+        for ref in ("manus-sprint-next-cycle-20261224-03", "manus-sprint-next-cycle-20261224", NEXT_BRANCH_02+"-suffix"):
+            for action in ("opened","synchronize"):
+                e=event(action=action,ref=ref,number=97)
+                for query in (self.queries[0],self.note_query,self.queries[1]): self.assertFalse(self.strict_jq(query,e))
+                for query in self.next_qwen_workflow+self.linux_workflow[2:]: self.assertFalse(actions(query,e))
+                self.assertFalse(actions(self.preview_workflow,e,"Windows"));self.assertFalse(self.strict_preview(e))
+                self.assertFalse(actions(self.vault_workflow,e,"Windows"));self.assertFalse(self.strict_next_vault_api(e));self.assertFalse(self.strict_vault(e))
 
     def test_exact_pr26_workspace_keeps_note_and_wgc_scopes_separate(self):
         ref = "manus-sprint-native-windows-workspace-v2-20261224"

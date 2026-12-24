@@ -25,6 +25,7 @@ if ($window.Current.ProcessId -ne $OwnerPid -or $window.Current.Name -cne 'Manus
 $ct=[Windows.Automation.ControlType]
 $ae=[Windows.Automation.AutomationElement]
 $scope=[Windows.Automation.TreeScope]
+. (Join-Path $PSScriptRoot 'workspace-preview-policy.ps1')
 $head=(git rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $head -notmatch '^[0-9a-f]{40}$') { throw 'Exact checkout not verified.' }
 if ($env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:MANUS_NATIVE_WINDOWS_WORKSPACE -cne 'true' -or
@@ -393,10 +394,17 @@ function Write-Case([string]$case,[string]$proposal,[string]$choice,[bool]$alrea
   See ($displayWriteFolder+'\fixture-created.txt')
   Case-Step 'verify-preview-label'
   See 'Full text preview'
-  # UIA may normalize trailing whitespace; the OS confirmation helper checks
-  # actual target and visible content, and disk bytes are compared independently.
+  # Require actual full, visible read-only value inside the current owned
+  # consent dialog, not a static label or a fixture response. The native
+  # confirmation helper and exact disk-byte checks remain independent.
   Case-Step 'verify-preview-content'
-  See ($proposal.TrimEnd())
+  $previewProof=Await-Workspace {
+    $proof=Exact-FilePreviewEvidence
+    if ($proof.normalized_line_endings_exact -and $proof.identity_stable) { $proof }
+  }
+  if (!$report.Contains('exact_file_previews')) { $report.exact_file_previews=[ordered]@{} }
+  $report.exact_file_previews[$case]=$previewProof
+  Save-WorkspaceEvidence
   Case-Step 'verify-no-persistent-approval'
   NoPersistent-Approval
   Case-Step 'verify-files-before-consent'
@@ -428,7 +436,7 @@ function Fixed-NameProbe($container,[string]$expected) {
   $condition=[Windows.Automation.PropertyCondition]::new($ae::NameProperty,$expected)
   $nodes=@($container.FindAll($scope::Descendants,$condition))
   $probe=[ordered]@{available=$true; overflow=$nodes.Count -gt 32; exact=0; visible=0;
-      visible_text=0; visible_window=0; visible_group=0; visible_pane=0}
+      visible_text=0; visible_window=0; visible_group=0; visible_pane=0; visible_edit=0}
   if ($probe.overflow) { return $probe }
   foreach ($node in $nodes) {
     $current=$node.Current
@@ -440,40 +448,83 @@ function Fixed-NameProbe($container,[string]$expected) {
     elseif ($current.ControlType -eq $ct::Window) { $probe.visible_window++ }
     elseif ($current.ControlType -eq $ct::Group) { $probe.visible_group++ }
     elseif ($current.ControlType -eq $ct::Pane) { $probe.visible_pane++ }
+    elseif ($current.ControlType -eq $ct::Edit) { $probe.visible_edit++ }
   }
   $probe
 }
+# Validate the exact currently owned UIA tree for this synthetic consent.
+# HTML accessibility descendants may be hosted by a WebView2 child process;
+# their identity is proved by containment in the exact original main HWND,
+# not by an unrelated global name search.
+function WorkspaceOwnerStillExact {
+  $process.Refresh()
+  !$process.HasExited -and $process.MainWindowHandle -eq $hwnd -and
+    $window.Current.ProcessId -eq $OwnerPid -and [IntPtr]$window.Current.NativeWindowHandle -eq $hwnd -and
+    $window.Current.Name -ceq 'Manus Agent' -and !$window.Current.IsOffscreen
+}
 function Exact-FilePreviewEvidence {
-  $probe=[ordered]@{available=$false; unique_label=$false; visible=$false;
-      text_pattern=$false; value_pattern=$false; bounded_text_read=$false;
-      exact_body=$false; normalized_line_endings_exact=$false; trimmed_body_exact=$false;
-      exact_body_text_descendant=$false}
-  $nodes=@($window.FindAll($scope::Descendants,
-    [Windows.Automation.PropertyCondition]::new($ae::NameProperty,'Exact file text preview')) |
-    Where-Object { $_.Current.Name -ceq 'Exact file text preview' })
+  $probe=[ordered]@{available=$false; scope_verified=$false; consent_unique=$false; consent_visible_enabled=$false;
+      target_labels_exact=$false; unique_label=$false; within_consent_unique=$false; edit_type=$false;
+      visible=$false; enabled=$false; non_password=$false; value_pattern=$false; read_only=$false;
+      bounded_value_read=$false; normalized_line_endings_exact=$false; identity_stable=$false}
+  if ($script:currentTool -cne 'Workspace.createText' -or !(WorkspaceOwnerStillExact)) { return $probe }
+  $probe.scope_verified=$true
+  $consent=Exact-Descendant $window 'Permission Required' $ct::Window
   $probe.available=$true
-  $probe.unique_label=$nodes.Count -eq 1
-  if (!$probe.unique_label) { return $probe }
-  $node=$nodes[0]
-  $probe.visible=!$node.Current.IsOffscreen
-  if (!$probe.visible) { return $probe }
-  $textPattern=$null
-  $valuePattern=$null
-  $probe.text_pattern=$node.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$textPattern)
-  $probe.value_pattern=$node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$valuePattern)
-  if ($probe.text_pattern) {
-    # Bounded read of this exact synthetic preview only; compare and discard.
-    # Never save the actual UI text, pattern value, or a generic screen dump.
-    $observed=$textPattern.DocumentRange.GetText(4097)
-    if ($observed -is [string] -and $observed.Length -le 4096) {
-      $probe.bounded_text_read=$true
-      $probe.exact_body=$observed -ceq $script:currentProposal
-      $probe.normalized_line_endings_exact=($observed -replace "`r`n","`n") -ceq ($script:currentProposal -replace "`r`n","`n")
-      $probe.trimmed_body_exact=$observed.TrimEnd() -ceq $script:currentProposal.TrimEnd()
-    }
+  $probe.consent_unique=$null -ne $consent
+  if (!$probe.consent_unique) { return $probe }
+  $probe.consent_visible_enabled=!$consent.Current.IsOffscreen -and $consent.Current.IsEnabled
+  if (!$probe.consent_visible_enabled) { return $probe }
+  foreach ($label in @('Permission Required','Workspace.createText','Exact destination',($displayWriteFolder+'\fixture-created.txt'),'Full text preview')) {
+    $named=Exact-Descendant $consent $label $ct::Text
+    if (!$named -or $named.Current.IsOffscreen) { return $probe }
   }
-  $body=Fixed-NameProbe $node ($script:currentProposal.TrimEnd())
-  $probe.exact_body_text_descendant=$body.visible_text -gt 0
+  $probe.target_labels_exact=$true
+  # Count all exact names (including other controls) in the main tree and
+  # then require the unique instance to be inside the current consent. No
+  # alternate label, index, TextPattern, placeholder, raw screen or JS path.
+  $node=Exact-Descendant $window 'Exact file text preview'
+  $probe.unique_label=$null -ne $node
+  if (!$probe.unique_label) { return $probe }
+  $nested=Exact-Descendant $consent 'Exact file text preview'
+  $probe.within_consent_unique=$null -ne $nested
+  if (!$probe.within_consent_unique) { return $probe }
+  $runtime=$node.GetRuntimeId() -join ','
+  $consentRuntime=$consent.GetRuntimeId() -join ','
+  if (!$runtime -or !$consentRuntime -or ($nested.GetRuntimeId() -join ',') -cne $runtime) { return $probe }
+  $probe.edit_type=$node.Current.ControlType -eq $ct::Edit
+  $probe.visible=!$node.Current.IsOffscreen
+  $probe.enabled=$node.Current.IsEnabled
+  $probe.non_password=!$node.Current.IsPassword
+  if (!$probe.edit_type -or !$probe.visible -or !$probe.enabled -or !$probe.non_password) { return $probe }
+  $valuePattern=$null
+  $probe.value_pattern=$node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$valuePattern)
+  if (!$probe.value_pattern) { return $probe }
+  $probe.read_only=$valuePattern.Current.IsReadOnly
+  if (!$probe.read_only) { return $probe }
+  # Read only this exact synthetic preview value; never save the value,
+  # dispatch edits, or inspect an arbitrary element. Bound before comparing.
+  $observed=$valuePattern.Current.Value
+  $valueProof=Get-WorkspacePreviewValueProof $observed $script:currentProposal
+  $probe.bounded_value_read=$valueProof.bounded_value_read
+  $probe.normalized_line_endings_exact=$valueProof.normalized_line_endings_exact
+  # Reject replaced or detached controls: revalidate containment, readonly
+  # Edit identity and the current owned consent before accepting evidence.
+  if (!(WorkspaceOwnerStillExact)) { return $probe }
+  $againConsent=Exact-Descendant $window 'Permission Required' $ct::Window
+  if (!$againConsent -or $againConsent.Current.IsOffscreen -or !$againConsent.Current.IsEnabled -or
+      ($againConsent.GetRuntimeId() -join ',') -cne $consentRuntime) { return $probe }
+  $again=Exact-Descendant $window 'Exact file text preview'
+  $againNested=Exact-Descendant $againConsent 'Exact file text preview'
+  if (!$again -or !$againNested -or ($again.GetRuntimeId() -join ',') -cne $runtime -or
+      ($againNested.GetRuntimeId() -join ',') -cne $runtime -or
+      $again.Current.ControlType -ne $ct::Edit -or $again.Current.IsOffscreen -or !$again.Current.IsEnabled -or
+      $again.Current.IsPassword) { return $probe }
+  $againPattern=$null
+  if (!$again.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$againPattern) -or
+      !$againPattern.Current.IsReadOnly) { return $probe }
+  $againProof=Get-WorkspacePreviewValueProof $againPattern.Current.Value $script:currentProposal
+  $probe.identity_stable=$againProof.bounded_value_read -and $againProof.normalized_line_endings_exact
   $probe
 }
 function Read-ConsentFailureEvidence {
@@ -501,7 +552,6 @@ function Read-ConsentFailureEvidence {
       $probe.destination_label=Fixed-NameProbe $window 'Exact destination'
       $probe.destination_value=Fixed-NameProbe $window ($displayWriteFolder+'\fixture-created.txt')
       $probe.full_preview_label=Fixed-NameProbe $window 'Full text preview'
-      $probe.expected_body_text=Fixed-NameProbe $window ($script:currentProposal.TrimEnd())
       $probe.aria_preview_label=Fixed-NameProbe $window 'Exact file text preview'
       try { $probe.named_preview=Exact-FilePreviewEvidence } catch { $probe.named_preview=[ordered]@{available=$false} }
     } else {
@@ -747,6 +797,9 @@ try {
   $finalState=Read-State
   if (($finalState.requests.PSObject.Properties | Measure-Object).Count -ne 6 -or $finalState.browse_path_leaked) {
     throw 'Expected all six native workspace requests without the private browse path.'
+  }
+  if (!$report.exact_file_previews -or $report.exact_file_previews.Count -ne 4) {
+    throw 'Expected exact owned read-only preview evidence for all four write cases.'
   }
   $report.browse_path_not_sent=$true
   $report.status='passed'

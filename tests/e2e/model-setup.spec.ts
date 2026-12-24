@@ -178,8 +178,14 @@ test('an unconfirmed legacy local endpoint never shows a ready check at the defa
   expect(calls).toEqual([]);
   await settings();
   await page.getByRole('button',{name:'Manage Endpoints'}).click();
-  await page.getByRole('textbox',{name:'Ollama Local API access point'}).fill(chosen);
+  // The legacy address is visible as a draft, not silently replaced by the
+  // default, and opening Settings has not confirmed or probed it.
+  await expect(page.getByRole('textbox',{name:'Ollama Local API access point'})).toHaveValue(chosen);
+  await expect(page.getByText('This previously configured access point is not confirmed for this provider.',{exact:false})).toBeVisible();
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('ai-agent-settings')!).state.providerAccessPoints.ollama)).toBeUndefined();
+  expect(calls).toEqual([]);
   await page.getByRole('button',{name:'Save Ollama Local access point'}).click();
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('ai-agent-settings')!).state.providerAccessPoints.ollama)).toBe(chosen);
   await page.getByRole('button',{name:'AI Models',exact:true}).click();
   await expect(page.getByRole('status').filter({hasText:'Ollama is reachable and lists model tag fixture:1b.'})).toContainText('on-device execution was not verified');
   expect(calls).toEqual(['GET '+chosen+'/api/tags']);
