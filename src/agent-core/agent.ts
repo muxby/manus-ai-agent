@@ -12,14 +12,16 @@ import { AgentEvent } from './types';
 import { agentConfigService } from './AgentConfigService';
 import { parseReactStep, type ParsedReactStep } from './reactStep';
 import { checkReport, reportMessages, utilityReport, type ReportValue } from './utilityReport';
+import { answerDirectScalar, directArithmeticScalar } from './directScalar';
 import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, noteDigitsUnavailable, requestedLocalNoteDigitsField, verifiedLocalNoteDigits, type NoteDigitsReport } from './noteDigitsReport';
 import { getWorkspace, workspaceTools } from '../tools/workspace';
 import { prepareUtilityInput } from '../tools/utilityInput';
 import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralArgs } from './namedUtility';
 import { pureCallKey } from './pureObservation';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
-import { attachmentFiles, ReadAttachmentTool } from '../tools/attachments';
-import { activeMemoryNote, memoryNoteNotRead, memoryNoteRecipient, memoryNoteSelectionRequired, memoryNoteUnavailable, ReadMemoryNoteTool, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
+import { activeAttachmentFiles, attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent,
+  attachmentUnavailable, ReadAttachmentTool, requestsAttachmentRead } from '../tools/attachments';
+import { conflictingPrivateSelection, activeMemoryNote, memoryNoteNotRead, memoryNoteRecipient, memoryNoteSelectionRequired, memoryNoteUnavailable, ReadMemoryNoteTool, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
 import { CreateWorkspaceTextTool, getOutputFolder } from '../tools/workspace/output';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
 
@@ -41,6 +43,7 @@ export class Agent {
   private onEvent: (event: AgentEvent) => void;
   private _abortCtrl: { controller: AbortController; signal: AbortSignal } | null = null;
   private sessionId: string = '';
+  private attachmentScopeActive = false;
   private noteScopeActive = false;
 
   constructor(
@@ -64,26 +67,23 @@ export class Agent {
     task: string, context: Partial<ToolContext> = {}, history: readonly PriorConversationMessage[] = [],
     objective: string = task,
   ): Promise<string> {
-    if (this.noteScopeActive || (context.memoryNoteTaskId && this._abortCtrl)) {
-      throw Error('A task with private note access is already running on this agent.');
+    if (context.attachmentTaskId && context.memoryNoteTaskId) throw Error(conflictingPrivateSelection);
+    if (this.attachmentScopeActive || this.noteScopeActive
+      || ((context.attachmentTaskId || context.memoryNoteTaskId) && this._abortCtrl)) {
+      throw Error('A task with private selection access is already running on this agent.');
     }
-    if (!context.memoryNoteTaskId) return this.runInternal(task, context, history, objective);
-    // A private note gets isolated working memory, including on exceptions.
-    const privateMemory = new WorkingMemory();
-    this.memory = privateMemory;
-    this.noteScopeActive = true;
-    try {
-      return await this.runInternal(task, context, [], objective);
-    } finally {
-      privateMemory.clear();
-      this.noteScopeActive = false;
-      this._abortCtrl = null;
-    }
+    if (!context.attachmentTaskId && !context.memoryNoteTaskId) return this.runInternal(task,context,history,objective);
+    // Both private capabilities use isolated working memory even on failure.
+    const isolated = new WorkingMemory();
+    this.memory = isolated;
+    this.attachmentScopeActive = !!context.attachmentTaskId;
+    this.noteScopeActive = !!context.memoryNoteTaskId;
+    try { return await this.runInternal(task,context,[],objective); }
+    finally { isolated.clear();this.attachmentScopeActive=false;this.noteScopeActive=false;this._abortCtrl=null; }
   }
 
-  private async runInternal(
-    task: string, context: Partial<ToolContext>, history: readonly PriorConversationMessage[], objective: string,
-  ): Promise<string> {
+  private async runInternal(task:string, context:Partial<ToolContext>,
+    history:readonly PriorConversationMessage[], objective:string):Promise<string> {
     this.sessionId = context.sessionId || `session_${Date.now()}`;
     const config = agentConfigService.getConfig(this.sessionId);
     const maxIterations = config.maxIterations;
@@ -107,6 +107,17 @@ export class Agent {
       signal: activeSignal,
     };
 
+    if(!toolContext.attachmentTaskId && requestsAttachmentRead(objective))throw Error(attachmentUnavailable);
+    const expectedAttachmentRecipient = toolContext.attachmentTaskId ? attachmentRecipient(toolContext) : undefined;
+    if(toolContext.attachmentTaskId && !expectedAttachmentRecipient)throw Error(attachmentLocalRequired);
+    const checkAttachmentScope = () => {
+      if(toolContext.attachmentTaskId && (!attachmentScopeCurrent(toolContext)
+        || attachmentRecipient(toolContext)!==expectedAttachmentRecipient)) {
+        this._abortCtrl=null;
+        throw Error(attachmentUnavailable);
+      }
+    };
+    checkAttachmentScope();
     // Explicit note requests may not fall through to unrelated ordinary tools
     // when the composer did not bind a selected note for this task.
     if (!toolContext.memoryNoteTaskId && requestsMemoryNote(objective)) throw Error(memoryNoteSelectionRequired);
@@ -114,10 +125,25 @@ export class Agent {
 
     this.emit({ type: 'status_change', status: 'thinking' });
     this.memory.add({ role: 'user', content: task });
+    // Stay in the normal agent and review lifecycle, but do not expose tools
+    // for a closed, self-contained numeric-only question. Never apply this
+    // path when the user selected private attachments or a note.
+    const directType = !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId
+      ? directArithmeticScalar(objective) : undefined;
+    if (directType) {
+      try {
+        const answer=await answerDirectScalar(this.provider,objective,directType,activeSignal,maxIterations,
+          ()=>this.emit({type:'self_correction',originalError:'Unverified numeric format discarded.'}));
+        activeSignal.throwIfAborted();
+        this.emit({type:'final_answer',content:answer,iteration:0});
+        this.memory.add({role:'assistant',content:answer});
+        return answer;
+      } finally { this._abortCtrl=null; }
+    }
 
     // Retrieve relevant memories
     let memories: any[] = [];
-    if (this.vectorMemory && !toolContext.memoryNoteTaskId) {
+    if (this.vectorMemory && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId) {
       try {
         memories = await this.vectorMemory.retrieve(task, 5);
       } catch {
@@ -126,7 +152,7 @@ export class Agent {
     }
 
     const available = this.registry.getAll().filter(tool =>
-      (tool !== ReadAttachmentTool || attachmentFiles(this.sessionId, toolContext.attachmentTaskId).length > 0)
+      (tool !== ReadAttachmentTool || activeAttachmentFiles(toolContext).length > 0)
       && (tool !== ReadMemoryNoteTool || !!activeMemoryNote(toolContext))
       && (tool !== CreateWorkspaceTextTool || (!!toolContext.runId && !!getOutputFolder(this.sessionId)))
       && (!workspaceTools.includes(tool) || !!getWorkspace(this.sessionId)));
@@ -174,6 +200,7 @@ export class Agent {
         throw Error(memoryNoteUnavailable);
       }
 
+      checkAttachmentScope();
       this.emit({ type: 'status_change', status: 'thinking', iteration });
 
       const messages = this.memory.getMessages();
@@ -202,12 +229,13 @@ export class Agent {
         ...messages,
       ];
 
+      checkAttachmentScope();
       let responseText = '';
       try {
         const stream = noteReport
           ? this.provider.chat(noteDigitsMessages(noteReport), { signal: activeSignal, noteDigits: true })
           : report
-            ? this.provider.chat(reportMessages(report, objective), { signal: activeSignal, scalar: report.type })
+            ? this.provider.chat(reportMessages(report, objective), { signal: activeSignal, scalar: report.type, ...(report.closed ? {strictScalar:true} : {}) })
             : this.provider.chat(fullMessages, { signal: activeSignal });
         for await (const chunk of stream) {
           if (activeSignal.aborted) break;
@@ -230,6 +258,7 @@ export class Agent {
         return 'Agent execution was aborted.';
       }
 
+      checkAttachmentScope();
       if (toolContext.memoryNoteTaskId && (!activeMemoryNote(toolContext)
         || (approvedNoteRecipient !== undefined && memoryNoteRecipient(toolContext) !== approvedNoteRecipient))) {
         this._abortCtrl = null;
@@ -322,10 +351,13 @@ export class Agent {
           throw Error('The requested tool (' + firstTool.name + ') did not complete. No result was verified. Check the required inputs and try again.');
         }
         this.emit({ type: 'thought', content: step.thought, iteration });
+        checkAttachmentScope();
+        if(toolContext.memoryNoteTaskId && (!approvedNoteRecipient || !activeMemoryNote(toolContext)
+          || memoryNoteRecipient(toolContext)!==approvedNoteRecipient))throw Error(memoryNoteUnavailable);
         this.emit({ type: 'final_answer', content: step.finalAnswer, iteration });
         this.memory.add({ role: 'assistant', content: step.finalAnswer });
 
-        if (this.vectorMemory && !toolContext.memoryNoteTaskId) {
+        if (this.vectorMemory && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId) {
           try {
             await this.vectorMemory.storeMemory(
               `Task: ${task}\nAnswer: ${step.finalAnswer}`,
@@ -365,6 +397,7 @@ export class Agent {
         });
 
         this.emit({ type: 'status_change', status: 'acting' });
+        checkAttachmentScope();
         const recipientBeforeRead = step.action === ReadMemoryNoteTool.name ? memoryNoteRecipient(toolContext) : undefined;
         let result: ToolResult;
         try {
@@ -377,6 +410,7 @@ export class Agent {
           activeSignal.throwIfAborted();
         }
 
+        checkAttachmentScope();
         if (result.success && step.action === ReadMemoryNoteTool.name) {
           if (!recipientBeforeRead || memoryNoteRecipient(toolContext) !== recipientBeforeRead || !activeMemoryNote(toolContext)) {
             this._abortCtrl = null;
@@ -409,6 +443,9 @@ export class Agent {
           return message;
         }
 
+        // A revocation triggered during result delivery must not send the
+        // approved bytes to another model request or a guessed final.
+        checkAttachmentScope();
         // Explicit local exact lookup is an app-verified tool-derived result,
         // never a fallback for an incorrect model answer. After the real
         // model proposed this read and one-time permission succeeded, do not

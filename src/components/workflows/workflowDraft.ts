@@ -51,7 +51,7 @@ const validCoordinate = (value: unknown): value is number => typeof value === 'n
 export function validDraftPosition(value: unknown): value is { x: number; y: number } {
   return record(value) && only(value, ['x', 'y']) && validCoordinate(value.x) && validCoordinate(value.y);
 }
-type DraftError = { ok: false; message: string };
+type DraftError = { ok: false; message: string; conflict?: true };
 export type DraftRead = { ok: true; graph: WorkflowGraph } | DraftError;
 export type DraftWrite = { ok: true; json: string } | DraftError;
 const failure = (message: string): DraftError => ({ ok: false, message });
@@ -108,36 +108,62 @@ export function prepareDraft(graph: WorkflowGraph, pretty = false): DraftWrite {
   } catch { return failure(schemaError); }
 }
 
+/** Canonical observation of the bounded stored diagram, without retaining raw
+ * unreadable data. Comparing values catches substantive changes, not merely
+ * different JSON whitespace or omitted legacy optional fields.
+ */
+export type DraftObservation =
+  | { kind: 'valid'; canonical: string }
+  | { kind: 'empty' | 'unreadable' | 'unavailable' };
+
+export function sameDraftObservation(a: DraftObservation, b: DraftObservation): boolean {
+  if (a.kind === 'valid') return b.kind === 'valid' && a.canonical === b.canonical;
+  return a.kind === b.kind;
+}
+
 export type LoadedWorkflowDraft = {
   graph: WorkflowGraph;
   saved: string | null;
   error: string;
   rejected: boolean;
+  observation: DraftObservation;
 };
 
 export function loadStoredDraft(storage: Pick<Storage, 'getItem'>): LoadedWorkflowDraft {
   try {
     const raw = storage.getItem(WORKFLOW_DRAFT_KEY);
-    if (raw === null) return { graph: sampleGraph, saved: null, error: '', rejected: false };
+    if (raw === null) return { graph: sampleGraph, saved: null, error: '', rejected: false, observation: { kind: 'empty' } };
     const decoded = decodeDraft(raw);
-    if ('graph' in decoded) return { graph: decoded.graph, saved: serializeDraft(decoded.graph), error: '', rejected: false };
+    if ('graph' in decoded) {
+      const saved = serializeDraft(decoded.graph);
+      return { graph: decoded.graph, saved, error: '', rejected: false, observation: { kind: 'valid', canonical: saved } };
+    }
     // Never put raw contents into a UI error or rewrite storage on restore.
-    return { graph: sampleGraph, saved: null, error: 'Could not read the saved draft. Showing the sample diagram.', rejected: true };
+    return { graph: sampleGraph, saved: null, error: 'Could not read the saved draft. Showing the sample diagram.',
+      rejected: true, observation: { kind: 'unreadable' } };
   } catch {
-    return { graph: sampleGraph, saved: null, error: 'Local storage is unavailable. Showing the sample diagram.', rejected: false };
+    return { graph: sampleGraph, saved: null, error: 'Local storage is unavailable. Showing the sample diagram.',
+      rejected: false, observation: { kind: 'unavailable' } };
   }
 }
 
-const replacementError = 'The saved draft has changed on this device. Reopen Workflows to review it; nothing was changed.';
+const replacementError = 'The saved draft has changed on this device. Review or reload it; nothing was changed.';
+const conflict = (): DraftError => ({ ok: false, message: replacementError, conflict: true });
 
-export function saveStoredDraft(storage: Pick<Storage, 'getItem' | 'setItem'>, graph: WorkflowGraph, recovering = false): DraftWrite {
+export function saveStoredDraft(storage: Pick<Storage, 'getItem' | 'setItem'>, graph: WorkflowGraph, observed: DraftObservation): DraftWrite {
   const prepared = prepareDraft(graph);
   if ('message' in prepared) return prepared;
   try {
-    if (recovering) {
-      const current = storage.getItem(WORKFLOW_DRAFT_KEY);
-      if (current !== null && parseDraft(current)) return failure(replacementError);
-    }
+    // Recheck immediately before the synchronous write, even if no storage
+    // event was received. localStorage has no cross-window atomic CAS;
+    // this is conservative optimistic protection for observed changes.
+    const current = loadStoredDraft(storage).observation;
+    if (current.kind === 'unavailable') return failure('Could not save on this device. Your diagram is still open.');
+    const safeReplacement = observed.kind === 'unreadable'
+      ? current.kind === 'unreadable' || current.kind === 'empty'
+      : observed.kind === 'unavailable' ? current.kind === 'empty'
+      : sameDraftObservation(observed, current);
+    if (!safeReplacement) return conflict();
     storage.setItem(WORKFLOW_DRAFT_KEY, prepared.json);
     return prepared;
   } catch { return failure('Could not save on this device. Your diagram is still open.'); }
@@ -148,7 +174,7 @@ export function clearUnreadableDraft(storage: Pick<Storage, 'getItem' | 'removeI
   try {
     const current = storage.getItem(WORKFLOW_DRAFT_KEY);
     if (current !== null) {
-      if (parseDraft(current)) return failure(replacementError);
+      if (parseDraft(current)) return conflict();
       storage.removeItem(WORKFLOW_DRAFT_KEY);
     }
     return { ok: true };
@@ -227,6 +253,7 @@ type Edit =
   | { type: 'connect'; connection: Connection }
   | { type: 'add'; node: WorkflowNode }
   | { type: 'replace'; graph: WorkflowGraph }
+  | { type: 'reset'; graph: WorkflowGraph }
   | { type: 'delete'; nodeIds: string[]; edgeIds: string[] }
   | { type: 'undo' }
   | { type: 'redo' };
@@ -254,6 +281,7 @@ export function workflowReducer(state: WorkflowHistory, action: Edit): WorkflowH
   switch (action.type) {
     case 'add': return edit(state, { ...present, nodes: [...present.nodes, action.node] });
     case 'replace': return edit(state, diagram(action.graph));
+    case 'reset': return createHistory(action.graph);
     case 'connect': {
       // React Flow's default ID concatenates the source, target and handle
       // IDs. Two legal imported IDs can exceed the persisted ID limit.

@@ -19,7 +19,7 @@ import { WebSearchTool, FetchDocumentTool, KnowledgeSearchTool } from './knowled
 import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool, TextHashTool, TextDiffTool, WordCountTool, SlugifyTool, TextTruncateTool, DetectLanguageTool, HtmlToTextTool, NumberBaseConvertTool, CronNextFireTool, ColorConvertTool, UrlParseTool, UrlShortenTool, FileHashTool, ReadFileLinesTool, JsonSchemaValidateTool, GenerateRandomIntTool, GenerateRandomFloatTool } from './utilities';
 import { getWorkspace, workspaceTools, ReadWorkspaceLinesTool, prepareWorkspaceLines, workspaceLinesCurrent, readApprovedWorkspaceLines } from './workspace';
 import { commitNewText, CreateWorkspaceTextTool, getOutputFolder, newTextProposal, outputTarget } from './workspace/output';
-import { findAttachment, ReadAttachmentTool } from './attachments';
+import { attachmentRecipient, attachmentUnavailable, findAttachment, readApprovedAttachment, ReadAttachmentTool } from './attachments';
 import { findMemoryNote, memoryNoteRecipient, memoryNoteUnavailable, readApprovedMemoryNote, ReadMemoryNoteTool } from './memoryNotes';
 import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
@@ -222,11 +222,11 @@ export class ToolRegistry {
     const actor = workflow ? 'manual-workflow' : 'agent';
 
     const attachment = tool === ReadAttachmentTool ? findAttachment(input, context) : undefined;
-    const attachmentDestination = attachment ? context.attachmentDestination?.() : undefined;
+    const attachmentDestination = attachment ? attachmentRecipient(context) : undefined;
     if (tool === ReadAttachmentTool && (!attachment || !attachmentDestination)) {
       return { success: false, output: null,
         error: !attachment
-          ? 'No matching attachment is available for this task. Select it again.'
+          ? attachmentUnavailable
           : 'Attachment content is available only when using local Ollama.', duration_ms: 0 };
     }
     const note = tool === ReadMemoryNoteTool ? findMemoryNote(input, context) : undefined;
@@ -295,7 +295,8 @@ export class ToolRegistry {
             ? `Read the selected memory note “${note.title}” locally for the explicit exact digit lookup. The verified result may appear in this session’s transcript. ${noteRecipient} proposed the read; the note text will not be sent back to the model for this lookup. Allow once only.`
             : `Read the selected memory note “${note.title}” and send its text to ${noteRecipient}. It may appear in this session’s transcript. Allow once only.`,
           context.signal, true, {kind:'note',content:note.text});
-      } else if (attachment) {
+      } else if (attachment && attachmentDestination) {
+        if (attachment !== findAttachment(input, context) || attachmentDestination !== attachmentRecipient(context)) throw Error(attachmentUnavailable);
         isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
           `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript`,
           context.signal, true);
@@ -316,7 +317,7 @@ export class ToolRegistry {
       }
       if (context.signal.aborted) throw new Error(cancelled.error);
       if (attachment && (attachment !== findAttachment(input, context)
-        || attachmentDestination !== context.attachmentDestination?.())) throw new Error('Attachment access changed. Select it again.');
+        || attachmentDestination !== attachmentRecipient(context))) throw new Error('Attachment access changed. Select it again.');
       if (noteChanged()) throw new Error(memoryNoteUnavailable);
       if (workspaceChanged()) throw new Error('Workspace selection or model destination changed. Request access again.');
       if (outputChanged()) throw new Error('Output folder or model destination changed. Request access again.');
@@ -347,9 +348,11 @@ export class ToolRegistry {
         ? await readApprovedWorkspaceLines(lineRead,context)
         : note && noteRecipient
           ? readApprovedMemoryNote(note, input, context, noteRecipient)
+        : attachment && attachmentDestination
+          ? await readApprovedAttachment(attachment,input,context,attachmentDestination)
           : outputFolder && proposal
-          ? await commitNewText(outputFolder, proposal, context)
-          : await tool.execute(input, context);
+            ? await commitNewText(outputFolder, proposal, context)
+            : await tool.execute(input, context);
       const duration_ms = Date.now() - startTime;
 
       await auditService.writeLog({
@@ -375,7 +378,7 @@ export class ToolRegistry {
         return { success: false, output: null, error: 'Output folder or model destination changed. Check the selected folder for any already confirmed file.', duration_ms };
       }
       if (attachment && (attachment !== findAttachment(input, context)
-        || attachmentDestination !== context.attachmentDestination?.())) {
+        || attachmentDestination !== attachmentRecipient(context))) {
         return { success: false, output: null, error: 'Attachment access changed. Select it again.', duration_ms };
       }
       return { ...result, duration_ms };

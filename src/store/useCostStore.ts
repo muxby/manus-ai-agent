@@ -1,14 +1,19 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { normalizeApiFeeBasis, validTokenCount, type ApiFeeBasis, type TokenCountBasis } from '../lib/recordedUsage';
 
 export interface CostRecord {
   id: string;
   sessionId: string;
   provider: string;
   model: string;
-  promptTokens: number;
-  completionTokens: number;
-  estimatedCostUsd: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  // Retained legacy numeric estimates remain untouched. New unpriced records
+  // use null; never infer a monetary cost from a model name alone.
+  estimatedCostUsd: number | null;
+  apiFeeBasis?: ApiFeeBasis;
+  tokenCountBasis?: TokenCountBasis;
   createdAt: number;
 }
 
@@ -19,24 +24,8 @@ interface CostState {
   clearAllCosts: () => void;
 }
 
-const MODEL_PRICES_PER_1K: Record<string, { prompt: number; completion: number }> = {
-  'claude-3-5-sonnet-20241022': { prompt: 0.003, completion: 0.015 },
-  'claude-3-opus': { prompt: 0.015, completion: 0.075 },
-  'gpt-4o': { prompt: 0.005, completion: 0.015 },
-  'gpt-4-turbo': { prompt: 0.01, completion: 0.03 },
-  'gpt-4o-mini': { prompt: 0.00015, completion: 0.0006 },
-  'gemini-2.0-flash-exp': { prompt: 0.000075, completion: 0.0003 },
-  'gemini-1.5-pro': { prompt: 0.00125, completion: 0.005 },
-  'gemini-1.5-flash': { prompt: 0.000075, completion: 0.0003 },
-};
-
 export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4));
-}
-
-export function estimateCostUsd(model: string, promptTokens: number, completionTokens: number): number {
-  const prices = MODEL_PRICES_PER_1K[model] || { prompt: 0.001, completion: 0.002 };
-  return Number(((promptTokens / 1000) * prices.prompt + (completionTokens / 1000) * prices.completion).toFixed(6));
 }
 
 export const useCostStore = create<CostState>()(
@@ -45,10 +34,13 @@ export const useCostStore = create<CostState>()(
       records: [],
       addRecord: (record) => {
         const id = `cost_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-        const estimatedCostUsd = estimateCostUsd(record.model, record.promptTokens, record.completionTokens);
+        const apiFeeBasis = normalizeApiFeeBasis(record.provider, record.apiFeeBasis);
+        const estimatedCostUsd = apiFeeBasis === 'verified-loopback-ollama' ? 0 : null;
         set((state) => ({
           records: [
-            { ...record, id, estimatedCostUsd, createdAt: Date.now() },
+            { ...record, id, apiFeeBasis, estimatedCostUsd,
+              promptTokens:validTokenCount(record.promptTokens), completionTokens:validTokenCount(record.completionTokens),
+              createdAt: Date.now() },
             ...state.records,
           ].slice(0, 500),
         }));

@@ -138,3 +138,5 @@ export const ReadMemoryNoteTool: Tool = {
     return {success:false,output:null,error:'Memory notes require interactive one-time consent.',duration_ms:0};
   },
 };
+
+export const conflictingPrivateSelection = 'Choose either a selected memory note or attached files for this task, not both. Submit them separately.';

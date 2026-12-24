@@ -7,11 +7,13 @@ import { collectSessionHistory, conversationScope, decodeQueuedRun } from '../ag
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
-import { planAgentTask } from '../agent-core/composerBrief';
+import { composerAttachmentCount, planAgentTask } from '../agent-core/composerBrief';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
-import { activeMemoryNote, bindMemoryNote, memoryNoteRecipient, memoryNoteNotRead, memoryNoteSelectionRequired, memoryNoteUnavailable, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
+import { attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent, attachmentUnavailable,
+  bindAttachmentFiles, releaseAttachmentRun, requestsAttachmentRead } from '../tools/attachments';
+import { conflictingPrivateSelection, activeMemoryNote, bindMemoryNote, memoryNoteRecipient, memoryNoteNotRead, memoryNoteSelectionRequired, memoryNoteUnavailable, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
 import { noteDigitsMismatch, noteDigitsUnavailable, requestedLocalNoteDigitsField } from '../agent-core/noteDigitsReport';
 import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
@@ -20,6 +22,7 @@ import { providerRegistry } from '../providers/ProviderRegistry';
 import { cloudCredentialEndpoint } from '../providers/cloudCredentialEndpoint';
 import { isRuntimeProvider, requireRuntimeProvider } from '../providers/runtimeProviders';
 import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint } from '../providers/localOllama';
+import { apiFeeBasisForAttempt } from '../lib/recordedUsage';
 
 type ProviderId = ModelConfig['provider'];
 
@@ -170,6 +173,7 @@ export function useAgentRunner() {
         return pending;
       };
       let rustAbortUnlisten: (() => void) | undefined;
+      let attachmentTaskId: string | undefined;
 
       try {
         rustAbortUnlisten = await listen('agent:event', (evt) => {
@@ -185,7 +189,7 @@ export function useAgentRunner() {
         // being registered. Recheck the owned bridge scope before any I/O.
         if (!isCurrent() || !await agentIPC.isRunning(runId) || !isCurrent()) return;
         const queued = decodeQueuedRun(payload);
-        const queueItem = queued ? useTaskQueueStore.getState().tasks.find(task =>
+        const queueItem=queued ? useTaskQueueStore.getState().tasks.find(task=>
           task.id === queued.taskId && task.sessionId === sessionId && task.status === 'running'
           && task.payload === queued.text) : undefined;
         if (queued && !queueItem) {
@@ -198,11 +202,16 @@ export function useAgentRunner() {
           ? selectTeam(textOnly.objective, { composerMode: textOnly.reviewMode })
           : planAgentTask(text, queued ? 'verified-composer-queue' : 'direct');
         if (!plan.objective) throw new Error('Enter a task after the team command.');
+        const expectedAttachments = queued ? composerAttachmentCount(text) : 0;
+        if(expectedAttachments===null || expectedAttachments!==(queueItem?.attachmentCount??0))throw Error(attachmentUnavailable);
+        attachmentTaskId = expectedAttachments ? queued?.taskId : undefined;
+        if(!textOnly && !attachmentTaskId && requestsAttachmentRead(plan.objective))throw Error(attachmentUnavailable);
         const primaryConfig = loadModelConfig();
         const noteTaskId = queueItem?.requiresLocalNote === true ? queueItem.id : undefined;
         if (!noteTaskId && ((!textOnly && requestsMemoryNote(plan.objective)) || requestedLocalNoteDigitsField(plan.objective))) {
           throw Error(memoryNoteSelectionRequired);
         }
+        if (attachmentTaskId && noteTaskId) throw Error(conflictingPrivateSelection);
         // A queued note task never falls back to cloud or silently loses its
         // explicit selection on reload, revision, cancellation or retry.
         if (noteTaskId && (textOnly || primaryConfig.provider !== 'ollama')) {
@@ -210,6 +219,9 @@ export function useAgentRunner() {
         }
         const noteReference = noteTaskId ? bindMemoryNote(sessionId, noteTaskId, runId) : undefined;
         if (noteTaskId && !noteReference) throw Error(memoryNoteUnavailable);
+        if(attachmentTaskId && (textOnly || primaryConfig.provider!=='ollama'))throw Error(attachmentLocalRequired);
+        if(attachmentTaskId && !bindAttachmentFiles(sessionId,attachmentTaskId,runId,expectedAttachments))throw Error(attachmentUnavailable);
+        const fileScope={sessionId,runId,attachmentTaskId,signal:ac.signal};
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
@@ -233,6 +245,7 @@ export function useAgentRunner() {
         ).filter((config): config is ModelConfig => Boolean(config));
 
         if (!isCurrent()) return;
+        if(attachmentTaskId && !attachmentScopeCurrent(fileScope))throw Error(attachmentUnavailable);
         if (candidateConfigs.length === 0) {
           await emitIfCurrent({
             type: 'error',
@@ -263,7 +276,20 @@ export function useAgentRunner() {
         // After a response begins createRunProvider pins that provider for this
         // run, including all follow-up observations. Identify it in consent.
         let attachmentDestination: string | undefined;
+        // Ollama tasks have exactly one checked local candidate, so the
+        // attachment recipient is known before the first model request.
         let workspaceDestination: WorkspaceDestination | undefined;
+        if(attachmentTaskId && checkedLocal){
+          const endpoint=providerAccessPoint(checkedLocal.baseUrl??'','ollama');
+          if(endpoint)workspaceDestination={provider:'ollama',model:checkedLocal.model,endpoint};
+        }
+        const liveAttachmentContext={...fileScope,workspaceDestination:()=>isCurrent()?workspaceDestination:undefined};
+        const expectedRecipient=attachmentTaskId ? attachmentRecipient(liveAttachmentContext) : undefined;
+        if(attachmentTaskId && !expectedRecipient)throw Error(attachmentLocalRequired);
+        const assertAttachmentCurrent=()=>{
+          if(attachmentTaskId && (!attachmentScopeCurrent(fileScope)
+            || attachmentRecipient(liveAttachmentContext)!==expectedRecipient))throw Error(attachmentUnavailable);
+        };
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
           const { provider, model, baseUrl } = candidateConfigs[index];
           try {
@@ -279,12 +305,20 @@ export function useAgentRunner() {
             workspaceDestination = undefined;
             attachmentDestination = undefined;
           }
+          assertAttachmentCurrent();
           await emitIfCurrent({
             type: 'orchestrator_event',
             eventType: 'task_delegated',
             agentId: 'model-fallback',
             task: `Using ${candidates[index].label}`,
-            data: { provider, model, attempt: index + 1, totalCandidates: candidates.length },
+            data: { provider, model, attempt: index + 1, totalCandidates: candidates.length,
+              apiFeeBasis: apiFeeBasisForAttempt({
+                selectedProvider:primaryConfig.provider, attemptProvider:provider,
+                configuredEndpoint:baseUrl, validatedEndpoint:workspaceDestination?.endpoint,
+                availabilityConfirmed:checkedLocal === candidateConfigs[index],
+                onlyCandidate:providerOrder.length === 1 && candidates.length === 1,
+              }),
+            },
             timestamp: Date.now(),
           });
         }, async (index) => {
@@ -297,13 +331,13 @@ export function useAgentRunner() {
           });
         });
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
-        const history = queued && !noteTaskId ? collectSessionHistory(
+        const history = queued && !attachmentTaskId && !noteTaskId ? collectSessionHistory(
           useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
         ) : [];
         const finalContext = (usedTools: boolean) => ({
           taskId: queued?.taskId,
           // Don't replay even the final summary if it can include tool-derived content.
-          conversationScope: usedTools || noteTaskId ? undefined : scope,
+          conversationScope: usedTools || attachmentTaskId || noteTaskId ? undefined : scope,
         });
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
@@ -317,7 +351,7 @@ export function useAgentRunner() {
           sessionId,runId,memoryNoteTaskId:noteTaskId,signal:ac.signal,
           workspaceDestination:()=>isCurrent()?workspaceDestination:undefined,
         };
-        let heldLookupRecipient: string | undefined;
+        let heldNoteRecipient: string | undefined;
         let heldFinal: Extract<AgentEvent, {type: 'final_answer'}> | undefined;
         let heldError: Extract<AgentEvent, {type: 'error'}> | undefined;
         let usedTools = false;
@@ -331,7 +365,7 @@ export function useAgentRunner() {
           if (event.type === 'final_answer') {
             // A queue item must not finish until all reviews are finished.
             const final = { ...event, ...finalContext(usedTools) };
-            if (event.answerSource === 'verified-note-lookup') heldLookupRecipient = memoryNoteRecipient(notePublishScope);
+            if (noteTaskId) heldNoteRecipient = memoryNoteRecipient(notePublishScope);
             heldFinal = final;
           } else if (event.type === 'error') {
             heldError = event;
@@ -344,7 +378,7 @@ export function useAgentRunner() {
           ? plan.primaryTask + '\n\nOne memory note was explicitly selected for this task. First request consent using Memory.readNote with the exact opaque reference ID: ' + JSON.stringify(noteReference) + '. Ask for one-time permission via the tool; do not guess the text.'
           : plan.primaryTask;
         await agent.run(primaryTask, {
-          sessionId, runId, signal: ac.signal, attachmentTaskId: queued?.taskId, memoryNoteTaskId:noteTaskId,
+          sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history, plan.objective);
@@ -355,11 +389,13 @@ export function useAgentRunner() {
         }
         if (!heldFinal) return;
         const final = heldFinal;
-        if (!plan.reviewers.length || noteTaskId) {
-          await emitIfCurrent(final, final.answerSource === 'verified-note-lookup' ? () => {
-            if (!heldLookupRecipient || !activeMemoryNote(notePublishScope)
-              || memoryNoteRecipient(notePublishScope) !== heldLookupRecipient) throw Error(memoryNoteUnavailable);
-          } : undefined);
+        if (!plan.reviewers.length || attachmentTaskId || noteTaskId) {
+          // No helper receives private note or file content. Rebind the exact
+          // scope and recipient immediately before deferred bridge publication.
+          await emitIfCurrent(final, noteTaskId ? () => {
+            if (!heldNoteRecipient || !activeMemoryNote(notePublishScope)
+              || memoryNoteRecipient(notePublishScope) !== heldNoteRecipient) throw Error(memoryNoteUnavailable);
+          } : attachmentTaskId ? assertAttachmentCurrent : undefined);
           return;
         }
         // Never send failed/denied tool attempts into another generation
@@ -374,13 +410,14 @@ export function useAgentRunner() {
         await emitIfCurrent({
           type: 'error',
           message: noteScopedRun
-            ? [memoryNoteUnavailable, memoryNoteNotRead, noteDigitsMismatch, noteDigitsUnavailable].includes(err?.message) ? err.message
+            ? [memoryNoteUnavailable, memoryNoteNotRead, noteDigitsMismatch, noteDigitsUnavailable, conflictingPrivateSelection].includes(err?.message) ? err.message
               : 'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.'
             : err?.message || String(err),
           timestamp: Date.now(),
         });
       } finally {
         rustAbortUnlisten?.();
+        if(attachmentTaskId)releaseAttachmentRun(sessionId,attachmentTaskId,runId);
         if (acRef.current === ac) cleanupRun();
       }
     }).then((fn) => {

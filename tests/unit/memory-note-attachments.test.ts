@@ -474,7 +474,21 @@ describe('explicit memory-note capability',()=>{
     useTaskQueueStore.getState().startTask(taskId);
     useTaskQueueStore.getState().pauseTask(taskId);
     useTaskQueueStore.getState().resumeTask(taskId);
+    expect(useTaskQueueStore.getState().tasks.find(t=>t.id===taskId)?.status).toBe('failed');
     expect(taskMemoryNote(sessionId,taskId)).toBeUndefined();
     expect(bindMemoryNote(sessionId,taskId,'next-run')).toBeUndefined();
+  });
+});
+
+describe('independent private scope isolation after attachment lifecycle rebase',()=>{
+  it('rejects combined selected note and attachment access before any model or tool proposal',async()=>{
+    const {id}=stage();
+    const events:AgentEvent[]=[];
+    const chat=vi.fn(async function*(){yield {type:'text' as const,text:'Action: Memory.readNote\nAction Input: '+JSON.stringify({id})};});
+    const registry=globalRegistry;
+    const agent=new Agent({chat},registry,null,event=>events.push(event));
+    await expect(agent.run('Review selected inputs.',context({attachmentTaskId:'other-selected-file'}))).rejects.toThrow('not both');
+    expect(chat).not.toHaveBeenCalled();
+    expect(events.some(e=>e.type==='tool_call'||e.type==='final_answer')).toBe(false);
   });
 });

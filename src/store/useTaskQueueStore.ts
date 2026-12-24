@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { revokeAttachmentFiles } from '../tools/attachments';
-import { revokeTaskMemoryNote } from '../tools/memoryNotes';
+import { attachmentUnavailable, revokeAttachmentFiles } from '../tools/attachments';
+import { composerAttachmentCount } from '../agent-core/composerBrief';
+import { memoryNoteUnavailable, revokeTaskMemoryNote } from '../tools/memoryNotes';
 
 export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -17,6 +18,7 @@ export interface TaskQueueItem {
   completedAt?: number;
   error?: string;
   profileId?: string;
+  attachmentCount?: number;
   requiresLocalNote?: boolean; // No note ID, title or text is stored in this queue.
   attempts: number;
 }
@@ -27,6 +29,7 @@ interface EnqueueTaskInput {
   title: string;
   payload: string;
   profileId?: string;
+  attachmentCount?: number;
   requiresLocalNote?: boolean;
 }
 
@@ -51,6 +54,30 @@ export function sessionHasPendingTasks(tasks: readonly TaskQueueItem[], sessionI
     (task.status === 'queued' || task.status === 'running' || task.status === 'paused'));
 }
 
+export function taskRequiresAttachmentSelection(task: TaskQueueItem): boolean {
+  if(task.attachmentCount!==undefined)return true;
+  try{return composerAttachmentCount(task.payload)!==0;}catch{return false;}
+}
+function attachmentExpired(task: TaskQueueItem): TaskQueueItem {
+  return {...task,status:'failed',error:attachmentUnavailable,updatedAt:Date.now(),completedAt:Date.now()};
+}
+function noteExpired(task: TaskQueueItem): TaskQueueItem {
+  return {...task,status:'failed',error:memoryNoteUnavailable,updatedAt:Date.now(),completedAt:Date.now()};
+}
+function resumeOrRetry(tasks:TaskQueueItem[],id:string,updates:Partial<TaskQueueItem>):TaskQueueItem[] {
+  const task=tasks.find(item=>item.id===id);
+  // Pausing, cancelling or failing a task releases its File objects. Retrying
+  // the original queue payload cannot reauthorize a lost selection.
+  if(task?.requiresLocalNote) {
+    revokeTaskMemoryNote(task.sessionId,id);
+    return tasks.map(item=>item.id===id?noteExpired(item):item);
+  }
+  if(task&&taskRequiresAttachmentSelection(task)) {
+    revokeAttachmentFiles(task.sessionId,id);
+    return tasks.map(item=>item.id===id?attachmentExpired(item):item);
+  }
+  return updateTask(tasks,id,updates);
+}
 function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQueueItem>): TaskQueueItem[] {
   if (updates.status && ['completed', 'cancelled', 'failed', 'paused'].includes(updates.status)) {
     const task = tasks.find(item => item.id === id);
@@ -84,6 +111,7 @@ export const useTaskQueueStore = create<TaskQueueState>()(
           title: input.title,
           payload: input.payload,
           profileId: input.profileId,
+          attachmentCount: input.attachmentCount,
           requiresLocalNote: input.requiresLocalNote === true ? true : undefined,
           status: 'queued',
           createdAt: Date.now(),
@@ -112,11 +140,11 @@ export const useTaskQueueStore = create<TaskQueueState>()(
         })),
       resumeTask: (id) =>
         set((state) => ({
-          tasks: updateTask(state.tasks, id, { status: 'queued', error: undefined }),
+          tasks: resumeOrRetry(state.tasks, id, { status: 'queued', error: undefined }),
         })),
       requeueTask: (id) =>
         set((state) => ({
-          tasks: updateTask(state.tasks, id, {
+          tasks: resumeOrRetry(state.tasks, id, {
             status: 'queued',
             completedAt: undefined,
             error: undefined,
@@ -164,10 +192,15 @@ export const useTaskQueueStore = create<TaskQueueState>()(
         return {
           ...current,
           runnerEnabled: typeof previous?.runnerEnabled === 'boolean' ? previous.runnerEnabled : current.runnerEnabled,
-          tasks: tasks.map(task => task.status === 'running'
-            ? { ...task, status: 'failed', error: 'Task interrupted before this app session started. Rerun manually.',
-                updatedAt: Date.now(), completedAt: Date.now() }
-            : task),
+          tasks: tasks.map(task =>
+            ['running','queued','paused'].includes(task.status) && task.requiresLocalNote === true
+              ? noteExpired(task)
+              : ['running','queued','paused'].includes(task.status) && taskRequiresAttachmentSelection(task)
+                ? attachmentExpired(task)
+                : task.status === 'running'
+                ? { ...task, status: 'failed', error: 'Task interrupted before this app session started. Rerun manually.',
+                    updatedAt: Date.now(), completedAt: Date.now() }
+                : task),
         };
       },
     }
