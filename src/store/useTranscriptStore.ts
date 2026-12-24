@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { AgentEvent } from '../agent-core/types';
+import { hasVerifiedLocalNoteLookupSource } from '../agent-core/noteDigitsReport';
+import { fileActivityAnswer } from '../agent-core/privateFileActivity';
 
 export type TranscriptRole = 'user' | 'assistant' | 'system';
 
@@ -9,9 +11,11 @@ export interface TranscriptMessage {
   role: TranscriptRole;
   content: string;
   timestamp: number;
-  source?: 'composer' | 'agent' | 'diagnostic';
+  source?: 'composer' | 'agent' | 'diagnostic' | 'verified-note-lookup';
   taskId?: string;
   conversationScope?: string;
+  privateNoteTask?: true;
+  privateFileTask?: true;
 }
 
 export interface TranscriptEvent {
@@ -23,6 +27,12 @@ export interface TranscriptEvent {
   timestamp: number;
   status?: string;
   success?: boolean;
+  privateNoteTask?: true;
+  privateFileTask?: true;
+}
+
+export function isPrivateTranscriptRecord(record: { privateNoteTask?: true; privateFileTask?: true }): boolean {
+  return record.privateNoteTask === true || record.privateFileTask === true;
 }
 
 interface TranscriptState {
@@ -104,8 +114,12 @@ export function normalizeAgentEvent(event: AgentEvent, sessionId: string): Trans
         id: `event_${timestamp}_${event.type}`,
         sessionId,
         type: event.type,
-        label: 'Final Answer',
-        detail: event.content,
+        label: hasVerifiedLocalNoteLookupSource('assistant',event.answerSource,event.privateNoteTask,event.content)
+          ? 'Verified local note lookup' : 'Final Answer',
+        detail: event.privateNoteTask ? 'Private note-task answer kept in the conversation.'
+          : event.privateFileTask ? fileActivityAnswer : event.content,
+        privateNoteTask: event.privateNoteTask,
+        privateFileTask: event.privateFileTask,
         timestamp,
       };
     case 'error':
@@ -180,7 +194,9 @@ export function summarizeTranscript(events: TranscriptEvent[]): string {
   const toolCalls = events.filter((event) => event.type === 'tool_call').length;
 
   if (finalAnswer) {
-    return `Completed with ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}. ${finalAnswer.detail.slice(0, 220)}`;
+    const summary = finalAnswer.privateNoteTask ? 'Private note-task answer kept in the conversation.'
+      : finalAnswer.privateFileTask ? fileActivityAnswer : finalAnswer.detail.slice(0, 220);
+    return `Completed with ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}. ${summary}`;
   }
 
   if (errors > 0) {
@@ -188,6 +204,18 @@ export function summarizeTranscript(events: TranscriptEvent[]): string {
   }
 
   return `Captured ${events.length} event${events.length === 1 ? '' : 's'} with ${toolCalls} tool call${toolCalls === 1 ? '' : 's'}.`;
+}
+
+export function buildSessionIndexContent(
+  summary: string | undefined, messages: readonly TranscriptMessage[], events: readonly TranscriptEvent[],
+): string {
+  const latestAnswer = [...events].reverse().find(event => event.type === 'final_answer');
+  const safeSummary = latestAnswer && isPrivateTranscriptRecord(latestAnswer) ? summarizeTranscript([...events]) : summary;
+  return [
+    safeSummary ? `Summary: ${safeSummary}` : '',
+    ...messages.filter(message => !isPrivateTranscriptRecord(message)).map(message => `${message.role}: ${message.content}`),
+    ...events.filter(event => !isPrivateTranscriptRecord(event)).map(event => `${event.label}: ${event.detail}`),
+  ].filter(Boolean).join('\n');
 }
 
 export const useTranscriptStore = create<TranscriptState>()(

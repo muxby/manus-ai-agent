@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppWindow } from 'lucide-react';
-import { framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
+import { browserWindowPreviewOffer, framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
 import {
   CAPTURE_RESTART_MESSAGE, isWindowsNativePreviewHost, nativePreviewNotice,
@@ -23,7 +23,11 @@ export function WindowPreview() {
   const frame = useRef<Frame | null>(null);
   const nativeWindows = isWindowsNativePreviewHost();
   const blocked = nativeWindows && nativeState !== 'ready';
-  const supported = globalThis.isSecureContext && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  const nativeShell = '__TAURI_INTERNALS__' in window;
+  const browserOffer = browserWindowPreviewOffer(
+    nativeShell, nativeWindows, globalThis.isSecureContext, navigator.mediaDevices?.getDisplayMedia,
+  );
+  const supported = browserOffer.offered;
 
   const clear = useCallback(() => {
     request.current?.abort();
@@ -61,7 +65,7 @@ export function WindowPreview() {
   }, [opened, nativeWindows]);
 
   async function capture(native = false) {
-    if (busy || blocked) return;
+    if (busy || blocked || (native ? !nativeWindows : !supported)) return;
     clear(); setReading(false); setWindowText(null); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
@@ -132,9 +136,10 @@ export function WindowPreview() {
         {nativeWindows && <button type="button" className={button} onClick={() => void capture(true)} disabled={busy || blocked}>
           Choose a Windows window (11 24H2+)
         </button>}
-        {supported && <button type="button" className={button} onClick={() => void capture()} disabled={busy || blocked}>Choose a window</button>}
+        {supported && <button type="button" className={button} onClick={() => void capture()} disabled={busy || blocked}
+          aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>Choose a window</button>}
       </div>
-      {!supported && !nativeWindows && <p>Single-window capture is unavailable in this host. Try a supported desktop browser on localhost or HTTPS.</p>}
+      {browserOffer.notice && <p id="window-preview-picker-note" className="mt-2 text-sm text-text-secondary">{browserOffer.notice}</p>}
       <p role="status" className="my-2 text-sm text-text-secondary">{blocked ? nativePreviewNotice(nativeState) : status}</p>
       <div className="w-fit max-w-full" ref={host} onClick={event => {
         const f = frame.current;

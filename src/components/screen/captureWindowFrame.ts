@@ -1,6 +1,30 @@
 // Local UI only. This module is not an agent tool or a Tauri command.
 export class PreviewError extends Error {}
 
+// API presence offers only a picker attempt. It never proves that the host
+// can share a window, that it will present a picker, or that permission exists.
+// Keep the native Windows status/latch separate and unchanged.
+export function browserWindowPreviewOffer(
+  nativeShell: boolean, nativeWindows: boolean, secureContext: boolean, displayMedia: unknown,
+) {
+  const offered = secureContext === true && typeof displayMedia === 'function';
+  if (nativeWindows) return { offered, notice: '' };
+  if (nativeShell) {
+    return {
+      offered,
+      notice: offered
+        ? 'Native window capture is not available in this installed app. Its WebView sharing picker may support application windows; Manus checks the chosen source before reading pixels.'
+        : 'Native window capture is not available on this platform, and single-window capture is unavailable in this host. Try a supported desktop browser on localhost or HTTPS.',
+    };
+  }
+  return {
+    offered,
+    notice: offered
+      ? 'Use the browser sharing picker, if it supports application windows. Manus checks the chosen source before reading pixels.'
+      : 'Single-window capture is unavailable in this host. Try a supported desktop browser on localhost or HTTPS.',
+  };
+}
+
 // getDisplayMedia has no AbortSignal. The OS picker can outlive our panel.
 let captureInProgress = false;
 

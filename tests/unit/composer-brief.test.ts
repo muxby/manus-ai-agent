@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { composerAttachmentCount, encodeComposerBrief, planAgentTask, renderComposerBrief } from '../../src/agent-core/composerBrief';
 import { encodeQueuedRun, decodeQueuedRun } from '../../src/agent-core/sessionHistory';
 import { composerTextOnly, decodeTextOnly } from '../../src/agent-core/textOnly';
+import { ATTACHMENT_COMPOSER_NOTICE } from '../../src/tools/loopbackReadDisclosure';
 import { selectTeam } from '../../src/agent-core/reviewTeam';
 
 const source='verified-composer-queue' as const;
@@ -51,6 +52,10 @@ describe('typed composer metadata',()=>{
     expect(composerAttachmentCount(renderComposerBrief({
       ...base,context:base.context+'\nAttached references:\n- note.txt (1 KB)\nUse Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.',
     }))).toBeNull();
+    const revised={...base,context:base.context+'\nAttached references:\n- note.txt (1 KB)\n'+ATTACHMENT_COMPOSER_NOTICE};
+    expect(composerAttachmentCount(encodeComposerBrief(revised))).toBeNull();
+    expect(composerAttachmentCount(renderComposerBrief(revised))).toBeNull();
+    expect(composerAttachmentCount(encodeComposerBrief({...revised,attachmentCount:1}))).toBe(1);
     for(const invalid of [0,5,-1,1.5,'1',null]) {
       expect(()=>composerAttachmentCount(encodeComposerBrief({...base,attachmentCount:invalid as number}))).toThrow('Invalid composer brief');
     }

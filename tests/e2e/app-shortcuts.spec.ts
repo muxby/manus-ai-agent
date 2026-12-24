@@ -147,3 +147,173 @@ test('rapid palette reopen: close from New Session cannot asynchronously close t
   await page.keyboard.press('Escape');
   await expect(page.getByPlaceholder('What do you want to do?')).toHaveCount(0);
 });
+
+test('palette focus: keyboard navigation stays inside, every dismissal restores draft focus, reopen has fresh search',async({page})=>{
+  await launch(page);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  await composer.fill('Synthetic unsent draft.');
+  await composer.focus();
+  const open=()=>page.keyboard.press('Control+k');
+  const dialog=page.getByRole('dialog',{name:'Command palette',exact:true});
+  const search=dialog.getByRole('textbox',{name:'Search commands'});
+  const close=dialog.getByRole('button',{name:'Close command palette',exact:true});
+  await open();
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate(node=>node instanceof HTMLDialogElement&&node.open&&node.matches(':modal'))).toBe(true);
+  await expect(search).toBeFocused();
+  // Native modality prevents a background focus request.
+  await page.evaluate(()=>document.querySelector<HTMLElement>('[aria-label="Application settings"]')?.focus());
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(dialog.getByRole('button',{name:/Diagnostics/})).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button',{name:/^New Session/})).toBeFocused();
+  await search.fill('unmatched fixture command');
+  await expect(dialog.getByRole('status')).toHaveText('No matching commands.');
+  await page.keyboard.press('Shift+Tab');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(search).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await open();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await open(); // same shortcut toggles, even while this modal is open
+  await expect(dialog).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await open();
+  await close.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await open();
+  await expect(search).toBeFocused();
+  await page.mouse.click(8,8);
+  await expect(dialog).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue('Synthetic unsent draft.');
+});
+
+test('palette focus: a real pending consent modal stays above the palette and Escape denies only that request',async({page})=>{
+  await launch(page);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  await composer.fill('Consent isolation fixture.');
+  await composer.focus();
+  await page.keyboard.press('Control+k');
+  const palette=page.getByRole('dialog',{name:'Command palette',exact:true});
+  const search=palette.getByRole('textbox',{name:'Search commands'});
+  await search.fill('History');
+  const permissionModule='/src/agent-core/security/permissions.ts';
+  await expect.poll(()=>page.evaluate(async path=>{
+    const {permissionManager}=await import(path);
+    return permissionManager.listenerCount('request');
+  },permissionModule)).toBeGreaterThan(0);
+  // Ask the actual permission UI for a synthetic consent decision only.
+  // No tool, model, native command or filesystem action runs.
+  await page.evaluate(async path=>{
+    const {permissionManager}=await import(path);
+    document.body.dataset.paletteConsent='pending';
+    void permissionManager.checkPermission('PaletteFixture','test:palette-focus','Synthetic consent only',undefined,true)
+      .then((granted:boolean)=>{document.body.dataset.paletteConsent=String(granted);});
+  },permissionModule);
+  const approval=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const heading=approval.getByRole('heading',{name:'Permission Required',exact:true});
+  await expect(heading).toBeFocused();
+  await page.keyboard.press('Control+k');
+  await expect(heading).toBeFocused();
+  expect(await page.locator('dialog[aria-label="Command palette"]').evaluate(node=>(node as HTMLDialogElement).open)).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('body')).toHaveAttribute('data-palette-consent','pending');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('body')).toHaveAttribute('data-palette-consent','false');
+  await expect(approval).toHaveCount(0);
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('History');
+  await page.keyboard.press('Escape');
+  await expect(palette).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue('Consent isolation fixture.');
+});
+
+test('palette focus: an explicitly initiated synthetic copy cannot close a reopened palette, failed copy can be dismissed',async({page})=>{
+  await page.addInitScript(()=>{
+    const state={writes:0,fallbacks:0,release:()=>{},fail:false};
+    const fake={writeText:(_text:string)=>{
+      ++state.writes;
+      if(state.fail)return Promise.reject(new Error('Synthetic denial'));
+      return new Promise<void>(resolve=>{state.release=resolve;});
+    }};
+    Object.defineProperty(navigator,'clipboard',{value:fake,configurable:true});
+    Object.defineProperty(document,'execCommand',{value:()=>{++state.fallbacks;return false;},configurable:true});
+    (window as any).__paletteCopyFixture={state,fake};
+  });
+  await launch(page);
+  expect(await page.evaluate(()=>navigator.clipboard===(window as any).__paletteCopyFixture.fake)).toBe(true);
+  await page.keyboard.press('Control+n');
+  await page.keyboard.press('Control+k');
+  const palette=page.getByRole('dialog',{name:'Command palette',exact:true});
+  const search=palette.getByRole('textbox',{name:'Search commands'});
+  const copy=palette.getByRole('button',{name:/^Copy current session/});
+  await copy.click();
+  await expect(palette.getByRole('status')).toContainText('Copying current session');
+  await page.keyboard.press('Escape');
+  await expect(palette).toHaveCount(0);
+  await page.keyboard.press('Control+k');
+  await search.fill('History');
+  await page.evaluate(()=>(window as any).__paletteCopyFixture.state.release());
+  await expect(search).toHaveValue('History');
+  await expect(palette).toBeVisible();
+  await expect(palette.getByRole('status')).toHaveCount(0);
+  await search.fill('');
+  await page.evaluate(()=>(window as any).__paletteCopyFixture.state.fail=true);
+  await copy.click();
+  await expect(palette.getByRole('alert')).toContainText('Copy did not finish.');
+  expect(await page.evaluate(()=>{
+    const {writes,fallbacks}=(window as any).__paletteCopyFixture.state;return {writes,fallbacks};
+  })).toEqual({writes:2,fallbacks:1});
+  await palette.getByRole('button',{name:'Close command palette',exact:true}).click();
+  await expect(palette).toHaveCount(0);
+});
+
+test('palette unavailable tools: unsupported browser/code/search are disabled and never insert a prompt',async({page})=>{
+  await launch(page);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  await composer.fill('Keep the synthetic draft.');
+  await page.evaluate(()=>{
+    document.body.dataset.unavailableInsert='0';
+    window.addEventListener('manus:insert-composer-text',()=>{
+      document.body.dataset.unavailableInsert=String(Number(document.body.dataset.unavailableInsert)+1);
+    });
+  });
+  await composer.focus();
+  await page.keyboard.press('Control+k');
+  const palette=page.getByRole('dialog',{name:'Command palette',exact:true});
+  const search=palette.getByRole('textbox',{name:'Search commands'});
+  for(const [label,description] of [
+    ['Autonomous browsing unavailable','Default agent cannot browse websites.'],
+    ['Code execution unavailable','Default agent cannot execute Python'],
+    ['Web search unavailable','Default agent cannot perform live web searches.'],
+  ] as const) {
+    const item=palette.getByRole('button',{name:new RegExp('^'+label)});
+    await expect(item).toBeDisabled();
+    await expect(item).toContainText(description);
+  }
+  await expect(palette.getByRole('button',{name:/^Run Browser|^Execute Code|^Search Web/})).toHaveCount(0);
+  await expect(palette.getByRole('button',{name:/^Open Diagnostics/})).toBeEnabled();
+  await search.fill('live web searches');
+  await expect(palette.getByRole('button',{name:/^Web search unavailable/})).toBeVisible();
+  await page.keyboard.press('Tab');
+  // The disabled result is deliberately skipped; Enter only closes the palette.
+  await expect(palette.getByRole('button',{name:'Close command palette',exact:true})).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(palette).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue('Keep the synthetic draft.');
+  await expect(page.locator('body')).toHaveAttribute('data-unavailable-insert','0');
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+});

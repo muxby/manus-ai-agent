@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { composerDrafts, type ComposerDraftScope, type ComposerFocusRequest } from '@/lib/composerDrafts';
 import { RootLayout } from "@/components/layout/RootLayout";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useThemeStore } from "@/store/useThemeStore";
@@ -32,11 +33,22 @@ function AppShell() {
   const [showActivity, setShowActivity] = useState(false);
   const [showPromptLibrary, setShowPromptLibrary] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
-  const [composerDraft, setComposerDraft] = useState<{ id: number; text: string } | null>(null);
-
-  const sendDraftToComposer = (text: string) => {
-    setComposerDraft(previous => ({ id: (previous?.id ?? 0) + 1, text }));
+  const [composerFocus,setComposerFocus]=useState<ComposerFocusRequest|null>(null);
+  const focusId=useRef(0);
+  const promptOwner=useRef<ComposerDraftScope|null>(null);
+  const [promptNotice,setPromptNotice]=useState('');
+  const sendDraftToComposer=(text:string,scope:ComposerDraftScope|null=composerDrafts.getScope())=>{
+    // The explicit source action owns this exact session/selection epoch.
+    // No deferred raw text payload hangs around for another session.
+    if(!scope||!composerDrafts.append(scope,text))return false;
+    setComposerFocus({id:++focusId.current,scope});
     setView("workspace");
+    return true;
+  };
+  const openPromptLibrary=()=>{
+    promptOwner.current=composerDrafts.getScope();
+    setPromptNotice('');
+    setShowPromptLibrary(true);
   };
 
   useEffect(() => {
@@ -72,9 +84,9 @@ function AppShell() {
         {(workspaceVisited || (onboarding_complete && view === "workspace")) && (
           <div hidden={view !== "workspace"} className="h-full min-w-0 flex-1">
             <WorkspaceLayout
-              composerDraft={composerDraft}
+              composerFocus={composerFocus}
               onShowActivity={() => setShowActivity(true)}
-              onShowPromptLibrary={() => setShowPromptLibrary(true)}
+              onShowPromptLibrary={openPromptLibrary}
               onShowTemplates={() => setShowTemplates(true)}
             />
           </div>
@@ -83,8 +95,9 @@ function AppShell() {
         {view === "plugins" && <PluginManagerView />}
         {view === "workflows" && <WorkflowEditorView />}
         {view === "history" && <HistoryView />}
-        {view === "onboarding" && <OnboardingView onComplete={draft =>
-          draft ? sendDraftToComposer(draft) : setView("workspace")} />}
+        {view === "onboarding" && <OnboardingView onComplete={draft => {
+          if(!draft||!sendDraftToComposer(draft))setView("workspace");
+        }} />}
       </RootLayout>
 
       {/* Feature overlays */}
@@ -123,9 +136,13 @@ function AppShell() {
               exit={{ scale: 0.9, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
             >
+              {promptNotice&&<p role="status" className="rounded-t-lg border border-border-subtle bg-bg-secondary p-3 text-xs text-amber-300">{promptNotice}</p>}
               <PromptLibrary
                 onSelectPrompt={(prompt) => {
-                  sendDraftToComposer(prompt.content);
+                  if(!sendDraftToComposer(prompt.content,promptOwner.current)){
+                    setPromptNotice('The selected session changed. Close and reopen Prompts to choose a draft destination.');return;
+                  }
+                  promptOwner.current=null;
                   setShowPromptLibrary(false);
                 }}
                 onClose={() => setShowPromptLibrary(false)}

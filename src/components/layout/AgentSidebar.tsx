@@ -554,7 +554,7 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
         title={`Delete "${deleteTarget?.title ?? ''}"?`}
         description={deleteError || (deleteSessionBusy
           ? 'Stop or cancel this session’s unfinished tasks before deleting it.'
-          : 'Remove this session and its chat, task records, and transcript search entry from this app. This does not delete exported files, model provider copies, or separate audit records. This cannot be undone.')}
+          : 'Remove this session, its unsent saved draft, chat, task records, and transcript search entry from this app. This does not delete exported files, model provider copies, or separate audit records. This cannot be undone.')}
         confirmLabel="Delete"
         confirmDisabled={deleteSessionBusy}
         destructive

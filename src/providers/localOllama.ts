@@ -1,7 +1,8 @@
 import { cloudCredentialEndpoint } from './cloudCredentialEndpoint';
 export const DEFAULT_OLLAMA_ENDPOINT = 'http://localhost:11434';
 
-/** Local Ollama is a no-key provider. Never send its prompts or probes over the network. */
+/** Restricts Manus's first-hop Ollama request to loopback. The endpoint
+ * may route data elsewhere; this is not proof of on-device inference. */
 export function localOllamaEndpoint(value?: string): string {
   const raw = value?.trim() || DEFAULT_OLLAMA_ENDPOINT;
   let endpoint: URL;
@@ -17,6 +18,53 @@ export function localOllamaEndpoint(value?: string): string {
     throw new Error('Ollama requires a loopback URL with no path, credentials, or query, such as http://localhost:11434.');
   }
   return endpoint.origin;
+}
+
+export type OllamaEndpointChoice={ok:true;endpoint:string}|{ok:false;message:string};
+/** Match the runtime's provider-scoped save rule. Never silently substitute
+ * the default loopback for an unconfirmed old primary baseUrl. */
+export function resolveOllamaEndpointChoice(bound:unknown,legacy:unknown,defaultEndpoint=DEFAULT_OLLAMA_ENDPOINT):OllamaEndpointChoice {
+  if((bound!==undefined&&bound!==null&&typeof bound!=='string')||
+      (legacy!==undefined&&legacy!==null&&typeof legacy!=='string')){
+    return {ok:false,message:'The saved Ollama access point is invalid. Save a loopback URL in Manage Endpoints.'};
+  }
+  const scoped=typeof bound==='string'?bound.trim():'';
+  if(!scoped&&legacy&&legacy!==defaultEndpoint)return {ok:false,message:'Confirm the access point for the selected Ollama provider in Settings → API Keys before checking or running a task.'};
+  try{return {ok:true,endpoint:localOllamaEndpoint(scoped||defaultEndpoint)};}
+  catch{return {ok:false,message:'Ollama access point is invalid. Save a loopback URL in Manage Endpoints.'};}
+}
+
+const invalidTag=/[\p{Cc}\p{Cf}\uD800-\uDFFF]/u;
+export function selectedOllamaTag(value:unknown):string|undefined{
+  if(typeof value!=='string'||value.length>256||invalidTag.test(value))return;
+  const tag=value.trim().replace(/^local:/,'').trim();
+  return tag&&!tag.startsWith('local:')?tag:undefined;
+}
+export const canonicalOllamaTag=(name:string)=>name.slice(name.lastIndexOf('/')+1).includes(':')?name:name+':latest';
+
+export interface OllamaCatalog {
+  tags:string[];
+  remoteTags:string[];
+}
+
+/** One asynchronous probe belongs to one explicit check. New checks and
+ * unmounts abort earlier ones; stale results are never published. */
+export class OllamaProbeOwner {
+  private request:AbortController|null=null;
+  get busy(){return !!this.request&&!this.request.signal.aborted;}
+  begin(){
+    this.cancel();
+    const request=new AbortController();this.request=request;return request;
+  }
+  current(request:AbortController){return this.request===request&&!request.signal.aborted;}
+  finish(request:AbortController){if(this.request===request)this.request=null;}
+  cancel(){this.request?.abort();this.request=null;}
+}
+export function ollamaCatalogMessage(catalog:OllamaCatalog):string{
+  const listed=catalog.tags.length?`Found ${catalog.tags.length} model tag(s) at the selected Ollama endpoint.`:
+    'Ollama responded, but no eligible model tags were listed. Pull a model and scan again.';
+  const remote=catalog.remoteTags.length?` ${catalog.remoteTags.length} explicitly remote/cloud-backed tag(s) excluded.`:'';
+  return listed+remote+' On-device inference was not verified.';
 }
 
 const catalogMaxBytes = 1024 * 1024;
@@ -60,7 +108,7 @@ async function readCatalog(response: Response, signal: AbortSignal): Promise<unk
   }
 }
 
-export async function discoverOllamaModels(endpoint: string, signal?: AbortSignal): Promise<string[]> {
+export async function discoverOllamaCatalog(endpoint: string, signal?: AbortSignal): Promise<OllamaCatalog> {
   const baseUrl = localOllamaEndpoint(endpoint);
   const deadline = AbortSignal.timeout(6000);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -71,24 +119,48 @@ export async function discoverOllamaModels(endpoint: string, signal?: AbortSigna
   const data = await readCatalog(response, requestSignal) as { models?: unknown[] } | null;
   if (!Array.isArray(data?.models)) throw invalidCatalog();
   if (data.models.length > catalogMaxEntries) throw catalogTooLarge();
-  const names = new Set<string>();
-  for (const entry of data.models) {
-    if (!entry || typeof entry !== 'object') continue;
-    const { name, model } = entry as { name?: unknown; model?: unknown };
-    const raw = typeof name === 'string' && name.trim() ? name : model;
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    if (raw.length > 256 || /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/.test(raw))
-      throw invalidCatalog();
-    names.add(raw.trim());
+  const names=new Set<string>(),remote=new Set<string>();
+  const declaredRemote=(value:unknown)=>value!==undefined&&value!==null&&(typeof value!=='string'||value.length>0);
+  for(const entry of data.models){
+    if(!entry||typeof entry!=='object')continue;
+    const {name,model,remote_model,remote_host}=entry as {name?:unknown;model?:unknown;remote_model?:unknown;remote_host?:unknown};
+    const raw=typeof name==='string'&&name.trim()?name:model;
+    if(typeof raw!=='string'||!raw.trim())continue;
+    if(raw.length>256||invalidTag.test(raw))throw invalidCatalog();
+    const tag=raw.trim();
+    names.add(tag);
+    // An explicit proxy marker is enough to reject this local-picker
+    // entry. Never contact or display the reported remote host.
+    if(declaredRemote(remote_model)||declaredRemote(remote_host)||
+       /(?::cloud|-cloud)$/i.test(tag))remote.add(canonicalOllamaTag(tag));
   }
-  if (data.models.length && !names.size) throw invalidCatalog();
-  return [...names];
+  if(data.models.length&&!names.size)throw invalidCatalog();
+  const tags=[...names];
+  return {tags:tags.filter(tag=>!remote.has(canonicalOllamaTag(tag))),remoteTags:tags.filter(tag=>remote.has(canonicalOllamaTag(tag)))};
+}
+export async function discoverOllamaModels(endpoint:string,signal?:AbortSignal):Promise<string[]>{
+  return (await discoverOllamaCatalog(endpoint,signal)).tags;
 }
 
 export type OllamaAvailability = {
-  kind: 'available' | 'unreachable' | 'not-installed' | 'invalid-endpoint' | 'invalid-response';
+  kind: 'available' | 'unreachable' | 'not-installed' | 'invalid-endpoint' | 'invalid-response' | 'invalid-model' | 'remote-tag';
   message: string;
 };
+
+/** A manual list refresh and a selected-model check use the same catalog
+ * interpretation. Never preserve an older green check after a newer scan. */
+export function availabilityFromCatalog(catalog:OllamaCatalog,selectedModel:string):OllamaAvailability {
+  const model=selectedOllamaTag(selectedModel);
+  if(!model)return {kind:'invalid-model',message:'Select a valid Ollama model tag in Settings → AI Models. No provider was contacted.'};
+  const matches=(name:string)=>canonicalOllamaTag(name)===canonicalOllamaTag(model);
+  if(catalog.remoteTags.some(matches))return {kind:'remote-tag',message:`The selected Ollama model tag ${model} is explicitly remote/cloud-backed. Choose another model tag. No inference was run.`};
+  if(catalog.tags.some(matches))return {kind:'available',message:`Ollama is reachable and lists model tag ${model}. No inference was run; on-device execution was not verified.`};
+  return {kind:'not-installed',message:`Ollama is reachable, but model tag ${model} is not listed. Pull the model or choose a listed tag in Settings → AI Models.`};
+}
+export function availabilityFromCatalogFailure(baseUrl:string,error:unknown):OllamaAvailability {
+  if(error instanceof OllamaCatalogError)return {kind:'invalid-response',message:error.message};
+  return {kind:'unreachable',message:`Ollama is unavailable at ${baseUrl}. Start Ollama or check its access point in Settings → AI Models.`};
+}
 
 export async function checkOllamaAvailability(
   endpoint: string,
@@ -100,19 +172,14 @@ export async function checkOllamaAvailability(
   catch {
     return { kind: 'invalid-endpoint', message: 'Ollama access point is invalid. Save a loopback URL in Manage Endpoints.' };
   }
-  const model = selectedModel.trim().replace(/^local:/, '');
+  const model=selectedOllamaTag(selectedModel);
+  if(!model)return {kind:'invalid-model',message:'Select a valid Ollama model tag in Settings → AI Models. No provider was contacted.'};
   try {
-    const names = await discoverOllamaModels(baseUrl, signal);
-    // Ollama interprets a model with no tag as :latest.
-    const canonical = (name: string) => name.slice(name.lastIndexOf('/') + 1).includes(':') ? name : name + ':latest';
-    if (model && names.some(name => canonical(name) === canonical(model))) {
-      return { kind: 'available', message: `${model} is installed and Ollama is reachable. No inference was run.` };
-    }
-    return { kind: 'not-installed', message: `Ollama is reachable, but ${model || 'the selected model'} is not installed. Install it in Ollama or choose an installed model in Settings → AI Models.` };
+    const catalog=await discoverOllamaCatalog(baseUrl,signal);
+    return availabilityFromCatalog(catalog,model);
   } catch (error) {
     signal?.throwIfAborted();
-    if (error instanceof OllamaCatalogError) return { kind: 'invalid-response', message: error.message };
-    return { kind: 'unreachable', message: `Ollama is unavailable at ${baseUrl}. Start Ollama or check its access point in Settings → AI Models.` };
+    return availabilityFromCatalogFailure(baseUrl,error);
   }
 }
 

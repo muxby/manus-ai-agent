@@ -22,7 +22,12 @@ $branchApproved = ($previousBranches -ccontains $pr.head.ref) -or
      $pr.draft -is [bool] -and $pr.draft -eq $true -and
      ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and
      ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and
-     $pr.head.ref -ceq 'manus-sprint-native-ipc-tauri-security-20261224')
+     $pr.head.ref -ceq 'manus-sprint-native-ipc-tauri-security-20261224') -or
+    (($pr.number -is [int] -or $pr.number -is [long]) -and $pr.number -eq 27 -and
+     $pr.draft -is [bool] -and $pr.draft -eq $true -and
+     ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and
+     ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and
+     $pr.head.ref -ceq 'manus-sprint-native-note-qwen-v2-20261224')
 $repoId = $event.repository.id
 if ($null -eq $pr -or $event.action -cnotin @('opened','synchronize') -or
     $event.repository.full_name -cne 'muxby/manus-ai-agent' -or

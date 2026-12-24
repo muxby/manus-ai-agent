@@ -1,16 +1,19 @@
 
 
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNativeMemory } from '../../hooks/useNativeMemory';
 import { taskDurations, formatElapsed } from '../../lib/recordedActivity';
 import { useAgentStore } from '../../store/useAgentStore';
 import { SettingsSection } from './SharedUI';
-import { Activity, Info, Server, Database, RefreshCw, CheckCircle2, XCircle, AlertTriangle, Trash2, Copy, Download, UploadCloud } from 'lucide-react';
+import { Activity, Info, Server, Database, RefreshCw, CheckCircle2, XCircle, AlertTriangle, Trash2, Copy, Download, X } from 'lucide-react';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { useTaskQueueStore } from '../../store/useTaskQueueStore';
 import { useTranscriptStore } from '../../store/useTranscriptStore';
 import { useCrashReportStore } from '../../store/useCrashReportStore';
+import { crashShareText, crashRecordView } from '../../lib/crashReports';
+import { DOWNLOAD_REQUESTED } from '../../lib/saveTranscript';
+import { credentialPresenceSummary, probeDisposableStorage } from '../../lib/healthDiagnostics';
 
 type DiagnosticStatus = 'idle' | 'info' | 'pass' | 'fail';
 
@@ -20,52 +23,40 @@ interface DiagnosticResult {
   detail?: string;
 }
 
-function redactCrashText(text?: string): string | undefined {
-  return text
-    ?.replace(/sk-[a-zA-Z0-9_-]+/g, '[redacted-api-key]')
-    .replace(/(api[_-]?key|token|secret|password)(["'\s:=]+)([^"'\s,}]+)/gi, '$1$2[redacted]');
-}
-
-async function writeCrashPackageToClipboard(data: unknown) {
-  const text = JSON.stringify(data, null, 2);
+function requestCrashDownload(text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  let link: HTMLAnchorElement | undefined;
   try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    document.execCommand('copy');
-    document.body.removeChild(textarea);
+    link=document.createElement('a');
+    link.href=url;
+    link.download='Manus-crash-report.json';
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link?.remove();
+    // Do not revoke before the browser has a chance to consume the download.
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
-}
-
-function downloadCrashPackage(filename: string, data: unknown) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
 }
 
 export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ searchQuery }) => {
   const { apiKeys } = useSettingsStore();
   const { tasks } = useTaskQueueStore();
   const { messagesBySession, eventsBySession } = useTranscriptStore();
-  const { reports, markSubmitted, clearReports } = useCrashReportStore();
-  const [copiedReportId, setCopiedReportId] = useState<string | null>(null);
+  const { reports, markSharedLocally, clearReports } = useCrashReportStore();
+  const reportCount=Array.isArray(reports)?reports.length:0;
+  const [preview,setPreview]=useState<{id:string;text:string}|null>(null);
+  const [feedback,setFeedback]=useState<{ok:boolean;message:string}|null>(null);
+  const [copying,setCopying]=useState(false);
+  const operation=useRef(0);
+  useEffect(()=>()=>{operation.current++;},[]);
   const [results, setResults] = useState<DiagnosticResult[]>([
     { name: 'Provider Key Presence', status: 'idle' },
-    { name: 'Transcript Persistence', status: 'idle' },
+    { name: 'Local storage probe', status: 'idle' },
+    { name: 'Loaded transcript records', status: 'idle' },
     { name: 'Task Queue State', status: 'idle' },
     { name: 'Crash Report Buffer', status: 'idle' },
-    { name: 'Browser Permission Surface', status: 'idle' },
+    { name: 'Notification delivery', status: 'idle' },
   ]);
 
   const sessions = useAgentStore(s => s.sessions);
@@ -78,53 +69,54 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
     'system health metrics',
     'diagnostics integrity',
     'provider key presence',
-    'transcript persistence',
+    'transcript persistence loaded transcript records local storage probe',
     'task queue state',
     'crash report buffer',
-    'browser permission surface',
+    'notification delivery',
+    'crash reports local share package',
   ].some((text) => text.includes(searchQuery.toLowerCase()));
 
   const buildDiagnostics = (): DiagnosticResult[] => {
-    const savedKeys = Object.values(apiKeys).filter((key) => key.saved).length;
     const transcriptCount = Object.values(messagesBySession).reduce((total, messages) => total + messages.length, 0);
     const eventCount = Object.values(eventsBySession).reduce((total, events) => total + events.length, 0);
     const activeTasks = tasks.filter((task) => task.status === 'queued' || task.status === 'running' || task.status === 'paused').length;
-    const latestCrash = reports[0];
+    const latestCrash = Array.isArray(reports)?reports[0]:null;
+    const latestDate=crashRecordView(latestCrash).capturedAt;
 
-    let localStoragePass = true;
-    try {
-      window.localStorage.setItem('manus-health-check', 'ok');
-      localStoragePass = window.localStorage.getItem('manus-health-check') === 'ok';
-      window.localStorage.removeItem('manus-health-check');
-    } catch {
-      localStoragePass = false;
-    }
+    let localStoragePass=false;
+    try {localStoragePass=probeDisposableStorage(window.localStorage,()=>crypto.randomUUID());}
+    catch {/* localStorage getter may itself be unavailable */}
 
     return [
       {
         name: 'Provider Key Presence',
         status: 'info',
-        detail: savedKeys > 0 ? `${savedKeys} provider key${savedKeys === 1 ? '' : 's'} configured` : 'No cloud keys configured; local models do not require one',
+        detail: credentialPresenceSummary(apiKeys),
       },
       {
-        name: 'Transcript Persistence',
+        name: 'Local storage probe',
         status: localStoragePass ? 'pass' : 'fail',
-        detail: localStoragePass ? `${transcriptCount} messages, ${eventCount} events stored` : 'localStorage unavailable',
+        detail: localStoragePass ? 'Temporary marker was written, read and removed. Transcript persistence was not verified.' : 'Could not complete the temporary marker write/read/remove check. Existing records were not checked.',
+      },
+      {
+        name: 'Loaded transcript records',
+        status: 'info',
+        detail: `${transcriptCount} message${transcriptCount===1?'':'s'}, ${eventCount} event${eventCount===1?'':'s'} in current app state. Disk persistence was not tested.`,
       },
       {
         name: 'Task Queue State',
-        status: 'pass',
-        detail: `${activeTasks} active, ${tasks.length} total task${tasks.length === 1 ? '' : 's'}`,
+        status: 'info',
+        detail: `${activeTasks} marked queued/running/paused, ${tasks.length} total task${tasks.length === 1 ? '' : 's'} in current state. Task liveness was not tested.`,
       },
       {
         name: 'Crash Report Buffer',
-        status: 'pass',
-        detail: latestCrash ? `${reports.length} report${reports.length === 1 ? '' : 's'}, latest ${new Date(latestCrash.createdAt).toLocaleTimeString()}` : 'No crash reports captured',
+        status: Array.isArray(reports)?'info':'fail',
+        detail: !Array.isArray(reports)?'Local report data could not be read':reportCount?`${reportCount} local record${reportCount===1?'':'s'}${latestDate?`, latest ${new Date(latestDate).toLocaleTimeString()}`:''}`:'No local reports saved',
       },
       {
-        name: 'Browser Permission Surface',
+        name: 'Notification delivery',
         status: 'info',
-        detail: typeof Notification === 'undefined' ? 'Notifications unavailable in this runtime' : `Notifications: ${Notification.permission}`,
+        detail: 'In-app lifecycle notices only; no operating-system notification access required.',
       },
     ];
   };
@@ -133,33 +125,47 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
     setResults(buildDiagnostics());
   };
 
-  const buildCrashPackage = (report: typeof reports[number]) => ({
-    schema: 'manus-crash-package/v1',
-    exportedAt: new Date().toISOString(),
-    report: {
-      ...report,
-      error: redactCrashText(report.error) || '',
-      stack: redactCrashText(report.stack),
-      componentStack: redactCrashText(report.componentStack),
-      description: redactCrashText(report.description),
-    },
-    diagnostics: buildDiagnostics(),
-    taskQueue: {
-      total: tasks.length,
-      active: tasks.filter((task) => task.status === 'queued' || task.status === 'running' || task.status === 'paused').length,
-    },
-    transcriptStats: {
-      sessions: Object.keys(messagesBySession).length,
-      messages: Object.values(messagesBySession).reduce((total, messages) => total + messages.length, 0),
-      events: Object.values(eventsBySession).reduce((total, events) => total + events.length, 0),
-    },
-  });
-
-  const copyCrashPackage = async (report: typeof reports[number]) => {
-    await writeCrashPackageToClipboard(buildCrashPackage(report));
-    setCopiedReportId(report.id);
-    setTimeout(() => setCopiedReportId(null), 1600);
+  const dismissPreview = () => {
+    operation.current++;
+    setPreview(null); setCopying(false); setFeedback(null);
   };
+  const reviewCrashPackage = (id:string, report:unknown) => {
+    operation.current++;
+    setPreview({id,text:crashShareText(report)}); setCopying(false); setFeedback(null);
+  };
+  const copyReviewedPackage = async () => {
+    if(!preview||copying)return;
+    const current=++operation.current;
+    setCopying(true); setFeedback(null);
+    try {
+      if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(preview.text);
+      if(current===operation.current)setFeedback({ok:true,message:'Copied reviewed JSON.'});
+    } catch {
+      if(current===operation.current)setFeedback({ok:false,message:'Could not copy. Select the preview text or download the JSON.'});
+    } finally {
+      if(current===operation.current)setCopying(false);
+    }
+  };
+  const downloadReviewedPackage = () => {
+    if(!preview)return;
+    operation.current++; setCopying(false);
+    try {requestCrashDownload(preview.text);setFeedback({ok:true,message:DOWNLOAD_REQUESTED});}
+    catch {setFeedback({ok:false,message:'Could not request the JSON download.'});}
+  };
+  const markReviewedShared = () => {
+    if(!preview)return;
+    operation.current++; setCopying(false);
+    const result=markSharedLocally(preview.id);
+    setFeedback(result.ok===true?{ok:true,message:'Marked shared locally. Manus has not sent anything.'}:{ok:false,message:result.error});
+  };
+  const clearLocalRecords = () => {
+    dismissPreview();
+    const result=clearReports();
+    setFeedback(result.ok===true?{ok:true,message:'Local reports cleared.'}:{ok:false,message:result.error});
+  };
+  const reviewedReport=preview&&Array.isArray(reports)?reports.find(row=>row?.id===preview.id):undefined;
+  const actionClasses='flex items-center gap-1.5 rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-text-tertiary hover:bg-bg-tertiary hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40';
 
   return (
     <div className="space-y-8">
@@ -185,7 +191,7 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
 
       <SettingsSection title="Diagnostics & Integrity" isVisible={isVisible}>
          <div className="flex items-center gap-4 mb-4">
-            <p className="text-sm text-text-tertiary flex-1">Check local app storage, recorded state and notification permission. This does not contact any model provider.</p>
+            <p className="text-sm text-text-tertiary flex-1">Inspect current app state and test a disposable local storage marker. This does not read the keychain, check model availability, verify transcript persistence, or contact a model provider.</p>
             <button
               onClick={runDiagnostics}
               className="flex items-center gap-2 px-4 py-2 bg-bg-tertiary border border-border-subtle hover:bg-bg-secondary transition-colors rounded-lg font-medium text-sm"
@@ -195,6 +201,7 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
             </button>
          </div>
 
+         {results.some(result=>result.status!=='idle')&&<p className="mb-2 text-xs text-text-tertiary">Results reflect the last diagnostic run. Run again to refresh the snapshot.</p>}
          <div className="bg-bg-secondary border border-border-subtle rounded-xl overflow-hidden divide-y divide-border-subtle">
             {results.map((r, i) => (
               <div key={i} className="flex items-center justify-between p-4 bg-bg-primary/30">
@@ -214,75 +221,56 @@ export const HealthDashboardSettings: React.FC<{ searchQuery: string }> = ({ sea
       <SettingsSection title="Crash Reports" isVisible={isVisible}>
         <div className="flex items-center justify-between gap-4">
           <p className="text-sm text-text-tertiary">
-            Crash reports are stored locally so you can inspect failures before sharing logs.
+            Reports stay on this computer. Review a minimal, safe-to-share JSON package before copying or downloading it. Manus does not upload reports.
           </p>
-          <button
-            onClick={clearReports}
-            disabled={reports.length === 0}
-            className="flex items-center gap-2 px-3 py-2 bg-bg-tertiary border border-border-subtle hover:bg-bg-secondary transition-colors rounded-lg font-medium text-xs disabled:cursor-not-allowed disabled:opacity-40"
-            type="button"
-          >
-            <Trash2 size={14} />
-            Clear Reports
+          <button onClick={clearLocalRecords} disabled={reportCount===0} className={actionClasses} type="button">
+            <Trash2 size={14} aria-hidden="true" /> Clear Reports
           </button>
         </div>
-
-        <div className="bg-bg-secondary border border-border-subtle rounded-xl overflow-hidden divide-y divide-border-subtle">
-          {reports.length === 0 ? (
-            <div className="p-4 text-sm text-text-tertiary">No crash reports captured.</div>
-          ) : (
-            reports.slice(0, 5).map((report) => (
-              <div key={report.id} className="p-4 bg-bg-primary/30">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <AlertTriangle size={16} className={report.submitted ? 'text-accent-teal' : 'text-amber-300'} />
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-text-secondary">{report.error}</div>
-                      <div className="mt-1 text-[11px] text-text-tertiary">
-                        {new Date(report.createdAt).toLocaleString()} · {report.submitted ? 'submitted' : 'saved locally'}
+        {!Array.isArray(reports)?<p className="text-sm text-amber-300">Local report data could not be read.</p>:
+          <div className="bg-bg-secondary border border-border-subtle rounded-xl overflow-hidden divide-y divide-border-subtle">
+            {reportCount===0?<div className="p-4 text-sm text-text-tertiary">No local reports saved.</div>:
+              reports.slice(0,5).map((report,index)=>{
+                const view=crashRecordView(report);
+                const unique=typeof report?.id==='string'&&report.id.length>0&&reports.filter(row=>row?.id===report.id).length===1;
+                return <article key={index} aria-label={`Local crash report: ${view.errorCategory}`} className="p-4 bg-bg-primary/30">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <AlertTriangle size={16} aria-hidden="true" className={view.markedShared?'text-accent-teal':'text-amber-300'} />
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium text-text-secondary">{view.errorCategory}</div>
+                        <div className="mt-1 text-[11px] text-text-tertiary">{view.capturedAt?new Date(view.capturedAt).toLocaleString():'Time not recorded'} · {view.status}</div>
                       </div>
                     </div>
+                    <span className="shrink-0 rounded-full border border-border-subtle px-2 py-1 text-[10px] uppercase tracking-wider text-text-tertiary">
+                      {view.format==='local-minimal'?'Minimal local record':'Legacy local record'}
+                    </span>
                   </div>
-                  <span className="shrink-0 rounded-full border border-border-subtle px-2 py-1 text-[10px] uppercase tracking-wider text-text-tertiary">
-                    {report.includeSessionData ? 'with session' : 'minimal'}
-                  </span>
-                </div>
-                {report.description && (
-                  <p className="mt-3 rounded-lg bg-bg-secondary p-3 text-xs leading-5 text-text-tertiary">
-                    {report.description}
-                  </p>
-                )}
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={() => copyCrashPackage(report)}
-                    className="flex items-center gap-1.5 rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-text-tertiary hover:bg-bg-tertiary hover:text-text-secondary"
-                    type="button"
-                  >
-                    <Copy size={13} />
-                    {copiedReportId === report.id ? 'Copied Package' : 'Copy Share Package'}
-                  </button>
-                  <button
-                    onClick={() => downloadCrashPackage(`manus-crash-${report.id}.json`, buildCrashPackage(report))}
-                    className="flex items-center gap-1.5 rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-text-tertiary hover:bg-bg-tertiary hover:text-text-secondary"
-                    type="button"
-                  >
-                    <Download size={13} />
-                    Download JSON
-                  </button>
-                  <button
-                    onClick={() => markSubmitted(report.id)}
-                    disabled={report.submitted}
-                    className="flex items-center gap-1.5 rounded-lg border border-border-subtle px-3 py-1.5 text-xs font-medium text-text-tertiary hover:bg-bg-tertiary hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
-                    type="button"
-                  >
-                    <UploadCloud size={13} />
-                    {report.submitted ? 'Submitted' : 'Mark Shared'}
-                  </button>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+                  {view.hasLocalNote&&<p className="mt-3 text-xs text-text-tertiary">Optional local note saved (excluded from share packages).</p>}
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button onClick={()=>reviewCrashPackage(report.id,report)} disabled={!unique} className={actionClasses} type="button">Review share package</button>
+                  </div>
+                </article>;
+              })}
+          </div>}
+        {reportCount>5&&<p className="text-xs text-text-tertiary">Showing 5 of {reportCount} local records. Older records remain stored.</p>}
+        {preview&&reviewedReport&&<section aria-label="Review crash share package" className="rounded-xl border border-border-subtle bg-bg-secondary p-4 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-semibold text-text-secondary">Exact reviewed share package</h4>
+              <p className="mt-1 text-xs text-text-tertiary">Only a timestamp, capture format and error category. No raw messages, stacks, local notes, session contents, tool output or provider data are included.</p>
+            </div>
+            <button type="button" aria-label="Close share preview" onClick={dismissPreview} className={actionClasses}><X size={14} aria-hidden="true"/></button>
+          </div>
+          <pre aria-label="Exact crash share JSON" tabIndex={0} className="select-text whitespace-pre-wrap break-words rounded-lg bg-bg-tertiary p-3 text-xs text-text-secondary">{preview.text}</pre>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={copyReviewedPackage} disabled={copying} className={actionClasses}><Copy size={13} aria-hidden="true"/>{copying?'Copying…':'Copy reviewed JSON'}</button>
+            <button type="button" onClick={downloadReviewedPackage} className={actionClasses}><Download size={13} aria-hidden="true"/>Download reviewed JSON</button>
+            <button type="button" onClick={markReviewedShared} disabled={crashRecordView(reviewedReport).markedShared} className={actionClasses}>Mark shared locally</button>
+          </div>
+          <p className="text-xs text-text-tertiary">Mark shared locally only if you shared it yourself; this does not send anything.</p>
+        </section>}
+        {feedback&&<p role={feedback.ok?'status':'alert'} className={feedback.ok?'text-xs text-text-tertiary':'text-xs text-amber-300'}>{feedback.message}</p>}
       </SettingsSection>
     </div>
   );

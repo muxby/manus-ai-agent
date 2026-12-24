@@ -13,13 +13,17 @@ import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
 import { attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent, attachmentUnavailable,
   bindAttachmentFiles, releaseAttachmentRun, requestsAttachmentRead } from '../tools/attachments';
+import { conflictingPrivateSelection, activeMemoryNote, bindMemoryNote, memoryNoteRecipient, memoryNoteNotRead, memoryNoteSelectionRequired, memoryNoteUnavailable, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
+import { noteDigitsMismatch, noteDigitsUnavailable, requestedLocalNoteDigitsField } from '../agent-core/noteDigitsReport';
 import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
+import { fileActivityError, isPrivateFileTool } from '../agent-core/privateFileActivity';
+import { workspaceObservationUnavailable } from '../tools/workspace';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
 import { providerRegistry } from '../providers/ProviderRegistry';
-import { cloudCredentialEndpoint } from '../providers/cloudCredentialEndpoint';
+import { resolveCloudCredentialEndpoint } from '../providers/cloudCredentialEndpoint';
 import { isRuntimeProvider, requireRuntimeProvider } from '../providers/runtimeProviders';
-import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint } from '../providers/localOllama';
+import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint, resolveOllamaEndpointChoice, selectedOllamaTag } from '../providers/localOllama';
 import { apiFeeBasisForAttempt } from '../lib/recordedUsage';
 
 type ProviderId = ModelConfig['provider'];
@@ -50,9 +54,11 @@ function loadModelConfig(): ModelConfig {
   if (Object.prototype.hasOwnProperty.call(settingsState, 'modelConfig')) {
     const selected = requireRuntimeProvider(settingsState.modelConfig?.provider);
     const registryDefault = providerRegistry.getDefaultModelConfig();
+    const model=selected==='ollama'?settingsState.modelConfig.model:settingsState.modelConfig.model||registryDefault.model;
+    if(selected==='ollama'&&!selectedOllamaTag(model))throw Error('Select a valid Ollama model tag in Settings → AI Models. No provider was contacted.');
     return {
       provider: selected,
-      model: settingsState.modelConfig.model || registryDefault.model,
+      model,
       baseUrl: settingsState.modelConfig.baseUrl,
       maxTokens: settingsState.modelConfig.maxTokens || registryDefault.maxTokens,
       temperature: settingsState.modelConfig.temperature ?? registryDefault.temperature,
@@ -67,9 +73,11 @@ function loadModelConfig(): ModelConfig {
     }
     // Validate outside the parse catch; never fall through to a default for a saved choice.
     const selected = requireRuntimeProvider(parsed?.provider);
+    const model=selected==='ollama'?parsed.model:parsed.model||providerRegistry.getProvider(selected)?.defaultModel||'';
+    if(selected==='ollama'&&!selectedOllamaTag(model))throw Error('Select a valid Ollama model tag in Settings → AI Models. No provider was contacted.');
     return {
       provider: selected,
-      model: parsed.model || providerRegistry.getProvider(selected)?.defaultModel || '',
+      model,
       baseUrl: parsed.baseUrl,
       maxTokens: parsed.maxTokens || 4096,
       temperature: parsed.temperature ?? 0.7,
@@ -97,26 +105,30 @@ async function resolveCandidateConfig(providerId: ProviderId, primaryConfig: Mod
   const registryProvider = providerRegistry.getProvider(providerId);
   if (!registryProvider) return null;
 
-  const isPrimary = providerId === primaryConfig.provider;
-  const accessPoint = readSettingsState().providerAccessPoints?.[providerId]?.trim();
-  // Old settings could retain another provider's address after switching models.
-  // Never send a task or key to a custom URL without a provider-scoped choice.
-  if (isPrimary && !accessPoint && primaryConfig.baseUrl && primaryConfig.baseUrl !== registryProvider.baseUrl) {
-    throw new Error('Confirm the access point for the selected provider in Settings → API Keys before running a task.');
+  const isPrimary=providerId===primaryConfig.provider;
+  const configured=readSettingsState().providerAccessPoints?.[providerId];
+  let destination:string|undefined;
+  if(providerId==='ollama'){
+    const endpoint=resolveOllamaEndpointChoice(configured,isPrimary?primaryConfig.baseUrl:undefined,registryProvider.baseUrl??DEFAULT_OLLAMA_ENDPOINT);
+    if(endpoint.ok===false){if(!isPrimary)return null;throw Error(endpoint.message+' No provider was contacted.');}
+    destination=endpoint.endpoint;
+  }else{
+    // The same endpoint guard drives the offline model configuration check.
+    destination=resolveCloudCredentialEndpoint(providerId,configured,isPrimary?primaryConfig.baseUrl:undefined,registryProvider.baseUrl);
   }
-  const supplied = accessPoint || registryProvider.baseUrl;
-  const destination = providerId === 'ollama' ? supplied : cloudCredentialEndpoint(providerId, supplied);
-  const apiKey = providerId === 'ollama' ? '' : await getApiKey(providerId);
+  const apiKey=providerId==='ollama'?'':await getApiKey(providerId);
 
   if (providerId !== 'ollama' && !apiKey) {
     return null;
   }
 
-  const model = isPrimary ? primaryConfig.model : registryProvider.defaultModel;
+  const model=isPrimary?primaryConfig.model:registryProvider.defaultModel;
+  const chosenModel=providerId==='ollama'?selectedOllamaTag(model):model;
+  if(providerId==='ollama'&&!chosenModel){if(!isPrimary)return null;throw Error('Select a valid Ollama model tag in Settings → AI Models. No provider was contacted.');}
 
   return {
     provider: providerId,
-    model: providerId === 'ollama' ? model.replace(/^local:/, '') : model,
+    model:chosenModel,
     apiKey,
     baseUrl: destination,
     maxTokens: primaryConfig.maxTokens || 4096,
@@ -156,9 +168,11 @@ export function useAgentRunner() {
       scopeRef.current = runScope;
       const isCurrent = () => !disposed && acRef.current === ac && !ac.signal.aborted;
       let delivery = Promise.resolve();
+      let noteScopedRun = false;
+      let fileScopedRun = false;
       const emitIfCurrent = (event: AgentEvent, beforePublish?: () => void) => {
         if (!isCurrent()) return;
-        const entry = { ...event, timestamp: Date.now() };
+        const entry = { ...(noteScopedRun ? redactNoteTaskEvent(event) : event), timestamp: Date.now() };
         // Finish must not overtake a pending tool/status event for this run.
         const pending = delivery.then(async () => {
           if (isCurrent()) {
@@ -192,6 +206,7 @@ export function useAgentRunner() {
         if (queued && !queueItem) {
           throw Error('The queued task no longer matches this session. Please submit it again.');
         }
+        noteScopedRun = queueItem?.requiresLocalNote === true;
         const text = queued?.text ?? payload;
         const textOnly = decodeTextOnly(text);
         const plan = textOnly
@@ -203,6 +218,18 @@ export function useAgentRunner() {
         attachmentTaskId = expectedAttachments ? queued?.taskId : undefined;
         if(!textOnly && !attachmentTaskId && requestsAttachmentRead(plan.objective))throw Error(attachmentUnavailable);
         const primaryConfig = loadModelConfig();
+        const noteTaskId = queueItem?.requiresLocalNote === true ? queueItem.id : undefined;
+        if (!noteTaskId && ((!textOnly && requestsMemoryNote(plan.objective)) || requestedLocalNoteDigitsField(plan.objective))) {
+          throw Error(memoryNoteSelectionRequired);
+        }
+        if (attachmentTaskId && noteTaskId) throw Error(conflictingPrivateSelection);
+        // A queued note task never falls back to cloud or silently loses its
+        // explicit selection on reload, revision, cancellation or retry.
+        if (noteTaskId && (textOnly || primaryConfig.provider !== 'ollama')) {
+          throw Error('A selected memory note requires local Ollama with tools enabled. Submit a new task.');
+        }
+        const noteReference = noteTaskId ? bindMemoryNote(sessionId, noteTaskId, runId) : undefined;
+        if (noteTaskId && !noteReference) throw Error(memoryNoteUnavailable);
         if(attachmentTaskId && (textOnly || primaryConfig.provider!=='ollama'))throw Error(attachmentLocalRequired);
         if(attachmentTaskId && !bindAttachmentFiles(sessionId,attachmentTaskId,runId,expectedAttachments))throw Error(attachmentUnavailable);
         const fileScope={sessionId,runId,attachmentTaskId,signal:ac.signal};
@@ -215,12 +242,13 @@ export function useAgentRunner() {
           if (availability.kind !== 'available') {
             // Do not disclose this task to a remote fallback just because
             // the user-selected local endpoint is unavailable.
-            throw Error(availability.message + ' No other provider was contacted.');
+            throw Error(availability.message+' No other provider was contacted by Manus.');
           }
           checkedLocal = local;
         }
-        // Selecting Ollama opts into local-only prompt handling. Even if an
-        // old cloud fallback preference exists, it is not eligible for this run.
+        // Selecting Ollama limits Manus to the configured loopback recipient
+        // with no Manus cloud fallback. This is not proof of inference locality
+        // inside the Ollama service or its downstream providers.
         const providerOrder: ProviderId[] = primaryConfig.provider === 'ollama'
           ? ['ollama'] : loadFallbackProviderIds(primaryConfig.provider);
         const candidateConfigs = (
@@ -263,7 +291,7 @@ export function useAgentRunner() {
         // Ollama tasks have exactly one checked local candidate, so the
         // attachment recipient is known before the first model request.
         let workspaceDestination: WorkspaceDestination | undefined;
-        if(attachmentTaskId && checkedLocal){
+        if((attachmentTaskId || noteTaskId) && checkedLocal){
           const endpoint=providerAccessPoint(checkedLocal.baseUrl??'','ollama');
           if(endpoint)workspaceDestination={provider:'ollama',model:checkedLocal.model,endpoint};
         }
@@ -274,13 +302,29 @@ export function useAgentRunner() {
           if(attachmentTaskId && (!attachmentScopeCurrent(fileScope)
             || attachmentRecipient(liveAttachmentContext)!==expectedRecipient))throw Error(attachmentUnavailable);
         };
+        const notePublishScope = {
+          sessionId,runId,memoryNoteTaskId:noteTaskId,signal:ac.signal,
+          workspaceDestination:()=>isCurrent()?workspaceDestination:undefined,
+        };
+        const expectedNoteRecipient = noteTaskId ? memoryNoteRecipient(notePublishScope) : undefined;
+        if(noteTaskId && !expectedNoteRecipient)throw Error(memoryNoteUnavailable);
+        // This local reference belongs only to the current runner instance;
+        // stale callbacks cannot pick up the Agent for a newer task.
+        let runAgent: Agent | undefined;
+        const assertPrivateCurrent=()=>{
+          assertAttachmentCurrent();
+          runAgent?.assertWorkspaceObservationCurrent();
+          if(noteTaskId && (activeMemoryNote(notePublishScope)?.reference!==noteReference
+              || memoryNoteRecipient(notePublishScope)!==expectedNoteRecipient))throw Error(memoryNoteUnavailable);
+        };
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
           const { provider, model, baseUrl } = candidateConfigs[index];
           try {
             const endpoint = providerAccessPoint(baseUrl ?? '', provider);
             workspaceDestination = endpoint ? {provider, model, endpoint} : undefined;
-            // Raw attachment content remains local-only. The Ollama transport
-            // also refuses redirects after consent.
+            // Attachment content goes only to the pinned loopback recipient
+            // from Manus. The transport refuses redirects, but the service may
+            // forward requests; consent identifies that boundary explicitly.
             attachmentDestination = provider === 'ollama' && workspaceDestination
               ? `${provider}/${model} (${new URL(endpoint).origin})` : undefined;
           } catch {
@@ -289,7 +333,7 @@ export function useAgentRunner() {
             workspaceDestination = undefined;
             attachmentDestination = undefined;
           }
-          assertAttachmentCurrent();
+          assertPrivateCurrent();
           await emitIfCurrent({
             type: 'orchestrator_event',
             eventType: 'task_delegated',
@@ -313,15 +357,15 @@ export function useAgentRunner() {
             task: candidates[index].label,
             timestamp: Date.now(),
           });
-        });
+        }, assertPrivateCurrent);
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
-        const history = queued && !attachmentTaskId ? collectSessionHistory(
+        const history = queued && !attachmentTaskId && !noteTaskId ? collectSessionHistory(
           useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
         ) : [];
         const finalContext = (usedTools: boolean) => ({
           taskId: queued?.taskId,
           // Don't replay even the final summary if it can include tool-derived content.
-          conversationScope: usedTools || attachmentTaskId ? undefined : scope,
+          conversationScope: usedTools || attachmentTaskId || noteTaskId ? undefined : scope,
         });
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
@@ -331,19 +375,24 @@ export function useAgentRunner() {
           await emitIfCurrent({type:'final_answer', content, ...finalContext(false)});
           return;
         }
+        let heldNoteRecipient: string | undefined;
         let heldFinal: Extract<AgentEvent, {type: 'final_answer'}> | undefined;
         let heldError: Extract<AgentEvent, {type: 'error'}> | undefined;
         let usedTools = false;
         let failedTool: string | undefined;
         const agent = new Agent(provider, globalRegistry, null, (event: AgentEvent) => {
           if (!isCurrent()) return;
-          if (event.type === 'tool_call' || event.type === 'tool_result') usedTools = true;
+          if (event.type === 'tool_call' || event.type === 'tool_result') {
+            usedTools = true;
+            if (isPrivateFileTool(event.toolName)) fileScopedRun = true;
+          }
           if (event.type === 'tool_result') {
             if (!event.success) failedTool = event.toolName;
           }
           if (event.type === 'final_answer') {
             // A queue item must not finish until all reviews are finished.
             const final = { ...event, ...finalContext(usedTools) };
+            if (noteTaskId) heldNoteRecipient = memoryNoteRecipient(notePublishScope);
             heldFinal = final;
           } else if (event.type === 'error') {
             heldError = event;
@@ -351,9 +400,13 @@ export function useAgentRunner() {
             void emitIfCurrent(event)?.catch(() => { /* bridge failures are handled at the terminal event */ });
           }
         });
+        runAgent = agent;
         agentRef.current = agent;
-        await agent.run(plan.primaryTask, {
-          sessionId, runId, signal: ac.signal, attachmentTaskId,
+        const primaryTask = noteReference
+          ? plan.primaryTask + '\n\nOne memory note was explicitly selected for this task. First request consent using Memory.readNote with the exact opaque reference ID: ' + JSON.stringify(noteReference) + '. Ask for one-time permission via the tool; do not guess the text.'
+          : plan.primaryTask;
+        await agent.run(primaryTask, {
+          sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history, plan.objective);
@@ -364,10 +417,13 @@ export function useAgentRunner() {
         }
         if (!heldFinal) return;
         const final = heldFinal;
-        if (!plan.reviewers.length || attachmentTaskId) {
-          // No extra helper/reviewer receives file-derived content. Recheck
-          // the exact original selection immediately before bridge publication.
-          await emitIfCurrent(final,attachmentTaskId ? assertAttachmentCurrent : undefined);
+        if (!plan.reviewers.length || attachmentTaskId || noteTaskId || final.privateFileTask) {
+          // No helper receives private note or file content. Rebind the exact
+          // scope and recipient immediately before deferred bridge publication.
+          await emitIfCurrent(final, noteTaskId ? () => {
+            assertPrivateCurrent();
+            if (!heldNoteRecipient || heldNoteRecipient !== expectedNoteRecipient) throw Error(memoryNoteUnavailable);
+          } : attachmentTaskId || final.privateFileTask ? assertPrivateCurrent : undefined);
           return;
         }
         // Never send failed/denied tool attempts into another generation
@@ -381,7 +437,12 @@ export function useAgentRunner() {
         if (!isCurrent()) return;
         await emitIfCurrent({
           type: 'error',
-          message: err?.message || String(err),
+          message: noteScopedRun
+            ? [memoryNoteUnavailable, memoryNoteNotRead, noteDigitsMismatch, noteDigitsUnavailable, conflictingPrivateSelection, workspaceObservationUnavailable].includes(err?.message) ? err.message
+              : 'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.'
+            : fileScopedRun
+              ? [attachmentUnavailable, attachmentLocalRequired, workspaceObservationUnavailable].includes(err?.message) ? err.message : fileActivityError
+              : err?.message || String(err),
           timestamp: Date.now(),
         });
       } finally {

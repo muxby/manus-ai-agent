@@ -62,6 +62,9 @@ describe('selected text attachment capability', () => {
       expect(req.onceOnly).toBe(true);
       expect(req.actionDescription).toContain('note.txt');
       expect(req.actionDescription).toContain(model);
+      expect(req.actionDescription).toContain('The loopback Ollama service may forward requests.');
+      expect(req.actionDescription).toContain('Manus does not independently verify where inference runs.');
+      expect(req.actionDescription).not.toContain('pine lantern 7442');
       expect(bytes).not.toHaveBeenCalled();
       seenReply = reply;
     });

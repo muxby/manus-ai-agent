@@ -91,12 +91,23 @@ export const JoinTextNode = () => (
   </div>
 );
 
-export const ConditionNode: React.FC<any> = ({ data }) => (
-  <BaseNode title={data?.label || 'If/Else'} icon={GitBranch} colorClass="border-amber-500" isDiamond />
+export const ConditionNode = () => (
+  <div className="group min-w-[190px] px-4 py-3 rounded-xl border-l-4 border-l-amber-500 bg-bg-secondary shadow-lg border border-y-border-subtle border-r-border-subtle relative">
+    <Handle type="target" position={Position.Top} className="opacity-60 group-hover:opacity-100" />
+    <div className="flex items-center gap-2 font-semibold text-xs text-text-primary">
+      <GitBranch size={14} className="opacity-70" /> If text contains
+    </div>
+    <p className="mt-1 text-[10px] text-text-tertiary">Exact literal, case-sensitive</p>
+    <div className="grid grid-cols-2 text-center text-[10px] text-text-secondary mt-2">
+      <span>Match</span><span>Otherwise</span>
+    </div>
+    <Handle id="match" type="source" position={Position.Bottom} style={{ left: '25%' }} className="opacity-60 group-hover:opacity-100" />
+    <Handle id="otherwise" type="source" position={Position.Bottom} style={{ left: '75%' }} className="opacity-60 group-hover:opacity-100" />
+  </div>
 );
 
-export const LoopNode: React.FC<any> = ({ data }) => (
-  <BaseNode title={data?.label || 'Loop'} icon={Repeat} colorClass="border-accent-teal" isCircular />
+export const LoopNode: React.FC = () => (
+  <BaseNode title="Repeat text (fixed count)" icon={Repeat} colorClass="border-l-accent-teal" />
 );
 
 export const ParallelNode: React.FC<any> = ({ data }) => (

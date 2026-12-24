@@ -2,6 +2,7 @@
 
 
 import { create } from 'zustand';
+import { composerDrafts, uniqueDraftOwner } from '../lib/composerDrafts';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { revokeSessionAttachments } from '../tools/attachments';
 import { revokeWorkspace } from '../tools/workspace';
@@ -100,10 +101,12 @@ export const useAgentStore = create<AgentState>()(
         sessions: state.sessions.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s)
       })),
       deleteSession: (id) => {
-        const target = get().sessions.find(session => session.id === id);
-        if (!target) return 'missing';
+        const targets=get().sessions.filter(session=>session.id===id);
+        if(targets.length!==1)return 'missing';
+        const target=targets[0];
         const queue = useTaskQueueStore.getState();
         if (target.status === 'running' || sessionHasPendingTasks(queue.tasks, id)) return 'busy';
+        composerDrafts.removeSession(id);
         useTranscriptStore.getState().clearSessionTranscript(id);
         useWorkspaceIndexStore.getState().removeDocument(`session:${id}`);
         queue.clearSessionTasks(id);
@@ -161,3 +164,9 @@ export const useAgentStore = create<AgentState>()(
     }
   )
 );
+
+// Draft selection follows the actual local session synchronously, including
+// a task queue selecting a different session before React renders.
+const syncComposerDraftOwner=()=>{const state=useAgentStore.getState();composerDrafts.selectOwner(uniqueDraftOwner(state.currentSessionId,state.sessions));};
+syncComposerDraftOwner();
+useAgentStore.subscribe(syncComposerDraftOwner);

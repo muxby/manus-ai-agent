@@ -144,6 +144,7 @@ class ExactPr32GuardTests(unittest.TestCase):
         cls.preview_workflow = folded(cls.preview, "  native-preview:")
         cls.vault = (paths / "scripts/windows-vault-smoke.ps1").read_text()
         cls.vault_workflow = folded((paths / "workflows/windows-native-vault.yml").read_text(), "  windows-vault:")
+        cls.exact27 = assignment(cls.preview, "exact27", "$exact32 =")
         cls.exact32 = assignment(cls.preview, "exact32", "$legacyOpened =")
         cls.opened = assignment(cls.preview, "legacyOpened", "$legacySynchronize =")
         cls.sync = assignment(cls.preview, "legacySynchronize", "$branchApproved =")
@@ -157,9 +158,10 @@ class ExactPr32GuardTests(unittest.TestCase):
 
     def strict_preview(self, e):
         x = ps_expression(self.exact32, e)
+        x27 = ps_expression(self.exact27, e)
         opened = ps_expression(self.opened, e)
         sync = ps_expression(self.sync, e)
-        branch = ps_expression(self.preview_branch, e, {"$exact32": x, "$legacyOpened": opened, "$legacySynchronize": sync})
+        branch = ps_expression(self.preview_branch, e, {"$exact32": x, "$exact27": x27, "$legacyOpened": opened, "$legacySynchronize": sync})
         pr = e["pull_request"]
         # The actual common preflight & the after-checkout verified SHA are
         # explicitly required, not a permissive model of Actions' expression.
@@ -235,6 +237,45 @@ class ExactPr32GuardTests(unittest.TestCase):
                 for query in self.linux_workflow: self.assertFalse(actions(query,e))
                 self.assertFalse(actions(self.preview_workflow,e,"Windows"))
                 self.assertFalse(actions(self.vault_workflow,e,"Windows"))
+
+    def test_pr27_preview_accepts_only_exact_synchronize(self):
+        ref = "manus-sprint-native-note-qwen-v2-20261224"
+        exact = event(ref=ref, number=27)
+        self.assertTrue(actions(self.preview_workflow, exact, "Windows"))
+        self.assertTrue(self.strict_preview(exact))
+        for q in self.queries:
+            self.assertTrue(self.strict_jq(q, exact))
+        for q in self.linux_workflow:
+            self.assertTrue(actions(q, exact))
+        self.assertTrue(actions(self.vault_workflow, exact, "Windows"))
+        self.assertTrue(self.strict_vault(exact))
+        cases = [("pull_request.number", 26), ("pull_request.number", "27"),
+                 ("pull_request.head.ref", ref.upper()),
+                 ("pull_request.head.ref", ref + "-copy"),
+                 ("pull_request.base.ref", "other"), ("pull_request.base.ref", "MAIN"),
+                 ("pull_request.draft", False), ("pull_request.draft", "true"),
+                 ("repository.full_name", "other/repo"), ("repository.full_name", REPO.upper()),
+                 ("repository.id", 0), ("repository.id", "71"),
+                 ("pull_request.head.repo.id", 72), ("pull_request.head.repo.id", "71"),
+                 ("pull_request.base.repo.id", 72), ("pull_request.base.repo.id", "71"),
+                 ("pull_request.head.repo.full_name", "fork/repo"),
+                 ("pull_request.head.repo.full_name", REPO.upper()),
+                 ("pull_request.base.repo.full_name", "fork/repo"),
+                 ("pull_request.head.sha", "a"*40), ("pull_request.head.sha", SHA.upper()),
+                 ("pull_request.head.sha", ""), ("action", "opened"),
+                 ("action", "reopened"), ("action", "SYNCHRONIZE")]
+        for path, value in cases:
+            with self.subTest(path=path, value=value):
+                self.assertFalse(self.strict_preview(change(exact, path, value)))
+        for path, value in [("pull_request.number", 26), ("pull_request.head.ref", ref+"-copy"),
+                            ("pull_request.base.ref", "other"), ("pull_request.draft", False),
+                            ("repository.full_name", "other/repo"), ("repository.id", 0),
+                            ("pull_request.head.repo.id", 72), ("pull_request.base.repo.id", 72),
+                            ("pull_request.head.repo.full_name", "fork/repo"),
+                            ("pull_request.base.repo.full_name", "fork/repo"),
+                            ("pull_request.head.sha", ""), ("action", "opened"), ("action", "reopened")]:
+            with self.subTest(workflow_path=path, value=value):
+                self.assertFalse(actions(self.preview_workflow, change(exact, path, value), "Windows"))
 
     def test_existing_pr31_and_25_sync_are_unchanged(self):
         for ref,number in (("manus-sprint-local-experience-20261224",31),("manus-sprint-native-capture-v3-20261223",25)):

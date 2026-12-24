@@ -93,7 +93,7 @@ test('closing a transfer changes nothing and imported diagram-only steps still c
   const input = page.getByLabel('Input text', { exact: true });
   const run = page.getByRole('button', { name: 'Run Now', exact: true });
   const graph = structuredClone(fixture);
-  graph.nodes[1].type = 'Loop';
+  graph.nodes[1].type = 'Parallel';
   for (const replace of [false, true]) {
     await transfer.click();
     await dialog.getByRole('button', { name: 'Import JSON' }).click();

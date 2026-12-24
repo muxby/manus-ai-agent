@@ -20,6 +20,8 @@ import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool,
 import { getWorkspace, workspaceTools, ReadWorkspaceLinesTool, prepareWorkspaceLines, workspaceLinesCurrent, readApprovedWorkspaceLines } from './workspace';
 import { commitNewText, CreateWorkspaceTextTool, getOutputFolder, newTextProposal, outputTarget } from './workspace/output';
 import { attachmentRecipient, attachmentUnavailable, findAttachment, readApprovedAttachment, ReadAttachmentTool } from './attachments';
+import { LOOPBACK_READ_DISCLOSURE } from './loopbackReadDisclosure';
+import { findMemoryNote, memoryNoteRecipient, memoryNoteUnavailable, readApprovedMemoryNote, ReadMemoryNoteTool } from './memoryNotes';
 import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
 import { auditService } from '../agent-core/security/audit';
@@ -48,7 +50,7 @@ export class ToolRegistry {
       // Only capabilities backed by real, scoped implementations reach a model.
       // Legacy raw paths, shell commands, network and desktop APIs are not a sandbox.
       for (const tool of [
-        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ...defaultUtilities,
+        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ReadMemoryNoteTool, ...defaultUtilities,
       ]) this.register(tool);
       return;
     }
@@ -228,6 +230,14 @@ export class ToolRegistry {
           ? attachmentUnavailable
           : 'Attachment content is available only when using local Ollama.', duration_ms: 0 };
     }
+    const note = tool === ReadMemoryNoteTool ? findMemoryNote(input, context) : undefined;
+    const noteRecipient = note ? memoryNoteRecipient(context) : undefined;
+    if (tool === ReadMemoryNoteTool && (!note || !noteRecipient)) {
+      return { success:false, output:null, error: !note ? memoryNoteUnavailable
+        : 'Memory notes may only be read by the selected local Ollama model.', duration_ms:0 };
+    }
+    const noteChanged = () => note &&
+      (note !== findMemoryNote(input, context) || noteRecipient !== memoryNoteRecipient(context));
     const isNewText = tool === CreateWorkspaceTextTool;
     const outputFolder = isNewText ? getOutputFolder(sessionId) : undefined;
     const proposal = outputFolder ? newTextProposal(input) : undefined;
@@ -277,12 +287,19 @@ export class ToolRegistry {
       if(lineRead){
         if(!workspaceLinesCurrent(lineRead,context))throw Error('Workspace line selection or local recipient changed. Request access again.');
         isGranted=await permissionManager.checkPermission(tool.name,'workspace:read-lines',
-          `Read lines ${lineRead.input.startLine}–${lineRead.input.endLine} of “${lineRead.input.path}” and send the text to ${lineRead.recipient}. It may appear in this session’s transcript. Allow once only.`,
+          `Read lines ${lineRead.input.startLine}–${lineRead.input.endLine} of “${lineRead.input.path}” and send the text to ${lineRead.recipient}. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE} Allow once only.`,
           context.signal,true,{kind:'utility',content:lineRead.jsonPreview});
+      } else if (note && noteRecipient) {
+        if (noteChanged()) throw Error(memoryNoteUnavailable);
+        isGranted = await permissionManager.checkPermission(tool.name, 'memory-note:read',
+          context.memoryNoteLookup
+            ? `Read the selected memory note “${note.title}” locally for the explicit exact digit lookup. The verified result may appear in this session’s transcript. ${noteRecipient} proposed the read; the note text will not be sent back to the model for this lookup. Allow once only.`
+            : `Read the selected memory note “${note.title}” and send its text to ${noteRecipient}. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE} Allow once only.`,
+          context.signal, true, {kind:'note',content:note.text});
       } else if (attachment && attachmentDestination) {
         if (attachment !== findAttachment(input, context) || attachmentDestination !== attachmentRecipient(context)) throw Error(attachmentUnavailable);
         isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
-          `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript`,
+          `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE}`,
           context.signal, true);
       } else if (outputFolder && proposal && workspaceDestination) {
         const producer = `${workspaceDestination.provider}/${workspaceDestination.model} (${workspaceDestination.endpoint})`;
@@ -294,18 +311,21 @@ export class ToolRegistry {
       } else if (workflow) {
         // An approval belongs to this step alone, not another step, a future
         // run, or any agent, workspace, or attachment permission.
-        // The filter is a user-configured fixed literal. Show its exact
+        // The filter or condition uses a user-configured fixed literal. Show its exact
         // approved value, not the text being filtered or any raw result.
-        const literalDetail = tool.name === 'Workflow.filterLines'
+        const literalDetail = tool.name === 'Workflow.filterLines' || tool.name === 'Workflow.containsLiteral'
           ? ` Matching literal: ${JSON.stringify((input as { literal: string }).literal)}.` : '';
+        const repeatDetail = tool.name === 'Workflow.appendRepeatCopy'
+          ? ` Copy ${(input as { copy: number }).copy} of ${(input as { totalCopies: number }).totalCopies}.` : '';
         isGranted = await permissionManager.checkPermission(tool.name, workflow.permission,
-          `${workflow.action}.${literalDetail} No text is sent to a model.`, context.signal, true);
+          `${workflow.action}.${literalDetail}${repeatDetail} No text is sent to a model.`, context.signal, true);
       } else {
         isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope, workspaceDestination, utility?.json);
       }
       if (context.signal.aborted) throw new Error(cancelled.error);
       if (attachment && (attachment !== findAttachment(input, context)
         || attachmentDestination !== attachmentRecipient(context))) throw new Error('Attachment access changed. Select it again.');
+      if (noteChanged()) throw new Error(memoryNoteUnavailable);
       if (workspaceChanged()) throw new Error('Workspace selection or model destination changed. Request access again.');
       if (outputChanged()) throw new Error('Output folder or model destination changed. Request access again.');
       if (!isGranted) {
@@ -333,6 +353,8 @@ export class ToolRegistry {
     try {
       const result = lineRead
         ? await readApprovedWorkspaceLines(lineRead,context)
+        : note && noteRecipient
+          ? readApprovedMemoryNote(note, input, context, noteRecipient)
         : attachment && attachmentDestination
           ? await readApprovedAttachment(attachment,input,context,attachmentDestination)
           : outputFolder && proposal
@@ -353,6 +375,9 @@ export class ToolRegistry {
       // replacement. Recheck grants immediately before handing any output back
       // to the model, not just before the File read.
       if (context.signal.aborted) return cancelled;
+      if (noteChanged()) {
+        return { success:false, output:null, error:memoryNoteUnavailable, duration_ms };
+      }
       if (workspaceChanged()) {
         return { success: false, output: null, error: 'Workspace selection or model destination changed. Request access again.', duration_ms };
       }

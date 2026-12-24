@@ -215,3 +215,134 @@ test('same-session local transcript is appended only after explicit transcriptio
   expect(trace).toEqual(['GET /health','POST /inference']);
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
 });
+
+// Inert capability/ownership fixture: no real MediaStream, AudioContext,
+// audio frames, playback, speech generation or inference request. It only
+// exposes the track lifecycle and the setup methods the recorder calls.
+async function inertVoiceCapture(page:Page, pendingPermission=false) {
+  await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(app).origin?route.continue():route.abort());
+  await page.addInitScript(pending=>{
+    const state={micCalls:0,stops:0,contextsClosed:0,modulesLoaded:0,worklets:0,release:()=>{},end:()=>{}};
+    class InertTrack extends EventTarget {
+      readyState='live';
+      stop(){this.readyState='ended';state.stops++;}
+      end(){this.readyState='ended';this.dispatchEvent(new Event('ended'));}
+    }
+    const track=new InertTrack(),stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+    state.end=()=>track.end();
+    Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:()=>{
+      state.micCalls++;
+      return pending?new Promise(resolve=>{state.release=()=>resolve(stream);}):Promise.resolve(stream);
+    }});
+    class InertContext {
+      state='running';sampleRate=16000;
+      destination={};
+      audioWorklet={addModule:async()=>{state.modulesLoaded++;}};
+      async resume(){}
+      async close(){this.state='closed';state.contextsClosed++;}
+      createMediaStreamSource(){return {connect:()=>{}};}
+    }
+    class InertWorklet {
+      port={onmessage:null,close:()=>{}};
+      constructor(){state.worklets++;}
+      connect(){}
+      disconnect(){}
+    }
+    Object.defineProperty(window,'AudioContext',{configurable:true,value:InertContext});
+    Object.defineProperty(window,'AudioWorkletNode',{configurable:true,value:InertWorklet});
+    (window as any).__inertVoice=state;
+  },pendingPermission);
+}
+
+async function draftAndQueueUnchanged(page:Page) {
+  await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('Typed first.');
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+}
+
+test('inert voice: a revoked or disconnected microphone immediately discards capture; explicit model recheck can report loading',async({page})=>{
+  await inertVoiceCapture(page);
+  const calls:string[]=[];
+  await page.route(service+'/**',route=>{
+    const method=route.request().method(), pathname=new URL(route.request().url()).pathname;
+    calls.push(method+' '+pathname);
+    if(method!=='GET'||pathname!=='/health')return route.abort();
+    return calls.length===1?route.fulfill({headers:cors,json:{status:'ok'}})
+      :route.fulfill({status:503,headers:cors,json:{status:'loading'}});
+  });
+  await open(page);
+  expect(calls).toEqual([]);
+  await page.getByRole('button',{name:'Check local model',exact:true}).click();
+  await page.getByRole('button',{name:'Record microphone',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Stop recording',exact:true})).toBeVisible();
+  await page.evaluate(()=>(window as any).__inertVoice.end());
+  await expect(page.getByRole('alert')).toContainText('Microphone disconnected or access ended. Recording discarded');
+  await expect(page.getByRole('button',{name:'Stop recording',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Transcribe to draft',exact:true})).toHaveCount(0);
+  const lifecycle=await page.evaluate(()=>{const {micCalls,stops,contextsClosed,worklets}=(window as any).__inertVoice;return {micCalls,stops,contextsClosed,worklets};});
+  expect(lifecycle).toEqual({micCalls:1,stops:1,contextsClosed:1,worklets:1});
+  await page.getByRole('button',{name:'Check local model again',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('speech model is still loading');
+  await expect(page.getByRole('button',{name:'Record microphone',exact:true})).toHaveCount(0);
+  expect(calls).toEqual(['GET /health','GET /health']);
+  await draftAndQueueUnchanged(page);
+});
+
+test('inert voice: cancel pending microphone request stops a late granted track before any worklet or upload',async({page})=>{
+  await inertVoiceCapture(page,true);
+  const calls:string[]=[];
+  await page.route(service+'/**',route=>{
+    calls.push(route.request().method()+' '+new URL(route.request().url()).pathname);
+    return route.request().method()==='GET'?route.fulfill({headers:cors,json:{status:'ok'}}):route.abort();
+  });
+  await open(page);
+  await page.getByRole('button',{name:'Check local model',exact:true}).click();
+  await page.getByRole('button',{name:'Record microphone',exact:true}).click();
+  await expect(page.getByText('Waiting for microphone access…', {exact:true})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__inertVoice.micCalls)).toBe(1);
+  await page.getByRole('button',{name:'Cancel microphone request',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Microphone request cancelled');
+  await page.evaluate(()=>(window as any).__inertVoice.release());
+  await expect.poll(()=>page.evaluate(()=>(window as any).__inertVoice.stops)).toBe(1);
+  const lifecycle=await page.evaluate(()=>{const {micCalls,stops,contextsClosed,modulesLoaded,worklets}=(window as any).__inertVoice;return {micCalls,stops,contextsClosed,modulesLoaded,worklets};});
+  expect(lifecycle).toEqual({micCalls:1,stops:1,contextsClosed:1,modulesLoaded:0,worklets:0});
+  await expect(page.getByRole('button',{name:'Record microphone',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Transcribe to draft',exact:true})).toHaveCount(0);
+  expect(calls).toEqual(['GET /health']);
+  await draftAndQueueUnchanged(page);
+});
+
+test('inert voice: cancel pending model check and its late ready reply cannot override a fresh loading check',async({page})=>{
+  await inertVoiceCapture(page);
+  let release!:()=>void,finished!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  const oldFinished=new Promise<void>(resolve=>{finished=resolve;});
+  const calls:string[]=[];
+  await page.route(service+'/**',async route=>{
+    const method=route.request().method();
+    calls.push(method+' '+new URL(route.request().url()).pathname);
+    if(method!=='GET')return route.abort();
+    if(calls.length===1){
+      await held;
+      try{await route.fulfill({headers:cors,json:{status:'ok'}});}catch{/* cancelled */}
+      finally{finished();}
+      return;
+    }
+    return route.fulfill({status:503,headers:cors,json:{status:'loading'}});
+  });
+  try{
+    await open(page);
+    const check=page.getByRole('button',{name:'Check local model',exact:true});
+    await check.click();
+    await expect.poll(()=>calls.length).toBe(1);
+    await page.getByRole('button',{name:'Cancel model check',exact:true}).click();
+    await expect(page.getByRole('alert')).toContainText('Model check cancelled. No microphone was accessed.');
+    await check.click();
+    await expect(page.getByRole('alert')).toContainText('speech model is still loading');
+    release();await oldFinished;
+    await expect(page.getByRole('alert')).toContainText('speech model is still loading');
+    await expect(page.getByRole('button',{name:'Record microphone',exact:true})).toHaveCount(0);
+    expect(await page.evaluate(()=>(window as any).__inertVoice.micCalls)).toBe(0);
+    expect(calls).toEqual(['GET /health','GET /health']);
+    await draftAndQueueUnchanged(page);
+  }finally{release();}
+});

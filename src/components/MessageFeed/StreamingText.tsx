@@ -2,9 +2,7 @@
 
 
 import React, { useReducer, useEffect, useRef } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import rehypeHighlight from 'rehype-highlight';
+import { InertMarkdown } from './InertMarkdown';
 
 interface StreamingTextProps {
   stream?: AsyncIterable<string>;
@@ -123,18 +121,15 @@ export function StreamingText({ stream, content, isStreaming }: StreamingTextPro
       {state.thoughtContent && (
         <div className="thought-block border-l-4 border-amber-500 bg-amber-50 dark:bg-amber-950/30 p-3 mb-3 text-sm text-gray-700 dark:text-gray-300 italic rounded-r-md">
           <span className="opacity-60 mr-2">💭</span>
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+          <InertMarkdown>
             {state.thoughtContent + (state.isThinking && cursorVisible ? ' ▋' : '')}
-          </ReactMarkdown>
+          </InertMarkdown>
         </div>
       )}
       <div className="prose dark:prose-invert max-w-none text-sm leading-relaxed">
-        <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            rehypePlugins={[rehypeHighlight]}
-        >
+        <InertMarkdown highlight>
           {state.display + (isStreaming && !state.isThinking && cursorVisible ? ' ▋' : '')}
-        </ReactMarkdown>
+        </InertMarkdown>
       </div>
     </div>
   );

@@ -4,20 +4,10 @@ import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover';
 import { motion, AnimatePresence } from 'motion/react';
 import { Bell, X, Check, Info, AlertTriangle, CheckCircle, Clock, Trash2 } from 'lucide-react';
 
-export type NotificationType = 'info' | 'success' | 'warning' | 'error';
-
-export interface Notification {
-  id: string;
-  type: NotificationType;
-  title: string;
-  message: string;
-  timestamp: number;
-  read: boolean;
-  action?: { label: string; onClick: () => void };
-}
+import { MAX_IN_APP_NOTICES, type InAppNotification, type NotificationType } from '../../agent-core/os/NotificationService';
 
 interface NotificationCenterProps {
-  notifications: Notification[];
+  notifications: readonly InAppNotification[];
   onDismiss: (id: string) => void;
   onDismissAll: () => void;
   onMarkRead: (id: string) => void;
@@ -74,7 +64,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
       </PopoverTrigger>
 
       <PopoverContent align="end" sideOffset={8} collisionPadding={8} aria-label="Notifications"
-        className="z-40 w-96 max-w-[calc(100vw-16px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border-border-subtle bg-bg-secondary p-0 text-text-primary shadow-2xl">
+        className="z-[60] w-96 max-w-[calc(100vw-16px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border-border-subtle bg-bg-secondary p-0 text-text-primary shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-border-subtle">
           <div className="flex items-center gap-2">
@@ -87,15 +77,15 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
           </div>
           <div className="flex items-center gap-1">
             <button
-              onClick={onMarkAllRead}
-              className="p-1.5 hover:bg-bg-tertiary rounded-lg text-text-tertiary hover:text-text-secondary transition-colors"
+              onClick={onMarkAllRead} type="button" aria-label="Mark all read" disabled={unreadCount===0}
+              className="p-1.5 disabled:opacity-40 hover:bg-bg-tertiary rounded-lg text-text-tertiary hover:text-text-secondary transition-colors"
               title="Mark all read"
             >
               <Check size={14} />
             </button>
             <button
-              onClick={onDismissAll}
-              className="p-1.5 hover:bg-bg-tertiary rounded-lg text-text-tertiary hover:text-text-secondary transition-colors"
+              onClick={onDismissAll} type="button" aria-label="Dismiss all" disabled={notifications.length===0}
+              className="p-1.5 disabled:opacity-40 hover:bg-bg-tertiary rounded-lg text-text-tertiary hover:text-text-secondary transition-colors"
               title="Dismiss all"
             >
               <Trash2 size={14} />
@@ -109,13 +99,13 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
 
         {/* Filters */}
         <div className="flex gap-1 p-2 border-b border-border-subtle">
-          <button
+          <button type="button" aria-pressed={filter==='all'}
             onClick={() => setFilter('all')}
             className={`px-3 py-1 rounded-lg text-xs font-medium transition-all ${filter === 'all' ? 'bg-bg-tertiary text-text-primary' : 'text-text-tertiary hover:text-text-secondary'}`}
           >
             All
           </button>
-          <button
+          <button type="button" aria-pressed={filter==='unread'}
             onClick={() => setFilter('unread')}
             className={`px-3 py-1 rounded-lg text-xs font-medium transition-all ${filter === 'unread' ? 'bg-bg-tertiary text-text-primary' : 'text-text-tertiary hover:text-text-secondary'}`}
           >
@@ -123,12 +113,15 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
           </button>
         </div>
 
+        <p className="px-3 py-2 text-[10px] leading-4 text-text-tertiary border-b border-border-subtle">
+          In-app status only for this app run. Up to {MAX_IN_APP_NOTICES} recent notices; the oldest is replaced when full. No operating-system notifications.
+        </p>
         {/* Notification List */}
-        <div className="max-h-[400px] overflow-y-auto">
+        <div className="max-h-[400px] overflow-y-auto" role="list" aria-label="In-app status notices">
           {filtered.length === 0 && (
             <div className="flex flex-col items-center justify-center py-12 text-text-tertiary">
               <Bell size={32} className="mb-2 opacity-30" />
-              <p className="text-xs">No notifications</p>
+              <p className="text-xs">{filter==='unread'?'No unread notifications':'No notifications'}</p>
             </div>
           )}
 
@@ -140,6 +133,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
               return (
                 <motion.div
                   key={notification.id}
+                  role="listitem"
                   layout
                   initial={{ opacity: 0, x: 20 }}
                   animate={{ opacity: 1, x: 0 }}
@@ -149,7 +143,6 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                     ${!notification.read ? 'bg-bg-tertiary/30' : ''}
                     hover:bg-bg-tertiary/50
                   `}
-                  onClick={() => onMarkRead(notification.id)}
                 >
                   <div className="flex gap-3">
                     <div className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${colors}`}>
@@ -170,22 +163,20 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
                         <span className="text-[10px] text-text-tertiary">
                           {new Date(notification.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                         </span>
-                        {notification.action && (
-                          <button
-                            onClick={(e) => { e.stopPropagation(); notification.action?.onClick(); }}
-                            className="text-[10px] text-accent-purple hover:text-accent-purple/80 font-medium ml-auto"
-                          >
-                            {notification.action.label}
-                          </button>
-                        )}
                       </div>
                     </div>
-                    <button
-                      onClick={(e) => { e.stopPropagation(); onDismiss(notification.id); }}
-                      className="opacity-0 group-hover:opacity-100 p-1 hover:bg-hover-overlay rounded transition-all text-text-tertiary"
-                    >
-                      <X size={12} />
-                    </button>
+                    <div className="flex shrink-0 items-start gap-1">
+                      {!notification.read && <button type="button" aria-label="Mark notification read" title="Mark notification read"
+                        onClick={() => onMarkRead(notification.id)}
+                        className="p-1 hover:bg-hover-overlay rounded transition-all text-text-tertiary focus-visible:ring-1 focus-visible:ring-accent-purple">
+                        <Check size={12} aria-hidden="true" />
+                      </button>}
+                      <button type="button" aria-label="Dismiss notification" title="Dismiss notification"
+                        onClick={() => onDismiss(notification.id)}
+                        className="p-1 hover:bg-hover-overlay rounded transition-all text-text-tertiary focus-visible:ring-1 focus-visible:ring-accent-purple">
+                        <X size={12} aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                 </motion.div>
               );

@@ -1,5 +1,6 @@
 import { selectTeam, type TeamPlan } from './reviewTeam';
 import { MAX_ATTACHMENT_FILES } from '../tools/attachments';
+import { ATTACHMENT_COMPOSER_NOTICE } from '../tools/loopbackReadDisclosure';
 
 const BRIEF_FAMILY = 'Manus composer payload: agent-brief/';
 const BRIEF_V1 = BRIEF_FAMILY + 'v1\n';
@@ -45,12 +46,13 @@ function decodeComposerBrief(payload: string): ComposerBrief | undefined {
 // Only the verified queued composer envelope is trusted to describe selected
 // attachments. Legacy metadata with no count cannot restore a File capability.
 const legacyAttachmentSuffix = 'Use Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.';
+const attachmentSuffixes = [legacyAttachmentSuffix, ATTACHMENT_COMPOSER_NOTICE];
 export function composerAttachmentCount(payload: string): number | null {
   const brief=decodeComposerBrief(payload);
   if(!brief)return payload.startsWith('Manus command brief\n') && payload.includes('\nAttached references:\n')
-    && payload.includes(legacyAttachmentSuffix+'\nUser objective:\n') ? null : 0;
+    && attachmentSuffixes.some(suffix=>payload.includes(suffix+'\nUser objective:\n')) ? null : 0;
   if(brief.attachmentCount!==undefined)return brief.attachmentCount;
-  return brief.context.includes('\nAttached references:\n') && brief.context.endsWith(legacyAttachmentSuffix)
+  return brief.context.includes('\nAttached references:\n') && attachmentSuffixes.some(suffix=>brief.context.endsWith(suffix))
     ? null : 0;
 }
 
