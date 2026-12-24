@@ -12,6 +12,7 @@ import { AgentEvent } from './types';
 import { agentConfigService } from './AgentConfigService';
 import { parseReactStep, type ParsedReactStep } from './reactStep';
 import { checkReport, reportMessages, utilityReport, type ReportValue } from './utilityReport';
+import { answerDirectScalar, directArithmeticScalar } from './directScalar';
 import { getWorkspace, workspaceTools } from '../tools/workspace';
 import { prepareUtilityInput } from '../tools/utilityInput';
 import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralArgs } from './namedUtility';
@@ -112,6 +113,20 @@ export class Agent {
 
     this.emit({ type: 'status_change', status: 'thinking' });
     this.memory.add({ role: 'user', content: task });
+    // Stay in the normal agent and review lifecycle, but do not expose tools
+    // for a closed, self-contained numeric-only question. Never apply this
+    // path when the user selected private attachments.
+    const directType = !toolContext.attachmentTaskId ? directArithmeticScalar(objective) : undefined;
+    if (directType) {
+      try {
+        const answer=await answerDirectScalar(this.provider,objective,directType,activeSignal,maxIterations,
+          ()=>this.emit({type:'self_correction',originalError:'Unverified numeric format discarded.'}));
+        activeSignal.throwIfAborted();
+        this.emit({type:'final_answer',content:answer,iteration:0});
+        this.memory.add({role:'assistant',content:answer});
+        return answer;
+      } finally { this._abortCtrl=null; }
+    }
 
     // Retrieve relevant memories
     let memories: any[] = [];
@@ -192,7 +207,7 @@ export class Agent {
       let responseText = '';
       try {
         const stream = report
-          ? this.provider.chat(reportMessages(report, objective), { signal: activeSignal, scalar: report.type })
+          ? this.provider.chat(reportMessages(report, objective), { signal: activeSignal, scalar: report.type, ...(report.closed ? {strictScalar:true} : {}) })
           : this.provider.chat(fullMessages, { signal: activeSignal });
         for await (const chunk of stream) {
           if (activeSignal.aborted) break;

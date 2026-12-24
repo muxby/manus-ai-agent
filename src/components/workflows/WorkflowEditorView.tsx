@@ -14,17 +14,18 @@ import '@xyflow/react/dist/style.css';
 import { nodeTypes } from './CustomNodes';
 import { WorkflowTransferDialog } from './WorkflowTransferDialog';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
-import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus } from 'lucide-react';
+import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus, Filter } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 
 import {
-  createHistory, isWorkflowNodeKind, sampleGraph, loadStoredDraft, saveStoredDraft, clearUnreadableDraft,
+  createHistory, isWorkflowNodeKind, sampleGraph, loadStoredDraft, saveStoredDraft, clearUnreadableDraft, newWorkflowNodeData,
   sameDraftObservation, WORKFLOW_DRAFT_KEY,
   serializeDraft, workflowReducer, MAX_DRAFT_NODES, MAX_DRAFT_EDGES, MAX_DRAFT_POSITION, validDraftPosition,
   nextWorkflowNodePosition, prepareManualConnection,
 } from './workflowDraft';
 import type { LoadedWorkflowDraft, WorkflowGraph } from './workflowDraft';
 import { MAX_WORKFLOW_INPUT, MAX_WORKFLOW_STEPS, startTextWorkflow, validateTextWorkflow } from './textWorkflow';
+import { MAX_WORKFLOW_LITERAL, validWorkflowLiteral } from '../../lib/workflowLiteral';
 
 type WorkflowRun = ReturnType<typeof startTextWorkflow>;
 type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
@@ -48,6 +49,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
     { type: 'NormalizeWhitespace', label: 'Normalize whitespace', icon: AlignLeft, color: 'text-accent-teal' },
     { type: 'TrimNonblankLines', label: 'Trim nonblank lines', icon: ListFilter, color: 'text-accent-teal' },
     { type: 'DeduplicateLines', label: 'Remove duplicate lines', icon: ListChecks, color: 'text-pink-500' },
+    { type: 'FilterLines', label: 'Keep matching lines', icon: Filter, color: 'text-accent-teal' },
     { type: 'CreateSlug', label: 'Create slug', icon: Link2, color: 'text-pink-500' },
     { type: 'JoinText', label: 'Join text', icon: Link2, color: 'text-accent-teal' },
     { type: 'ToolCall', label: 'Word count', icon: Terminal, color: 'text-purple-500' },
@@ -88,7 +90,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
 const nodeLabels: Record<string, string> = {
   UserMessage: 'Text input', ToolCall: 'Word count', NormalizeWhitespace: 'Normalize whitespace',
   CreateSlug: 'Create slug', JoinText: 'Join text', TrimNonblankLines: 'Trim nonblank lines',
-  DeduplicateLines: 'Remove duplicate lines', Condition: 'Condition', Loop: 'Loop',
+  DeduplicateLines: 'Remove duplicate lines', FilterLines: 'Keep matching lines', Condition: 'Condition', Loop: 'Loop',
   Parallel: 'Parallel Form', SubWorkflow: 'Sub-Workflow',
 };
 
@@ -208,6 +210,7 @@ const Editor = () => {
   useEffect(() => {
     setLastRun(previous => previous && previous.diagram !== serialized ? null : previous);
   }, [serialized]);
+  const filterNodes = present.nodes.filter(node => node.type === 'FilterLines');
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
   const canRun = !running && !transferOpen && !connectOpen && !graphProblem && Boolean(textInput.trim());
@@ -229,7 +232,7 @@ const Editor = () => {
       setError('');
       dispatch({
         type: 'add',
-        node: { id: `node_${crypto.randomUUID()}`, type, position, data: { label: `New ${type}` } },
+        node: { id: `node_${crypto.randomUUID()}`, type, position, data: newWorkflowNodeData(type) },
       });
     },
     [screenToFlowPosition, present.nodes.length, transferOpen, connectOpen],
@@ -242,7 +245,7 @@ const Editor = () => {
     setError('');
     dispatch({
       type: 'add',
-      node: { id: `node_${crypto.randomUUID()}`, type, position, data: { label: `New ${type}` } },
+      node: { id: `node_${crypto.randomUUID()}`, type, position, data: newWorkflowNodeData(type) },
     });
     setFitAfterLayoutChange(true);
   };
@@ -255,6 +258,16 @@ const Editor = () => {
     dispatch({ type: 'connect', connection: checked.connection });
     setConnectOpen(false);
     return null;
+  };
+
+  const setFilterLiteral = (nodeId: string, literal: string) => {
+    if (activeRun.current || transferOpen || connectOpen) return;
+    if (!validWorkflowLiteral(literal, true)) {
+      setError('Use a single-line filter literal without control characters.');
+      return;
+    }
+    setError('');
+    dispatch({ type: 'filter-literal', nodeId, literal });
   };
 
   const editWhileIdle = (action: Parameters<typeof workflowReducer>[1]) => {
@@ -474,6 +487,25 @@ const Editor = () => {
                      <summary className="cursor-pointer">Line cleanup steps</summary>
                      <p>Trim nonblank lines trims each line and removes blank lines. Remove duplicate lines keeps the first exact occurrence in original order; case and spaces matter. Both use LF line breaks.</p>
                    </details>
+                   {filterNodes.length > 0 && (
+                     <fieldset className="nowheel max-h-36 overflow-y-auto rounded border border-border-subtle p-2">
+                       <legend className="px-1 text-[10px] font-bold">Matching line filters</legend>
+                       <p className="mb-2 text-[10px] text-text-tertiary">Literal text only (case and spaces matter). These values are saved/exported with the diagram; do not enter secrets.</p>
+                       {filterNodes.map((node, index) => (
+                         <div key={node.id} className="mb-2 last:mb-0 flex flex-col gap-1">
+                           <label htmlFor={`workflow-filter-${node.id}`} className="text-[10px] font-bold">
+                             Matching literal {index + 1}
+                           </label>
+                           <input id={`workflow-filter-${node.id}`} type="text" value={node.data.filterLiteral ?? ''}
+                             className="nodrag nowheel w-full rounded border border-border-subtle bg-bg-primary p-1 text-xs"
+                             maxLength={MAX_WORKFLOW_LITERAL} autoComplete="off" spellCheck={false}
+                             disabled={running || transferOpen || connectOpen} placeholder="e.g. error"
+                             onChange={event => setFilterLiteral(node.id, event.target.value)} />
+                           <span className="text-[9px] text-text-tertiary">Canvas x {Math.round(node.position.x)}, y {Math.round(node.position.y)}</span>
+                         </div>
+                       ))}
+                     </fieldset>
+                   )}
                    <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>
                    <textarea
                      id="workflow-run-text"

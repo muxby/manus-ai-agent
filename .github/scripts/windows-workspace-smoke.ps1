@@ -43,7 +43,8 @@ $report=[ordered]@{source_commit=$head;installed_executable_sha256=(Get-FileHash
 $evidencePath=Join-Path (Resolve-Path 'native-smoke-evidence').Path 'windows-workspace-fixture.json'
 $fixtureState=Join-Path $workRoot 'workspace-fixture-state.json'
 $fixture=$null; $script:dialogProcess=$null; $script:dialogProbePath=$null; $script:dialogAction=$null
-$writeFolder=Join-Path $tempRoot ('manus-workspace-output-'+[Guid]::NewGuid().ToString('N'))
+$browseParent=Join-Path $tempRoot ('manus-workspace-output-parent-'+[Guid]::NewGuid().ToString('N'))
+$writeFolder=Join-Path $browseParent ('manus-workspace-output-'+[Guid]::NewGuid().ToString('N'))
 $readFolder=Join-Path $tempRoot ('manus-workspace-output-'+[Guid]::NewGuid().ToString('N'))
 $file=Join-Path $writeFolder 'fixture-created.txt'
 $displayWriteFolder=$writeFolder
@@ -207,19 +208,21 @@ function Read-DialogProbe {
     if ($raw.action -cne $script:dialogAction -or $raw.status -cnotin @('running','passed','not-verified') -or
         $raw.phase -cnotin @('initialize','load-native-probe','verify-original-main','validate-synthetic-target','wait-native-dialog',
           'wait-exact-path-field','set-exact-path-field','verify-exact-path-field','wait-exact-button','invoke-exact-button',
+          'wait-exact-folder-item','select-exact-folder-item','verify-exact-folder-item',
           'wait-native-dismissal','verify-exact-confirmation-text','verify-file-at-native-boundary','assert-no-owned-dialog','complete')) { return }
     $safe=[ordered]@{action=$script:dialogAction; status=[string]$raw.status; phase=[string]$raw.phase}
     foreach ($flag in @('main_verified','native_dialog_verified','native_foreground_exact','uia_root_exact','uia_title_exact',
         'field_nested_edit','field_actionable','field_value_exact','field_selected_id','field_selected_folder_name',
         'field_selected_folder_relation','field_selected_combo_value','field_selected_filename_name',
         'field_selected_filename_relation','field_selected_filename_host','button_actionable','button_invoked','dialog_dismissed',
+        'item_pattern_available','item_identity_exact','item_selected','item_container_observable','item_container_single_selection','item_parent_fixture_exact',
         'confirmation_text_exact','file_boundary_exact')) { $safe[$flag]=$raw.$flag -is [bool] -and $raw.$flag }
     foreach ($count in @('field_anchors','field_candidates','field_owned_edit_controls','field_owned_combo_controls',
         'field_folder_text_labels','field_filename_text_labels','field_named_folder_anchors','field_related_folder_anchors',
         'field_named_filename_anchors','field_related_filename_anchors','field_exact_host_anchors','field_host_child_edits',
         'field_label_conflicts','field_visible_edit_controls','field_writable_visible_edit_controls','field_unlabeled_edit_controls',
         'field_exact_synthetic_item_matches','field_exact_synthetic_item_selectable',
-        'button_candidates','transient_unavailable')) { $safe[$count]=[Math]::Max(0,[int]($raw.$count)) }
+        'item_candidates','button_candidates','transient_unavailable')) { $safe[$count]=[Math]::Max(0,[int]($raw.$count)) }
     if ($raw.native) {
       $safe.native=[ordered]@{main_enabled=$raw.native.main_enabled -is [bool] -and $raw.native.main_enabled; foreground_exact=$raw.native.foreground_exact -is [bool] -and $raw.native.foreground_exact}
       foreach ($count in @('title_in_process','direct_owned','owned_dialog_class','owned_visible_dialog','owned_exact_title','exact_visible_matches')) {
@@ -241,7 +244,13 @@ function Finish-OwnedDialog {
   if ($script:dialogAction -ne 'assert-none') {
     if (!$probe.native_dialog_verified -or !$probe.native_foreground_exact -or !$probe.uia_root_exact -or
         !$probe.button_actionable -or !$probe.button_invoked -or !$probe.dialog_dismissed) { throw 'Owned native selection/confirmation evidence incomplete.' }
-    if ($script:dialogAction -in @('pick','pick-read')) {
+    if ($script:dialogAction -eq 'pick-from-start') {
+      if ($probe.item_candidates -ne 1 -or !$probe.item_parent_fixture_exact -or !$probe.item_pattern_available -or
+          !$probe.item_identity_exact -or !$probe.item_selected -or
+          ($probe.item_container_observable -and !$probe.item_container_single_selection)) {
+        throw 'Exact native selected child folder evidence incomplete.'
+      }
+    } elseif ($script:dialogAction -in @('pick','pick-read')) {
       if (!$probe.field_actionable -or !$probe.field_value_exact -or $probe.field_candidates -ne 1 -or
           $probe.field_label_conflicts -ne 0 -or
           !($probe.field_selected_id -or $probe.field_selected_folder_name -or $probe.field_selected_folder_relation -or
@@ -258,7 +267,7 @@ function Read-State {
   if ($fixture.HasExited) { throw 'Loopback fixture ended.' }
   if (-not (Test-Path -LiteralPath $fixtureState -PathType Leaf)) { return }
   $state=Get-Content -Raw -LiteralPath $fixtureState -Encoding UTF8 | ConvertFrom-Json
-  if ($state.failed -or $state.premature_read_content) { throw 'Fixture rejected request or premature content.' }
+  if ($state.failed -or $state.premature_read_content -or $state.browse_path_leaked) { throw 'Fixture rejected request or private browse/read content.' }
   $state
 }
 function Count-Case($state,[string]$field,[string]$case) {
@@ -336,11 +345,15 @@ try {
   Save-WorkspaceEvidence
   Phase 'start-isolated-loopback-fixture'
   if (Get-NetTCPConnection -State Listen -LocalPort 11434 -ErrorAction SilentlyContinue) { throw 'Expected unused local fixture port.' }
+  if ((Test-Path -LiteralPath $browseParent) -or (Test-Path -LiteralPath $writeFolder) -or (Test-Path -LiteralPath $readFolder)) {
+    throw 'Expected fresh isolated fixture directories.'
+  }
+  [void][IO.Directory]::CreateDirectory($browseParent)
   [void][IO.Directory]::CreateDirectory($writeFolder)
   [void][IO.Directory]::CreateDirectory($readFolder)
   [IO.File]::WriteAllBytes((Join-Path $readFolder 'fixture-readable.txt'),$utf8.GetBytes($readText))
   $fixtureScript=(Join-Path $PSScriptRoot 'windows_workspace_fixture.py')
-  $fixture=Start-Process -FilePath 'python.exe' -ArgumentList ('"'+$fixtureScript+'" --work "'+$workRoot+'"') -PassThru -WindowStyle Hidden
+  $fixture=Start-Process -FilePath 'python.exe' -ArgumentList ('"'+$fixtureScript+'" --work "'+$workRoot+'" --forbidden-browse-fragment "'+(Split-Path -Leaf $browseParent)+'"') -PassThru -WindowStyle Hidden
   Await-Workspace { (Read-State).ready } | Out-Null
   Phase 'host-owned-loopback-listener'
   Await-Workspace {
@@ -403,10 +416,36 @@ try {
   Phase 'keyless-loopback-return-to-workspace'
   Push 'Back to workspace'
   Mark 'configured selected keyless scripted loopback model in actual installed UI'
+  Phase 'owned-output-browse-start-reveal'
+  $browseInput=Reveal-ComposerControl 'Browse from folder (optional)' $ct::Edit
+  if (!$browseInput.Current.IsEnabled -or $browseInput.Current.IsOffscreen -or $browseInput.Current.IsPassword) {
+    throw 'Expected exact visible optional browse-start input.'
+  }
+  $browsePattern=$browseInput.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+  if ($browsePattern.Current.IsReadOnly -or $browsePattern.Current.Value -cne '') { throw 'Expected empty editable browse-start field.' }
+  $report.browse_start_ui=[ordered]@{visible=$true; prior_value_empty=$true; entered_exact=$false; before_open_exact=$false; cleared_after_open=$false}
+  Phase 'owned-output-browse-start-enter'
+  $browsePattern.SetValue($browseParent)
+  Await-Workspace {
+    $region=Composer-Region
+    if (!$region) { return $false }
+    $item=Exact-Descendant $region 'Browse from folder (optional)' $ct::Edit
+    $item -and !$item.Current.IsPassword -and $item.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $browseParent
+  } | Out-Null
+  $report.browse_start_ui.entered_exact=$true
   Phase 'owned-output-picker-reveal'
   $outputPicker=Reveal-ComposerControl 'Choose output folder' $ct::Button
+  # The optional location alone must still not install a grant.
+  $region=Composer-Region
+  $currentStart=Exact-Descendant $region 'Browse from folder (optional)' $ct::Edit
+  if (!$currentStart -or $currentStart.Current.IsPassword -or
+      $currentStart.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $browseParent -or
+      (Exact-Descendant $region 'Disconnect output folder' $ct::Button)) {
+    throw 'Optional browse location not exact or unexpectedly granted access before picker.'
+  }
+  $report.browse_start_ui.before_open_exact=$true
   Phase 'owned-output-picker-start'
-  Start-OwnedDialog 'pick' $writeFolder
+  Start-OwnedDialog 'pick-from-start' $writeFolder
   Phase 'owned-output-picker-invoke'
   Press-Workspace $outputPicker
   Phase 'owned-output-picker-native-dialog'
@@ -423,7 +462,13 @@ try {
   $selected=Reveal-ComposerControl @(($writeFolder+$folderSuffix), ($extendedFolder+$folderSuffix)) $ct::Text
   $displayWriteFolder=if ($selected.Current.Name -ceq ($extendedFolder+$folderSuffix)) {$extendedFolder} else {$writeFolder}
   $report.selected_output_display_extended=$displayWriteFolder -ceq $extendedFolder
-  Mark 'actual app-owned output folder picker accepted isolated target'
+  $afterStart=Reveal-ComposerControl 'Browse from folder (optional)' $ct::Edit
+  if (!$afterStart.Current.IsEnabled -or $afterStart.Current.IsPassword -or
+      $afterStart.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -cne '') {
+    throw 'Browse-start text was not cleared after native selection.'
+  }
+  $report.browse_start_ui.cleared_after_open=$true
+  Mark 'actual native chooser selected exact child of user-entered starting folder, not the starting folder itself'
   Phase 'in-app-write-denial'
   Write-Case 'WINDOWS_WORKSPACE_DENY' "deny must not create a file.`n" 'deny' $false $false
   Mark 'in-app Deny blocked new file and supplied no observation'
@@ -471,6 +516,11 @@ try {
   [void](Reveal-ComposerControl 'Choose workspace folder' $ct::Button)
   Mark 'approved read sent exact selected synthetic text and selection disconnected'
   Expect-File $true
+  $finalState=Read-State
+  if (($finalState.requests.PSObject.Properties | Measure-Object).Count -ne 6 -or $finalState.browse_path_leaked) {
+    throw 'Expected all six native workspace requests without the private browse path.'
+  }
+  $report.browse_path_not_sent=$true
   $report.status='passed'
   Phase 'complete'
 } catch {
@@ -509,7 +559,8 @@ try {
     try {
       $safe=Get-Content -Raw -LiteralPath $fixtureState -Encoding UTF8 | ConvertFrom-Json
       $report.fixture_discovery=[ordered]@{tags_accepted=[int]$safe.tags_accepted;tags_rejected=[int]$safe.tags_rejected;
-        options_accepted=[int]$safe.options_accepted;options_rejected=[int]$safe.options_rejected;fixture_failed=[bool]$safe.failed}
+        options_accepted=[int]$safe.options_accepted;options_rejected=[int]$safe.options_rejected;fixture_failed=[bool]$safe.failed;
+        browse_path_leaked=[bool]$safe.browse_path_leaked;task_requests_checked=[int]($safe.requests.PSObject.Properties | Measure-Object).Count}
     } catch { $report.fixture_discovery='not-readable' }
   }
   throw ('Installed Windows workspace acceptance not verified at phase: '+$report.phase)

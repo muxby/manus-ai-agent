@@ -1,5 +1,6 @@
 import { addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react';
 import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/react';
+import { validWorkflowLiteral } from '../../lib/workflowLiteral';
 
 export const WORKFLOW_DRAFT_KEY = 'manus-workflow-draft';
 export const MAX_DRAFT_BYTES = 256 * 1024;
@@ -10,13 +11,18 @@ export const MAX_DRAFT_POSITION = 1_000_000;
 const schemaError = 'Invalid workflow diagram. Use version 1 JSON with supported node types, valid IDs, positions, and connections only.';
 const sizeError = 'Workflow JSON must be at most 256 KiB.';
 const shapeError = 'Workflow diagrams support up to 64 nodes and 128 connections, with labels of at most 256 characters.';
-const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
+const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'FilterLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
-type WorkflowNode = Node<{ label: string }, WorkflowNodeKind>;
+type WorkflowNodeData = { label: string; filterLiteral?: string };
+type WorkflowNode = Node<WorkflowNodeData, WorkflowNodeKind>;
 export type WorkflowGraph = { nodes: WorkflowNode[]; edges: Edge[] };
 
 export const isWorkflowNodeKind = (value: unknown): value is WorkflowNodeKind =>
   kinds.some(kind => kind === value);
+
+export function newWorkflowNodeData(kind: WorkflowNodeKind): WorkflowNodeData {
+  return kind === 'FilterLines' ? { label: `New ${kind}`, filterLiteral: '' } : { label: `New ${kind}` };
+}
 
 export const sampleGraph: WorkflowGraph = {
   nodes: [
@@ -30,7 +36,10 @@ export const sampleGraph: WorkflowGraph = {
 function diagram({ nodes, edges }: WorkflowGraph): WorkflowGraph {
   return {
     nodes: nodes.map(({ id, type, position, data }) => ({
-      id, type, position: { x: position.x, y: position.y }, data: { label: data.label },
+      id, type, position: { x: position.x, y: position.y },
+      data: type === 'FilterLines'
+        ? { label: data.label, filterLiteral: Object.hasOwn(data, 'filterLiteral') ? data.filterLiteral : '' }
+        : { label: data.label },
     })),
     edges: edges.map(({ id, source, target, sourceHandle, targetHandle, animated }) => ({
       id, source, target, sourceHandle: sourceHandle ?? null, targetHandle: targetHandle ?? null,
@@ -73,11 +82,15 @@ export function decodeDraft(raw: string): DraftRead {
   for (const n of saved.nodes as unknown[]) {
     if (!record(n) || !only(n, ['id', 'type', 'position', 'data']) ||
         !validId(n.id) || nodeIds.has(n.id) || !isWorkflowNodeKind(n.type) ||
-        !validDraftPosition(n.position) || !record(n.data) || !only(n.data, ['label']) ||
+        !validDraftPosition(n.position) || !record(n.data) ||
+        !only(n.data, n.type === 'FilterLines' ? ['label', 'filterLiteral'] : ['label']) ||
         typeof n.data.label !== 'string' || /[\u0000-\u001f\u007f]/.test(n.data.label)) return failure(schemaError);
     if (n.data.label.length > MAX_LABEL_LENGTH) return failure(shapeError);
+    const literal = n.type === 'FilterLines' && Object.hasOwn(n.data, 'filterLiteral') ? n.data.filterLiteral : '';
+    if (!validWorkflowLiteral(literal, true)) return failure(schemaError);
     nodeIds.add(n.id);
-    nodes.push({ id: n.id, type: n.type, position: { x: n.position.x, y: n.position.y }, data: { label: n.data.label } });
+    nodes.push({ id: n.id, type: n.type, position: { x: n.position.x, y: n.position.y },
+      data: n.type === 'FilterLines' ? { label: n.data.label, filterLiteral: literal } : { label: n.data.label } });
   }
   for (const e of saved.edges as unknown[]) {
     if (!record(e) || !only(e, ['id', 'source', 'target', 'sourceHandle', 'targetHandle', 'animated']) ||
@@ -254,6 +267,7 @@ type Edit =
   | { type: 'add'; node: WorkflowNode }
   | { type: 'replace'; graph: WorkflowGraph }
   | { type: 'reset'; graph: WorkflowGraph }
+  | { type: 'filter-literal'; nodeId: string; literal: string }
   | { type: 'delete'; nodeIds: string[]; edgeIds: string[] }
   | { type: 'undo' }
   | { type: 'redo' };
@@ -282,6 +296,12 @@ export function workflowReducer(state: WorkflowHistory, action: Edit): WorkflowH
     case 'add': return edit(state, { ...present, nodes: [...present.nodes, action.node] });
     case 'replace': return edit(state, diagram(action.graph));
     case 'reset': return createHistory(action.graph);
+    case 'filter-literal': {
+      if (!validWorkflowLiteral(action.literal, true)) return state;
+      if (!present.nodes.some(node => node.id === action.nodeId && node.type === 'FilterLines')) return state;
+      return edit(state, { ...present, nodes: present.nodes.map(node => node.id === action.nodeId && node.type === 'FilterLines'
+        ? { ...node, data: { ...node.data, filterLiteral: action.literal } } : node) });
+    }
     case 'connect': {
       // React Flow's default ID concatenates the source, target and handle
       // IDs. Two legal imported IDs can exceed the persisted ID limit.

@@ -11,7 +11,7 @@ import urllib.request
 from selenium import webdriver
 from selenium.webdriver.common.options import ArgOptions
 
-from workspace_native_cases import configure_fixture, fixture_provider, hosted_only, run_workspace_cases, verify_webview
+from workspace_native_cases import configure_fixture, fixture_provider, hosted_only, run_workspace_cases, verify_webview, assert_retired_native_ipc
 from workspace_native_dialog import GtkDialogs, NativeDialogError
 
 work, binary, report = (Path(x) for x in sys.argv[1:])
@@ -128,6 +128,14 @@ try:
             app_pid = wait(verified_focused_window_pid)
             dialogs = GtkDialogs(app_pid, binary)
             checks.append("exact installed executable owns the foreground native Manus view")
+            # A disposable hosted process; no legacy function receives arguments.
+            phase("native-ipc-retirement")
+            rejected = assert_retired_native_ipc(driver)
+            evidence["retired_required_argument_commands_rejected"] = rejected["retired"]
+            evidence["native_app_acl_denied"] = rejected["app_acl_denied"]
+            evidence["native_unknown_command_denied"] = rejected["unknown"]
+            evidence["native_core_event_acl_denied"] = rejected["core_event_acl_denied"]
+            checks.append("installed WebView IPC rejected the retired commands and unneeded core event emission by explicit ACL; both version queries still worked")
             phase("configure-fixture")
             configure_fixture(driver)
             if requests:

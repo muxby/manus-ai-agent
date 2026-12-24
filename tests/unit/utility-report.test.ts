@@ -76,3 +76,41 @@ describe('report a real primitive result or continue doing work',()=>{
     expect(utilityReport(GenerateRandomFloatTool,-0.5,'Use Utility.generateRandomFloat with bounds.')).toBeDefined();
   });
 });
+
+describe('explicitly closed single-action grounded primitive report',()=>{
+  const protocol='Use exactly one Action and JSON Action Input first. Wait for the actual tool observation before the Final Answer.';
+  const closed=objective+' '+protocol;
+  it('returns only a genuine exact model report of the actual primitive result under a generic non-null grammar',async()=>{
+    expect(utilityReport(WordCountTool,37,closed)?.closed).toBe(true);
+    const x=setup([count,'37'],[37]);
+    expect(await x.agent.run(closed)).toBe('37');
+    expect(x.execute).toHaveBeenCalledTimes(1);
+    expect(x.options[1]).toMatchObject({scalar:'integer',strictScalar:true});
+    expect(scalarSchema(x.options[1]?.scalar,x.options[1]?.strictScalar)).toEqual({type:'integer'});
+    expect(JSON.stringify(x.messages[1][0])).not.toContain('37');
+    expect(x.messages[1].at(-1)?.content).toBe('Successful tool: Utility.wordCount\nObservation: 37');
+    expect(x.events.filter(e=>e.type==='final_answer')).toEqual([expect.objectContaining({content:'37'})]);
+  });
+  it('recognizes protocol intent generically, and leaves extra task/format instructions conservative',()=>{
+    const alternate=objective+' Perform only one tool call. Wait for the real result before the final answer.';
+    expect(utilityReport(WordCountTool,2,alternate)?.closed).toBe(true);
+    expect(utilityReport(WordCountTool,2,objective)?.closed).toBeUndefined();
+    expect(utilityReport(WordCountTool,2,closed+' Then compute another value.')).toBeUndefined();
+    expect(utilityReport(WordCountTool,2,closed+' Return it as a table.')).toBeUndefined();
+    expect(utilityReport(WordCountTool,2,objective+' "'+protocol+'"')?.closed).toBeUndefined();
+  });
+  it('repairs an unexpected null once and does not restore general tool reasoning for the closed contract',async()=>{
+    const x=setup([count,'null','2']);
+    expect(await x.agent.run(closed)).toBe('2');
+    expect(x.execute).toHaveBeenCalledTimes(1);
+    expect(x.options.slice(1).every(o=>o?.strictScalar===true)).toBe(true);
+    expect(x.messages).toHaveLength(3);
+  });
+  it.each([['null','null'],['9','9'],['2 words and other text','Action: Utility.slugify']])
+  ('fails closed on repeated nonmatching model replies without synthesizing the actual count or seeking another permission %#',async(first,second)=>{
+    const x=setup([count,first,second]);
+    await expect(x.agent.run(closed)).rejects.toThrow(/did not accurately report/);
+    expect(x.execute).toHaveBeenCalledTimes(1);
+    expect(x.events.some(e=>e.type==='final_answer')).toBe(false);
+  });
+});

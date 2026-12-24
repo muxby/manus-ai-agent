@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createHistory, sampleGraph, serializeDraft, workflowReducer, type WorkflowGraph,
   MAX_DRAFT_BYTES, MAX_DRAFT_EDGES, MAX_DRAFT_NODES, WORKFLOW_DRAFT_KEY,
   decodeDraft, parseDraft, loadStoredDraft, saveStoredDraft, clearUnreadableDraft, sameDraftObservation,
-  nextWorkflowNodePosition, prepareManualConnection, MAX_DRAFT_POSITION, validDraftPosition } from '../../src/components/workflows/workflowDraft';
+  nextWorkflowNodePosition, prepareManualConnection, MAX_DRAFT_POSITION, validDraftPosition, newWorkflowNodeData } from '../../src/components/workflows/workflowDraft';
 import { MAX_TRANSFER_BYTES, readWorkflowTransfer, writeWorkflowTransfer } from '../../src/components/workflows/workflowTransfer';
 import { validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
 
@@ -340,6 +340,58 @@ describe('bounded keyboard/button diagram editing', () => {
     graph.edges.push({id:'chain',source:'normalize',target:'slug'});
     expect(prepareManualConnection(graph,'slug','normalize',null).message).toMatch(/cycle/);
     expect(graph.edges).toHaveLength(2);
+  });
+});
+
+
+describe('configured literal filter diagram schema', () => {
+  const filtered = (): WorkflowGraph => {
+    const graph=structuredClone(sampleGraph);
+    graph.nodes[1].type='FilterLines';
+    graph.nodes[1].data=newWorkflowNodeData('FilterLines');
+    return graph;
+  };
+  it('saves an incomplete editable filter but blocks Run until literal is configured; Undo restores configuration only', () => {
+    const graph=filtered();
+    expect(parseDraft(serializeDraft(graph))?.nodes[1].data.filterLiteral).toBe('');
+    expect(validateTextWorkflow(graph)).toMatch(/Configure each Keep matching lines/);
+    const initial=createHistory(graph);
+    const edited=workflowReducer(initial,{type:'filter-literal',nodeId:'2',literal:'[x].*'});
+    expect(edited.present.nodes[1].data.filterLiteral).toBe('[x].*');
+    expect(validateTextWorkflow(edited.present)).toBeNull();
+    expect(edited.past).toHaveLength(1);
+    expect(workflowReducer(edited,{type:'undo'}).present.nodes[1].data.filterLiteral).toBe('');
+    expect(workflowReducer(edited,{type:'filter-literal',nodeId:'1',literal:'x'})).toBe(edited);
+    expect(workflowReducer(edited,{type:'filter-literal',nodeId:'2',literal:'x'.repeat(129)})).toBe(edited);
+  });
+
+  it('round-trips the exact configured literal in storage and transfer but excludes raw run fields', () => {
+    const graph=filtered() as WorkflowGraph & {runText:string; result:string};
+    graph.nodes[1].data.filterLiteral='  لفظ [x].* ';
+    graph.runText='private runtime';graph.result='private output';
+    Object.assign(graph.nodes[1].data,{command:'never execute',apiKey:'private-canary'});
+    const result=writeWorkflowTransfer(graph);
+    if(!('json' in result))throw Error(result.message);
+    expect(result.json).toContain('لفظ [x].*');
+    expect(result.json).not.toMatch(/private runtime|private output|private-canary|command/);
+    const decoded=readWorkflowTransfer(result.json);
+    if(!('graph' in decoded))throw Error(decoded.message);
+    expect(decoded.graph.nodes[1].data).toEqual({label:'New FilterLines',filterLiteral:'  لفظ [x].* '});
+    expect(validateTextWorkflow(decoded.graph)).toBeNull();
+  });
+
+  it('rejects filter configuration on other kinds, extra config fields and invalid raw literal values', () => {
+    const wrong=valid();
+    wrong.nodes[1].data.filterLiteral='a';
+    expect(readWorkflowTransfer(JSON.stringify(wrong)).ok).toBe(false);
+    const graph=JSON.parse(serializeDraft(filtered()));
+    for(const literal of [null,9,'x'.repeat(129),'a\r\nb','a\u0000','a\u202eb','a\u2028b']){
+      graph.nodes[1].data.filterLiteral=literal;
+      expect(readWorkflowTransfer(JSON.stringify(graph)).ok).toBe(false);
+    }
+    graph.nodes[1].data.filterLiteral='a';
+    graph.nodes[1].data.regex='.*';
+    expect(readWorkflowTransfer(JSON.stringify(graph)).ok).toBe(false);
   });
 });
 

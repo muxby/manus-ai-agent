@@ -86,14 +86,14 @@ export function WorkflowTransferDialog({ graph, onImport, onClose }: {
     <DialogContent className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded-2xl border-border-subtle bg-bg-secondary text-text-primary p-6">
       <DialogTitle className="text-lg font-bold">Transfer diagram</DialogTitle>
       <DialogDescription className="text-text-secondary">
-        Import or export version 1 workflow JSON locally. Only the diagram and its labels are included, not run text, results, permissions, model settings or execution history.
+        Import or export version 1 workflow JSON locally. Only the diagram, its labels and configured matching literals are included, not run text, results, permissions, model settings or execution history.
       </DialogDescription>
       <div className="flex gap-2">
         <button className={button} aria-pressed={mode === 'export'} onClick={() => switchMode('export')}>Export JSON</button>
         <button className={button} aria-pressed={mode === 'import'} onClick={() => switchMode('import')}>Import JSON</button>
       </div>
       {mode === 'export' ? <>
-        <p className="text-xs text-text-secondary">This exports the open diagram, including unsaved edits. Review labels before sharing.</p>
+        <p className="text-xs text-text-secondary">This exports the open diagram, including unsaved edits. Review labels and filter literals before sharing; do not save secrets in them.</p>
         {'json' in payload ? <>
           <label className="text-xs font-semibold">Diagram JSON
             <textarea ref={exportField} className={field + ' mt-1 h-60'} readOnly value={payload.json} spellCheck={false}/>

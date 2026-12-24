@@ -1,0 +1,251 @@
+"""Synthetic event tests for the exact PR32 native acceptance synchronization.
+
+No GitHub calls, native launch, fixture/model execution or package work. Actual
+jq predicates execute against synthetic events. Python evaluates only extracted
+boolean expressions, approximating Actions case-insensitive comparison and
+strict PowerShell branch expressions; hosted PowerShell remains authoritative.
+"""
+import ast
+import copy
+import json
+from pathlib import Path
+import re
+import subprocess
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+REPO = "muxby/manus-ai-agent"
+BRANCH = "manus-sprint-native-ipc-tauri-security-20261224"
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def event(action="synchronize", ref=BRANCH, number=32):
+    repo = {"id": 71, "full_name": REPO}
+    return {
+        "action": action, "repository": dict(repo),
+        "pull_request": {"number": number, "draft": True,
+                         "base": {"ref": "main", "repo": dict(repo)},
+                         "head": {"ref": ref, "repo": dict(repo), "sha": SHA}},
+    }
+
+
+def change(source, path, value):
+    e = copy.deepcopy(source)
+    node = e
+    keys = path.split(".")
+    for key in keys[:-1]:
+        node = node[key]
+    node[keys[-1]] = value
+    return e
+
+
+def lookup(value, fields):
+    for field in fields:
+        value = value.get(field) if isinstance(value, dict) else None
+    return value
+
+
+def boolean(expression):
+    # These expressions must never execute code other than literal booleans
+    # and comparisons. Reject any unexpected operator, identifier or call.
+    tree = ast.parse(expression.strip(), mode="eval")
+    allowed = (ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.UnaryOp,
+               ast.Not, ast.Compare, ast.Eq, ast.NotEq, ast.Gt, ast.In,
+               ast.NotIn, ast.Constant, ast.Tuple, ast.List, ast.Load)
+    if not all(isinstance(node, allowed) for node in ast.walk(tree)):
+        raise AssertionError("unexpected boolean syntax: " + expression)
+    try:
+        return bool(eval(compile(tree, "<guard>", "eval"), {"__builtins__": {}}, {}))
+    except TypeError:
+        return False
+
+
+def actions(expression, e, runner="Linux"):
+    """Actual extracted expression, including Actions case-insensitive strings."""
+    expression = expression.strip().removeprefix("${{").removesuffix("}}").strip()
+    values = {"github.event_name": "pull_request", "github.repository": e["repository"]["full_name"],
+              "runner.os": runner, "steps.package_verified.outcome": "success"}
+    def substitute(match):
+        key = match.group(0)
+        value = values[key] if key in values else lookup(e, key.split(".")[2:])
+        if type(value) is str:
+            value = value.casefold()
+        return repr(value)
+    expression = re.sub(r"\b(?:github\.event\.[\w.]+|github\.event_name|github\.repository|runner\.os|steps\.package_verified\.outcome)\b",
+                        substitute, expression)
+    expression = re.sub(r"'([^']*)'", lambda m: repr(m.group(1).casefold()), expression)
+    # Lowercased string literals, not Python boolean constants.
+    expression = expression.replace("always()", "True").replace("!cancelled()", "True").replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"\btrue\b", "True", expression)
+    expression = re.sub(r"\bfalse\b", "False", expression)
+    return boolean(expression)
+
+
+def folded(text, marker, key="if"):
+    section = text.split(marker, 1)[1]
+    match = re.search(r"(?m)^( +)" + re.escape(key) + r": >-\n", section)
+    assert match, marker
+    width = len(match.group(1))
+    body = []
+    for line in section[match.end():].splitlines():
+        if not line.startswith(" " * (width + 1)):
+            break
+        body.append(line.strip())
+    return " ".join(body)
+
+
+def ps_value(e, name, extra):
+    if name in extra:
+        return extra[name]
+    if name == "$repoId":
+        return e["repository"]["id"]
+    if name.startswith("$pr."):
+        return lookup(e["pull_request"], name.split(".")[1:])
+    if name.startswith("$event."):
+        return lookup(e, name.split(".")[1:])
+    return {"$true": True, "$false": False, "$null": None}.get(name)
+
+
+def ps_expression(expression, e, extra=None):
+    extra = extra or {}
+    expression = re.sub(r"(\$[\w.]+)\s+-is\s+\[(int|long|bool)\]",
+                        lambda m: repr(type(ps_value(e, m[1], extra)) is (bool if m[2] == "bool" else int)), expression)
+    expression = re.sub(r"\$[\w.]+", lambda m: repr(ps_value(e, m[0], extra)), expression)
+    for token, replacement in (("-ccontains", " in "), ("-cin", " in "), ("-ceq", " == "), ("-cne", " != "),
+                               ("-eq", " == "), ("-ne", " != "), ("-gt", " > "), ("-and", " and "),
+                               ("-or", " or "), ("-not", " not ")):
+        expression = re.sub(re.escape(token) + r"(?![\w-])", replacement, expression)
+    expression = expression.replace("@(", "(")
+    return boolean(expression)
+
+
+def assignment(text, name, next_marker):
+    return text.split("$" + name + " = ", 1)[1].split(next_marker, 1)[0].strip().replace("\n", " ")
+
+
+class ExactPr32GuardTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        paths = ROOT / ".github"
+        cls.queries = []
+        for name in ("linux-qwen-native.sh", "linux-workspace-native.sh"):
+            source = (paths / "scripts" / name).read_text()
+            match = re.search(r"""jq -e --arg sha "\$sha" '([^']+)'""", source)
+            assert match and 'GITHUB_EVENT_NAME:-' in source
+            cls.queries.append(match.group(1))
+        pack = (paths / "workflows/native-packages.yml").read_text()
+        cls.linux_workflow = [
+            re.search(r"MANUS_NATIVE_QWEN_TEAM: (\$\{\{.*\}\})", pack).group(1),
+            folded(pack, "- name: Preserve separate native multi-agent evidence"),
+            folded(pack, "- name: Exercise installed Linux workspace output with a deterministic fixture"),
+            folded(pack, "- name: Preserve native Linux workspace fixture evidence"),
+        ]
+        cls.preview = (paths / "workflows/windows-native-window-preview.yml").read_text()
+        cls.preview_workflow = folded(cls.preview, "  native-preview:")
+        cls.vault = (paths / "scripts/windows-vault-smoke.ps1").read_text()
+        cls.vault_workflow = folded((paths / "workflows/windows-native-vault.yml").read_text(), "  windows-vault:")
+        cls.exact32 = assignment(cls.preview, "exact32", "$legacyOpened =")
+        cls.opened = assignment(cls.preview, "legacyOpened", "$legacySynchronize =")
+        cls.sync = assignment(cls.preview, "legacySynchronize", "$branchApproved =")
+        cls.preview_branch = assignment(cls.preview, "branchApproved", "if ($env:GITHUB_EVENT_NAME")
+        cls.vault_branch = assignment(cls.vault, "branchApproved", "$repoId =")
+        cls.previous = tuple(re.findall(r"'(manus-sprint-[^']+)'", cls.vault.split("$previousBranches = @(",1)[1].split(")",1)[0]))
+
+    def strict_jq(self, q, e):
+        return subprocess.run(["jq", "-e", "--arg", "sha", SHA, q],
+                              input=json.dumps(e), text=True, capture_output=True).returncode == 0
+
+    def strict_preview(self, e):
+        x = ps_expression(self.exact32, e)
+        opened = ps_expression(self.opened, e)
+        sync = ps_expression(self.sync, e)
+        branch = ps_expression(self.preview_branch, e, {"$exact32": x, "$legacyOpened": opened, "$legacySynchronize": sync})
+        pr = e["pull_request"]
+        # The actual common preflight & the after-checkout verified SHA are
+        # explicitly required, not a permissive model of Actions' expression.
+        self.assertIn("$pr.head.repo.id -ne $event.repository.id -or -not $branchApproved", self.preview)
+        self.assertIn("$sha -cnotmatch '^[0-9a-f]{40}$'", self.preview)
+        self.assertIn("$actual -cne $env:EXPECTED_PREVIEW_SHA", self.preview)
+        return (e["action"] in ("opened","synchronize") and pr["draft"] is True
+                and pr["head"]["repo"]["id"] == e["repository"]["id"]
+                and re.fullmatch(r"[0-9a-f]{40}", pr["head"]["sha"] or "") is not None
+                and pr["head"]["sha"] == SHA and branch)
+
+    def strict_vault(self, e):
+        pr = e["pull_request"]; repo = e["repository"]
+        # Pull out exact32 branch (previous guard already tests other refs).
+        expr = self.vault_branch
+        prefix = "($previousBranches -ccontains $pr.head.ref)"
+        expr = expr.replace(prefix, repr(pr["head"]["ref"] in self.previous), 1)
+        branch = ps_expression(expr, e)
+        self.assertIn("$pr.base.repo.id -ne $repoId", self.vault)
+        self.assertIn("$pr.head.sha -cne $env:EXPECTED_SHA", self.vault)
+        return (branch and e["action"] in ("opened","synchronize") and repo["full_name"] == REPO
+                and type(repo["id"]) is int and repo["id"] > 0 and pr["draft"] is True and pr["base"]["ref"] == "main"
+                and pr["head"]["repo"]["id"] == repo["id"] == pr["base"]["repo"]["id"]
+                and pr["head"]["repo"]["full_name"] == REPO == pr["base"]["repo"]["full_name"]
+                and pr["head"]["sha"] == SHA)
+
+    def test_exact32_open_and_synchronize_match_all_lanes(self):
+        for action in ("opened","synchronize"):
+            e = event(action)
+            for q in self.queries: self.assertTrue(self.strict_jq(q,e))
+            for query in self.linux_workflow: self.assertTrue(actions(query,e))
+            self.assertTrue(actions(self.preview_workflow,e,"Windows"))
+            self.assertTrue(actions(self.vault_workflow,e,"Windows"))
+            self.assertTrue(self.strict_preview(e))
+            self.assertTrue(self.strict_vault(e))
+
+    def test_strict_gates_reject_lookalikes(self):
+        cases = [
+            ("pull_request.number",31),("pull_request.number","32"),
+            ("pull_request.head.ref",BRANCH.upper()),
+            ("pull_request.head.ref",BRANCH+"-copy"),
+            ("pull_request.base.ref","other"),("pull_request.base.ref","MAIN"),
+            ("pull_request.draft",False),("pull_request.draft","true"),
+            ("repository.full_name","other/repo"),("repository.full_name",REPO.upper()),
+            ("repository.id",0),("repository.id","71"),
+            ("pull_request.head.repo.id",72),("pull_request.head.repo.id","71"),
+            ("pull_request.base.repo.id",72),("pull_request.base.repo.id","71"),
+            ("pull_request.head.repo.full_name","fork/repo"),("pull_request.head.repo.full_name",REPO.upper()),
+            ("pull_request.base.repo.full_name","fork/repo"),
+            ("pull_request.head.sha","a"*40),("pull_request.head.sha",SHA.upper()),
+            ("pull_request.head.sha",""),("action","reopened"),("action","SYNCHRONIZE"),
+        ]
+        for action in ("opened","synchronize"):
+            for path,value in cases:
+                with self.subTest(action=action,path=path,value=value):
+                    e = change(event(action),path,value)
+                    for q in self.queries: self.assertFalse(self.strict_jq(q,e))
+                    self.assertFalse(self.strict_preview(e))
+                    self.assertFalse(self.strict_vault(e))
+
+    def test_coarse_workflow_rejects_unambiguous_mismatches(self):
+        # Case-only/type changes may be admitted by Actions' case-insensitive
+        # loose comparison; the actual jq/PowerShell preflights reject them.
+        cases = [("pull_request.number",31),("pull_request.head.ref",BRANCH+"-copy"),
+                 ("pull_request.base.ref","other"),("pull_request.draft",False),
+                 ("repository.full_name","other/repo"),("repository.id",0),
+                 ("pull_request.head.repo.id",72),("pull_request.base.repo.id",72),
+                 ("pull_request.head.repo.full_name","fork/repo"),("pull_request.base.repo.full_name","fork/repo"),
+                 ("pull_request.head.sha","")]
+        for path,value in cases:
+            with self.subTest(path=path):
+                e = change(event(),path,value)
+                for query in self.linux_workflow: self.assertFalse(actions(query,e))
+                self.assertFalse(actions(self.preview_workflow,e,"Windows"))
+                self.assertFalse(actions(self.vault_workflow,e,"Windows"))
+
+    def test_existing_pr31_and_25_sync_are_unchanged(self):
+        for ref,number in (("manus-sprint-local-experience-20261224",31),("manus-sprint-native-capture-v3-20261223",25)):
+            e = event(ref=ref,number=number)
+            for q in self.queries: self.assertTrue(self.strict_jq(q,e))
+            for query in self.linux_workflow: self.assertTrue(actions(query,e))
+            self.assertTrue(actions(self.preview_workflow,e,"Windows"))
+            self.assertTrue(actions(self.vault_workflow,e,"Windows"))
+            self.assertTrue(self.strict_preview(e))
+            self.assertTrue(self.strict_vault(e))
+
+
+if __name__ == "__main__":
+    unittest.main()

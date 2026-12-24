@@ -10,10 +10,10 @@ export function requestedScalar(objective: string): ScalarType | undefined {
   return match && objective.slice(0, match.index).trim() ? match[1].toLowerCase() as ScalarType : undefined;
 }
 
-export function scalarSchema(type?: ScalarType) {
+export function scalarSchema(type?: ScalarType, strict = false) {
   // Only app-owned schemas; never forward model/user-authored schemas/options.
   if (type === 'number' || type === 'integer' || type === 'boolean') {
-    return { anyOf: [{type}, {type:'null'}] };
+    return strict ? {type} : { anyOf: [{type}, {type:'null'}] };
   }
 }
 

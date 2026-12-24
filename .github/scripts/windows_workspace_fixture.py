@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import threading
 import time
@@ -26,11 +27,13 @@ READS = {"WINDOWS_WORKSPACE_READ_DENY", "WINDOWS_WORKSPACE_READ_ALLOW"}
 TASKS = set(WRITES) | READS
 
 @contextmanager
-def service(port, status):
+def service(port, status, forbidden_browse_fragment):
+    if not re.fullmatch(r"manus-workspace-output-parent-[a-f0-9]{32}", forbidden_browse_fragment):
+        raise ValueError("expected an exact synthetic browse marker")
     """State contains fixed case names and counts only. No raw prompt/output."""
     lock = threading.Lock()
     state = {"ready": True, "requests": {}, "observations": {}, "read_verified": False,
-             "premature_read_content": False, "failed": False,
+             "premature_read_content": False, "browse_path_leaked": False, "failed": False,
              "tags_accepted": 0, "tags_rejected": 0, "options_accepted": 0, "options_rejected": 0}
     active = None
 
@@ -100,6 +103,12 @@ def service(port, status):
                     if not 0 < size <= 96 * 1024 or sum(state["requests"].values())+sum(state["observations"].values()) >= 16:
                         raise ValueError("request limit")
                     body = json.loads(self.rfile.read(size))
+                    # The actual starting parent must not occur anywhere in
+                    # model requests (including system briefs/observations).
+                    # Only a fixed boolean is retained; no prompt/path output.
+                    if forbidden_browse_fragment.casefold() in json.dumps(body).casefold():
+                        state["browse_path_leaked"] = True
+                        raise ValueError("browse path leaked")
                     messages = body["messages"]
                     latest = messages[-1]["content"]
                     if body["model"] != MODEL or not isinstance(latest, str):
@@ -167,6 +176,7 @@ def service(port, status):
 if __name__ == "__main__":
     p=argparse.ArgumentParser()
     p.add_argument("--work", type=Path, required=True)
+    p.add_argument("--forbidden-browse-fragment", required=True)
     args=p.parse_args()
     if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("RUNNER_OS") != "Windows":
         raise SystemExit("Windows hosted fixture only.")
@@ -177,5 +187,5 @@ if __name__ == "__main__":
     status=work/"workspace-fixture-state.json"
     if status.exists():
         raise SystemExit("Expected fresh fixture state.")
-    with service(11434,status):
+    with service(11434,status,args.forbidden_browse_fragment):
         threading.Event().wait(300)

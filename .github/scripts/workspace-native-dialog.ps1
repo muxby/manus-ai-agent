@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][ValidateRange(1, 2147483647)][int]$OwnerPid,
     [Parameter(Mandatory)][string]$InstalledExe,
-    [Parameter(Mandatory)][ValidateSet('pick', 'pick-read', 'yes', 'no', 'assert-none')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('pick', 'pick-read', 'pick-from-start', 'yes', 'no', 'assert-none')][string]$Action,
     [long]$OwnerHwnd = 0,
     [string]$EvidencePath = '',
     [string]$Target,
@@ -38,6 +38,8 @@ $diag = [ordered]@{action=$Action; status='running'; phase='initialize'; main_ve
     field_exact_synthetic_item_matches=0; field_exact_synthetic_item_selectable=0;
     field_selected_id=$false; field_selected_folder_name=$false; field_selected_folder_relation=$false; field_selected_combo_value=$false;
     field_selected_filename_name=$false; field_selected_filename_relation=$false; field_selected_filename_host=$false;
+    item_candidates=0; item_pattern_available=$false; item_identity_exact=$false; item_selected=$false;
+    item_container_observable=$false; item_container_single_selection=$false; item_parent_fixture_exact=$false;
     button_candidates=0; button_actionable=$false; button_invoked=$false; dialog_dismissed=$false;
     confirmation_text_exact=$false; file_boundary_exact=$false; transient_unavailable=0}
 function Save-Probe { if ($EvidencePath) { $diag | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8 } }
@@ -320,6 +322,88 @@ try {
             $edit
         }
     }
+    function Assert-SyntheticBrowseParent {
+        # Parent came from the actual user-visible browse-start Edit in the
+        # installed app. Verify this exact test-owned directory contains just
+        # the fresh expected child. No generic UI navigation or folder entry.
+        $diag.item_parent_fixture_exact=$false
+        $parent=[IO.Path]::GetDirectoryName($Target)
+        if (-not [string]::Equals([IO.Path]::GetDirectoryName($parent),$runnerRoot,$cmp) -or
+            (Split-Path -Leaf $parent) -cnotmatch '^manus-workspace-output-parent-[a-f0-9]{32}$' -or
+            -not (Test-Path -LiteralPath $parent -PathType Container) -or
+            ((Get-Item -LiteralPath $parent).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected synthetic browse parent.'
+        }
+        $children=@(Get-ChildItem -LiteralPath $parent -Force)
+        if ($children.Count -ne 1 -or !$children[0].PSIsContainer -or
+            ($children[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not [string]::Equals($children[0].FullName,$Target,$cmp)) {
+            throw 'Synthetic browse parent no longer contains the exact child.'
+        }
+        $diag.item_parent_fixture_exact=$true
+    }
+    function Find-SyntheticFolderItem($Dialog) {
+        # The exact random fixture leaf has no other expected occurrence.
+        # Only a same-PID visible ListItem/TreeItem/DataItem in the owned
+        # native picker can be acted on, using its SelectionItemPattern.
+        $name=Split-Path -Leaf $Target
+        $itemType=[System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@(
+            (Condition $ae::ControlTypeProperty $ct::ListItem),(Condition $ae::ControlTypeProperty $ct::TreeItem),
+            (Condition $ae::ControlTypeProperty $ct::DataItem)))
+        $condition=[System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+            $itemType,(Condition $ae::ProcessIdProperty $OwnerPid),(Condition $ae::NameProperty $name)))
+        $items=@($Dialog.FindAll($scope::Descendants,$condition) | Where-Object {
+            $_.Current.Name -ceq $name -and $_.Current.ProcessId -eq $OwnerPid
+        })
+        $diag.item_candidates=$items.Count
+        $diag.item_pattern_available=$false
+        $item=Unique $items
+        if (!$item -or $item.Current.IsOffscreen -or !$item.Current.IsEnabled) { return }
+        $selection=$null
+        if ($item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) {
+            $diag.item_pattern_available=$true
+            $item
+        }
+    }
+    function Test-ExactSelectedItem($Dialog) {
+        $diag.item_identity_exact=$false
+        $diag.item_selected=$false
+        $diag.item_container_observable=$false
+        $diag.item_container_single_selection=$false
+        $item=Find-SyntheticFolderItem $Dialog
+        if (!$item -or (Runtime-Key $item) -cne $script:expectedItemKey) { return $false }
+        $diag.item_identity_exact=$true
+        $selection=$item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current
+        if (!$selection.IsSelected) { return $false }
+        # Some providers also expose a SelectionContainer/SelectionPattern.
+        # When observable, verify the container is part of this exact dialog
+        # and its sole selected item is the same runtime identity. No action
+        # is taken on the container, and unknown/multiple selection fails.
+        $container=$selection.SelectionContainer
+        if ($container -is [Windows.Automation.AutomationElement]) {
+            $containerSelection=$null
+            if ($container.TryGetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern,[ref]$containerSelection)) {
+                $diag.item_container_observable=$true
+                if ($container.Current.ProcessId -ne $OwnerPid) { return $false }
+                $containerKey=Runtime-Key $container
+                $dialogKey=Runtime-Key $Dialog
+                if ($containerKey -cne $dialogKey) {
+                    $containerType=$container.Current.ControlType
+                    $condition=[System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+                        (Condition $ae::ControlTypeProperty $containerType),(Condition $ae::ProcessIdProperty $OwnerPid)))
+                    $scoped=@($Dialog.FindAll($scope::Descendants,$condition))
+                    if ($scoped.Count -gt 128) { return $false }
+                    $belongs=@($scoped | Where-Object { (Runtime-Key $_) -ceq $containerKey })
+                    if ($belongs.Count -ne 1) { return $false }
+                }
+                $selected=@($containerSelection.Current.GetSelection())
+                if ($selected.Count -ne 1 -or (Runtime-Key $selected[0]) -cne $script:expectedItemKey) { return $false }
+                $diag.item_container_single_selection=$true
+            }
+        }
+        $diag.item_selected=$true
+        $true
+    }
     function Test-ConfirmationText($Dialog) {
         $textNodes = $Dialog.FindAll($scope::Descendants, (Condition $ae::ControlTypeProperty $ct::Text))
         foreach ($node in $textNodes) {
@@ -375,7 +459,10 @@ try {
         # Recheck the actual field or the complete native consent content and
         # physical file state at the action boundary; no prior UI snapshot is
         # sufficient to authorize a different action.
-        if ($Action -in @('pick','pick-read')) {
+        if ($Action -eq 'pick-from-start') {
+            Assert-SyntheticBrowseParent
+            if (!(Test-ExactSelectedItem $Dialog)) { throw 'Exact selected folder item changed before confirmation.' }
+        } elseif ($Action -in @('pick','pick-read')) {
             $current = Find-PathEdit $Dialog
             $diag.field_value_exact = $current -and [string]::Equals($current.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value,$Target,$cmp)
             if (!$diag.field_value_exact) { throw 'Exact folder field changed before selection.' }
@@ -404,12 +491,31 @@ try {
     Stage 'validate-synthetic-target'
     $Target = [IO.Path]::GetFullPath($Target)
     $runnerTemp = $runnerRoot + '\'
-    $folder = if ($Action -in @('pick','pick-read')) { $Target } else { [IO.Path]::GetDirectoryName($Target) }
+    $folder = if ($Action -in @('pick','pick-read','pick-from-start')) { $Target } else { [IO.Path]::GetDirectoryName($Target) }
     if (-not $folder.StartsWith($runnerTemp, $cmp) -or
         (Split-Path -Path $folder -Leaf) -cnotmatch '^manus-workspace-output-[a-z0-9_]+$' -or
         -not (Test-Path -LiteralPath $folder -PathType Container) -or
         ((Get-Item -LiteralPath $folder).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw 'Native test target was outside its disposable runner folder.'
+    }
+    if ($Action -eq 'pick-from-start') {
+        Assert-SyntheticBrowseParent
+        $dialog = Owned-Dialog $pick
+        Stage 'wait-exact-folder-item'
+        $item = Wait-Control { Assert-Dialog $dialog $pick; Find-SyntheticFolderItem $dialog }
+        $script:expectedItemKey=Runtime-Key $item
+        Stage 'select-exact-folder-item'
+        Assert-Dialog $dialog $pick
+        Assert-SyntheticBrowseParent
+        $current=Find-SyntheticFolderItem $dialog
+        if (!$current -or (Runtime-Key $current) -cne $script:expectedItemKey) {
+            throw 'Exact child folder item changed before selection.'
+        }
+        $current.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Stage 'verify-exact-folder-item'
+        [void](Wait-Control { Assert-Dialog $dialog $pick; if (Test-ExactSelectedItem $dialog) { $true } })
+        Invoke-OwnedButton $dialog $pick 'Select Folder'
+        $diag.status='passed'; Stage 'complete'; exit 0
     }
     if ($Action -in @('pick','pick-read')) {
         $title = if ($Action -eq 'pick') { $pick } else { 'Select Folder' }

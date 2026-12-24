@@ -1,9 +1,10 @@
-//! Native selection + confirmation barrier. No caller-provided filesystem paths.
+//! Native selection + confirmation barrier. A caller-entered starting location is navigation only.
 use crate::{
     AgentState,
     scoped_text::{native_message_text, OutputDirectory, Proposal},
     workspace_origin::trusted_origin,
     workspace_scope::{consent_folder_path, consent_path, WorkspaceWriteScope},
+    workspace_start_directory::browse_start_directory,
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
@@ -103,6 +104,7 @@ fn check_prompt_window(window: &WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 pub async fn workspace_pick_output(
     window: WebviewWindow, state: State<'_, WorkspaceOutputState>, session_id: String,
+    start_directory: Option<String>,
 ) -> Result<Option<FolderSelection>, String> {
     check_main(&window)?;
     if session_id.is_empty() || session_id.len() > 128 { return Err("Invalid session.".into()); }
@@ -119,10 +121,22 @@ pub async fn workspace_pick_output(
             }
             *selection = None;
         }
-        let picked = rfd::FileDialog::new()
+        // User-entered location merely opens a native picker there. It
+        // never becomes a selection or file capability, even on cancellation.
+        check_prompt_window(&window)?;
+        let start = browse_start_directory(start_directory.as_deref())?;
+        check_prompt_window(&window)?;
+        if state.0.generation.load(Ordering::SeqCst) != generation {
+            return Err("The workspace changed before the folder picker opened.".into());
+        }
+        let picker = rfd::FileDialog::new()
             .set_title("Choose a folder for new Manus text files")
-            .set_parent(&window)
-            .pick_folder();
+            .set_parent(&window);
+        let picker = match start {
+            Some(path) => picker.set_directory(path),
+            None => picker,
+        };
+        let picked = picker.pick_folder();
         let Some(path) = picked else { return Ok(None); };
         check_main(&window)?;
         let directory = OutputDirectory::open_selected(&path)

@@ -294,8 +294,12 @@ export class ToolRegistry {
       } else if (workflow) {
         // An approval belongs to this step alone, not another step, a future
         // run, or any agent, workspace, or attachment permission.
+        // The filter is a user-configured fixed literal. Show its exact
+        // approved value, not the text being filtered or any raw result.
+        const literalDetail = tool.name === 'Workflow.filterLines'
+          ? ` Matching literal: ${JSON.stringify((input as { literal: string }).literal)}.` : '';
         isGranted = await permissionManager.checkPermission(tool.name, workflow.permission,
-          `${workflow.action}. No text is sent to a model.`, context.signal, true);
+          `${workflow.action}.${literalDetail} No text is sent to a model.`, context.signal, true);
       } else {
         isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope, workspaceDestination, utility?.json);
       }

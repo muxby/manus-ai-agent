@@ -46,7 +46,10 @@ export async function readPluginManifest(file: File): Promise<ManifestMetadata> 
 }
 
 export function loadInventory(storage: Storage): ManifestMetadata[] {
-  const raw = storage.getItem(PLUGIN_INVENTORY_KEY);
+  return decodeStoredInventory(storage.getItem(PLUGIN_INVENTORY_KEY));
+}
+
+function decodeStoredInventory(raw: string | null): ManifestMetadata[] {
   if (raw === null) return [];
   try {
     if (raw.length > MAX_STORED_CHARS) throw new Error();
@@ -105,4 +108,96 @@ export function forgetManifest(storage: Storage, original: ManifestMetadata): Ma
   if (next.length) storage.setItem(PLUGIN_INVENTORY_KEY, JSON.stringify({version: 1, entries: next}));
   else storage.removeItem(PLUGIN_INVENTORY_KEY);
   return next;
+}
+
+// Inventory transfer is a separate, deliberately inert format. It cannot be
+// used to install executables, interpret entry points or links, or assign grants.
+export const MAX_INVENTORY_TRANSFER_BYTES = 128 * 1024;
+const INVENTORY_FORMAT = 'manus-plugin-inventory';
+export type InventoryImportPlan = Readonly<{
+  additions: readonly Readonly<ManifestMetadata>[];
+  identical: readonly Readonly<ManifestMetadata>[];
+}>;
+const importPlans = new WeakMap<InventoryImportPlan, {
+  storage: Storage; raw: string | null; next: readonly Readonly<ManifestMetadata>[];
+}>();
+
+function hasExactFields(value: unknown, names: readonly string[]): value is Record<string, unknown> {
+  return object(value) && Object.keys(value).length === names.length &&
+    names.every(name => Object.prototype.hasOwnProperty.call(value,name));
+}
+function encodeInventoryTransfer(entries: readonly ManifestMetadata[]): string {
+  const raw = JSON.stringify({format: INVENTORY_FORMAT, version: 1, entries}, null, 2);
+  if (new TextEncoder().encode(raw).length > MAX_INVENTORY_TRANSFER_BYTES)
+    throw new Error('Inventory JSON exceeds 128 KiB.');
+  return raw;
+}
+export function exportInventoryTransfer(storage: Storage): string {
+  // loadInventory projects only validated, already-visible metadata. Never
+  // serialize raw storage, its other keys, the original manifest or handles.
+  return encodeInventoryTransfer(loadInventory(storage));
+}
+
+async function readInventoryTransfer(file: File): Promise<ManifestMetadata[]> {
+  if (!/\.json$/i.test(file.name)) throw new Error('Choose a .json inventory backup, not a plugin or folder.');
+  if (file.size <= 0 || file.size > MAX_INVENTORY_TRANSFER_BYTES)
+    throw new Error('Choose a nonempty inventory JSON file no larger than 128 KiB.');
+  let value: unknown;
+  try {
+    const data = await file.arrayBuffer();
+    if (data.byteLength <= 0 || data.byteLength > MAX_INVENTORY_TRANSFER_BYTES) throw new Error();
+    value = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(data));
+  } catch { throw new Error('The inventory file could not be read as bounded UTF-8 JSON.'); }
+  if (!hasExactFields(value,['format','version','entries']) || value.format !== INVENTORY_FORMAT ||
+      value.version !== 1 || !Array.isArray(value.entries) || value.entries.length > MAX_SAVED)
+    throw new Error('Choose a version 1 Manus plugin inventory backup with up to 50 entries.');
+  const entries: ManifestMetadata[] = [];
+  for (const item of value.entries) {
+    if (!hasExactFields(item,['name','version','description']))
+      throw new Error('Inventory entries may contain only name, version and description.');
+    const entry = metadata(item);
+    if (entries.some(x=>sameManifest(x,entry))) throw new Error('Inventory backup contains duplicate name/version entries.');
+    entries.push(entry);
+  }
+  return entries;
+}
+
+export async function prepareInventoryImport(storage: Storage, file: File): Promise<InventoryImportPlan> {
+  const incoming = await readInventoryTransfer(file);
+  // Snapshot the exact storage string after reading, not before an asynchronous
+  // file read. A stale preview must never overwrite records from another view.
+  const raw = storage.getItem(PLUGIN_INVENTORY_KEY), current = decodeStoredInventory(raw);
+  const additions: ManifestMetadata[] = [], identical: ManifestMetadata[] = [];
+  for (const item of incoming) {
+    const saved = current.find(x=>sameManifest(x,item));
+    if (!saved) additions.push(item);
+    else if (sameStoredMetadata(saved,item)) identical.push(item);
+    else throw new Error('A name/version conflicts with saved metadata. Nothing was imported.');
+  }
+  if (current.length + additions.length > MAX_SAVED)
+    throw new Error('Inventory merge would exceed 50 entries. Nothing was imported.');
+  const freeze = (items: ManifestMetadata[]) => Object.freeze(items.map(item=>Object.freeze({...item})));
+  const plan: InventoryImportPlan = Object.freeze({additions:freeze(additions),identical:freeze(identical)});
+  importPlans.set(plan,{storage,raw,next:freeze([...current,...additions])});
+  return plan;
+}
+
+export function discardInventoryImport(plan: InventoryImportPlan): void {
+  importPlans.delete(plan);
+}
+
+export function commitInventoryImport(storage: Storage, plan: InventoryImportPlan): ManifestMetadata[] {
+  const staged = importPlans.get(plan);
+  // One explicit confirmation for one preview. Consume it before any write,
+  // including a failed write or stale storage check; retry requires re-preview.
+  importPlans.delete(plan);
+  if (!staged || staged.storage !== storage)
+    throw new Error('Inventory preview expired. Choose the backup again.');
+  if (storage.getItem(PLUGIN_INVENTORY_KEY) !== staged.raw)
+    throw new Error('Saved inventory changed since preview. Choose the backup again.');
+  if (!plan.additions.length) throw new Error('No new metadata to import.');
+  const entries = staged.next.map(item=>({...item}));
+  // One bounded synchronous write, no replacement of conflicting identities.
+  storage.setItem(PLUGIN_INVENTORY_KEY,JSON.stringify({version:1,entries}));
+  return entries;
 }

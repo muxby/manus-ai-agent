@@ -8,6 +8,7 @@ export const OUTPUT_MAX_BYTES = 4096;
 // Keep this limit aligned with workspace_scope.rs. A separator and a maximum
 // 64-character .txt basename must fit in the destination preview.
 export const OUTPUT_MAX_FOLDER_UTF16 = 4096 - 65;
+export const OUTPUT_BROWSE_START_MAX_UTF16 = 1024;
 const nativeSelectionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ambiguousPath = /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\uD800-\uDFFF]/u;
 
@@ -34,13 +35,19 @@ export function getOutputFolder(sessionId: string | null) {
   return sessionId !== null && isTauri() && access?.sessionId === sessionId ? access : undefined;
 }
 
-export async function chooseOutputFolder(sessionId: string) {
+export async function chooseOutputFolder(sessionId: string, startDirectory?: string) {
   if (!isTauri()) throw Error('Create new text files in the desktop app. This browser workspace is read-only.');
   if (choosing) throw Error('The folder picker is already open.');
   choosing = true;
   try {
     if (access) await disconnectOutputFolder(access.sessionId);
-    const result = await invoke<{ id: string; target: string } | null>('workspace_pick_output', { sessionId });
+    // Optional navigation text is transient and sent only to the existing
+    // native picker. It never becomes a grant or model/audit/task field.
+    if (startDirectory && (startDirectory.length > OUTPUT_BROWSE_START_MAX_UTF16 || ambiguousPath.test(startDirectory))) {
+      throw Error('Use an existing ordinary absolute folder, or leave Browse from folder empty.');
+    }
+    const args = startDirectory ? { sessionId, startDirectory } : { sessionId };
+    const result = await invoke<{ id: string; target: string } | null>('workspace_pick_output', args);
     if (!result) return;
     const validId = typeof result.id === 'string' && nativeSelectionId.test(result.id);
     if (!validId || typeof result.target !== 'string' || !result.target
