@@ -45,6 +45,11 @@ $diag = [ordered]@{action=$Action; status='running'; phase='initialize'; main_ve
     folder_commit_button_class=$false; folder_commit_push_style=$false; folder_commit_visible_enabled=$false;
     folder_commit_native_select_folder=$false; folder_commit_native_open=$false;
     folder_commit_uia_exact=$false; folder_commit_uia_label_matches=$false; folder_commit_invoke_available=$false;
+    folder_commit_uia_query_completed=$false; folder_commit_uia_pid_exact=$false; folder_commit_uia_hwnd_exact=$false;
+    folder_commit_uia_button_type=$false; folder_commit_uia_visible=$false; folder_commit_uia_enabled=$false;
+    folder_commit_uia_structural_mismatch=$false; folder_commit_provider_stable=$false;
+    folder_commit_native_dispatch=$false; folder_commit_native_returned=$false;
+    folder_commit_handle_stable=$false; folder_commit_uia_runtime_stable=$false;
     folder_commit_identity_exact=$false; folder_commit_label_stable=$false;
     button_candidates=0; button_actionable=$false; button_invoked=$false; dialog_dismissed=$false;
     confirmation_text_exact=$false; file_boundary_exact=$false; transient_unavailable=0}
@@ -415,7 +420,9 @@ try {
         # accessibility. Do not search another label or click an arbitrary
         # visible control; bind UIA directly to standard IDOK in this exact
         # foreground owned HWND, and require matching native/UIA semantics.
-        foreach ($flag in @('folder_commit_uia_exact','folder_commit_uia_label_matches','folder_commit_invoke_available','button_actionable')) {
+        foreach ($flag in @('folder_commit_uia_exact','folder_commit_uia_label_matches','folder_commit_invoke_available',
+            'folder_commit_uia_query_completed','folder_commit_uia_pid_exact','folder_commit_uia_hwnd_exact','folder_commit_uia_button_type',
+            'folder_commit_uia_visible','folder_commit_uia_enabled','folder_commit_uia_structural_mismatch','button_actionable')) {
             $diag[$flag]=$false
         }
         $probe=[ManusOwnedDialogProbe]::ProbeFolderCommit($mainHwnd,[uint32]$OwnerPid,[IntPtr]$Dialog.Current.NativeWindowHandle)
@@ -433,10 +440,37 @@ try {
         $diag.button_candidates=[int]$probe.DirectIdokCount
         if (!$probe.Verified -or $probe.Match -eq [IntPtr]::Zero) { return }
         $button=[Windows.Automation.AutomationElement]::FromHandle($probe.Match)
+        # A completed direct query is mandatory. A COM error or unavailable
+        # element is not evidence of the observed structural provider issue.
+        if ($button -isnot [Windows.Automation.AutomationElement]) { return }
         $info=$button.Current
-        $diag.folder_commit_uia_exact=$info.ProcessId -eq $OwnerPid -and
-            [IntPtr]$info.NativeWindowHandle -eq $probe.Match -and $info.ControlType -eq $ct::Button -and
-            !$info.IsOffscreen -and $info.IsEnabled
+        $uiaPid=$info.ProcessId; $uiaHwnd=$info.NativeWindowHandle; $uiaType=$info.ControlType
+        $uiaOffscreen=$info.IsOffscreen; $uiaEnabled=$info.IsEnabled
+        if ($uiaPid -isnot [int] -or $uiaPid -le 0 -or $uiaHwnd -isnot [int] -or
+            $uiaType -isnot [Windows.Automation.ControlType] -or $uiaOffscreen -isnot [bool] -or $uiaEnabled -isnot [bool]) { return }
+        $diag.folder_commit_uia_pid_exact=$uiaPid -eq $OwnerPid
+        $diag.folder_commit_uia_hwnd_exact=[IntPtr]$uiaHwnd -eq $probe.Match
+        $diag.folder_commit_uia_button_type=$uiaType -eq $ct::Button
+        $diag.folder_commit_uia_visible=!$uiaOffscreen
+        $diag.folder_commit_uia_enabled=$uiaEnabled
+        $diag.folder_commit_uia_query_completed=$true
+        $diag.folder_commit_uia_structural_mismatch=!(
+            $diag.folder_commit_uia_pid_exact -and $diag.folder_commit_uia_hwnd_exact -and $diag.folder_commit_uia_button_type)
+        $diag.folder_commit_uia_exact=!$diag.folder_commit_uia_structural_mismatch -and
+            $diag.folder_commit_uia_visible -and $diag.folder_commit_uia_enabled
+        $route=[ManusOwnedDialogProbe]::FolderCommitProviderRoute($probe,$diag.folder_commit_uia_query_completed,
+            $diag.folder_commit_uia_pid_exact,$diag.folder_commit_uia_hwnd_exact,$diag.folder_commit_uia_button_type,
+            $diag.folder_commit_uia_visible,$diag.folder_commit_uia_enabled)
+        if ($route -eq 0) { return }
+        if ($route -eq 2) {
+            # Never act on the misidentified accessibility element. Route 2
+            # requires actual completed structural mismatch and verified
+            # native Select Folder label, not an exact-but-hidden/disabled
+            # UIA button or an absent pattern/label.
+            if (!$diag.folder_commit_uia_structural_mismatch -or !$diag.folder_commit_native_select_folder) { return }
+            $diag.button_actionable=$true
+            return [pscustomobject]@{Route=2; Handle=$probe.Match; LabelKind=$probe.LabelKind; Element=$null}
+        }
         if (!$diag.folder_commit_uia_exact) { return }
         $label=[ManusOwnedDialogProbe]::FolderCommitLabel($info.Name)
         $diag.folder_commit_uia_label_matches=$label -ne 0 -and $label -eq $probe.LabelKind
@@ -445,31 +479,59 @@ try {
         if ($button.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
             $diag.folder_commit_invoke_available=$true
             $diag.button_actionable=$true
-            $button
+            [pscustomobject]@{Route=1; Handle=$probe.Match; LabelKind=$probe.LabelKind; Element=$button}
         }
+    }
+    function FolderCommitProviderSignature {
+        # Only local fixed type/state booleans; no raw accessibility identity or text.
+        @($diag.folder_commit_uia_query_completed,$diag.folder_commit_uia_pid_exact,$diag.folder_commit_uia_hwnd_exact,
+            $diag.folder_commit_uia_button_type,$diag.folder_commit_uia_visible,$diag.folder_commit_uia_enabled) -join ':'
     }
     function Invoke-OwnedFolderCommit($Dialog) {
         Stage 'wait-exact-folder-commit'
         $button=Wait-Control { Assert-Dialog $Dialog $pick; Find-OwnedFolderCommit $Dialog }
-        $key=Runtime-Key $button
-        $handle=[IntPtr]$button.Current.NativeWindowHandle
-        $initialSelectFolder=$diag.folder_commit_native_select_folder
-        $initialOpen=$diag.folder_commit_native_open
+        $initialRoute=$button.Route
+        if ($initialRoute -notin @(1,2)) { throw 'Expected one verified folder commit route.' }
+        $handle=$button.Handle
+        $labelKind=$button.LabelKind
+        $initialProvider=FolderCommitProviderSignature
+        $key=if ($initialRoute -eq 1) { Runtime-Key $button.Element } else { $null }
         Stage 'invoke-exact-folder-commit'
         Assert-Dialog $Dialog $pick
         Assert-SyntheticBrowseParent
         if (!(Test-ExactSelectedItem $Dialog)) { throw 'Exact selected folder item changed before confirmation.' }
-        # Rebind the actual native IDOK after verifying selected child and
-        # sole observable container selection. A different HWND, UIA identity,
-        # label, owner or disabled/unavailable control is never invoked.
+        # Rebind IDOK after exact child/container readback. Never switch
+        # route, native HWND, semantic label, or observed provider signature.
         Assert-Dialog $Dialog $pick
         $current=Find-OwnedFolderCommit $Dialog
-        $diag.folder_commit_identity_exact=$current -and
-            [IntPtr]$current.Current.NativeWindowHandle -eq $handle -and (Runtime-Key $current) -ceq $key
-        $diag.folder_commit_label_stable=$diag.folder_commit_native_select_folder -eq $initialSelectFolder -and
-            $diag.folder_commit_native_open -eq $initialOpen
-        if (!$diag.folder_commit_identity_exact -or !$diag.folder_commit_label_stable) { throw 'Exact IDOK folder commit changed before action.' }
-        $current.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $diag.folder_commit_handle_stable=$current -and $current.Handle -eq $handle
+        $diag.folder_commit_label_stable=$current -and $current.LabelKind -eq $labelKind
+        $diag.folder_commit_provider_stable=$current -and $current.Route -eq $initialRoute -and
+            (FolderCommitProviderSignature) -ceq $initialProvider
+        $diag.folder_commit_uia_runtime_stable=$initialRoute -eq 1 -and $current -and
+            $current.Route -eq 1 -and (Runtime-Key $current.Element) -ceq $key
+        $diag.folder_commit_identity_exact=$diag.folder_commit_handle_stable -and $diag.folder_commit_provider_stable -and
+            ($initialRoute -eq 2 -or $diag.folder_commit_uia_runtime_stable)
+        if (!$diag.folder_commit_identity_exact -or !$diag.folder_commit_label_stable) {
+            throw 'Exact IDOK folder commit changed before action.'
+        }
+        if ($initialRoute -eq 2) {
+            # Single fixed native standard-IDOK BM_CLICK (test harness only).
+            # C# repeats native identity/label proof immediately before
+            # sending. No retry even on an unsuccessful or unknown return.
+            if (!$diag.folder_commit_native_select_folder -or !$diag.folder_commit_uia_structural_mismatch -or
+                !$diag.folder_commit_uia_query_completed -or $diag.folder_commit_uia_exact) {
+                throw 'Exact native Select Folder provider mismatch required.'
+            }
+            $diag.folder_commit_native_dispatch=$true
+            [ManusOwnedDialogProbe]::InvokeVerifiedNativeFolderCommit($mainHwnd,[uint32]$OwnerPid,
+                [IntPtr]$Dialog.Current.NativeWindowHandle,$current.Handle,$diag.folder_commit_uia_query_completed,
+                $diag.folder_commit_uia_pid_exact,$diag.folder_commit_uia_hwnd_exact,$diag.folder_commit_uia_button_type,
+                $diag.folder_commit_uia_visible,$diag.folder_commit_uia_enabled)
+            $diag.folder_commit_native_returned=$true
+        } else {
+            $current.Element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
         $diag.button_invoked=$true
         Stage 'wait-native-dismissal'
         [void](Wait-Control {

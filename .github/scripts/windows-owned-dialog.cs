@@ -37,6 +37,12 @@ public static class ManusOwnedDialogProbe {
     private static extern IntPtr ReadTextTimeout(IntPtr hwnd, uint message, IntPtr wparam,
         [Out] StringBuilder output, uint flags, uint milliseconds, out UIntPtr result);
 
+    // Only the fixed standard owned Select Folder button invocation below
+    // can send this native control message. No cursor or keyboard input.
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", ExactSpelling=true, SetLastError=true)]
+    private static extern IntPtr SendControlTimeout(IntPtr hwnd, uint message, IntPtr wparam,
+        IntPtr lparam, uint flags, uint milliseconds, out UIntPtr result);
+
     private static bool SameProcess(IntPtr hwnd, uint pid) {
         uint actual;
         return hwnd != IntPtr.Zero && pid != 0 && GetWindowThreadProcessId(hwnd, out actual) != 0 && actual == pid;
@@ -126,6 +132,17 @@ public static class ManusOwnedDialogProbe {
         }
     }
 
+    // 0 = refuse; 1 = original exact UIA button route; 2 = actual observed
+    // structural provider mismatch on the exact native Select Folder role.
+    // A failed/missing query, identity-exact disabled/hidden UIA control,
+    // missing InvokePattern or wrong accessible label cannot use route 2.
+    public static int FolderCommitProviderRoute(FolderCommitEvidence native, bool queried, bool pidExact,
+        bool hwndExact, bool buttonType, bool visible, bool enabled) {
+        if (native == null || !native.Verified || !queried) return 0;
+        if (pidExact && hwndExact && buttonType) return visible && enabled ? 1 : 0;
+        return native.LabelKind == 1 ? 2 : 0; // only exact Select Folder, not Open
+    }
+
     // Pure preflight: no HWNDs, no Win32 calls or input in these checks.
     // The hosted compiler also proves the P/Invoke declarations compile.
     public static void AssertFolderCommitPolicy() {
@@ -150,7 +167,33 @@ public static class ManusOwnedDialogProbe {
                     };
                     if (e.Verified != (mask == 511 && count == 1 && (label == 1 || label == 2)))
                         throw new InvalidOperationException("Incorrect folder commit property gate.");
+                    int expectedNative = mask == 511 && count == 1 && label == 1 ? 2 : 0;
+                    if (FolderCommitProviderRoute(e, true, true, false, true, true, true) != expectedNative ||
+                        FolderCommitProviderRoute(e, false, true, false, true, true, true) != 0)
+                        throw new InvalidOperationException("Incorrect native provider mismatch gate.");
                 }
+            }
+        }
+    }
+
+    // Additional pure route tests cover all typed UIA property combinations.
+    // No query/selection/control/window operation is performed here.
+    public static void AssertFolderCommitProviderPolicy() {
+        for (int kind = 0; kind <= 3; kind++) {
+            var e = new FolderCommitEvidence { DialogExact=true, IdokPresent=true,
+                UniqueDirectIdok=true, DirectIdokCount=1, SameOwnerProcess=true,
+                DirectChild=true, ExactControlId=true, StandardButtonClass=true,
+                PushButtonStyle=true, VisibleEnabled=true, LabelKind=kind };
+            for (int mask = 0; mask < 64; mask++) {
+                bool queried=(mask & 1)!=0, pid=(mask & 2)!=0, hwnd=(mask & 4)!=0,
+                    type=(mask & 8)!=0, visible=(mask & 16)!=0, enabled=(mask & 32)!=0;
+                int expected=0;
+                if (queried && (kind == 1 || kind == 2)) {
+                    if (pid && hwnd && type) { if (visible && enabled) expected=1; }
+                    else if (kind == 1) expected=2;
+                }
+                if (FolderCommitProviderRoute(e,queried,pid,hwnd,type,visible,enabled)!=expected)
+                    throw new InvalidOperationException("Incorrect exact folder commit provider route.");
             }
         }
     }
@@ -227,5 +270,35 @@ public static class ManusOwnedDialogProbe {
         InspectCommitButton(result, button, dialog, pid);
         if (result.Verified) result.Match = button;
         return result;
+    }
+
+    // Test harness only, fixed BM_CLICK to this one verified output picker
+    // commit control. Prior a82f hosted receipt established exact native
+    // Select Folder IDOK while UIA FromHandle failed its identity proof.
+    // https://learn.microsoft.com/windows/win32/controls/bm-click
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw
+    // Caller must freshly verify the exact selected synthetic child/container
+    // and same structural mismatch; native identity/label is re-proved here.
+    // No generic message, target switch, activation, keyboard/pointer events,
+    // or retry on failure. A failed return remains a failed gate.
+    public static void InvokeVerifiedNativeFolderCommit(IntPtr main, uint pid, IntPtr dialog, IntPtr expectedButton,
+        bool queried, bool pidExact, bool hwndExact, bool buttonType, bool visible, bool enabled) {
+        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+            Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+            Environment.GetEnvironmentVariable("RUNNER_OS") != "Windows" ||
+            Environment.GetEnvironmentVariable("GITHUB_EVENT_NAME") != "pull_request" ||
+            Environment.GetEnvironmentVariable("GITHUB_REPOSITORY") != "muxby/manus-ai-agent" ||
+            Environment.GetEnvironmentVariable("MANUS_NATIVE_WINDOWS_WORKSPACE") != "true")
+            throw new InvalidOperationException("Native folder commit is restricted to the exact hosted workspace fixture.");
+        var native=ProbeFolderCommit(main, pid, dialog);
+        if (expectedButton == IntPtr.Zero || native.Match != expectedButton || native.LabelKind != 1 ||
+            FolderCommitProviderRoute(native,queried,pidExact,hwndExact,buttonType,visible,enabled) != 2 ||
+            GetForegroundWindow() != dialog)
+            throw new InvalidOperationException("Exact native Select Folder commit identity or provider mismatch no longer verified.");
+        UIntPtr ignored;
+        var delivered=SendControlTimeout(native.Match, 0x00f5 /* BM_CLICK */, IntPtr.Zero, IntPtr.Zero,
+            0x0002 /* SMTO_ABORTIFHUNG */ | 0x0020 /* SMTO_ERRORONEXIT */, 3000, out ignored);
+        if (delivered == IntPtr.Zero)
+            throw new InvalidOperationException("Verified native Select Folder commit did not return successfully.");
     }
 }

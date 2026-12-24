@@ -219,7 +219,11 @@ function Read-DialogProbe {
         'folder_commit_dialog_exact','folder_commit_idok_present','folder_commit_unique_direct_idok','folder_commit_same_pid',
         'folder_commit_direct_child','folder_commit_id_exact','folder_commit_button_class','folder_commit_push_style','folder_commit_visible_enabled',
         'folder_commit_native_select_folder','folder_commit_native_open','folder_commit_uia_exact','folder_commit_uia_label_matches',
-        'folder_commit_invoke_available','folder_commit_identity_exact','folder_commit_label_stable','confirmation_text_exact','file_boundary_exact')) { $safe[$flag]=$raw.$flag -is [bool] -and $raw.$flag }
+        'folder_commit_invoke_available','folder_commit_identity_exact','folder_commit_label_stable',
+        'folder_commit_uia_query_completed','folder_commit_uia_pid_exact','folder_commit_uia_hwnd_exact','folder_commit_uia_button_type',
+        'folder_commit_uia_visible','folder_commit_uia_enabled','folder_commit_uia_structural_mismatch','folder_commit_provider_stable',
+        'folder_commit_native_dispatch','folder_commit_native_returned','folder_commit_handle_stable','folder_commit_uia_runtime_stable',
+        'confirmation_text_exact','file_boundary_exact')) { $safe[$flag]=$raw.$flag -is [bool] -and $raw.$flag }
     foreach ($count in @('field_anchors','field_candidates','field_owned_edit_controls','field_owned_combo_controls',
         'field_folder_text_labels','field_filename_text_labels','field_named_folder_anchors','field_related_folder_anchors',
         'field_named_filename_anchors','field_related_filename_anchors','field_exact_host_anchors','field_host_child_edits',
@@ -257,9 +261,24 @@ function Finish-OwnedDialog {
           !$probe.folder_commit_unique_direct_idok -or !$probe.folder_commit_same_pid -or !$probe.folder_commit_direct_child -or
           !$probe.folder_commit_id_exact -or !$probe.folder_commit_button_class -or !$probe.folder_commit_push_style -or
           !$probe.folder_commit_visible_enabled -or ($probe.folder_commit_native_select_folder -eq $probe.folder_commit_native_open) -or
-          !$probe.folder_commit_uia_exact -or !$probe.folder_commit_uia_label_matches -or !$probe.folder_commit_invoke_available -or
+          !$probe.folder_commit_uia_query_completed -or !$probe.folder_commit_provider_stable -or !$probe.folder_commit_handle_stable -or
           !$probe.folder_commit_identity_exact -or !$probe.folder_commit_label_stable) {
         throw 'Exact standard owned folder commit evidence incomplete.'
+      }
+      if ($probe.folder_commit_native_dispatch) {
+        if (!$probe.folder_commit_native_returned -or !$probe.folder_commit_native_select_folder -or $probe.folder_commit_native_open -or
+            !$probe.folder_commit_uia_structural_mismatch -or
+            ($probe.folder_commit_uia_pid_exact -and $probe.folder_commit_uia_hwnd_exact -and $probe.folder_commit_uia_button_type) -or
+            $probe.folder_commit_uia_exact -or $probe.folder_commit_uia_label_matches -or $probe.folder_commit_invoke_available -or
+            $probe.folder_commit_uia_runtime_stable) {
+          throw 'Native standard-IDOK dispatch or exact provider mismatch evidence incomplete.'
+        }
+      } elseif ($probe.folder_commit_native_returned -or $probe.folder_commit_uia_structural_mismatch -or
+                !$probe.folder_commit_uia_pid_exact -or !$probe.folder_commit_uia_hwnd_exact -or !$probe.folder_commit_uia_button_type -or
+                !$probe.folder_commit_uia_visible -or !$probe.folder_commit_uia_enabled -or
+                !$probe.folder_commit_uia_exact -or !$probe.folder_commit_uia_label_matches -or !$probe.folder_commit_invoke_available -or
+                !$probe.folder_commit_uia_runtime_stable) {
+        throw 'Exact UIA IDOK invocation evidence incomplete.'
       }
     } elseif ($script:dialogAction -in @('pick','pick-read')) {
       if (!$probe.field_actionable -or !$probe.field_value_exact -or $probe.field_candidates -ne 1 -or
