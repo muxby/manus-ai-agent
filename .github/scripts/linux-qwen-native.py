@@ -22,7 +22,7 @@ w, binary, report_path = map(pathlib.Path, sys.argv[1:4])
 digest = sys.argv[4]
 suite = sys.argv[5]
 private = pathlib.Path(sys.argv[6])
-if suite not in ("core", "team", "notes") or private.resolve() != (w/suite).resolve():
+if suite not in ("core", "team", "notes", "note-lookup") or private.resolve() != (w/suite).resolve():
     raise RuntimeError("Wrong private native Qwen acceptance suite")
 team_ok = True
 note_tap = None
@@ -439,13 +439,18 @@ try:
     # Leave the established core/team provider path unchanged. The independent
     # note suite needs metadata-only observation of actual synthetic requests,
     # so its app connects to a bounded loopback forwarding tap, not a mock model.
-    backend=11436 if suite=="notes" else 11434
+    tapped_note_suite=suite in {"notes","note-lookup"}
+    backend=11436 if tapped_note_suite else 11434
     ollama=server([str(w/"runtime/bin/ollama"), "serve"], "ollama.log",
-                  env={**os.environ, "OLLAMA_HOST":f"127.0.0.1:{backend}"} if suite=="notes" else None)
+                  env={**os.environ, "OLLAMA_HOST":f"127.0.0.1:{backend}"} if tapped_note_suite else None)
     ready("Ollama", ollama, "/api/version", backend)
     if suite=="notes":
         from linux_qwen_notes import NoteTap
         note_tap=NoteTap(upstream=backend)
+        note_tap.start()
+    elif suite=="note-lookup":
+        from linux_qwen_note_lookup import LookupTap
+        note_tap=LookupTap(upstream=backend)
         note_tap.start()
     origin="tauri://localhost"
     preflight=urllib.request.Request("http://127.0.0.1:11434/api/chat", method="OPTIONS",
@@ -534,6 +539,14 @@ try:
         wait(lambda: chat_count()==note_tap.count(), 20)
         if note_tap.violation or not note_tap.summary()["approved_exact_note_observation"]:
             raise RuntimeError("Selected-note real-model observation gate failed")
+    elif suite == "note-lookup":
+        from linux_qwen_note_lookup import run_lookup_smoke
+        run_lookup_smoke(note_tap, r, save, driver, btn, visible, wait, submit, transcript, chat_count)
+        wait(lambda:chat_count()==note_tap.count()==3,20)
+        evidence=note_tap.summary()
+        if (note_tap.violation or evidence["rejected_chats"] or evidence["post_approval_requests"]!=0
+            or not evidence["no_note_data_on_wire"] or not evidence["no_note_replay"]):
+            raise RuntimeError("Separate verified local note lookup acceptance gate failed")
     else:
         from linux_qwen_team import run_team_smoke
         cases_path = private / "team-cases.json"
@@ -570,7 +583,8 @@ except BaseException as e:
     raise
 finally:
     if note_tap is not None:
-        r["note_request_evidence"]=note_tap.summary()
+        key="local_lookup_request_evidence" if suite=="note-lookup" else "note_request_evidence"
+        r[key]=note_tap.summary()
     save()
     if driver is not None:
         try: driver.quit()

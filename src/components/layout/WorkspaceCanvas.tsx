@@ -71,6 +71,7 @@ import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
 import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
 import { encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
 import { composerTextOnly } from '../../agent-core/textOnly';
+import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
 import { VoiceInputButton } from '../voice/VoiceInputButton';
@@ -523,7 +524,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             addMessage(
               eventSessionId,
               {
-                ...createTranscriptMessage('assistant', event.content, 'agent'),
+                ...createTranscriptMessage('assistant', event.content,
+                  hasVerifiedLocalNoteLookupSource('assistant',event.answerSource,event.privateNoteTask,event.content)
+                    ? 'verified-note-lookup' : 'agent'),
                 taskId: event.taskId,
                 conversationScope: event.conversationScope,
                 privateNoteTask: event.privateNoteTask,
@@ -768,6 +771,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      }
      if (!objective) return;
      const noteForRun = !textOnlyTask ? selectedNote : undefined;
+     if (requestedLocalNoteDigitsField(objective) && !noteForRun) {
+       setNoteNotice('Select a memory note and enable tools for an exact local lookup.');
+       return;
+     }
      if (noteForRun && (!isCurrentMemoryNote(noteForRun) || modelConfig.provider !== 'ollama')) {
        setNoteNotice(modelConfig.provider !== 'ollama' ? 'Select a local Ollama model or remove the note.' : memoryNoteUnavailable);
        return;
@@ -986,6 +993,8 @@ ${objective}` +
     role: (m.role === 'system' || m.role === 'tool' ? 'assistant' : m.role) as 'user' | 'assistant',
     content: m.content,
     timestamp: m.timestamp ?? m.created_at ?? Date.now(),
+    source: undefined,
+    privateNoteTask: undefined,
   }));
   const mappedMessages = Array.from(
     new Map(
@@ -994,6 +1003,11 @@ ${objective}` +
         role: (m.role === 'system' ? 'assistant' : m.role) as 'user' | 'assistant',
         content: m.content,
         timestamp: m.timestamp,
+        // A system message is rendered as assistant for layout only; it
+        // cannot acquire provenance from the mapped presentation role.
+        source: m.source === 'verified-note-lookup'
+          && !hasVerifiedLocalNoteLookupSource(m.role,m.source,m.privateNoteTask,m.content) ? undefined : m.source,
+        privateNoteTask: m.privateNoteTask,
       }))].map((message) => [message.id, message])
     ).values()
   ).sort((a, b) => a.timestamp - b.timestamp);
@@ -1395,6 +1409,8 @@ ${objective}` +
               {selectedNote && <button type="button" className="underline" onClick={() => {clearNoteDraft();setNoteNotice('');}}>Remove selected note</button>}
               <span>{textOnlyTask ? 'Text-only mode does not read notes.' : modelConfig.provider !== 'ollama'
                 ? 'Local Ollama is required.' : 'Only an approved read can share this note with local Ollama.'}</span>
+              {selectedNote && validNote && !textOnlyTask && modelConfig.provider === 'ollama' &&
+                <span>For an app-verified exact digit field, try: “Look up the exact invoice number locally without model reporting. Reply with only the digits.”</span>}
               {selectedNote && !validNote && <span role="status">The selected note changed. Select it again or remove it.</span>}
             </div>}
             {noteNotice && <p role="status" className="text-xs text-text-tertiary">{noteNotice}</p>}

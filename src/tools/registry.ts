@@ -291,7 +291,9 @@ export class ToolRegistry {
       } else if (note && noteRecipient) {
         if (noteChanged()) throw Error(memoryNoteUnavailable);
         isGranted = await permissionManager.checkPermission(tool.name, 'memory-note:read',
-          `Read the selected memory note “${note.title}” and send its text to ${noteRecipient}. It may appear in this session’s transcript. Allow once only.`,
+          context.memoryNoteLookup
+            ? `Read the selected memory note “${note.title}” locally for the explicit exact digit lookup. The verified result may appear in this session’s transcript. ${noteRecipient} proposed the read; the note text will not be sent back to the model for this lookup. Allow once only.`
+            : `Read the selected memory note “${note.title}” and send its text to ${noteRecipient}. It may appear in this session’s transcript. Allow once only.`,
           context.signal, true, {kind:'note',content:note.text});
       } else if (attachment) {
         isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',

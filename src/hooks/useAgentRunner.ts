@@ -11,8 +11,8 @@ import { planAgentTask } from '../agent-core/composerBrief';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
-import { bindMemoryNote, memoryNoteNotRead, memoryNoteSelectionRequired, memoryNoteUnavailable, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
-import { noteDigitsMismatch, noteDigitsUnavailable } from '../agent-core/noteDigitsReport';
+import { activeMemoryNote, bindMemoryNote, memoryNoteRecipient, memoryNoteNotRead, memoryNoteSelectionRequired, memoryNoteUnavailable, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
+import { noteDigitsMismatch, noteDigitsUnavailable, requestedLocalNoteDigitsField } from '../agent-core/noteDigitsReport';
 import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
@@ -156,12 +156,15 @@ export function useAgentRunner() {
       const isCurrent = () => !disposed && acRef.current === ac && !ac.signal.aborted;
       let delivery = Promise.resolve();
       let noteScopedRun = false;
-      const emitIfCurrent = (event: AgentEvent) => {
+      const emitIfCurrent = (event: AgentEvent, beforePublish?: () => void) => {
         if (!isCurrent()) return;
         const entry = { ...(noteScopedRun ? redactNoteTaskEvent(event) : event), timestamp: Date.now() };
         // Finish must not overtake a pending tool/status event for this run.
         const pending = delivery.then(async () => {
-          if (isCurrent()) await agentIPC.emitEvent(runId, entry);
+          if (isCurrent()) {
+            beforePublish?.();
+            await agentIPC.emitEvent(runId, entry);
+          }
         });
         delivery = pending.catch(() => { /* a terminal publisher reports bridge failures */ });
         return pending;
@@ -197,7 +200,7 @@ export function useAgentRunner() {
         if (!plan.objective) throw new Error('Enter a task after the team command.');
         const primaryConfig = loadModelConfig();
         const noteTaskId = queueItem?.requiresLocalNote === true ? queueItem.id : undefined;
-        if (!noteTaskId && !textOnly && requestsMemoryNote(plan.objective)) {
+        if (!noteTaskId && ((!textOnly && requestsMemoryNote(plan.objective)) || requestedLocalNoteDigitsField(plan.objective))) {
           throw Error(memoryNoteSelectionRequired);
         }
         // A queued note task never falls back to cloud or silently loses its
@@ -310,6 +313,11 @@ export function useAgentRunner() {
           await emitIfCurrent({type:'final_answer', content, ...finalContext(false)});
           return;
         }
+        const notePublishScope = {
+          sessionId,runId,memoryNoteTaskId:noteTaskId,signal:ac.signal,
+          workspaceDestination:()=>isCurrent()?workspaceDestination:undefined,
+        };
+        let heldLookupRecipient: string | undefined;
         let heldFinal: Extract<AgentEvent, {type: 'final_answer'}> | undefined;
         let heldError: Extract<AgentEvent, {type: 'error'}> | undefined;
         let usedTools = false;
@@ -323,6 +331,7 @@ export function useAgentRunner() {
           if (event.type === 'final_answer') {
             // A queue item must not finish until all reviews are finished.
             const final = { ...event, ...finalContext(usedTools) };
+            if (event.answerSource === 'verified-note-lookup') heldLookupRecipient = memoryNoteRecipient(notePublishScope);
             heldFinal = final;
           } else if (event.type === 'error') {
             heldError = event;
@@ -347,7 +356,10 @@ export function useAgentRunner() {
         if (!heldFinal) return;
         const final = heldFinal;
         if (!plan.reviewers.length || noteTaskId) {
-          await emitIfCurrent(final);
+          await emitIfCurrent(final, final.answerSource === 'verified-note-lookup' ? () => {
+            if (!heldLookupRecipient || !activeMemoryNote(notePublishScope)
+              || memoryNoteRecipient(notePublishScope) !== heldLookupRecipient) throw Error(memoryNoteUnavailable);
+          } : undefined);
           return;
         }
         // Never send failed/denied tool attempts into another generation

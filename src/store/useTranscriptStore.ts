@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { AgentEvent } from '../agent-core/types';
+import { hasVerifiedLocalNoteLookupSource } from '../agent-core/noteDigitsReport';
 
 export type TranscriptRole = 'user' | 'assistant' | 'system';
 
@@ -9,7 +10,7 @@ export interface TranscriptMessage {
   role: TranscriptRole;
   content: string;
   timestamp: number;
-  source?: 'composer' | 'agent' | 'diagnostic';
+  source?: 'composer' | 'agent' | 'diagnostic' | 'verified-note-lookup';
   taskId?: string;
   conversationScope?: string;
   privateNoteTask?: true;
@@ -106,7 +107,8 @@ export function normalizeAgentEvent(event: AgentEvent, sessionId: string): Trans
         id: `event_${timestamp}_${event.type}`,
         sessionId,
         type: event.type,
-        label: 'Final Answer',
+        label: hasVerifiedLocalNoteLookupSource('assistant',event.answerSource,event.privateNoteTask,event.content)
+          ? 'Verified local note lookup' : 'Final Answer',
         detail: event.privateNoteTask ? 'Private note-task answer kept in the conversation.' : event.content,
         privateNoteTask: event.privateNoteTask,
         timestamp,

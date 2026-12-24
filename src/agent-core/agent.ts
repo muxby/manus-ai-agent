@@ -12,7 +12,7 @@ import { AgentEvent } from './types';
 import { agentConfigService } from './AgentConfigService';
 import { parseReactStep, type ParsedReactStep } from './reactStep';
 import { checkReport, reportMessages, utilityReport, type ReportValue } from './utilityReport';
-import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, type NoteDigitsReport } from './noteDigitsReport';
+import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, noteDigitsUnavailable, requestedLocalNoteDigitsField, verifiedLocalNoteDigits, type NoteDigitsReport } from './noteDigitsReport';
 import { getWorkspace, workspaceTools } from '../tools/workspace';
 import { prepareUtilityInput } from '../tools/utilityInput';
 import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralArgs } from './namedUtility';
@@ -98,6 +98,7 @@ export class Agent {
       runId: context.runId,
       attachmentTaskId: context.attachmentTaskId,
       memoryNoteTaskId: context.memoryNoteTaskId,
+      memoryNoteLookup: requestedLocalNoteDigitsField(objective) ? true : undefined,
       attachmentDestination: context.attachmentDestination,
       workspaceDestination: context.workspaceDestination,
       workingDirectory: context.workingDirectory || sandboxConfigService.getWorkingDirectory(this.sessionId),
@@ -406,6 +407,24 @@ export class Agent {
           this._abortCtrl = null;
           if (!activeSignal.aborted) this.emit({type: 'error', code: 'permission_denied', message, iteration});
           return message;
+        }
+
+        // Explicit local exact lookup is an app-verified tool-derived result,
+        // never a fallback for an incorrect model answer. After the real
+        // model proposed this read and one-time permission succeeded, do not
+        // send the note back to the model for reporting in this mode.
+        if (result.success && step.action === ReadMemoryNoteTool.name && toolContext.memoryNoteLookup) {
+          activeSignal.throwIfAborted();
+          if (!approvedNoteRecipient || !activeMemoryNote(toolContext)
+            || memoryNoteRecipient(toolContext) !== approvedNoteRecipient) {
+            this._abortCtrl = null;
+            throw Error(memoryNoteUnavailable);
+          }
+          const localValue = verifiedLocalNoteDigits(objective, result.output);
+          if (localValue === undefined) throw Error(noteDigitsUnavailable);
+          this.emit({type:'final_answer',content:localValue,answerSource:'verified-note-lookup',iteration});
+          this._abortCtrl = null;
+          return localValue;
         }
 
         this.memory.add({

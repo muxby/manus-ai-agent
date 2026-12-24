@@ -1,5 +1,6 @@
 import type { Tool, ToolContext, ToolResult } from './types';
 import type { AgentEvent } from '../agent-core/types';
+import { requestedLocalNoteDigitsField } from '../agent-core/noteDigitsReport';
 import { localOllamaEndpoint } from '../providers/localOllama';
 import { useWorkspaceIndexStore, memoryTextBytes, MAX_MEMORY_NOTE_BYTES, MAX_MEMORY_TITLE_BYTES, type WorkspaceIndexDocument } from '../store/useWorkspaceIndexStore';
 
@@ -45,7 +46,7 @@ export function memoryNoteDraftMatchesSelection(
 
 export const memoryNoteSelectionRequired = 'Select a memory note in the composer before requesting Memory.readNote.';
 export function requestsMemoryNote(objective: string): boolean {
-  return /^\s*(?:please[ \t]+)?(?:use|call|run)[ \t]+Memory\.readNote(?=[ \t]+(?:on|with|to|for)\b|[.!?]?\s*$)/i.test(objective);
+  return !!requestedLocalNoteDigitsField(objective) || /^\s*(?:please[ \t]+)?(?:use|call|run)[ \t]+Memory\.readNote(?=[ \t]+(?:on|with|to|for)\b|[.!?]?\s*$)/i.test(objective);
 }
 function currentGrant(sessionId: string, taskId?: string): NoteGrant | undefined {
   const grant = taskId ? grants.get(taskId) : undefined;
@@ -80,7 +81,7 @@ export function revokeTaskMemoryNote(sessionId: string, taskId: string, referenc
   const grant = grants.get(taskId);
   if (grant?.sessionId === sessionId && (reference === undefined || grant.reference === reference)) grants.delete(taskId);
 }
-export function activeMemoryNote(context: ToolContext): NoteGrant | undefined {
+export function activeMemoryNote(context: Pick<ToolContext,'sessionId'|'runId'|'memoryNoteTaskId'|'signal'>): NoteGrant | undefined {
   if (context.signal.aborted || !context.runId || !context.memoryNoteTaskId) return;
   const grant = currentGrant(context.sessionId, context.memoryNoteTaskId);
   return grant?.runId === context.runId ? grant : undefined;
@@ -91,7 +92,7 @@ export function findMemoryNote(input: unknown, context: ToolContext): NoteGrant 
   const grant = activeMemoryNote(context);
   return grant?.reference === input.id ? grant : undefined;
 }
-export function memoryNoteRecipient(context: ToolContext): string | undefined {
+export function memoryNoteRecipient(context: Pick<ToolContext,'workspaceDestination'>): string | undefined {
   const destination = context.workspaceDestination?.();
   if (destination?.provider !== 'ollama' || !destination.model || destination.model.length > 256
     || ambiguousTitle.test(destination.model)) return;

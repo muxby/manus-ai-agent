@@ -14,6 +14,24 @@ export function requestedNoteDigitsField(objective: string): string | undefined 
   return field;
 }
 
+// Explicit app-side lookup is a different request from asking the model to
+// report a field. Never select it based on model output or a failed report.
+export function requestedLocalNoteDigitsField(objective: string): string | undefined {
+  const match = /^(?:please[ \t]+)?look[ \t]+up[ \t]+the[ \t]+exact[ \t]+([A-Za-z][A-Za-z0-9 -]{0,63})[ \t]+locally[ \t]+without[ \t]+model[ \t]+reporting\.[ \t\r\n]+(?:reply|answer|respond|return)[ \t]+(?:with[ \t]+only|only[ \t]+with|only)[ \t]+(?:the[ \t]+)?digits[.!]?[ \t]*$/i.exec(objective.trim());
+  const field = match?.[1].trim().replace(/[ \t]+/g, ' ');
+  return field && !/\b(?:and|or|then|also|afterwards?|next|both)\b/i.test(field) ? field : undefined;
+}
+
+// A model's words are not a provenance marker. Require the exact persisted
+// assistant/private/source/literal shape before displaying a verified badge.
+export function hasVerifiedLocalNoteLookupSource(
+  role: unknown, source: unknown, privateNoteTask: unknown, content: unknown,
+): boolean {
+  return role === 'assistant' && source === 'verified-note-lookup' && privateNoteTask === true
+    && typeof content === 'string' && content.length >= 1 && content.length <= 32
+    && !/[^0-9]/.test(content);
+}
+
 export const noteDigitsUnavailable = 'The approved note does not contain one unambiguous literal value for the requested digit field. No verified answer was produced.';
 export const noteDigitsMismatch = 'The model did not accurately report the requested digit field from the approved note. No verified answer was produced.';
 
@@ -30,9 +48,7 @@ export function noteDigitsSchema() {
   return { anyOf: [{type:'string'}, {type:'null'}] };
 }
 
-export function noteDigitsReport(objective:string, output:unknown): NoteDigitsReport | undefined {
-  const field = requestedNoteDigitsField(objective);
-  if (!field) return;
+function extractNoteDigits(field:string, output:unknown, standalone:boolean): NoteDigitsReport {
   if (!output || typeof output !== 'object' || Object.keys(output).length !== 2
     || !Object.hasOwn(output, 'title') || !Object.hasOwn(output, 'text')
     || !('title' in output) || typeof output.title !== 'string'
@@ -52,9 +68,26 @@ export function noteDigitsReport(objective:string, output:unknown): NoteDigitsRe
   // previous, etc.), signs, decimals and grouped/compound values do not match.
   const line = new RegExp('(?:^|[\\r\\n]|[.!?][ \\t]+)[ \\t]*(?:[-*][ \\t]+)?(?:the[ \\t]+)?(?:private[ \\t]+)?'
     +label+'(?![A-Za-z0-9_-])[ \\t]*(?:is[ \\t]+|[:=][ \\t]*)([0-9]{1,32})(?=[ \\t]*(?:[.!?;](?![0-9])|\\r?\\n|$))', 'gi');
-  const matches = [...output.text.matchAll(line)];
+  // An app-verified value is restricted further to a complete standalone
+  // line. Trailing words, qualifiers, suffixes and compound values are not
+  // silently interpreted by the app.
+  const standaloneLine = new RegExp('^[ \\t]*(?:[-*][ \\t]+)?(?:the[ \\t]+)?(?:private[ \\t]+)?'
+    +label+'(?![A-Za-z0-9_-])[ \\t]*(?:is[ \\t]+|[:=][ \\t]*)([0-9]{1,32})[ \\t]*[.!?]?[ \\t]*$', 'gim');
+  const matches = [...output.text.matchAll(standalone ? standaloneLine : line)];
   if (matches.length !== 1) throw Error(noteDigitsUnavailable);
   return {field, observation:Object.freeze({title:output.title,text:output.text}), expected:matches[0][1]};
+}
+
+export function noteDigitsReport(objective:string, output:unknown): NoteDigitsReport | undefined {
+  const field = requestedNoteDigitsField(objective);
+  return field ? extractNoteDigits(field,output,false) : undefined;
+}
+
+// Called only after an actual one-time approved read, and only when the
+// user explicitly requested a local lookup rather than a model report.
+export function verifiedLocalNoteDigits(objective:string, output:unknown): string | undefined {
+  const field = requestedLocalNoteDigitsField(objective);
+  return field ? extractNoteDigits(field,output,true).expected : undefined;
 }
 
 // The approved observation is the only source for this tool-free report.

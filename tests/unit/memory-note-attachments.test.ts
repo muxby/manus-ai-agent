@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Agent } from '../../src/agent-core/agent';
 import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, noteDigitsSchema,
-  noteDigitsUnavailable, requestedNoteDigitsField } from '../../src/agent-core/noteDigitsReport';
+  noteDigitsUnavailable, requestedNoteDigitsField, requestedLocalNoteDigitsField, verifiedLocalNoteDigits, hasVerifiedLocalNoteLookupSource } from '../../src/agent-core/noteDigitsReport';
+import { snapshotTranscript, transcriptText } from '../../src/lib/sessionTranscriptExport';
 import type { ChatOptions } from '../../src/agent-core/os';
 import { collectSessionHistory, conversationScope } from '../../src/agent-core/sessionHistory';
 import { buildSessionIndexContent, normalizeAgentEvent, summarizeTranscript, type TranscriptMessage } from '../../src/store/useTranscriptStore';
@@ -60,7 +61,7 @@ describe('explicit memory-note capability',()=>{
     const chat=vi.fn(async function*(){yield {type:'text' as const,text:'Action: Utility.wordCount\\nAction Input: {"text":"wrong task"}'};});
     const events:AgentEvent[]=[];
     const agent=new Agent({chat},globalRegistry,null,event=>events.push(event));
-    for(const objective of ['Use Memory.readNote on the selected note.', 'Please call Memory.readNote', 'Use Memory.readNote.', 'Run memory.readnote to read it.']){
+    for(const objective of ['Use Memory.readNote on the selected note.', 'Please call Memory.readNote', 'Use Memory.readNote.', 'Run memory.readnote to read it.', 'Look up the exact ticket number locally without model reporting. Reply with only the digits.']){
       expect(requestsMemoryNote(objective)).toBe(true);
       await expect(agent.run(objective,context({memoryNoteTaskId:undefined}))).rejects.toThrow(memoryNoteSelectionRequired);
     }
@@ -246,6 +247,147 @@ describe('explicit memory-note capability',()=>{
       expect(events.some(event=>event.type==='final_answer')).toBe(false);
       expect(agent.getMemory().length).toBe(0);
     });
+
+  const exactLocalObjective='Look up the exact invoice reference locally without model reporting. Reply with only the digits.';
+
+  it('opts into exact local reporting only from a standalone explicit objective and a unique literal line',()=>{
+    const note={title:'Invoice',text:'Date: 2027.\nInvoice reference: 001234.'};
+    expect(requestedLocalNoteDigitsField(exactLocalObjective)).toBe('invoice reference');
+    expect(verifiedLocalNoteDigits(exactLocalObjective,note)).toBe('001234');
+    expect(verifiedLocalNoteDigits(exactLocalObjective,{title:'Invoice',text:'The private invoice reference is 00012.'})).toBe('00012');
+    expect(noteDigitsReport(exactLocalObjective,note)).toBeUndefined();
+    for(const objective of [
+      'What is the exact invoice reference? Reply with only the digits.',
+      '"'+exactLocalObjective+'"',
+      'Explain '+exactLocalObjective,
+      exactLocalObjective+' Also calculate tax.',
+      'Look up the exact invoice reference and total locally without model reporting. Reply with only the digits.',
+    ]) expect(verifiedLocalNoteDigits(objective,note)).toBeUndefined();
+    for(const text of [
+      'Invoice reference: 123.foo',
+      'Invoice reference: 123; invalid.',
+      'Invoice reference: 123 blah',
+      'Invoice reference: 123. Invoice reference: 234.',
+      'Invoice reference: 123.45',
+      'Invoice reference: 1,234',
+      'Invoice reference: -123',
+      'Old invoice reference: 123',
+      'Invoice reference: 123\nPrevious invoice reference: 234',
+      'Invoice reference: '+'9'.repeat(33),
+      'Another number: 123',
+    ]) expect(()=>verifiedLocalNoteDigits(exactLocalObjective,{title:'Invoice',text})).toThrow(noteDigitsUnavailable);
+  });
+
+  it('uses a genuine tool-proposal path but app-verifies the explicitly requested local literal, without a second provider request',async()=>{
+    const text='Invoice reference: 001234.\nOther sensitive note text.';
+    const {id,note}=stage(text,'Synthetic invoice');
+    const events:AgentEvent[]=[];
+    const messages:Message[][]=[];
+    const chat=vi.fn(async function*(incoming:Message[]){
+      messages.push(incoming);
+      yield {type:'text' as const,text:messages.length===1
+        ? 'Action: Memory.readNote\nAction Input: '+JSON.stringify({id})
+        : 'Final Answer: Ordinary follow-up.'};
+    });
+    let prompts=0;
+    permissionManager.on('request',(request,respond)=>{
+      prompts++;
+      expect(request.onceOnly).toBe(true);
+      expect(request.preview).toMatchObject({kind:'note',content:text});
+      expect(request.actionDescription).toContain('Synthetic invoice');
+      expect(request.actionDescription).toContain('ollama/fixture (http://127.0.0.1:11434)');
+      expect(request.actionDescription).toContain('note text will not be sent back to the model');
+      respond({granted:true,scope:'once'});
+    });
+    const agent=new Agent({chat},globalRegistry,null,event=>events.push(event));
+    await expect(agent.run(exactLocalObjective,context())).resolves.toBe('001234');
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(prompts).toBe(1);
+    expect(messages[0]).not.toContain(text);
+    for(const hidden of ['001234',text,note.title,note.id]) expect(JSON.stringify(messages[0])).not.toContain(hidden);
+    expect(events.filter(e=>e.type==='tool_call')).toHaveLength(1);
+    expect(events.filter(e=>e.type==='tool_result')).toEqual([expect.objectContaining({success:true,output:'Private note-task result withheld from activity log.'})]);
+    expect(events.filter(e=>e.type==='final_answer')).toEqual([expect.objectContaining({
+      content:'001234',privateNoteTask:true,conversationScope:undefined,answerSource:'verified-note-lookup',
+    })]);
+    expect(JSON.stringify(events.filter(e=>e.type!=='final_answer'))).not.toContain('001234');
+    expect(JSON.stringify(await auditService.getLogs())).not.toContain('001234');
+    expect(agent.getMemory().length).toBe(0);
+    await agent.run('Ordinary follow-up.',context({memoryNoteTaskId:undefined,runId:'ordinary'}));
+    for(const hidden of ['001234',text,note.title,note.id,id,'Memory.readNote']) {
+      // A global registry may still describe the unavailable tool elsewhere,
+      // but the offered schema for this unrelated run must not include it.
+      expect(JSON.stringify(messages[1])).not.toContain(hidden);
+    }
+  });
+
+  it.each(['denied','ambiguous','revoked','edited','deleted','recipient changed','stopped'] as const)(
+    'does not publish a verified local result after %s',async(scenario)=>{
+      const {id,note}=stage(scenario==='ambiguous'?'Invoice reference: 12\nInvoice reference: 34':'Invoice reference: 001234.');
+      const aborter=new AbortController();
+      let recipient=local;
+      let prompts=0;
+      const events:AgentEvent[]=[];
+      const chat=vi.fn(async function*(){yield {type:'text' as const,text:'Action: Memory.readNote\nAction Input: '+JSON.stringify({id})};});
+      permissionManager.on('request',(_r,respond)=>{
+        prompts++;respond({granted:scenario!=='denied',scope:'once'});
+      });
+      const agent=new Agent({chat},globalRegistry,null,event=>{
+        events.push(event);
+        if(event.type!=='tool_result'||!event.success)return;
+        if(scenario==='revoked')revokeTaskMemoryNote(sessionId,taskId,id);
+        if(scenario==='edited')useWorkspaceIndexStore.getState().saveMemoryNote(title,'Invoice reference: 9876.',note.id);
+        if(scenario==='deleted')useWorkspaceIndexStore.getState().removeMemoryNote(note.id);
+        if(scenario==='recipient changed')recipient={...local,endpoint:'http://127.0.0.1:11435'};
+        if(scenario==='stopped')aborter.abort();
+      });
+      const promise=agent.run(exactLocalObjective,context({signal:aborter.signal,workspaceDestination:()=>recipient}));
+      if(scenario==='denied')await expect(promise).resolves.toContain('Permission not granted');
+      else await expect(promise).rejects.toThrow();
+      expect(chat).toHaveBeenCalledTimes(1);
+      expect(prompts).toBe(1);
+      expect(events.some(e=>e.type==='final_answer')).toBe(false);
+      expect(agent.getMemory().length).toBe(0);
+  });
+
+  it('requires the exact assistant/private/source and literal digit shape before using local provenance',()=>{
+    const source='verified-note-lookup';
+    for(const digits of ['0','001234','9'.repeat(32)])
+      expect(hasVerifiedLocalNoteLookupSource('assistant',source,true,digits)).toBe(true);
+    for(const role of ['user','system','tool',undefined])
+      expect(hasVerifiedLocalNoteLookupSource(role,source,true,'001234')).toBe(false);
+    for(const marker of ['agent','diagnostic','local result',undefined])
+      expect(hasVerifiedLocalNoteLookupSource('assistant',marker,true,'001234')).toBe(false);
+    for(const priv of [false,undefined,1,'true'])
+      expect(hasVerifiedLocalNoteLookupSource('assistant',source,priv,'001234')).toBe(false);
+    for(const invalid of ['', '001234\n',' 001234','001234 ', '1.2','١٢٣','１２３','9'.repeat(33),1234,null])
+      expect(hasVerifiedLocalNoteLookupSource('assistant',source,true,invalid)).toBe(false);
+    for(const invalid of ['001234\n','Verified local note lookup · not model-generated','9'.repeat(33)]) {
+      const event=normalizeAgentEvent({type:'final_answer',content:invalid,privateNoteTask:true,answerSource:source},sessionId);
+      expect(event.label).toBe('Final Answer');
+      expect(event.detail).toBe('Private note-task answer kept in the conversation.');
+    }
+    expect(normalizeAgentEvent({type:'final_answer',content:'001234',answerSource:source},sessionId).label).toBe('Final Answer');
+  });
+
+  it('keeps local verification provenance in explicit exports while excluding the digits from background context',()=>{
+    const event=normalizeAgentEvent({type:'final_answer',content:'001234',privateNoteTask:true,answerSource:'verified-note-lookup'},sessionId);
+    expect(event.label).toBe('Verified local note lookup');
+    const user:TranscriptMessage={id:'private-user',role:'user',source:'composer',content:exactLocalObjective,timestamp:1,taskId,privateNoteTask:true};
+    const assistant:TranscriptMessage={id:'private-result',role:'assistant',source:'verified-note-lookup',content:'001234',timestamp:2,taskId,privateNoteTask:true};
+    const session={id:sessionId,title:'Selected note',status:'completed' as const,timestamp:3,tags:[]};
+    const snap=snapshotTranscript(session,[user,assistant]);
+    expect(snap.messages[1]).toMatchObject({content:'001234',source:'verified-note-lookup'});
+    expect(transcriptText(snap,'json')).toContain('"source": "verified-note-lookup"');
+    for(const format of ['markdown','csv','html','pdf'] as const) {
+      const output=transcriptText(snap,format);
+      expect(output).toContain('Verified local note lookup (not model-generated)');
+      expect(output).toContain('001234');
+    }
+    expect(event.detail).not.toContain('001234');
+    expect(buildSessionIndexContent('001234',[user,assistant],[event])).not.toContain('001234');
+    expect(collectSessionHistory({[sessionId]:[user,assistant]},sessionId,'next',conversationScope([{provider:'ollama',model:'fixture',baseUrl:local.endpoint}]))).toEqual([]);
+  });
 
   it('cannot finish a selected-note task without a verified approved read',async()=>{
     stage();

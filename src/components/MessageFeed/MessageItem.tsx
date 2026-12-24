@@ -4,12 +4,15 @@ import ReactMarkdown from 'react-markdown';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
+import { hasVerifiedLocalNoteLookupSource } from '../../agent-core/noteDigitsReport';
 
 interface MessageItemProps {
   message: {
     role: 'user' | 'assistant';
     content: string;
     timestamp: number;
+    source?: import('../../store/useTranscriptStore').TranscriptMessage['source'];
+    privateNoteTask?: true;
   };
 }
 
@@ -27,6 +30,11 @@ export const MessageItem: React.FC<MessageItemProps> = ({ message }) => {
       >
         {isUser ? (
           <p className="whitespace-pre-wrap">{message.content}</p>
+        ) : hasVerifiedLocalNoteLookupSource(message.role,message.source,message.privateNoteTask,message.content) ? (
+          <div>
+            <div className="text-xs text-text-tertiary mb-2">Verified local note lookup · not model-generated</div>
+            <p className="font-mono whitespace-pre-wrap select-text">{message.content}</p>
+          </div>
         ) : (
           <div className="prose prose-invert prose-sm max-w-none">
             <ReactMarkdown
