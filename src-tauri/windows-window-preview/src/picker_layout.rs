@@ -4,6 +4,66 @@ pub(crate) const LIST_ID: u16 = 2001;
 pub(crate) const SNAPSHOT_ID: u16 = 1; // IDOK
 pub(crate) const CANCEL_ID: u16 = 2; // IDCANCEL
 pub(crate) const MAX_CHOICES: usize = 20;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CatalogFailure {
+    InvalidLabel,
+    AmbiguousLabel,
+    TooMany,
+}
+
+impl CatalogFailure {
+    pub(crate) fn notice(self) -> &'static str {
+        match self {
+            Self::InvalidLabel => "An eligible window title could not be displayed safely. Close or rename that window and try again.",
+            Self::AmbiguousLabel => "Windows found indistinguishable window labels. Close or rename one and try again.",
+            Self::TooMany => "Too many eligible application windows are open. Close some and try again.",
+        }
+    }
+}
+
+// Use the actual displayed text, not raw titles or HWNDs, when detecting
+// ambiguity. Invisible/bidi formatting is removed, whitespace normalized,
+// and the original display bound retained. Never choose between duplicates.
+fn consent_label(raw: &str, bounds: [i32; 4]) -> Option<String> {
+    let clean: String = raw.chars().filter(|c| {
+        !c.is_control()
+            && !matches!(c, '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{180e}'
+                | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    }).collect();
+    let normalized = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title: String = normalized.chars().take(105).collect();
+    let title = title.trim_end();
+    if title.is_empty() {
+        return None;
+    }
+    let [x, y, right, bottom] = bounds;
+    let width = right.checked_sub(x).filter(|n| *n > 0)?;
+    let height = bottom.checked_sub(y).filter(|n| *n > 0)?;
+    Some(format!("{}  ({} × {}, position {}, {})", title, width, height, x, y))
+}
+
+/// Validate the whole bounded catalogue before opening a native picker.
+/// Refuse overflow as well as equal labels: truncating the *list* would
+/// conceal a possible duplicate outside the visible options.
+pub(crate) fn verified_catalog_labels<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, [i32; 4])>,
+) -> Result<Vec<String>, CatalogFailure> {
+    let mut labels = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (title, bounds) in candidates {
+        if labels.len() == MAX_CHOICES {
+            return Err(CatalogFailure::TooMany);
+        }
+        let label = consent_label(title, bounds).ok_or(CatalogFailure::InvalidLabel)?;
+        if !seen.insert(label.clone()) {
+            return Err(CatalogFailure::AmbiguousLabel);
+        }
+        labels.push(label);
+    }
+    Ok(labels)
+}
+
 const CANCELLED: isize = 1;
 const UNSELECTED: isize = 2;
 const INVALID: isize = 3;
@@ -181,6 +241,57 @@ impl DialogTemplate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_rejects_exact_sanitized_whitespace_and_truncated_collisions() {
+        let bounds = [5, 10, 115, 90];
+        for (first, second) in [
+            ("Target", "Target"),
+            ("Target", "Target\u{200b}\u{202e}"),
+            ("Target", "  Target  "),
+            ("Project Name", "Project\u{00a0}Name"),
+        ] {
+            assert_eq!(
+                verified_catalog_labels([(first, bounds), (second, bounds)]),
+                Err(CatalogFailure::AmbiguousLabel)
+            );
+        }
+        let prefix = "A".repeat(105);
+        let a = format!("{prefix} one");
+        let b = format!("{prefix} two");
+        assert_eq!(
+            verified_catalog_labels([(a.as_str(), bounds), (b.as_str(), bounds)]),
+            Err(CatalogFailure::AmbiguousLabel)
+        );
+    }
+
+    #[test]
+    fn catalog_displays_distinct_labels_in_original_row_order() {
+        let labels = verified_catalog_labels([
+            (" Target  ", [-20, 15, 80, 65]),
+            ("Target", [90, 15, 190, 65]),
+            ("Other", [-20, 15, 80, 65]),
+        ]).unwrap();
+        assert_eq!(labels.iter().map(String::as_str).collect::<Vec<_>>(), vec![
+            "Target  (100 × 50, position -20, 15)",
+            "Target  (100 × 50, position 90, 15)",
+            "Other  (100 × 50, position -20, 15)",
+        ]);
+    }
+
+    #[test]
+    fn catalog_rejects_invisible_title_bad_geometry_and_more_than_max_choices() {
+        let bounds = [0, 0, 60, 60];
+        for title in ["", " \u{200b}\u{2060} ", "\r\n\u{feff}"] {
+            assert_eq!(verified_catalog_labels([(title, bounds)]), Err(CatalogFailure::InvalidLabel));
+        }
+        for bad in [[0, 0, 0, 1], [5, 4, 4, 6], [i32::MIN, 0, i32::MAX, 1]] {
+            assert_eq!(verified_catalog_labels([("Target", bad)]), Err(CatalogFailure::InvalidLabel));
+        }
+        let choices = || (0..=MAX_CHOICES).map(|n| ("Target", [n as i32, 0, n as i32 + 60, 60]));
+        assert_eq!(verified_catalog_labels(choices().take(MAX_CHOICES)).unwrap().len(), MAX_CHOICES);
+        assert_eq!(verified_catalog_labels(choices()), Err(CatalogFailure::TooMany));
+    }
 
     #[test]
     fn cancel_empty_invalid_and_selected_results_are_disjoint() {

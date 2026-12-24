@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertTriangle } from 'lucide-react';
 
@@ -35,11 +35,16 @@ export const PromptDialog: React.FC<{
   label?: string;
   initialValue?: string;
   confirmLabel?: string;
+  validateValue?: (value:string)=>string|undefined;
+  error?:string;
   onConfirm: (value: string) => void;
   onCancel: () => void;
-}> = ({ open, title, label, initialValue = '', confirmLabel = 'Save', onConfirm, onCancel }) => {
+}> = ({ open, title, label, initialValue = '', confirmLabel = 'Save', validateValue, error, onConfirm, onCancel }) => {
   const [value, setValue] = useState(initialValue);
   const inputRef = useRef<HTMLInputElement>(null);
+  const errorId=useId();
+  const validationError=validateValue?.(value);
+  const shownError=validationError||error;
 
   useEffect(() => {
     if (open) setValue(initialValue);
@@ -53,7 +58,7 @@ export const PromptDialog: React.FC<{
 
   const submit = () => {
     const trimmed = value.trim();
-    if (!trimmed) return;
+    if (!trimmed || validationError) return;
     onConfirm(trimmed);
   };
 
@@ -82,6 +87,9 @@ export const PromptDialog: React.FC<{
               {label && <p className="mt-1 text-xs text-text-tertiary">{label}</p>}
               <input
                 ref={inputRef}
+                aria-label={label||title}
+                aria-invalid={!!shownError}
+                aria-describedby={shownError?errorId:undefined}
                 value={value}
                 onChange={(event) => setValue(event.target.value)}
                 onKeyDown={(event) => {
@@ -92,6 +100,7 @@ export const PromptDialog: React.FC<{
                 }}
                 className="mt-4 w-full rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-sm text-text-primary outline-none transition-colors focus:border-accent-purple/50"
               />
+              {shownError&&<p id={errorId} role="alert" className="mt-2 text-xs text-red-400">{shownError}</p>}
             </div>
             <div className="mt-5 flex items-center justify-end gap-2 border-t border-border-subtle px-5 py-4">
               <button
@@ -103,7 +112,7 @@ export const PromptDialog: React.FC<{
               </button>
               <button
                 onClick={submit}
-                disabled={!value.trim()}
+                disabled={!value.trim() || !!validationError}
                 className="rounded-lg bg-accent-purple px-3 py-1.5 text-xs font-semibold text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-40"
                 type="button"
               >

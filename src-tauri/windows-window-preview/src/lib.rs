@@ -150,19 +150,6 @@ fn identity(window: Window) -> Option<WindowIdentity> {
     })
 }
 
-fn safe_label(target: &WindowIdentity) -> String {
-    let title: String = target
-        .title
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
-        .take(105)
-        .collect();
-    let [x, y, right, bottom] = target.bounds;
-    // Geometry distinguishes windows with the same title; native list text
-    // is not an accelerator, markup or model input.
-    format!("{}  ({} × {}, position {}, {})", title, right - x, bottom - y, x, y)
-}
-
 /// Opaque, consumed selection; constructible only by the native modal.
 pub struct Selection(WindowIdentity);
 
@@ -201,13 +188,15 @@ pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection
         .map_err(|_| "Windows could not list application windows for this picker.")?
         .into_iter()
         .filter_map(identity)
-        .take(picker_layout::MAX_CHOICES)
+        .take(picker_layout::MAX_CHOICES + 1)
         .collect();
     if candidates.is_empty() {
         return Err("No visible eligible application window is open.");
     }
 
-    let labels = candidates.iter().map(safe_label).collect::<Vec<_>>();
+    let labels = picker_layout::verified_catalog_labels(
+        candidates.iter().map(|target| (target.title.as_str(), target.bounds)),
+    ).map_err(|reason| reason.notice())?;
     verify_foreground_owner(owner)?;
     match picker::choose_index(owner, &labels) {
         picker_layout::PickerResult::Cancelled => Ok(None),
@@ -316,6 +305,15 @@ fn encode_frame(frame: &mut Frame) -> FrameResult {
     Ok(png)
 }
 
+fn discard_frame(result: FrameResult, reason: &'static str) -> FrameResult {
+    // Do not keep a captured result on refusal. Clearing this owned buffer
+    // is best effort; OS/allocator/decoder copies are not claimed to be erased.
+    if let Ok(mut png) = result {
+        png.fill(0);
+    }
+    Err(reason)
+}
+
 /// Blocking, single-use. Always requests the OS border. Does not capture a
 /// monitor or try to restore, activate or manipulate the selected application.
 pub fn capture_once(selection: Selection, reservation: Reservation<'_>) -> FrameResult {
@@ -341,10 +339,10 @@ pub fn capture_once(selection: Selection, reservation: Reservation<'_>) -> Frame
         // The capture library can return before joining its worker on error.
         // Discard any pixels and refuse further capture until process exit.
         reservation.shutdown_unconfirmed();
-        return Err(RESTART_MESSAGE);
+        return discard_frame(result, RESTART_MESSAGE);
     }
     if identity(window).as_ref() != Some(&selected) {
-        return Err(CHANGED);
+        return discard_frame(result, CHANGED);
     }
     result
 }

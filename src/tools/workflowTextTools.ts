@@ -1,5 +1,6 @@
 import type { Tool } from './types';
 import { SlugifyTool, WordCountTool } from './utilities';
+import { keepWorkflowMatchingLines, MAX_WORKFLOW_LITERAL, validWorkflowLiteral } from '../lib/workflowLiteral';
 
 export const MAX_WORKFLOW_INPUT = 8_192;
 
@@ -59,6 +60,26 @@ const DeduplicateLinesTool: Tool = {
   },
 };
 
+const FilterLinesTool: Tool = {
+  name: 'Workflow.filterLines',
+  category: 'System',
+  description: 'Keep lines containing an exact case-sensitive literal; preserve their order and whitespace, normalize line breaks to LF.',
+  requiresConfirmation: true,
+  isDestructive: false,
+  schema: {
+    type: 'object',
+    properties: {
+      text: { type: 'string', maxLength: MAX_WORKFLOW_INPUT },
+      literal: { type: 'string', minLength: 1, maxLength: MAX_WORKFLOW_LITERAL },
+    },
+    required: ['text', 'literal'],
+    additionalProperties: false,
+  },
+  async execute(input: { text: string; literal: string }) {
+    return { success: true, output: keepWorkflowMatchingLines(input.text, input.literal), duration_ms: 0 };
+  },
+};
+
 const JoinTextTool: Tool = {
   name: 'Workflow.joinText',
   category: 'System',
@@ -79,7 +100,7 @@ const JoinTextTool: Tool = {
   },
 };
 
-type WorkflowTextInput = Readonly<{ text: string }> | Readonly<{ first: string; second: string }>;
+type WorkflowTextInput = Readonly<{ text: string }> | Readonly<{ text: string; literal: string }> | Readonly<{ first: string; second: string }>;
 
 // Resolve the exact bounded shape for the fixed manual tool, then own a
 // snapshot. Permission waits must not allow an input object to be changed.
@@ -99,6 +120,11 @@ export function prepareWorkflowTextInput(name: string, input: unknown): Workflow
     return Object.freeze({ first, second });
   }
   const text = field('text');
+  if (name === FilterLinesTool.name) {
+    const literal = field('literal');
+    if (keys.length !== 2 || text === undefined || !validWorkflowLiteral(literal)) return undefined;
+    return Object.freeze({ text, literal });
+  }
   if (keys.length !== 1 || text === undefined) return undefined;
   return Object.freeze({ text });
 }
@@ -110,6 +136,8 @@ const work = [
     action: 'trim each line and remove blank lines from this workflow’s text locally, using LF line breaks' },
   { tool: DeduplicateLinesTool, label: 'Remove duplicate lines', permission: 'workflow:deduplicate-lines',
     action: 'remove exact duplicate lines from this workflow’s text locally, preserving first occurrence and order; case and whitespace matter, including blank lines' },
+  { tool: FilterLinesTool, label: 'Keep matching lines', permission: 'workflow:filter-lines',
+    action: 'keep only lines containing the configured exact case-sensitive literal locally, preserving line order and spaces' },
   { tool: SlugifyTool, label: 'Create slug', permission: 'workflow:slugify',
     action: 'create a slug from this workflow’s text locally' },
   { tool: JoinTextTool, label: 'Join text', permission: 'workflow:join-text',

@@ -21,7 +21,7 @@ jobs:
        github.event.pull_request.draft == true &&
        github.event.pull_request.head.repo.id == github.event.repository.id &&
        (github.event.pull_request.head.ref == 'manus-sprint-native-capture-v3-20261223' ||
-        (github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-sprint-attachment-workflow-usage-20261224')))
+        (github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.pull_request.base.ref == 'main' && (github.event.pull_request.head.ref == 'manus-sprint-attachment-workflow-usage-20261224' || github.event.pull_request.head.ref == 'manus-sprint-local-experience-20261224'))))
     runs-on: windows-2025
     timeout-minutes: 75
     env:
@@ -46,7 +46,7 @@ jobs:
                 $pr.head.repo.id -ne $event.repository.id -or
                 ($pr.head.ref -cne 'manus-sprint-native-capture-v3-20261223' -and
                  ($event.action -cne 'opened' -or $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
-                  $pr.base.ref -cne 'main' -or $pr.head.ref -cne 'manus-sprint-attachment-workflow-usage-20261224'))) {
+                  $pr.base.ref -cne 'main' -or ($pr.head.ref -cne 'manus-sprint-attachment-workflow-usage-20261224' -and $pr.head.ref -cne 'manus-sprint-local-experience-20261224')))) {
               throw 'This event is not the exact same-repository draft native-preview PR.'
             }
             $sha = $pr.head.sha
@@ -78,6 +78,16 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $file).Path,[ref]$tokens,[ref]$issues)
             if ($issues) { throw "PowerShell syntax error in ${file}: $($issues[0].Message)" }
           }
+      - name: Test isolated native catalogue and process gate logic
+        shell: powershell
+        run: |
+          foreach ($name in @('picker_layout','gate')) {
+            $exe = Join-Path $env:RUNNER_TEMP ("manus-" + $name + "-tests.exe")
+            rustc --edition=2021 --test "src-tauri/windows-window-preview/src/$name.rs" -o $exe
+            if ($LASTEXITCODE -ne 0) { throw 'Native preview pure test compilation failed.' }
+            & $exe
+            if ($LASTEXITCODE -ne 0) { throw 'Native preview pure policy tests failed.' }
+          }
       - name: Restore locked dependencies without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Package exact unsigned Windows candidate
@@ -85,7 +95,7 @@ jobs:
         run: |
           node -e 'const fs=require("node:fs"); fs.writeFileSync("ci-bundle.json", JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
           node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles nsis --config "$(pwd)/ci-bundle.json" -- --locked
-      - name: Exercise native consent, selected frame, and closed-target refusal
+      - name: Exercise native consent, selected frame, cleanup, stale and ambiguous refusal
         shell: powershell
         timeout-minutes: 8
         run: ./.github/scripts/windows-startup.ps1 -CaptureWindowPreview

@@ -68,7 +68,7 @@ export function WindowPreview() {
     try {
       const result = await (native ? takeNativeWindowPreview : takeWindowPreview)(controller.signal);
       if (controller.signal.aborted || !dialog.current?.open || !host.current) {
-        result.canvas.width = 0; return;
+        result.canvas.width = 0; result.canvas.height = 0; return;
       }
       frame.current = result;
       result.canvas.className = 'block max-h-[46vh] max-w-full';

@@ -34,10 +34,18 @@ export async function takeNativeWindowPreview(signal: AbortSignal): ReturnType<t
   if (!isWindowsNativePreviewHost()) throw new PreviewError('Native window capture is unavailable on this host.');
   signal.throwIfAborted();
   const release = claimWindowPreviewSlot();
+  let bytes: ArrayBuffer | undefined;
+  // Best effort disposal of the mutable IPC buffer only. This is not a
+  // claim to erase copies held by the host OS, decoder or JS allocator.
+  function discardBytes() {
+    if (bytes instanceof ArrayBuffer) {
+      try { new Uint8Array(bytes).fill(0); } catch { /* already detached */ }
+    }
+    bytes = undefined;
+  }
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     signal.throwIfAborted();
-    let bytes: ArrayBuffer;
     try {
       // The native picker has no caller-controlled coordinates, titles or HWNDs.
       bytes = await invoke<ArrayBuffer>('capture_native_window_preview');
@@ -49,22 +57,32 @@ export async function takeNativeWindowPreview(signal: AbortSignal): ReturnType<t
       throw new PreviewError('The host returned an invalid snapshot.');
     }
     if (!bytes.byteLength) throw new PreviewError('Window selection cancelled. Nothing was captured.');
-    const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    // Blob construction copies the bytes. Release the mutable IPC buffer
+    // immediately, including while asynchronous decoding is still pending.
+    const imageBlob = new Blob([bytes], { type: 'image/png' });
+    discardBytes();
+    const image = await createImageBitmap(imageBlob);
+    let canvas: HTMLCanvasElement | null = null;
     try {
       signal.throwIfAborted();
       const { width, height } = image;
       const size = previewSize(width, height);
       if (!size || size.width !== width || size.height !== height) throw new PreviewError('The host returned an invalid snapshot size.');
-      const canvas = document.createElement('canvas');
+      canvas = document.createElement('canvas');
       canvas.width = width; canvas.height = height;
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) throw new PreviewError('This host cannot display a preview.');
       ctx.drawImage(image, 0, 0);
+      signal.throwIfAborted();
       return { canvas, width, height };
+    } catch (error) {
+      if (canvas) { canvas.width = 0; canvas.height = 0; }
+      throw error;
     } finally {
       image.close();
     }
   } finally {
+    discardBytes();
     release();
   }
 }

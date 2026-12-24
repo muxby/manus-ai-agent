@@ -151,8 +151,8 @@ class MockBackendAdapter implements BackendAdapter {
     return '0.0.0-mock';
   }
 
-  async openExternalUrl(url: string): Promise<void> {
-    window.open(url, '_blank');
+  async openExternalUrl(_url: string): Promise<void> {
+    throw new Error('System browser requests are available only in the Manus desktop app.');
   }
 }
 

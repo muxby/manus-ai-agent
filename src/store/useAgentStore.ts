@@ -9,6 +9,9 @@ import { disconnectOutputFolder } from '../tools/workspace/output';
 import { sessionHasPendingTasks, useTaskQueueStore } from './useTaskQueueStore';
 import { useTranscriptStore } from './useTranscriptStore';
 import { useWorkspaceIndexStore } from './useWorkspaceIndexStore';
+import { emptyCopyTitle, validateSessionTitle, type RenameSessionResult } from '../lib/sessionPresentation';
+import { createSessionFolder, renameSessionFolder, removeSessionFolder, moveSessionToFolder, sanitizeSessionFolders,
+  type SessionFolder, type FolderId, type FolderResult, type FolderColor } from '../lib/sessionFolders';
 
 export interface AgentSession {
   id: string;
@@ -22,16 +25,23 @@ export interface AgentSession {
 interface AgentState {
   view: 'workspace' | 'settings' | 'plugins' | 'workflows' | 'history' | 'onboarding';
   sessions: AgentSession[];
+  sessionFolders: SessionFolder[];
   currentSessionId: string | null;
   status: 'idle' | 'thinking' | 'acting' | 'waiting';
   setView: (view: 'workspace' | 'settings' | 'plugins' | 'workflows' | 'history' | 'onboarding') => void;
   addSession: (session: AgentSession) => void;
   updateSession: (id: string, updates: Partial<AgentSession>) => void;
+  renameSession: (id:string,title:string) => RenameSessionResult;
+  copySessionLabels: (id:string) => string | undefined;
   updateSessionTags: (id: string, tags: string[]) => void;
   toggleSessionFavorite: (id: string) => void;
   deleteSession: (id: string) => 'deleted' | 'busy' | 'missing';
   setCurrentSession: (id: string) => void;
   updateStatus: (status: AgentState['status']) => void;
+  createFolder: (name:string,color:FolderColor)=>FolderResult;
+  renameFolder: (id:FolderId,name:string)=>FolderResult;
+  removeFolder: (id:FolderId)=>FolderResult;
+  moveSessionToFolder: (sessionId:string,folderId:FolderId|null)=>FolderResult;
 }
 
 export const useAgentStore = create<AgentState>()(
@@ -39,13 +49,50 @@ export const useAgentStore = create<AgentState>()(
     (set, get) => ({
       view: 'workspace',
       sessions: [],
+      sessionFolders: [],
       currentSessionId: null,
       status: 'idle',
       setView: (view) => set({ view }),
-      addSession: (session) => set((state) => ({ sessions: [session, ...state.sessions] })),
-      updateSession: (id, updates) => set((state) => ({
-        sessions: state.sessions.map(s => s.id === id ? { ...s, ...updates } : s)
-      })),
+      addSession: (session) => set(state => {
+        const sessions=[session,...state.sessions];
+        return {sessions,sessionFolders:sanitizeSessionFolders(state.sessionFolders,sessions)};
+      }),
+      updateSession: (id, updates) => set(state => {
+        const sessions=state.sessions.map(s => s.id === id ? {...s,...updates}:s);
+        return {sessions,sessionFolders:updates.id===undefined?state.sessionFolders:sanitizeSessionFolders(state.sessionFolders,sessions)};
+      }),
+      renameSession: (id,value) => {
+        const result=validateSessionTitle(value);
+        if(!result.ok)return result;
+        const matches=get().sessions.filter(session=>session.id===id);
+        if(matches.length!==1)return {ok:false,error:'The selected session is no longer uniquely available. Close this dialog and select a session again.'};
+        set(state=>({sessions:state.sessions.map(session=>session.id===id?{...session,title:result.title}:session)}));
+        // Update only the exact existing session index record, including
+        // when WorkspaceCanvas is not mounted. Never edit a note/file record.
+        const index=useWorkspaceIndexStore.getState();
+        const doc=index.documents.find(item=>item.id===`session:${id}`&&item.source==='session'&&item.sessionId===id);
+        if(doc&&doc.title!==result.title){
+          const {updatedAt:_,...fields}=doc;
+          index.upsertDocument({...fields,title:result.title});
+        }
+        return result;
+      },
+      copySessionLabels: id => {
+        const all=get().sessions;
+        const matches=all.filter(session=>session.id===id);
+        if(matches.length!==1)return;
+        const source=matches[0],now=Date.now();
+        // Same-millisecond copies still get distinct existing-format IDs.
+        let suffix=now;
+        const occupied=new Set(all.map(session=>session.id));
+        while(occupied.has(`session_${suffix}`))suffix++;
+        const newId=`session_${suffix}`;
+        set(state=>({sessions:[{
+          id:newId,title:emptyCopyTitle(source.title),status:'idle',timestamp:now,
+          tags:Array.isArray(source.tags)?[...source.tags]:undefined,favorite:false,
+        },...state.sessions]}));
+        return newId;
+      },
       updateSessionTags: (id, tags) => set((state) => ({
         sessions: state.sessions.map(s => s.id === id ? { ...s, tags } : s)
       })),
@@ -63,29 +110,52 @@ export const useAgentStore = create<AgentState>()(
         revokeSessionAttachments(id);
         revokeWorkspace(id);
         void disconnectOutputFolder(id).catch(() => { /* native selection also ends when the app exits */ });
-        set((state) => ({
-          sessions: state.sessions.filter(s => s.id !== id),
-          currentSessionId: state.currentSessionId === id ? null : state.currentSessionId,
-        }));
+        set(state => {
+          const sessions=state.sessions.filter(s=>s.id!==id);
+          return {sessions,sessionFolders:sanitizeSessionFolders(state.sessionFolders,sessions),
+            currentSessionId:state.currentSessionId===id?null:state.currentSessionId};
+        });
         return 'deleted';
       },
       setCurrentSession: (id) => set({ currentSessionId: id }),
       updateStatus: (status) => set({ status: status }),
+      createFolder: (name,color)=>{
+        const {sessionFolders,sessions}=get(),result=createSessionFolder(sessionFolders,sessions,name,color);
+        if(result.ok)set({sessionFolders:result.folders});
+        return result;
+      },
+      renameFolder: (id,name)=>{
+        const {sessionFolders,sessions}=get(),result=renameSessionFolder(sessionFolders,sessions,id,name);
+        if(result.ok)set({sessionFolders:result.folders});
+        return result;
+      },
+      removeFolder: id=>{
+        const {sessionFolders,sessions}=get(),result=removeSessionFolder(sessionFolders,sessions,id);
+        if(result.ok)set({sessionFolders:result.folders});
+        return result;
+      },
+      moveSessionToFolder: (sessionId,folderId)=>{
+        const {sessionFolders,sessions}=get(),result=moveSessionToFolder(sessionFolders,sessions,sessionId,folderId);
+        if(result.ok)set({sessionFolders:result.folders});
+        return result;
+      },
     }),
     {
       name: 'manus-agent-store',
       storage: createJSONStorage(() => localStorage),
       merge: (saved, current) => {
         const previous = saved as Partial<AgentState> | undefined;
+        const sessions=(Array.isArray(previous?.sessions)?previous.sessions:current.sessions)
+          .map(session=>session.status==='running'?{...session,status:'failed' as const}:session);
         return {
           ...current,
-          sessions: (Array.isArray(previous?.sessions) ? previous.sessions : current.sessions)
-            .map(session => session.status === 'running' ? { ...session, status: 'failed' } : session),
+          sessions,sessionFolders:sanitizeSessionFolders(previous?.sessionFolders,sessions),
           currentSessionId: typeof previous?.currentSessionId === 'string' ? previous.currentSessionId : null,
         };
       },
       partialize: (state) => ({
         sessions: state.sessions,
+        sessionFolders: sanitizeSessionFolders(state.sessionFolders,state.sessions),
         currentSessionId: state.currentSessionId,
       }),
     }

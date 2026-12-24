@@ -4,6 +4,7 @@
 
 mod agent_lifecycle;
 mod credential_scope;
+mod external_browser;
 mod native_window_preview;
 mod safe_archive;
 mod scoped_text;
@@ -707,8 +708,23 @@ fn get_app_version() -> String {
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
-    open::that(&url).map_err(|e| format!("Failed to open URL: {}", e))
+fn open_external_url(window: tauri::WebviewWindow, url: String) -> Result<(), String> {
+    let current = window.url().map_err(|_| "System browser request unavailable.")?;
+    let virtual_scheme = if cfg!(any(windows, target_os = "android")) {
+        let config = window.config().app.windows.iter().find(|config| config.label == "main")
+            .ok_or("System browser request unavailable.")?;
+        Some(if config.use_https_scheme { "https" } else { "http" })
+    } else { None };
+    if !external_browser::allow_invocation(window.label(),window.is_focused().unwrap_or(false),
+        current.scheme(),current.host_str(),current.port(),
+        !current.username().is_empty() || current.password().is_some(),virtual_scheme) {
+        return Err("System browser request unavailable.".into());
+    }
+    let address = external_browser::canonical_http_address(&url)?;
+    // Open the canonical HTTP(S) address in the default browser, not a path
+    // or arbitrary registered protocol. An OS acknowledgement does not
+    // confirm the external page loaded. Never echo raw URL/error details.
+    open::that(address).map_err(|_| "System browser request failed.".into())
 }
 
 // ─── Agent Commands ──────────────────────────────────────────────────

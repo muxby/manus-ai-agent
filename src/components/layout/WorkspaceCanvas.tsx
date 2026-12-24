@@ -71,6 +71,7 @@ import { encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '..
 import { composerTextOnly } from '../../agent-core/textOnly';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
+import { visibleSessionTitle } from '../../lib/sessionPresentation';
 import { VoiceInputButton } from '../voice/VoiceInputButton';
 import { ClipboardMonitor } from '../../agent-core/os/ClipboardMonitor';
 import { NotificationService } from '../../agent-core/os/NotificationService';
@@ -419,7 +420,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const transcriptEvents = activeSessionId ? eventsBySession[activeSessionId] || [] : [];
   const currentSummary = activeSessionId ? summariesBySession[activeSessionId] : undefined;
   const storeSession = sessions.find(item => item.id === currentSessionId);
-  const displayTitle = session?.title || storeSession?.title || 'New Session';
+  const displayTitle = visibleSessionTitle(currentSessionId,storeSession,session);
   const activeProfile = profiles.find((profile) => profile.id === activeProfileId) || profiles[0];
 
   useEffect(() => {
@@ -921,7 +922,7 @@ ${objective}` +
     id: m.id ?? `persist-${i}`,
     role: (m.role === 'system' || m.role === 'tool' ? 'assistant' : m.role) as 'user' | 'assistant',
     content: m.content,
-    timestamp: m.timestamp ?? m.created_at ?? Date.now(),
+    timestamp: m.created_at,
   }));
   const mappedMessages = Array.from(
     new Map(
@@ -940,10 +941,9 @@ ${objective}` +
       <div className="h-14 border-b border-border-subtle flex items-center justify-between px-6 bg-bg-primary/50 backdrop-blur-xl z-20">
         <div className="flex items-center gap-4">
           <div className="group relative">
-            <h2 className="text-sm font-semibold text-text-primary cursor-text select-none">
+            <h2 className="text-sm font-semibold text-text-primary select-none" title={displayTitle}>
               {displayTitle}
             </h2>
-            <div className="absolute -bottom-1 left-0 w-0 h-[1px] bg-accent-purple transition-all group-hover:w-full" />
           </div>
           <div className="flex items-center gap-1">
             {flags.enableActivityDashboard && (
