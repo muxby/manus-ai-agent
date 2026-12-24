@@ -8,7 +8,7 @@ const saved = {provider:'ollama', model:'qwen2.5:1.5b', baseUrl:first};
 describe('onboarding model draft', () => {
   it('restores saved local model and exact scoped endpoint but does not call it verified', () => {
     expect(wizardModelDraft(saved,{ollama:first+'/'})).toEqual({
-      provider:'ollama',baseUrl:first+'/',cloudModel:'',
+      provider:'ollama',baseUrl:first,cloudModel:'',
       localChoice:{name:saved.model,endpoint:first,kind:'saved'},
     });
     expect(wizardModelDraft({...saved,baseUrl:undefined},{ollama:first}).localChoice)
@@ -44,6 +44,31 @@ describe('onboarding model draft', () => {
     expect(wizardModelDraft(saved,{ollama:second}).localChoice).toBeUndefined();
     expect(()=>wizardEndpoint('ollama','https://remote.invalid')).toThrow(/loopback/);
     expect(()=>wizardEndpoint('openai',first)).toThrow(/official provider/);
+  });
+  it('hides unsafe stored primary/scoped endpoint text and requires deliberate repair, not automatic default',()=>{
+    const canary='SYNTHETIC_PRIVATE_WIZARD_URL_CANARY';
+    const invalidCloud='https://fixture:'+canary+'@api.openai.com/v1';
+    const invalidLocal='http://fixture:'+canary+'@localhost:11434';
+    const rows=[
+      wizardModelDraft({provider:'openai',model:'fixture-model',baseUrl:invalidCloud},{}),
+      wizardModelDraft({provider:'openai',model:'fixture-model',baseUrl:'https://api.openai.com/v1'},{openai:invalidCloud}),
+      wizardModelDraft({...saved,baseUrl:invalidLocal},{}),
+      wizardModelDraft(saved,{ollama:invalidLocal}),
+      wizardModelDraft({...saved,baseUrl:{private:canary}},{}),
+      wizardModelDraft(saved,{ollama:{private:canary}}),
+    ];
+    for(const row of rows){
+      expect(row).toMatchObject({baseUrl:'',requiresExplicitEndpoint:true});
+      expect(row.localChoice).toBeUndefined(); expect(JSON.stringify(row)).not.toContain(canary);
+      expect(()=>wizardEndpoint(row.provider,row.baseUrl,row.requiresExplicitEndpoint)).toThrow(/explicitly choose the default/);
+      const chosen=defaultWizardAccessPoint(row.provider);
+      expect(wizardEndpoint(row.provider,chosen,row.requiresExplicitEndpoint)).toBe(chosen);
+    }
+  });
+  it('preserves a safe unbound selected loopback draft when the scoped setting is empty',()=>{
+    const draft=wizardModelDraft(saved,{ollama:''});
+    expect(draft.baseUrl).toBe(first);expect(draft.localChoice).toEqual({name:saved.model,endpoint:first,kind:'saved'});
+    expect(draft.requiresExplicitEndpoint).toBeUndefined();
   });
   it.each(['',' ', 'local:', 'qwen\u200b', 'qwen\u202e', 'qwen\u0000', 'x'.repeat(257)])('rejects malformed saved model %j',model=>{
     expect(wizardModelDraft({...saved,model},{}).localChoice).toBeUndefined();

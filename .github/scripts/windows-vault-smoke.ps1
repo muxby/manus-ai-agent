@@ -33,7 +33,7 @@ $branchApproved = ($previousBranches -ccontains $pr.head.ref) -or
      $pr.draft -is [bool] -and $pr.draft -eq $true -and
      ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and
      ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and
-     $pr.head.ref -ceq 'manus-sprint-next-cycle-20261224-01')
+     ($pr.head.ref -ceq 'manus-sprint-next-cycle-20261224-01' -or $pr.head.ref -ceq 'manus-sprint-next-cycle-20261224-02'))
 $repoId = $event.repository.id
 if ($null -eq $pr -or $event.action -cnotin @('opened','synchronize') -or
     $event.repository.full_name -cne 'muxby/manus-ai-agent' -or

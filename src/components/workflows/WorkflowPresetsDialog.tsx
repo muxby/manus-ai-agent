@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
-import { decodeDraft, type WorkflowGraph } from './workflowDraft';
+import { decodeDraft, serializeDraft, type WorkflowGraph } from './workflowDraft';
+import { inspectPresetChain, preparePresetInsertion, presetInsertionAnchors } from './workflowPresetInsertion';
 import {
   WORKFLOW_PRESETS_KEY, MAX_WORKFLOW_PRESETS, MAX_PRESET_NAME,
   loadPresetInventory, saveWorkflowPreset, openWorkflowPreset, removeWorkflowPreset, type PresetInventory,
@@ -17,39 +18,50 @@ function read():View{
   catch(error){return {inventory:null,storageError:message(error)};}
 }
 
-export function WorkflowPresetsDialog({graph,onLoad,onClose,returnFocus}:{
-  graph:WorkflowGraph;onLoad:(graph:WorkflowGraph)=>void;onClose:()=>void;returnFocus:()=>void;
+export function WorkflowPresetsDialog({graph,onLoad,onInsert,onClose,returnFocus}:{
+  graph:WorkflowGraph;onLoad:(graph:WorkflowGraph)=>void;onInsert:(graph:WorkflowGraph,observedDiagram:string)=>string|null;
+  onClose:()=>void;returnFocus:()=>void;
 }){
   const [view,setView]=useState(read);
   const [name,setName]=useState('');
   const [selected,setSelected]=useState('');
+  const [anchor,setAnchor]=useState<{id:string;diagram:string}|null>(null);
   const [notice,setNotice]=useState('');
   const [error,setError]=useState('');
-  const nameId=useId(),selectId=useId();
+  const nameId=useId(),selectId=useId(),anchorFieldId=useId();
   const entries=view.inventory?.entries??[];
   const choice=entries.find(entry=>entry.name===selected);
   const preview=choice?decodeDraft(choice.diagram):undefined;
+  const source=preview&&'graph' in preview?preview.graph:undefined;
+  const chain=source?inspectPresetChain(source):undefined;
+  const observedDiagram=serializeDraft(graph);
+  const anchorId=anchor?.diagram===observedDiagram?anchor.id:'';
+  const anchorChoices=presetInsertionAnchors(graph);
+  const insertion=source&&chain?.ok&&anchorId?preparePresetInsertion(graph,source,anchorId,observedDiagram):undefined;
+  useEffect(()=>{
+    setAnchor(previous=>previous?.diagram===observedDiagram?previous:null);
+  },[observedDiagram]);
   useEffect(()=>{
     const changed=(event:StorageEvent)=>{
       if(event.key!==WORKFLOW_PRESETS_KEY&&event.key!==null)return;
-      setView(read());setSelected('');setError('');setNotice('Saved presets changed. Choose the item again.');
+      setView(read());setSelected('');setAnchor(null);setError('');setNotice('Saved presets changed. Choose the item again.');
     };
     window.addEventListener('storage',changed);
     return()=>window.removeEventListener('storage',changed);
   },[]);
 
   function refresh(){
-    setView(read());setSelected('');setError('');setNotice('');
+    setView(read());setSelected('');setAnchor(null);setError('');setNotice('');
   }
   function failed(problem:unknown){
-    setView(read());setSelected('');setError(message(problem));setNotice('');
+    setView(read());setSelected('');setAnchor(null);setError(message(problem));setNotice('');
   }
   function save(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!view.inventory)return;
     try{
       const inventory=saveWorkflowPreset(window.localStorage,view.inventory,name,graph);
-      setView({inventory,storageError:''});setName('');setSelected('');setError('');
+      setView({inventory,storageError:''});setName('');setSelected('');setAnchor(null);setError('');
       setNotice('Preset copy saved on this device. The open diagram and saved draft are unchanged.');
     }catch(problem){failed(problem);}
   }
@@ -60,11 +72,22 @@ export function WorkflowPresetsDialog({graph,onLoad,onClose,returnFocus}:{
       onLoad(loaded);
     }catch(problem){failed(problem);}
   }
+  function insert(){
+    if(!view.inventory||!choice||!anchor||anchor.diagram!==observedDiagram)return;
+    try{
+      // Resolve the selected inert preset freshly after the actual click.
+      const source=openWorkflowPreset(window.localStorage,view.inventory,choice.name);
+      const plan=preparePresetInsertion(graph,source,anchor.id,anchor.diagram);
+      if('message' in plan){setError(plan.message);return;}
+      const rejected=onInsert(plan.graph,anchor.diagram);
+      if(rejected){setError(rejected);setAnchor(null);}
+    }catch(problem){failed(problem);}
+  }
   function remove(){
     if(!view.inventory||!choice||!window.confirm('Remove the selected saved preset? The open diagram and current saved draft are unchanged.'))return;
     try{
       const inventory=removeWorkflowPreset(window.localStorage,view.inventory,choice.name);
-      setView({inventory,storageError:''});setSelected('');setError('');
+      setView({inventory,storageError:''});setSelected('');setAnchor(null);setError('');
       setNotice('Selected preset removed. The open diagram and saved draft are unchanged.');
     }catch(problem){failed(problem);}
   }
@@ -92,7 +115,7 @@ export function WorkflowPresetsDialog({graph,onLoad,onClose,returnFocus}:{
         {!entries.length&&!view.storageError&&<p>No presets saved on this device.</p>}
         <label htmlFor={selectId} className="block font-semibold text-text-primary">Saved preset</label>
         <select id={selectId} className={field} value={selected} disabled={!view.inventory||!entries.length}
-          onChange={event=>{setSelected(event.target.value);setError('');setNotice('');}}>
+          onChange={event=>{setSelected(event.target.value);setAnchor(null);setError('');setNotice('');}}>
           <option value="">Choose a preset</option>
           {entries.map(entry=><option key={entry.name} value={entry.name}>{entry.name}</option>)}
         </select>
@@ -101,6 +124,22 @@ export function WorkflowPresetsDialog({graph,onLoad,onClose,returnFocus}:{
           <button type="button" className={primary} disabled={!choice||!view.inventory} onClick={load}>Load preset into editor</button>
           <button type="button" className={secondary} disabled={!choice||!view.inventory} onClick={remove}>Remove selected preset</button>
         </div>
+        {choice&&<div className="space-y-2 rounded-lg border border-border-subtle bg-bg-primary p-3">
+          <h4 className="font-semibold text-text-primary">Insert a linear preset as visible steps</h4>
+          <p>Copy its steps onto an ordinary text output of the open diagram. This is not a linked or automatic subworkflow: later preset edits do not affect the copied steps. Insert is one undoable diagram edit, never Save or Run. Run text and past results are cleared; each operation still needs fresh approval.</p>
+          <label htmlFor={anchorFieldId} className="block font-semibold text-text-primary">Insert after text output</label>
+          <select id={anchorFieldId} className={field} value={anchorId} disabled={!chain?.ok||!anchorChoices.length||!view.inventory}
+            onChange={event=>{setAnchor({id:event.target.value,diagram:observedDiagram});setError('');setNotice('');}}>
+            <option value="">Choose an output step</option>
+            {anchorChoices.map(item=><option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+          <p role="status" className="break-words">
+            {chain&&'message' in chain?chain.message:insertion&&'message' in insertion?insertion.message:
+              insertion&&'graph' in insertion?`Ready to insert ${insertion.insertedSteps} visible step(s) and ${insertion.insertedOperations} planned operation(s). The combined diagram passes manual preflight.`:
+              chain?.ok?'Choose an existing text output step.':'Select a valid linear preset.'}
+          </p>
+          <button type="button" className={primary} disabled={!insertion?.ok||!view.inventory} onClick={insert}>Insert preset steps</button>
+        </div>}
       </section>
       {(view.storageError||error)&&<p role="alert" className="text-xs text-red-400">{view.storageError||error}</p>}
       {view.storageError&&<button type="button" className={secondary} onClick={refresh}>Reload saved presets</button>}

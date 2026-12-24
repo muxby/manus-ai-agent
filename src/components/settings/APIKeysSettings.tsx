@@ -14,6 +14,7 @@ import {
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { canUseDesktopVault } from '../../secrets/SecretManager';
 import { providerAccessPoint } from '../../providers/localOllama';
+import { accessPointDraft } from './accessPointDraft';
 
 interface KeyConfig {
   provider: string;
@@ -102,6 +103,7 @@ const APIKeyRow: React.FC<{
   const {
     apiKeys,
     providerAccessPoints,
+    modelConfig,
     setApiKey,
     deleteApiKey,
     setProviderAccessPoint,
@@ -111,21 +113,26 @@ const APIKeyRow: React.FC<{
   const presence = apiKeys[config.provider];
   const isSaved = !!presence?.saved;
 
+  const source=accessPointDraft(config.provider,config.defaultAccessPoint,providerAccessPoints[config.provider],modelConfig.provider,modelConfig.baseUrl);
   const [inputVal, setInputVal] = useState('');
-  const [accessPointVal, setAccessPointVal] = useState(
-    providerAccessPoints[config.provider] || config.defaultAccessPoint
-  );
+  const [accessPointVal, setAccessPointVal] = useState(source.value);
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    setAccessPointVal(providerAccessPoints[config.provider] || config.defaultAccessPoint);
-  }, [config.defaultAccessPoint, config.provider, providerAccessPoints]);
+    // Another provider saving its independently owned endpoint must not
+    // discard a draft in this row. Only a changed effective source rebinds it.
+    setAccessPointVal(source.value);
+  }, [source.value,source.kind]);
+  const busy=saving||deleting;
+  const emptyAddress=!accessPointVal.trim();
 
   const handleSave = async () => {
-    if (!inputVal.trim() && !accessPointVal.trim()) return;
+    // A blank invalid/legacy row must not silently bind a default address,
+    // including when the user is entering a key. Default is an explicit draft.
+    if (busy||emptyAddress) return;
     setSaving(true);
     setStatusMsg(null);
     try {
@@ -133,6 +140,7 @@ const APIKeyRow: React.FC<{
       const key = config.noKey ? '' : inputVal.trim();
       if (key) await setApiKey(config.provider, key);
       setProviderAccessPoint(config.provider, accessPoint);
+      setAccessPointVal(accessPoint);
       setStatusMsg(key ? 'Saved key and access point.' : 'Saved access point.');
       setInputVal('');
       setShow(false);
@@ -192,27 +200,36 @@ const APIKeyRow: React.FC<{
             spellCheck={false}
             placeholder={config.defaultAccessPoint}
             value={accessPointVal}
-            onChange={(event) => setAccessPointVal(event.target.value)}
+            aria-describedby={`provider-endpoint-disclosure-${config.provider}`}
+            disabled={busy}
+            onChange={(event) => {setAccessPointVal(event.target.value);setStatusMsg(null);}}
             className="w-full bg-bg-tertiary border border-border-subtle focus:border-accent-purple/40 outline-none rounded-lg py-1.5 px-3 text-sm text-text-primary transition-all font-mono placeholder:text-text-tertiary"
           />
+          <div id={`provider-endpoint-disclosure-${config.provider}`} className="space-y-1">
+            {source.notice&&<p className={`text-xs ${source.kind==='invalid'||source.kind==='legacy-confirm'?'text-amber-300':'text-text-tertiary'}`}>{source.notice}</p>}
+            {emptyAddress&&<p className="text-xs text-text-tertiary">Enter a valid access point before saving.</p>}
+          </div>
+          {accessPointVal!==config.defaultAccessPoint&&<button type="button" aria-label={`Use default ${config.label} access point`} disabled={busy}
+            onClick={()=>{setAccessPointVal(config.defaultAccessPoint);setStatusMsg(null);}}
+            className="text-xs font-medium text-accent-purple hover:underline disabled:opacity-40">Use default (review and Save)</button>}
         </div>
 
         {!config.noKey && <div className="relative group">
           <input
             type={show ? 'text' : 'password'}
             aria-label={`${config.label} API key`}
-            disabled={!vaultSupported}
+            disabled={!vaultSupported||busy}
             autoComplete="off"
             spellCheck={false}
             autoCapitalize="none"
             autoCorrect="off"
             placeholder={isSaved ? 'Key already saved; paste a new key to replace it' : 'Paste your API key here'}
             value={inputVal}
-            onChange={(event) => {setInputVal(event.target.value); if (!event.target.value) setShow(false);}}
+            onChange={(event) => {setInputVal(event.target.value);setStatusMsg(null);if (!event.target.value) setShow(false);}}
             className="w-full bg-bg-tertiary border border-border-subtle focus:border-accent-purple/40 outline-none rounded-lg py-1.5 pl-3 pr-8 text-sm text-text-primary transition-all font-mono placeholder:text-text-tertiary"
           />
           <button
-            disabled={!vaultSupported || !inputVal}
+            disabled={!vaultSupported || !inputVal || busy}
             aria-label={`${show ? 'Hide' : 'Show'} entered ${config.label} key`}
             aria-pressed={show}
             onClick={() => setShow(!show)}
@@ -241,7 +258,7 @@ const APIKeyRow: React.FC<{
         <div className="flex items-center gap-2">
           <button
             onClick={handleSave}
-            disabled={saving || deleting}
+            disabled={busy||emptyAddress}
             aria-label={config.noKey ? `Save ${config.label} access point` : `Save ${config.label} access`}
             className="flex-1 flex items-center justify-center gap-1.5 bg-text-primary hover:bg-text-secondary text-bg-primary font-semibold py-1.5 px-3 rounded text-xs transition-colors disabled:opacity-30"
             type="button"

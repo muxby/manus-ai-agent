@@ -94,7 +94,7 @@ export function PrivacySettings({searchQuery,onOpenCategory}: {
       </div>
     </div>}
     {status && (matches.has('read-folder') || matches.has('approvals')) && <p role="status" className="text-xs text-text-secondary">{status}</p>}
-    <SettingRow title="Model data destination" description="Task text and approved observations are sent to the configured model. A cloud provider processes data under its own policies; Manus uses the configured loopback service for Ollama, which may proxy data outside this computer. A listed model tag does not verify on-device execution or what a service keeps."
+    <SettingRow title="Model data destination" description="Task text and approved observations are sent to the configured model. A cloud provider processes data under its own policies; Manus uses the configured loopback service for Ollama, which may proxy data outside this computer. A listed model tag does not verify on-device execution or what a service keeps. Automatic chat context uses only eligible turns from the same session and exact configured provider, model and endpoint. Older chat without a recorded model remains visible but is not replayed."
       isMatch={matches.has('model')} searchQuery={searchQuery}>
       <div className="w-full space-y-2">
         <p className="text-xs text-text-tertiary">{provider==='ollama'?'Selected provider: Ollama loopback endpoint (downstream behavior not verified).':provider==='openai'||provider==='anthropic'||provider==='google'?'Selected provider: cloud model.':'Selected provider is not supported.'}</p>

@@ -11,6 +11,7 @@ export interface WizardModelDraft {
   baseUrl:string;
   cloudModel:string;
   localChoice?:WizardLocalChoice;
+  requiresExplicitEndpoint?:true;
 }
 
 export function defaultWizardAccessPoint(provider:string):string {
@@ -21,8 +22,9 @@ export function defaultWizardAccessPoint(provider:string):string {
 
 // Empty fields deliberately use the shown provider default, not a constructed
 // destination from another provider or model name.
-export function wizardEndpoint(provider:string,value:string):string {
+export function wizardEndpoint(provider:string,value:string,requiresExplicitEndpoint=false):string {
   const supported=requireRuntimeProvider(provider);
+  if(requiresExplicitEndpoint&&!value.trim())throw Error('Enter a valid access point or explicitly choose the default before continuing.');
   return providerAccessPoint(value.trim() || defaultWizardAccessPoint(supported),supported);
 }
 function modelName(value:unknown,local=false):string {
@@ -38,13 +40,26 @@ export function wizardModelDraft(saved:SavedModel,accessPoints:Record<string,unk
   if(!isRuntimeProvider(selection))return {provider:'',baseUrl:'',cloudModel:''};
   const sameProvider=saved.provider===selection;
   const scoped=Object.hasOwn(accessPoints,selection)?accessPoints[selection]:undefined;
-  const baseUrl=typeof scoped==='string' ? scoped.trim() || defaultWizardAccessPoint(selection)
-    : sameProvider&&typeof saved.baseUrl==='string'&&saved.baseUrl.trim() ? saved.baseUrl.trim()
-      : defaultWizardAccessPoint(selection);
+  const legacy=sameProvider?saved.baseUrl:undefined;
+  const malformedScoped=scoped!==undefined&&scoped!==null&&typeof scoped!=='string';
+  const malformedLegacy=legacy!==undefined&&legacy!==null&&typeof legacy!=='string';
+  // Validate the stored value before returning anything to the form. A bad
+  // URL can contain credentials or other private text; do not display it. A
+  // blanked unsafe value is NOT the normal optional default field.
+  let baseUrl='',requiresExplicitEndpoint=false;
+  try{
+    if(malformedScoped||(malformedLegacy&&!(typeof scoped==='string'&&scoped.trim())))throw Error('Invalid saved address.');
+    const candidate=typeof scoped==='string'&&scoped.trim()?scoped.trim():
+      typeof legacy==='string'&&legacy?legacy.trim():defaultWizardAccessPoint(selection);
+    if(!candidate)throw Error('Invalid saved address.');
+    // Only the validated normalized loopback/official destination reaches the
+    // form. This retains a valid endpoint without reflecting raw saved text.
+    baseUrl=wizardEndpoint(selection,candidate);
+  }catch{requiresExplicitEndpoint=true;}
   const cloudModel=selection==='ollama'?'':sameProvider&&modelName(saved.model)
     ? modelName(saved.model) : providerRegistry.getProvider(selection)?.defaultModel??'';
   let localChoice:WizardLocalChoice|undefined;
-  if(selection==='ollama'&&sameProvider){
+  if(selection==='ollama'&&sameProvider&&!requiresExplicitEndpoint&&!malformedLegacy){
     // An inconsistent legacy per-provider endpoint cannot confer a local
     // model selection to the other endpoint. Normally Settings saves both
     // together. Even a consistent saved selection remains unverified.
@@ -56,7 +71,7 @@ export function wizardModelDraft(saved:SavedModel,accessPoints:Record<string,unk
       if(name&&savedEndpoint===endpoint)localChoice={name,endpoint,kind:'saved'};
     } catch {/* invalid legacy endpoint: choose a valid one and scan */}
   }
-  return {provider:selection,baseUrl,cloudModel,localChoice};
+  return {provider:selection,baseUrl,cloudModel,localChoice,...(requiresExplicitEndpoint?{requiresExplicitEndpoint:true as const}:{})};
 }
 
 export function usableLocalModel(choice:WizardLocalChoice|undefined,endpoint:string|undefined):string {

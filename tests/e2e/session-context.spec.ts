@@ -107,3 +107,83 @@ test('reloaded same-session follow-up receives chat only, no unrelated sessions 
   expect(separate.map(message => message.role)).toEqual(['system','user']);
   expect(JSON.stringify(separate)).not.toContain(code);
 });
+
+test('same-endpoint model change and legacy scope omit prior chat without hiding it from the session',async({page})=>{
+  const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
+  const provider='http://127.0.0.1:11984',modelA='history-a:1b',modelB='history-b:1b';
+  const legacy='SYNTHETIC_LEGACY_CONTEXT_641',a='SYNTHETIC_MODEL_A_562',b='SYNTHETIC_MODEL_B_813';
+  type Message={role:string;content:string};
+  const requests:Array<{model:string;messages:Message[]}>=[];
+  await page.addInitScript(({endpoint,initialModel,legacy})=>{
+    if(!localStorage.getItem('ai-agent-settings'))localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+      onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:initialModel,baseUrl:endpoint,maxTokens:256,temperature:0},
+      providerAccessPoints:{ollama:endpoint},
+    }}));
+    const sessionId='recipient-history-fixture';
+    if(!localStorage.getItem('manus-agent-store'))localStorage.setItem('manus-agent-store',JSON.stringify({version:0,state:{
+      sessions:[{id:sessionId,title:'Recipient history fixture',status:'idle',timestamp:2}],currentSessionId:sessionId,
+    }}));
+    if(!localStorage.getItem('manus-transcript-store'))localStorage.setItem('manus-transcript-store',JSON.stringify({version:0,state:{
+      messagesBySession:{[sessionId]:[
+        {id:'legacy-user',role:'user',source:'composer',content:'Older synthetic objective',timestamp:1,taskId:'legacy'},
+        {id:'legacy-assistant',role:'assistant',source:'agent',content:legacy,timestamp:2,taskId:'legacy',
+          conversationScope:JSON.stringify(['ollama',endpoint,''])},
+      ]},eventsBySession:{},summariesBySession:{},
+    }}));
+  },{endpoint:provider,initialModel:modelA,legacy});
+  await page.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===origin)return route.continue();
+    if(u.origin!==provider)return route.abort();
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS',
+      'access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(req.method()==='GET'&&u.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:modelA},{name:modelB}]}});
+    if(req.method()!=='POST'||u.pathname!=='/api/chat')return route.abort();
+    const body=req.postDataJSON() as {model:string;messages:Message[]};
+    requests.push(body);
+    const last=body.messages.at(-1)?.content;
+    const response=last?.includes('First A objective')?'A answer: '+a
+      : last?.includes('First B objective')?'B answer: '+b:'B continuation response.';
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+      JSON.stringify({done:false,message:{content:response}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  await page.goto(url);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  const submit=async(text:string)=>{await editor.fill(text);await editor.press('Enter');};
+  await expect(page.getByText(legacy,{exact:true}).first()).toBeVisible();
+  await submit('/text First A objective.');
+  await expect(page.getByText('A answer: '+a,{exact:true}).first()).toBeVisible();
+  expect(requests).toHaveLength(1);expect(requests[0].model).toBe(modelA);
+  expect(JSON.stringify(requests[0].messages)).not.toContain(legacy);
+  expect(JSON.stringify(requests[0].messages)).not.toContain('Earlier chat context was limited');
+  await expect(page.getByRole('status').filter({hasText:/older chat has no recorded exact model identity/})).toBeVisible();
+
+  // Real Settings selection; both tags are listed by the same fake endpoint.
+  await page.getByRole('button',{name:/^settings/i}).click();
+  await page.getByRole('button',{name:'AI Models',exact:true}).click();
+  await page.getByRole('button',{name:'Find Ollama models'}).click();
+  await page.locator('select').filter({has:page.locator('option[value="local:'+modelB+'"]')}).selectOption('local:'+modelB);
+  await expect(page.getByRole('status').filter({hasText:'Ollama is reachable and lists model tag '+modelB})).toBeVisible();
+  await page.getByRole('button',{name:'Back to workspace'}).click();
+  await submit('/text First B objective.');
+  await expect(page.getByText('B answer: '+b,{exact:true}).first()).toBeVisible();
+  expect(requests).toHaveLength(2);expect(requests[1].model).toBe(modelB);
+  expect(requests[1].messages.map(message=>message.role)).toEqual(['system','user']);
+  expect(JSON.stringify(requests[1].messages)).not.toMatch(new RegExp(legacy+'|'+a));
+  await expect(page.getByRole('status').filter({hasText:/configured provider, model, or endpoint differs/})).toBeVisible();
+  // The omitted data remains in the user's own persisted/visible chat.
+  const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-transcript-store')!).state.messagesBySession['recipient-history-fixture']);
+  expect(JSON.stringify(saved)).toContain(legacy);
+  expect(JSON.stringify(saved)).toContain('A answer: '+a);
+
+  await page.reload();
+  await expect(editor).toBeVisible();
+  await submit('/text Continue the B conversation.');
+  await expect(page.getByText('B continuation response.',{exact:true}).first()).toBeVisible();
+  expect(requests).toHaveLength(3);expect(requests[2].model).toBe(modelB);
+  expect(requests[2].messages.map(message=>message.role)).toEqual(['system','user','assistant','user']);
+  expect(requests[2].messages).toContainEqual({role:'assistant',content:'B answer: '+b});
+  expect(JSON.stringify(requests[2].messages)).not.toMatch(new RegExp(legacy+'|'+a+'|Earlier chat context was limited'));
+});
