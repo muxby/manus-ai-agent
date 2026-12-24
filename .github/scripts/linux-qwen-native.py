@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -22,7 +23,7 @@ w, binary, report_path = map(pathlib.Path, sys.argv[1:4])
 digest = sys.argv[4]
 suite = sys.argv[5]
 private = pathlib.Path(sys.argv[6])
-if suite not in ("core", "team", "notes", "note-lookup") or private.resolve() != (w/suite).resolve():
+if suite not in ("core", "team", "notes", "note-lookup", "html-attachment") or private.resolve() != (w/suite).resolve():
     raise RuntimeError("Wrong private native Qwen acceptance suite")
 team_ok = True
 note_tap = None
@@ -434,12 +435,21 @@ def failure_state():
     return info
 
 try:
+    if suite=="html-attachment":
+        # Bound added feature-specific runtime without changing any other
+        # native lane or the existing total workflow timeout.
+        def html_deadline(_signal, _frame):
+            raise TimeoutError("Native HTML acceptance exceeded its wall-clock budget")
+        signal.signal(signal.SIGALRM,html_deadline)
+        r["html_acceptance_limits"]={"wall_seconds":600,"admitted_chat_requests":13}
+        save()
+        signal.alarm(600)
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("Runtime must have only loopback networking")
     # Leave the established core/team provider path unchanged. The independent
     # note suite needs metadata-only observation of actual synthetic requests,
     # so its app connects to a bounded loopback forwarding tap, not a mock model.
-    tapped_note_suite=suite in {"notes","note-lookup"}
+    tapped_note_suite=suite in {"notes","note-lookup","html-attachment"}
     backend=11436 if tapped_note_suite else 11434
     ollama=server([str(w/"runtime/bin/ollama"), "serve"], "ollama.log",
                   env={**os.environ, "OLLAMA_HOST":f"127.0.0.1:{backend}"} if tapped_note_suite else None)
@@ -451,6 +461,10 @@ try:
     elif suite=="note-lookup":
         from linux_qwen_note_lookup import LookupTap
         note_tap=LookupTap(upstream=backend)
+        note_tap.start()
+    elif suite=="html-attachment":
+        from linux_qwen_html import HtmlAttachmentTap
+        note_tap=HtmlAttachmentTap(upstream=backend)
         note_tap.start()
     origin="tauri://localhost"
     preflight=urllib.request.Request("http://127.0.0.1:11434/api/chat", method="OPTIONS",
@@ -547,6 +561,20 @@ try:
         if (note_tap.violation or evidence["rejected_chats"] or evidence["post_approval_requests"]!=0
             or not evidence["no_note_data_on_wire"] or not evidence["no_note_replay"]):
             raise RuntimeError("Separate verified local note lookup acceptance gate failed")
+    elif suite == "html-attachment":
+        from linux_qwen_html import run_html_smoke, STAGES
+        run_html_smoke(note_tap, r, save, driver, btn, visible, wait, submit, transcript, chat_count, private, pid, binary)
+        wait(lambda:chat_count()==note_tap.count(),20)
+        wire=note_tap.summary()
+        cases=wire["cases"]
+        if (wire["violation"] or wire["rejected_chats"]
+            or any(cases[s]["genuine_exact_proposals"]!=1 for s in STAGES)
+            or any(cases[s]["approved_exact_observations"]!=0 for s in STAGES[:2])
+            or cases["allow"]["approved_exact_observations"] not in {1,2}
+            or cases["allow"]["genuine_exact_model_finals"]!=1
+            or cases["after"]["requests"] not in {1,2}
+            or cases["after"]["genuine_exact_model_finals"]!=1):
+            raise RuntimeError("Separate genuine HTML fragment acceptance failed")
     else:
         from linux_qwen_team import run_team_smoke
         cases_path = private / "team-cases.json"
@@ -582,8 +610,11 @@ except BaseException as e:
     print("FAIL after:",r["failed_after"],type(e).__name__,flush=True)
     raise
 finally:
+    if suite=="html-attachment":
+        signal.alarm(0)
     if note_tap is not None:
-        key="local_lookup_request_evidence" if suite=="note-lookup" else "note_request_evidence"
+        key = ("local_lookup_request_evidence" if suite=="note-lookup" else
+               "html_attachment_request_evidence" if suite=="html-attachment" else "note_request_evidence")
         r[key]=note_tap.summary()
     save()
     if driver is not None:

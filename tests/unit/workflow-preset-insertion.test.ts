@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { inspectPresetChain, preparePresetInsertion, presetInsertionAnchors } from '../../src/components/workflows/workflowPresetInsertion';
 import { loadPresetInventory, saveWorkflowPreset, openWorkflowPreset, removeWorkflowPreset, WORKFLOW_PRESETS_KEY } from '../../src/components/workflows/workflowPresets';
 import { createHistory, serializeDraft, workflowReducer, type WorkflowGraph, type WorkflowNodeKind } from '../../src/components/workflows/workflowDraft';
-import { startTextWorkflow, validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
+import { startTextWorkflow, stopTextWorkflow, validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
 import { permissionManager, type PermissionRequest, type PermissionResponse } from '../../src/agent-core/security/permissions';
 import { globalRegistry } from '../../src/tools/registry';
 
@@ -143,6 +143,59 @@ describe('explicit visible preset step insertion',()=>{
       expect(requests.every(([req])=>req.signal!==oldSignal)).toBe(true);
       expect(s.getItem(WORKFLOW_PRESETS_KEY)).toBe(newer.raw);
     }finally{permissionManager.off('request',onRequest);tools.mockRestore();}
+  });
+
+  it('the optional installed-workflow fixture uses actual local execution, exact prompt sequence, denial, stop and changed-input results',async()=>{
+    // Match the deliberately small fixture in workflow_native_cases.py. This
+    // runs product code and scoped registry permissions locally, but is not
+    // evidence that the installed WebKit UI itself has accepted the case.
+    const source:WorkflowGraph={nodes:[
+      {id:'sourceRoot',type:'UserMessage',position:{x:250,y:50},data:{label:'UserMessage'}},
+      {id:'sourceRepeat',type:'Loop',position:{x:250,y:180},data:{label:'Loop',repeatCount:3}},
+      {id:'sourceCount',type:'ToolCall',position:{x:250,y:310},data:{label:'ToolCall'}},
+    ],edges:[{id:'edge0',source:'sourceRoot',target:'sourceRepeat'},{id:'edge1',source:'sourceRepeat',target:'sourceCount'}]};
+    const target:WorkflowGraph={nodes:[
+      {id:'input',type:'UserMessage',position:{x:250,y:50},data:{label:'UserMessage'}},
+      {id:'normalize',type:'NormalizeWhitespace',position:{x:250,y:180},data:{label:'NormalizeWhitespace'}},
+    ],edges:[{id:'edge0',source:'input',target:'normalize'}]};
+    const s=storage(),saved=saveWorkflowPreset(s,loadPresetInventory(s),'Native workflow fixture',source);
+    const actual=openWorkflowPreset(s,saved,'Native workflow fixture');
+    const plan=preparePresetInsertion(target,actual,'normalize',serializeDraft(target));
+    if(!('graph' in plan)) throw Error(plan.message);
+    expect(plan.insertedSteps).toBe(2);expect(plan.insertedOperations).toBe(3);
+    expect(plan.graph.nodes.map(n=>n.type)).toEqual(['UserMessage','NormalizeWhitespace','Loop','ToolCall']);
+    expect(plan.graph.nodes.slice(0,2).map(n=>n.id)).toEqual(['input','normalize']);
+    expect(plan.graph.nodes.slice(2).every(n=>!source.nodes.some(old=>old.id===n.id))).toBe(true);
+    const operations=['Workflow.normalizeWhitespace','Workflow.appendRepeatCopy','Workflow.appendRepeatCopy','Utility.wordCount'];
+    const cases=[
+      {input:'  alpha   native-run-canary ',decisions:['allow','allow','deny'],expected:{status:'failed',message:'Operation 3 (Repeat text (fixed count): copy 3 of 3) was denied. The workflow stopped without a final result.'}},
+      {input:'  alpha   native-run-canary ',decisions:['allow','stop'],expected:{status:'cancelled'}},
+      {input:'  alpha   native-run-canary ',decisions:['allow','allow','allow','allow'],expected:{status:'done',words:6}},
+      {input:' one   two   fresh-native-run-canary ',decisions:['allow','allow','allow','allow'],expected:{status:'done',words:9}},
+    ];
+    const fetch=vi.spyOn(globalThis,'fetch');
+    try{
+      for(const fixture of cases){
+        const requests:PermissionRequest[]=[];
+        const respond=(req:PermissionRequest,reply:(result:PermissionResponse)=>void)=>{
+          const index=requests.length;requests.push(req);
+          const choice=fixture.decisions[index];
+          if(choice==='stop'){stopTextWorkflow(req.signal);return;}
+          reply({granted:choice==='allow',scope:'once'});
+        };
+        permissionManager.on('request',respond);
+        try{
+          await expect(startTextWorkflow(plan.graph,fixture.input).outcome).resolves.toEqual(fixture.expected);
+          expect(requests.map(req=>req.toolName)).toEqual(operations.slice(0,fixture.decisions.length));
+          expect(requests.every(req=>req.onceOnly&&req.actionDescription.includes('No text is sent to a model.')&&!req.actionDescription.includes('native-run-canary'))).toBe(true);
+          expect(requests[1].actionDescription).toContain('Copy 2 of 3.');
+          if(requests.length>=3)expect(requests[2].actionDescription).toContain('Copy 3 of 3.');
+        }finally{permissionManager.off('request',respond);}
+      }
+      expect(s.getItem(WORKFLOW_PRESETS_KEY)).toBe(saved.raw);
+      expect(serializeDraft(plan.graph)).not.toContain('native-run-canary');
+      expect(fetch).not.toHaveBeenCalled();
+    }finally{fetch.mockRestore();}
   });
 
   it('preserves the existing exclusive branch guard: inserted repeat runs only on the selected path',async()=>{
