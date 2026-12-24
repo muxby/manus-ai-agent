@@ -20,3 +20,16 @@ export function cloudCredentialEndpoint(provider:string, configured?:string): st
   }
   return known;
 }
+
+// Shared with the offline model setup check. A legacy unbound custom address
+// still needs explicit provider-scoped confirmation; a saved key is not a way
+// around this requirement. Only fixed, safe messages describe invalid URLs.
+export function resolveCloudCredentialEndpoint(provider:string,bound:unknown,legacy:unknown,defaultEndpoint?:string):string {
+  if((bound!==undefined&&bound!==null&&typeof bound!=='string')||
+     (legacy!==undefined&&legacy!==null&&typeof legacy!=='string'))
+    throw Error('Confirm a valid access point for the selected provider in Settings → API Keys before running a task.');
+  const configured=typeof bound==='string'?bound.trim():'';
+  if(!configured&&legacy&&legacy!==defaultEndpoint)
+    throw Error('Confirm the access point for the selected provider in Settings → API Keys before running a task.');
+  return cloudCredentialEndpoint(provider,configured||defaultEndpoint);
+}

@@ -94,7 +94,7 @@ export const ToolOutputPanel: React.FC = () => {
               className="h-full w-full"
             >
               <Suspense fallback={<div className="p-4"><Loader2 className="animate-spin text-blue-400" size={24} /></div>}>
-                <BrowserPanel />
+                <BrowserPanel key={sessionId ?? 'no-session'} />
               </Suspense>
             </motion.div>
           )}

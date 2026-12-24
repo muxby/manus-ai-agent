@@ -1,19 +1,21 @@
 
 import React, { useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Pencil, Copy, Download, Trash2, Star } from 'lucide-react';
+import { Pencil, Copy, Download, Trash2, Star, FolderInput } from 'lucide-react';
 
 interface ContextMenuAction {
   id: string;
   label: string;
   icon: React.ReactNode;
   danger?: boolean;
+  description?:string;
 }
 
 interface ContextMenuProps {
   x: number;
   y: number;
   visible: boolean;
+  showFolderAction?:boolean;
   onClose: () => void;
   onAction: (actionId: string) => void;
 }
@@ -21,13 +23,14 @@ interface ContextMenuProps {
 const ACTIONS: ContextMenuAction[] = [
   { id: 'favorite', label: 'Toggle Favorite', icon: <Star size={14} /> },
   { id: 'rename', label: 'Rename', icon: <Pencil size={14} /> },
-  { id: 'duplicate', label: 'Duplicate', icon: <Copy size={14} /> },
+  { id: 'duplicate', label: 'New empty copy', icon: <Copy size={14} />, description:'Copy the title and tags into a new empty session, not messages or tasks.' },
   { id: 'export', label: 'Export', icon: <Download size={14} /> },
   { id: 'delete', label: 'Delete', icon: <Trash2 size={14} />, danger: true },
 ];
 
-export const SessionContextMenu: React.FC<ContextMenuProps> = ({ x, y, visible, onClose, onAction }) => {
+export const SessionContextMenu: React.FC<ContextMenuProps> = ({ x, y, visible, showFolderAction=false, onClose, onAction }) => {
   const ref = useRef<HTMLDivElement>(null);
+  const actions:ContextMenuAction[]=showFolderAction?[...ACTIONS.slice(0,-1),{id:'folder',label:'Move to folder',icon:<FolderInput size={14}/>},ACTIONS[ACTIONS.length-1]]:ACTIONS;
 
   useEffect(() => {
     if (!visible) return;
@@ -50,14 +53,14 @@ export const SessionContextMenu: React.FC<ContextMenuProps> = ({ x, y, visible, 
   // Adjust position to stay within viewport
   const adjustedStyle = useMemo(() => {
     const menuWidth = 180;
-    const menuHeight = ACTIONS.length * 36 + 8;
+    const menuHeight = actions.length * 36 + 8;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     return {
       left: Math.min(x, vw - menuWidth - 8),
       top: Math.min(y, vh - menuHeight - 8),
     };
-  }, [x, y]);
+  }, [x, y, actions.length]);
 
   return (
     <AnimatePresence>
@@ -71,9 +74,10 @@ export const SessionContextMenu: React.FC<ContextMenuProps> = ({ x, y, visible, 
           className="fixed z-[100] bg-bg-tertiary border border-border-subtle rounded-lg shadow-xl py-1 min-w-[160px]"
           style={adjustedStyle}
         >
-          {ACTIONS.map(action => (
+          {actions.map(action => (
             <button
               key={action.id}
+              title={action.description}
               onClick={() => { onAction(action.id); onClose(); }}
               className={`w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium transition-colors ${
                 action.danger

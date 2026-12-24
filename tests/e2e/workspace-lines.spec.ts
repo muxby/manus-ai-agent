@@ -38,6 +38,7 @@ for(const allow of [true,false])test('selected workspace line read: '+(allow?'al
   const dialog=page.getByRole('dialog',{name:'Permission Required'});
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText(/Read lines 2–3 of “sample.txt” and send the text to ollama\/lines-fixture/)).toBeVisible();
+  await expect(dialog.getByText(/The loopback Ollama service may forward requests\./)).toBeVisible();
   expect(JSON.parse((await dialog.getByLabel('Exact utility input').textContent())!)).toEqual(input);
   await expect(dialog.getByRole('button',{name:/Allow always|Allow this session/})).toHaveCount(0);
   expect(requests).toHaveLength(1);
@@ -52,6 +53,14 @@ for(const allow of [true,false])test('selected workspace line read: '+(allow?'al
       path:'sample.txt',startLine:2,endLine:3,lines:[{line:2,text:'  REQUESTED_CAFE 🍎'},{line:3,text:'REQUESTED_THIRD اردو'}]
     });
     expect(JSON.stringify(requests)).not.toMatch(/OUTSIDE_FIRST|OUTSIDE_LAST|OTHER_FILE_PRIVATE/);
+    await expect.poll(()=>page.evaluate(()=>{
+      const state=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+      const index=JSON.parse(localStorage.getItem('manus-workspace-index')||'{}').state;
+      const rows=Object.values(state?.messagesBySession||{}).flat() as Array<{role:string;content:string;privateFileTask?:boolean}>;
+      const eventText=JSON.stringify({events:state?.eventsBySession,summaries:state?.summariesBySession,index:index?.documents});
+      return {final:rows.some(row=>row.role==='assistant'&&row.content==='The approved range contains two lines.'&&row.privateFileTask===true),
+        rawLinesRecorded:/REQUESTED_CAFE|REQUESTED_THIRD|OUTSIDE_FIRST|OUTSIDE_LAST|OTHER_FILE_PRIVATE/.test(eventText)};
+    })).toEqual({final:true,rawLinesRecorded:false});
   }else{
     await dialog.getByRole('button',{name:/^Deny/}).click();
     await expect(page.getByText(/Permission not granted for Workspace.readLines/).first()).toBeVisible();

@@ -17,7 +17,7 @@ export type AgentEvent =
   | { type: 'thought'; content: string; timestamp?: number; iteration?: number }
   | { type: 'tool_call'; toolName: string; input: any; timestamp?: number; iteration?: number }
   | { type: 'tool_result'; toolName: string; output: string; success: boolean; durationMs: number; timestamp?: number; iteration?: number }
-  | { type: 'final_answer'; content: string; timestamp?: number; iteration?: number; taskId?: string; conversationScope?: string; privateNoteTask?: true; answerSource?: 'verified-note-lookup' }
+  | { type: 'final_answer'; content: string; timestamp?: number; iteration?: number; taskId?: string; conversationScope?: string; privateNoteTask?: true; privateFileTask?: true; answerSource?: 'verified-note-lookup' }
   | { type: 'error'; message: string; code?: 'permission_denied'; recoverable?: boolean; timestamp?: number; iteration?: number }
   | { type: 'stream_text'; text: string; timestamp?: number; iteration?: number }
   | { type: 'self_correction'; originalError: string; timestamp?: number; iteration?: number }

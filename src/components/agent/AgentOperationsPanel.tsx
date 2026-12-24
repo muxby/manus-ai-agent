@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Copy,
   Database,
@@ -13,8 +13,10 @@ import {
   X,
 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
-import { useTranscriptStore } from '../../store/useTranscriptStore';
-import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
+import { isPrivateTranscriptRecord, useTranscriptStore } from '../../store/useTranscriptStore';
+import { transcriptText } from '../../lib/sessionTranscriptExport';
+import { composerDrafts, type ComposerDraftScope } from '../../lib/composerDrafts';
+import { captureCurrentTranscript, copyScopedText } from '../../lib/scopedTranscriptActions';
 import { downloadError, DOWNLOAD_REQUESTED, saveTranscript } from '../../lib/saveTranscript';
 import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
 import { useCostStore } from '../../store/useCostStore';
@@ -35,21 +37,6 @@ const TABS: Array<{ id: OperationsTab; label: string; icon: React.ElementType }>
   { id: 'export', label: 'Export', icon: FileDown },
 ];
 
-async function writeClipboard(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    try {
-      if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
-    } finally { textarea.remove(); }
-  }
-}
 
 function getSessionTitle(sessionId: string, sessions: ReturnType<typeof useAgentStore.getState>['sessions']) {
   return sessions.find((session) => session.id === sessionId)?.title || sessionId;
@@ -71,9 +58,14 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
   const [memoryContent, setMemoryContent] = useState('');
   const [indexStatus, setIndexStatus] = useState<string | null>(null);
   const [isIndexingFile, setIsIndexingFile] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [exportError, setExportError] = useState('');
-  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
+  const exportScope=useSyncExternalStore(composerDrafts.subscribe,composerDrafts.getScope,composerDrafts.getScope);
+  const exportEpoch=useRef(0);
+  useEffect(()=>()=>{++exportEpoch.current;},[]);
+  const [exportFeedback,setExportFeedback]=useState<{scope:ComposerDraftScope;action:'copy'|'download';ok:boolean;message?:string}|null>(null);
+  const visibleFeedback=exportFeedback?.scope===exportScope?exportFeedback:null;
+  const copied=visibleFeedback?.action==='copy'&&visibleFeedback.ok;
+  const downloadNotice=visibleFeedback?.action==='download'&&visibleFeedback.ok;
+  const exportError=visibleFeedback&&!visibleFeedback.ok?visibleFeedback.message:'';
   const { sessions, setCurrentSession } = useAgentStore();
   const {
     messagesBySession,
@@ -115,7 +107,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
     Object.entries(messagesBySession).forEach(([sessionId, messages]) => {
       if (!knownSessions.has(sessionId)) return;
       messages.forEach((message) => {
-        if (!message.content.toLowerCase().includes(query)) return;
+        if (isPrivateTranscriptRecord(message) || !message.content.toLowerCase().includes(query)) return;
         results.push({
           id: message.id,
           sessionId,
@@ -130,6 +122,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
     Object.entries(eventsBySession).forEach(([sessionId, events]) => {
       if (!knownSessions.has(sessionId)) return;
       events.forEach((event) => {
+        if (isPrivateTranscriptRecord(event)) return;
         const content = `${event.label} ${event.detail}`;
         if (!content.toLowerCase().includes(query)) return;
         results.push({
@@ -175,28 +168,38 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
   const usage = summarizeUsage(activeSessionCostRecords);
 
   const selected = sessions.find(session => session.id === activeSessionId);
-  const chatSnapshot = () => selected ? snapshotTranscript(selected, messagesBySession[selected.id] || []) : null;
-
-  const saveChatJson = async () => {
-    const data = chatSnapshot();
-    if (!data) return;
-    setExportError('');
-    setDownloadNotice(null);
-    try {
-      await saveTranscript(data, 'json', {size:'a4', orientation:'portrait'});
-      setDownloadNotice(selected!.id);
-    } catch (error) { setExportError(downloadError(error)); }
+  const beginExport = (button:HTMLButtonElement) => {
+    const snapshot=captureCurrentTranscript(exportScope,activeSessionId);
+    if(!snapshot||!button.isConnected)return;
+    const epoch=++exportEpoch.current;
+    const current=()=>exportEpoch.current===epoch&&button.isConnected&&snapshot.isCurrent();
+    if(!current())return;
+    setExportFeedback(null);
+    return {data:snapshot.data,current,epoch};
   };
 
-  const copyMarkdownExport = async () => {
-    const data = chatSnapshot();
-    if (!data) return;
-    setExportError('');
+  const saveChatJson = async (event:React.MouseEvent<HTMLButtonElement>) => {
+    const exportAction=beginExport(event.currentTarget);
+    if(!exportAction)return;
+    const {data,current}=exportAction;
     try {
-      await writeClipboard(transcriptText(data, 'markdown'));
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch { setExportError('Could not copy the chat.'); }
+      if(!current())return;
+      await saveTranscript(data, 'json', {size:'a4', orientation:'portrait'});
+      if(current())setExportFeedback({scope:exportScope,action:'download',ok:true});
+    } catch (error) {
+      if(current())setExportFeedback({scope:exportScope,action:'download',ok:false,message:downloadError(error)});
+    }
+  };
+
+  const copyMarkdownExport = async (event:React.MouseEvent<HTMLButtonElement>) => {
+    const exportAction=beginExport(event.currentTarget);
+    if(!exportAction)return;
+    const {data,current,epoch}=exportAction;
+    const result=await copyScopedText(transcriptText(data,'markdown'),current);
+    if(result==='stale'||!current())return;
+    setExportFeedback({scope:exportScope,action:'copy',ok:result==='copied',
+      message:result==='failed'?'Could not copy the chat.':undefined});
+    if(result==='copied')setTimeout(()=>{if(exportEpoch.current===epoch)setExportFeedback(null);},1500);
   };
 
   const indexFile = async () => {
@@ -509,7 +512,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
               <div className="rounded-lg border border-border-subtle bg-bg-secondary/40 p-3">
                 <div className="text-sm font-semibold text-text-primary">Export saved chat</div>
                 <p className="mt-1 text-xs leading-5 text-text-tertiary">
-                  Only the selected session’s saved user and assistant messages are included. Tool logs, diagnostic data, and indexed files are excluded. Review your chat before sharing.
+                  Only the selected session’s saved user and assistant messages are included, including any visible file or note-based answers. Separate source files, tool logs, diagnostic data, and indexed files are excluded. Review your chat before sharing.
                 </p>
               </div>
 
@@ -535,7 +538,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
               </div>
 
               {!selected && <p className="text-xs text-text-tertiary">Open a session to export its chat.</p>}
-              {selected && downloadNotice === selected.id && <p role="status" className="text-xs text-text-secondary">{DOWNLOAD_REQUESTED}</p>}
+              {selected && downloadNotice && <p role="status" className="text-xs text-text-secondary">{DOWNLOAD_REQUESTED}</p>}
               {exportError && <p role="alert" className="text-xs text-red-400">{exportError}</p>}
             </div>
           )}

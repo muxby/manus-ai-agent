@@ -340,7 +340,7 @@ public static class ManusWindowPreviewSmokeNative {
 
 function Stop-ManusPreviewFixtures($fixtures) {
     if ($null -eq $fixtures) { return }
-    foreach ($process in @($fixtures.Target, $fixtures.Decoy, $fixtures.Replacement)) {
+    foreach ($process in @($fixtures.Target, $fixtures.Decoy, $fixtures.Replacement, $fixtures.Duplicate)) {
         if ($null -ne $process -and -not $process.HasExited) {
             [void]$process.CloseMainWindow()
             if (-not $process.WaitForExit(3000)) { $process.Kill(); [void]$process.WaitForExit(3000) }
@@ -377,7 +377,7 @@ function Start-ManusPreviewFixtures {
         $report.capture_status='blocked: runner does not expose the Windows 24H2 API build'
         throw 'Runtime preview test needs Windows build 26100 or newer.'
     }
-    $fixtures = @{Target=$null; Decoy=$null; Replacement=$null}
+    $fixtures = @{Target=$null; Decoy=$null; Replacement=$null; Duplicate=$null}
     try {
         foreach ($role in @('Target','Decoy')) {
             $fixture = Start-PreviewFixtureProcess $role
@@ -428,6 +428,10 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         'capture-restart-required' = 'Windows did not confirm capture stopped. Close and reopen Manus before taking another snapshot.'
         'catalog-unavailable' = 'Windows could not list application windows for this picker.'
         'catalog-empty' = 'No visible eligible application window is open.'
+        'catalog-invalid-label' = 'An eligible window title could not be displayed safely. Close or rename that window and try again.'
+        'catalog-ambiguous-label' = 'Windows found indistinguishable window labels. Close or rename one and try again.'
+        'catalog-too-many' = 'Too many eligible application windows are open. Close some and try again.'
+        'preview-binding-changed' = 'The Manus preview changed or is no longer visible. No snapshot was kept.'
         'native-dialog-failed' = 'The native window picker could not open.'
         'native-dialog-creation-failed' = 'Windows could not create the native window picker dialog.'
         'native-dialog-owner-rejected' = 'Windows rejected the native picker owner window.'
@@ -773,6 +777,14 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         }
         Passed 'WGC read the covered target text, not the topmost decoy text'
 
+        # A successful snapshot plus OCR must be cleared on closing/reopening
+        # the actual panel, with no retained UI frame or extracted text.
+        Press (Button $root 'Close preview')
+        Press (Button $root 'Window preview')
+        PreviewNoFrame
+        $report.capture_reopened_without_data = $true
+        Passed 'Closing and reopening the native preview discarded the frame and local OCR text'
+
         $dialog = PreviewDialog 'closed-target'
         PreviewSelectTarget $dialog
         PreviewNoFrame
@@ -811,6 +823,59 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         [void](Until { Find-PreviewName $root $changedName } 'closed-target refusal after explicit selection' 14)
         PreviewNoFrame
         Passed 'WGC rejected the expired grant and did not capture a similar replacement or the decoy'
+
+        # Two distinct disposable processes now have exactly the same title
+        # and bounds. A real attempt must refuse the ambiguous displayed list
+        # before opening a consent dialog, not select either process.
+        $ambiguous = [ordered]@{foreground=$false; distinct_process=$false; same_bounds=$false;
+            covered=$false; refused_without_dialog=$false; recovery_cancelled=$false}
+        $report.capture_ambiguous_catalog = $ambiguous
+        if (-not [ManusWindowPreviewSmokeNative]::IsReadyOwner($app.Id,$owner)) {
+            throw 'The exact Manus owner was not foreground before the duplicate fixture test.'
+        }
+        $duplicate = Start-PreviewFixtureProcess 'Target'
+        $fixtures.Duplicate = $duplicate.Process
+        $ambiguous.distinct_process = $fixtures.Duplicate.Id -ne $fixtures.Replacement.Id
+        $duplicateBounds = [ManusWindowPreviewSmokeNative]::VerifiedTargetFixtureBounds($fixtures.Duplicate.Id,$duplicate.Handle)
+        $ambiguous.same_bounds = $duplicateBounds.Left -eq $replacementBounds.Left -and
+            $duplicateBounds.Top -eq $replacementBounds.Top -and $duplicateBounds.Right -eq $replacementBounds.Right -and
+            $duplicateBounds.Bottom -eq $replacementBounds.Bottom
+        $ambiguous.covered = [ManusWindowPreviewSmokeNative]::DecoyCoversTarget($duplicate.Handle,$fixtures.DecoyHandle)
+        $ambiguous.foreground = [ManusWindowPreviewSmokeNative]::IsReadyOwner($app.Id,$owner)
+        if (-not $ambiguous.distinct_process -or -not $ambiguous.same_bounds -or -not $ambiguous.covered -or -not $ambiguous.foreground) {
+            throw 'The two exact disposable target fixtures or the foreground owner were not verified.'
+        }
+        $button = Until {
+            $candidate = Find-PreviewName $root $nativeChoice
+            if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
+        } 'enabled picker before ambiguous catalogue refusal' 12
+        Press $button
+        [void](Until {
+            $dialogs = @([ManusWindowPreviewSmokeNative]::OwnedDialogs($app.Id,$owner))
+            if ($dialogs.Count -ne 0) { throw 'The native picker opened despite indistinguishable fixture labels.' }
+            if (Find-PreviewName $root ($pickerErrors['catalog-ambiguous-label'])) { return $true }
+            foreach ($entry in $pickerErrors.GetEnumerator()) {
+                if ($entry.Key -ne 'catalog-ambiguous-label' -and (Find-PreviewName $root $entry.Value)) {
+                    throw ('Duplicate fixture expected ambiguity, got: ' + $entry.Key)
+                }
+            }
+        } 'explicit duplicate label refusal without a native dialog' 14)
+        PreviewNoFrame
+        $ambiguous.refused_without_dialog = $true
+        Passed 'WGC refused indistinguishable visible windows without a picker, frame or OCR'
+        [void]$fixtures.Duplicate.CloseMainWindow()
+        if (-not $fixtures.Duplicate.WaitForExit(5000)) { throw 'The duplicate fixture did not close.' }
+        # A new panel rereads the native process gate and removes the earlier
+        # fixed error message instead of mistaking it for a fresh refusal.
+        Press (Button $root 'Close preview')
+        Press (Button $root 'Window preview')
+        PreviewNoFrame
+        $dialog = PreviewDialog 'cancel'
+        PreviewPress $dialog 'cancel'
+        [void](Until { Find-PreviewName $root 'Window selection cancelled. Nothing was captured.' } 'recovered picker local cancellation acknowledgement')
+        PreviewNoFrame
+        $ambiguous.recovery_cancelled = $true
+        Passed 'Removing the duplicate restored an explicitly cancellable picker without retained data'
         Press (Button $root 'Close preview')
         $report.capture_status='passed'
     } catch {

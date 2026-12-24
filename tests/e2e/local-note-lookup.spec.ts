@@ -55,6 +55,7 @@ test('explicit verified local note lookup is distinct from model reporting, cons
     await expect(dialog.getByText(/Read the selected memory note/)).toContainText(title);
     await expect(dialog.getByText(/Read the selected memory note/)).toContainText('ollama/memory-fixture ('+provider+')');
     await expect(dialog.getByText(/Read the selected memory note/)).toContainText('note text will not be sent back to the model');
+    await expect(dialog.getByText(/Read the selected memory note/)).not.toContainText('Approve only if you trust that service with the text.');
     expect(await dialog.getByLabel('Exact memory note text').textContent()).toBe(body);
     await expect(dialog.getByRole('button',{name:/Allow always|Allow this session/})).toHaveCount(0);
   };

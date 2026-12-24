@@ -491,7 +491,7 @@ try:
     style.select_by_value("0")
     wait(lambda: style.first_selected_option.get_attribute("value")=="0")
     r["selected_local_response_style"]="Repeatable (temperature 0)"
-    visible("//*[normalize-space(text())='qwen2.5:1.5b is installed and Ollama is reachable. No inference was run.']")
+    visible("//*[normalize-space(text())='Ollama is reachable and lists model tag qwen2.5:1.5b. No inference was run; on-device execution was not verified.']")
     if chat_count()!=0: raise RuntimeError("Discovery triggered generation")
     check("keyless model discovery, selection, availability and explicit Repeatable style checked through native UI")
     btn("Back to workspace").click()

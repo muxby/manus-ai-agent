@@ -28,6 +28,9 @@ describe('exact scoped local workspace line reads',()=>{
     permissionManager.on('request',(request,respond)=>{
       prompts.push(request);expect(read).toHaveBeenCalledTimes(prompts.length-1);
       expect(request.onceOnly).toBe(true);expect(request.actionDescription).toContain('ollama/qwen2.5:1.5b (http://127.0.0.1:11434)');
+      expect(request.actionDescription).toContain('The loopback Ollama service may forward requests.');
+      expect(request.actionDescription).toContain('Manus does not independently verify where inference runs.');
+      expect(request.actionDescription).not.toContain('Café');
       expect(JSON.parse(request.preview!.content)).toEqual(args);
       respond({granted:true,scope:'always'}); // one-time means no remembered grant
     });

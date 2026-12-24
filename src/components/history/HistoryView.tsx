@@ -1,13 +1,14 @@
 
 
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useAgentStore } from '../../store/useAgentStore';
 import { localWeek, recordedModels, recordedTools } from '../../lib/recordedActivity';
 import { useCostStore } from '../../store/useCostStore';
 import { useTranscriptStore } from '../../store/useTranscriptStore';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
-import { Clock, Activity, Settings, Zap, ArrowLeft, Star, PlayCircle } from 'lucide-react';
+import { Clock, Activity, Settings, Zap, ArrowLeft, Star, PlayCircle, FileText } from 'lucide-react';
+import { TranscriptArchiveDialog } from '../Export/TranscriptArchiveDialog';
 
 // Generates activity grid for the last 52 weeks
 const ActivityGrid = ({ sessions }: { sessions: any[] }) => {
@@ -51,6 +52,7 @@ const ActivityGrid = ({ sessions }: { sessions: any[] }) => {
 
 export const HistoryView: React.FC = () => {
   const { sessions, setView, setCurrentSession, toggleSessionFavorite } = useAgentStore();
+  const [archiveOpen,setArchiveOpen]=useState(false);
   const { eventsBySession, summariesBySession } = useTranscriptStore();
 
   const records = useCostStore(s => s.records);
@@ -72,7 +74,7 @@ export const HistoryView: React.FC = () => {
   return (
     <div className="flex-1 h-full bg-bg-primary overflow-y-auto p-8 relative">
       <div className="max-w-6xl mx-auto space-y-12">
-        <div className="flex items-start gap-4">
+        <div className="flex flex-wrap items-start gap-4">
           <button
             onClick={() => setView('workspace')}
             className="mt-0.5 p-2 hover:bg-bg-tertiary rounded-lg transition-colors text-text-tertiary hover:text-text-primary"
@@ -84,7 +86,12 @@ export const HistoryView: React.FC = () => {
             <h1 className="text-2xl font-bold text-text-primary mb-2">Session History</h1>
             <p className="text-text-tertiary">Review past sessions, activity timeline, and agent usage statistics.</p>
           </div>
+          <button type="button" onClick={()=>setArchiveOpen(true)}
+            className="ml-auto flex shrink-0 items-center gap-2 rounded-lg border border-border-subtle px-3 py-2 text-xs font-semibold text-text-secondary hover:bg-hover-overlay">
+            <FileText size={14}/>Open exported transcript
+          </button>
         </div>
+        {archiveOpen&&<TranscriptArchiveDialog onClose={()=>setArchiveOpen(false)}/>}
 
         <section className="grid gap-4 md:grid-cols-4">
           {[

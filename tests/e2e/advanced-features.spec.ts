@@ -65,7 +65,7 @@ test.describe('Advanced Feature Coverage', () => {
 });
 
 test.describe('Approval Center Coverage', () => {
-  test('pending approval requests can be approved from the global center', async ({ page }) => {
+  test('historical breakpoint records cannot approve an action from the global center', async ({ page }) => {
     await page.addInitScript(() => {
       window.localStorage.clear();
       window.localStorage.setItem('ai-agent-settings', JSON.stringify({
@@ -99,8 +99,10 @@ test.describe('Approval Center Coverage', () => {
     await expect(page.getByText('Manus Command Deck')).toBeVisible();
 
     await page.getByTitle('Approval Center').click();
-    await expect(page.getByText('Delete a generated temporary file')).toBeVisible();
-    await page.getByRole('button', { name: /approve/i }).click();
-    await expect(page.getByText('approved')).toBeVisible();
+    const panel=page.getByRole('dialog',{name:'Approval Center',exact:true});
+    await expect(panel.getByText('Unresolved record (not active)')).toBeVisible();
+    await expect(panel.getByText('Delete a generated temporary file')).toHaveCount(0);
+    await expect(panel.getByRole('button',{name:/^(Approve|Deny)$/})).toHaveCount(0);
+    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-approval-store')!).state.requests[0].status)).toBe('pending');
   });
 });

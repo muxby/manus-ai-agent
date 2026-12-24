@@ -60,13 +60,35 @@ for (const consent of ['allow','deny'] as const) {
     const {attach,submit,requests} = await open(page);
     await attach();
     await expect(page.getByRole('button',{name:filename,exact:true})).toBeVisible();
-    await submit('Use Attachments.readText to read test-note.txt and return its exact contents.');
+    const objectiveMarker='PRIVATE_ATTACHMENT_OBJECTIVE_617';
+    const privateObjective=objectiveMarker+': Use Attachments.readText to read test-note.txt and return its exact contents.';
+    await submit(privateObjective);
     const dialog = page.getByRole('dialog',{name:'Permission Required'});
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText(/read “test-note.txt” and send the text to ollama\/attachment-fixture/)).toBeVisible();
     await expect(dialog.getByRole('button',{name:/Allow always|Allow this session/})).toHaveCount(0);
+    await expect(dialog.getByText(/The loopback Ollama service may forward requests\./)).toBeVisible();
     expect(requests).toHaveLength(1);
     expect(JSON.stringify(requests[0])).toContain(filename);
+    expect(JSON.stringify(requests[0])).toContain(objectiveMarker);
+    await expect.poll(()=>page.evaluate(({marker,objective})=>{
+      const transcript=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+      const agent=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+      const queue=JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state;
+      const index=JSON.parse(localStorage.getItem('manus-workspace-index')||'{}').state;
+      const rows=transcript?.messagesBySession?.[agent?.currentSessionId]||[];
+      return {
+        markedUser: rows.some((row:any)=>row.role==='user'&&row.content===objective&&row.privateFileTask===true),
+        sessionTitle:agent?.sessions?.find((row:any)=>row.id===agent?.currentSessionId)?.title,
+        taskTitle:queue?.tasks?.find((row:any)=>row.sessionId===agent?.currentSessionId)?.title,
+        recentHasMarker:(localStorage.getItem('manus-recent-objectives')||'').includes(marker),
+        indexHasMarker:JSON.stringify(index?.documents||[]).includes(marker),
+      };
+    },{marker:objectiveMarker,objective:privateObjective})).toEqual({
+      markedUser:true, sessionTitle:'Selected file task', taskTitle:'Selected file task',
+      recentHasMarker:false,indexHasMarker:false,
+    });
+
     expect(JSON.stringify(requests)).not.toContain(contents);
     expect(await page.evaluate(() => localStorage.getItem('manus-task-queue-store'))).not.toContain(contents);
     if (consent==='deny') {
@@ -79,6 +101,26 @@ for (const consent of ['allow','deny'] as const) {
       expect(requests).toHaveLength(2);
       expect(requests[1].at(-1)!.content).toContain(contents);
       await expect(page.getByRole('button',{name:'Revoke '+filename})).toHaveCount(0);
+      // User-visible final remains in its conversation, but raw tool results
+      // and derived reasoning/arguments do not enter session activity/search.
+      await expect.poll(()=>page.evaluate(value=>{
+        const state=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+        const index=JSON.parse(localStorage.getItem('manus-workspace-index')||'{}').state;
+        const rows=Object.values(state?.messagesBySession||{}).flat() as Array<{role:string;content:string;privateFileTask?:boolean}>;
+        return {
+          final:rows.some(row=>row.role==='assistant'&&row.content===value&&row.privateFileTask===true),
+          activityHasBytes:JSON.stringify(state?.eventsBySession||{}).includes(value),
+          summaryHasBytes:JSON.stringify(state?.summariesBySession||{}).includes(value),
+          indexHasBytes:JSON.stringify(index?.documents||[]).includes(value),
+        };
+      },contents)).toEqual({final:true,activityHasBytes:false,summaryHasBytes:false,indexHasBytes:false});
+      await page.getByTitle('Operations Center',{exact:true}).click();
+      await page.getByPlaceholder('Search all transcripts and indexed workspace memory...').fill('LIME-MAPLE-834');
+      await expect(page.getByText('No matching messages, events, or summaries.')).toBeVisible();
+      await expect(page.getByText('No matching indexed files, sessions, or memory notes.')).toBeVisible();
+      await page.getByPlaceholder('Search all transcripts and indexed workspace memory...').fill(objectiveMarker);
+      await expect(page.getByText('No matching messages, events, or summaries.')).toBeVisible();
+      await expect(page.getByText('No matching indexed files, sessions, or memory notes.')).toBeVisible();
     }
   });
 }

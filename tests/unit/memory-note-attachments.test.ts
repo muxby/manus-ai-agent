@@ -100,6 +100,9 @@ describe('explicit memory-note capability',()=>{
     expect(seen[1]).toMatchObject({onceOnly:true,preview:{kind:'note',content:body},category:'memory-note:read'});
     expect(seen[1].actionDescription).toContain(title);
     expect(seen[1].actionDescription).toContain('ollama/fixture (http://127.0.0.1:11434)');
+    expect(seen[1].actionDescription).toContain('The loopback Ollama service may forward requests.');
+    expect(seen[1].actionDescription).toContain('Manus does not independently verify where inference runs.');
+    expect(seen[1].actionDescription).not.toContain(body);
     expect(JSON.stringify(await auditService.getLogs())).not.toContain(body);
     expect(redactNoteTaskEvent({type:'tool_result',toolName:'Memory.readNote',success:true,output:body,durationMs:1})).not.toHaveProperty('output',body);
     expect(JSON.stringify(redactNoteTaskEvent({type:'tool_call',toolName:'Memory.readNote',input:{id}}))).not.toContain(id);
@@ -298,6 +301,7 @@ describe('explicit memory-note capability',()=>{
       expect(request.actionDescription).toContain('Synthetic invoice');
       expect(request.actionDescription).toContain('ollama/fixture (http://127.0.0.1:11434)');
       expect(request.actionDescription).toContain('note text will not be sent back to the model');
+      expect(request.actionDescription).not.toContain('Approve only if you trust that service with the text.');
       respond({granted:true,scope:'once'});
     });
     const agent=new Agent({chat},globalRegistry,null,event=>events.push(event));

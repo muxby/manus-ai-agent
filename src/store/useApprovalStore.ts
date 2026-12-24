@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import { isResolvedLegacyRecord, mayAppendLegacyRecord, newLegacyApprovalRecord } from '../lib/legacyApprovalHistory';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'expired';
 
@@ -16,8 +17,7 @@ export interface ApprovalRequest {
 
 interface ApprovalState {
   requests: ApprovalRequest[];
-  addRequest: (request: Omit<ApprovalRequest, 'status' | 'createdAt'>) => void;
-  resolveRequest: (id: string, status: ApprovalStatus) => void;
+  addRequest: (request: Pick<ApprovalRequest, 'id' | 'sessionId' | 'breakpointType'>) => void;
   clearResolved: () => void;
 }
 
@@ -26,28 +26,15 @@ export const useApprovalStore = create<ApprovalState>()(
     (set) => ({
       requests: [],
       addRequest: (request) =>
-        set((state) => ({
-          requests: [
-            {
-              ...request,
-              status: 'pending' as const,
-              createdAt: Date.now(),
-            },
-            ...state.requests.filter((item) => item.id !== request.id),
-          ].slice(0, 100),
-        })),
-      resolveRequest: (id, status) =>
-        set((state) => ({
-          requests: state.requests.map((request) =>
-            request.id === id
-              ? { ...request, status, resolvedAt: Date.now() }
-              : request
-          ),
-        })),
+        set(state => mayAppendLegacyRecord(state.requests,request.id)
+          ? {requests:[newLegacyApprovalRecord(request,Date.now()), ...state.requests]}
+          : state),
+      // This is an explicit user-controlled removal of records whose
+      // stored status was terminal. It never resolves an approval.
       clearResolved: () =>
-        set((state) => ({
-          requests: state.requests.filter((request) => request.status === 'pending'),
-        })),
+        set(state => Array.isArray(state.requests)
+          ? {requests:state.requests.filter(request => !isResolvedLegacyRecord(request))}
+          : state),
     }),
     {
       name: 'manus-approval-store',

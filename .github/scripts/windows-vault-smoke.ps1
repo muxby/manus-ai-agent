@@ -14,11 +14,20 @@ $previousBranches = @(
     'manus-sprint-native-observation-20261223', 'manus-sprint-native-validated-20261223',
     'manus-sprint-native-grounded-20261223', 'manus-sprint-native-release-20261223',
     'manus-sprint-next-features-20261223', 'manus-sprint-independent-features-20261223',
-    'manus-sprint-independent-ui-20261224', 'manus-sprint-scoped-workflow-export-20261224', 'manus-sprint-attachment-workflow-usage-20261224'
+    'manus-sprint-independent-ui-20261224', 'manus-sprint-scoped-workflow-export-20261224', 'manus-sprint-attachment-workflow-usage-20261224', 'manus-sprint-local-experience-20261224'
 )
 $branchApproved = ($previousBranches -ccontains $pr.head.ref) -or
     ($pr.number -eq 25 -and $pr.head.ref -ceq 'manus-sprint-native-capture-v3-20261223') -or
-    ($pr.number -eq 27 -and $pr.head.ref -ceq 'manus-sprint-native-note-qwen-v2-20261224')
+    (($pr.number -is [int] -or $pr.number -is [long]) -and $pr.number -eq 32 -and
+     $pr.draft -is [bool] -and $pr.draft -eq $true -and
+     ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and
+     ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and
+     $pr.head.ref -ceq 'manus-sprint-native-ipc-tauri-security-20261224') -or
+    (($pr.number -is [int] -or $pr.number -is [long]) -and $pr.number -eq 27 -and
+     $pr.draft -is [bool] -and $pr.draft -eq $true -and
+     ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and
+     ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and
+     $pr.head.ref -ceq 'manus-sprint-native-note-qwen-v2-20261224')
 $repoId = $event.repository.id
 if ($null -eq $pr -or $event.action -cnotin @('opened','synchronize') -or
     $event.repository.full_name -cne 'muxby/manus-ai-agent' -or

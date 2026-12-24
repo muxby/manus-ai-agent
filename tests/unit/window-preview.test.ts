@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { framePoint, isWindowOnly, previewSize } from '../../src/components/screen/captureWindowFrame';
+import { browserWindowPreviewOffer, framePoint, isWindowOnly, previewSize } from '../../src/components/screen/captureWindowFrame';
 
 function fakeStream(surface?: string, count = 1, live = true, video = true): MediaStream {
   const track = { readyState: live ? 'live' : 'ended', getSettings: () => ({ displaySurface: surface }) };
@@ -7,6 +7,31 @@ function fakeStream(surface?: string, count = 1, live = true, video = true): Med
 }
 
 describe('local read-only preview', () => {
+  // Synthetic platform hints and function presence only; never invoke an
+  // actual OS chooser or capture permission from this policy suite.
+  it('labels browser or WebView sharing as an unverified window-picker attempt', () => {
+    const picker = () => { throw new Error('UI notice must not invoke the picker'); };
+    for (const nativeShell of [false, true]) {
+      const offer = browserWindowPreviewOffer(nativeShell, false, true, picker);
+      expect(offer.offered).toBe(true);
+      expect(offer.notice).toContain('before reading pixels');
+      expect(offer.notice).toContain(nativeShell ? 'Native window capture is not available' : 'if it supports application windows');
+    }
+  });
+  it('offers no browser picker without a secure context and actual callable API', () => {
+    for (const nativeShell of [false, true]) {
+      for (const [secure, api] of [[false, () => {}], [true, undefined], [true, {}], [true, false]]) {
+        const offer = browserWindowPreviewOffer(nativeShell, false, secure === true, api);
+        expect(offer.offered).toBe(false);
+        expect(offer.notice).toContain('capture is unavailable in this host');
+      }
+    }
+  });
+  it('leaves the Windows native latch and message to the native state path', () => {
+    expect(browserWindowPreviewOffer(true, true, false, undefined)).toEqual({ offered: false, notice: '' });
+    expect(browserWindowPreviewOffer(true, true, true, () => {})).toEqual({ offered: true, notice: '' });
+  });
+
   it('accepts only exactly one live window video track', () => {
     expect(isWindowOnly(fakeStream('window'))).toBe(true);
     for (const s of [fakeStream('monitor'), fakeStream('browser'), fakeStream(undefined), fakeStream(''), fakeStream('window', 2),

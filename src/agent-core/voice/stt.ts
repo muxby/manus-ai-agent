@@ -4,6 +4,7 @@ export const MAX_SECONDS = 30;
 const SAMPLE_RATE = 16_000;
 const MAX_FRAMES = SAMPLE_RATE * MAX_SECONDS;
 const MAX_MIC_SETUP_MS = 15_000;
+export const MICROPHONE_ENDED = 'Microphone disconnected or access ended. Recording discarded; your draft is unchanged.';
 const workletUrl = new URL('./pcm-capture.js?no-inline', import.meta.url).href;
 
 export type VoiceAvailability = {available:true} | {available:false; reason:string};
@@ -118,21 +119,22 @@ export class VoiceRecorder {
   private chunks: Float32Array[] = [];
   private count = 0;
   private cancelled = false;
-  private stopPendingStart?: () => void;
+  private stopPendingStart?: (error: Error) => void;
+  private detachEnded?: () => void;
 
-  async start(onLimit: () => void): Promise<void> {
+  async start(onLimit: () => void, onInterrupted: (error: Error) => void = () => {}): Promise<void> {
     const availability=voiceCaptureAvailability();
     if (availability.available===false) throw new Error(availability.reason);
     if (this.cancelled || this.stopPendingStart || this.ctx) throw new Error('Cannot start this recording.');
     let deadline!: ReturnType<typeof setTimeout>;
     const interrupted = new Promise<never>((_, reject) => {
-      this.stopPendingStart = () => reject(new DOMException('Recording cancelled.', 'AbortError'));
+      this.stopPendingStart = reject;
       // Once the browser grants a track, resume/worklet setup can still hang.
       // Bound the whole pending setup; the normal record timer starts later.
       deadline = setTimeout(() => reject(new Error('Microphone setup took too long. Try recording again.')), MAX_MIC_SETUP_MS);
     });
     try {
-      await Promise.race([this.initializeCapture(onLimit), interrupted]);
+      await Promise.race([this.initializeCapture(onLimit, onInterrupted), interrupted]);
     } catch (error) {
       this.cancel();
       throw error;
@@ -142,7 +144,7 @@ export class VoiceRecorder {
     }
   }
 
-  private async initializeCapture(onLimit: () => void): Promise<void> {
+  private async initializeCapture(onLimit: () => void, onInterrupted: (error: Error) => void): Promise<void> {
     const ctx = this.ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
     // Initiate resume during the explicit Record gesture, before the permission prompt.
     const resumed = ctx.resume();
@@ -154,6 +156,23 @@ export class VoiceRecorder {
       throw new DOMException('Recording cancelled.', 'AbortError');
     }
     this.stream = stream;
+    const tracks = stream.getAudioTracks();
+    if (!tracks.length || tracks.some(track => track.readyState !== 'live')) throw new Error(MICROPHONE_ENDED);
+    const ended = () => {
+      if (this.cancelled) return;
+      const error = new Error(MICROPHONE_ENDED);
+      // Reject an unfinished setup and drop every frame immediately. Also
+      // notify the owner: a track can end after initialization resolves but
+      // before its caller has entered the recording state.
+      this.stopPendingStart?.(error);
+      this.cancel();
+      onInterrupted(error);
+    };
+    this.detachEnded = () => tracks.forEach(track => track.removeEventListener('ended', ended));
+    tracks.forEach(track => track.addEventListener('ended', ended, { once: true }));
+    // Check again after subscribing so a track already revoked while setup
+    // was pending cannot leave the recorder falsely active.
+    if (tracks.some(track => track.readyState !== 'live')) ended();
     await resumed;
     if (this.cancelled) throw new DOMException('Recording cancelled.', 'AbortError');
     await ctx.audioWorklet.addModule(workletUrl);
@@ -172,13 +191,23 @@ export class VoiceRecorder {
   }
 
   stop(): Blob {
-    try { return encodeWav(this.chunks, this.count); }
+    try {
+      // A device can end before its DOM event is delivered. Never publish a
+      // partial capture from a track that's already ended.
+      const tracks = this.stream?.getAudioTracks();
+      if (this.cancelled || !tracks?.length || tracks.some(track => track.readyState !== 'live'))
+        throw new Error(MICROPHONE_ENDED);
+      return encodeWav(this.chunks, this.count);
+    }
     finally { this.cancel(); }
   }
 
   cancel(): void {
     this.cancelled = true;
-    const interrupt = this.stopPendingStart; this.stopPendingStart = undefined; interrupt?.();
+    const interrupt = this.stopPendingStart; this.stopPendingStart = undefined;
+    interrupt?.(new DOMException('Recording cancelled.', 'AbortError'));
+    // Remove our event handler before stopping tracks ourselves.
+    this.detachEnded?.(); this.detachEnded = undefined;
     this.stream?.getTracks().forEach(track => track.stop()); this.stream = undefined;
     if (this.node) { this.node.port.onmessage = null; this.node.port.close(); this.node.disconnect(); this.node = undefined; }
     if (this.ctx && this.ctx.state !== 'closed') void this.ctx.close().catch(() => {});

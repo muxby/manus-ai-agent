@@ -1,13 +1,14 @@
 
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import { Network, Zap, CheckCircle2, ChevronRight, Activity } from 'lucide-react';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { localInferenceOptions } from '../../providers/localInferenceOptions';
+import { providerRegistry } from '../../providers/ProviderRegistry';
 import { secretManager } from '../../secrets/SecretManager';
-import { checkModelSetup, type ModelSetupResult } from './checkModelSetup';
-import { DEFAULT_OLLAMA_ENDPOINT, OllamaCatalogError, checkOllamaAvailability, discoverOllamaModels, localOllamaEndpoint, type OllamaAvailability } from '../../providers/localOllama';
+import { checkModelSetup, type ModelSetupResult, type ModelSetupEndpoint } from './checkModelSetup';
+import { DEFAULT_OLLAMA_ENDPOINT, OllamaCatalogError, checkOllamaAvailability, discoverOllamaCatalog, ollamaCatalogMessage, selectedOllamaTag, resolveOllamaEndpointChoice, OllamaProbeOwner, availabilityFromCatalog, availabilityFromCatalogFailure, type OllamaAvailability } from '../../providers/localOllama';
 
 // These are menu choices, not a server-discovered catalog or availability check.
 const cloudChoices = [
@@ -28,48 +29,31 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   // A saved out-of-menu ID is display-only; never infer a new provider from its spelling.
   const isLocal = modelConfig.provider === 'ollama';
   const savedCloud = !isLocal && !cloudChoices.some(c => c.provider === modelConfig.provider && c.id === modelConfig.model);
-  const primaryModel = isLocal ? `local:${modelConfig.model}` : modelConfig.model;
-  const primaryOption = savedCloud ? 'saved-current-model' : primaryModel;
-  const [isRefreshingLocal, setIsRefreshingLocal] = useState(false);
-  const [scan, setScan] = useState<{ address: string; names: string[]; message: string; failed: boolean }>();
-  const localAddress = providerAccessPoints.ollama?.trim() || DEFAULT_OLLAMA_ENDPOINT;
-  let displayedLocalAddress: string;
-  try { displayedLocalAddress = localOllamaEndpoint(localAddress); }
-  catch { displayedLocalAddress = 'Invalid. Update it under Provider Endpoints.'; }
-  const currentScan = scan?.address === localAddress ? scan : undefined;
-  const localModels = currentScan?.names ?? [];
-  const scanLocalModels = async () => {
-    setIsRefreshingLocal(true);
-    setScan(undefined);
-    try {
-      const names = await discoverOllamaModels(localAddress);
-      setScan({ address: localAddress, names, failed: false, message: names.length
-        ? `Found ${names.length} local model(s).`
-        : 'Ollama is running, but no models are installed. Pull a model and scan again.' });
-    } catch (cause) {
-      let address = localAddress;
-      let message = cause instanceof OllamaCatalogError ? cause.message : '';
-      try { address = localOllamaEndpoint(localAddress); }
-      catch (error) { message = error instanceof Error ? error.message : 'Save a valid local Ollama access point.'; }
-      setScan({ address: localAddress, names: [], failed: true, message: message ||
-        `Could not reach Ollama at ${address}. Check that it is installed and running, then try again.` });
-    } finally {
-      setIsRefreshingLocal(false);
-    }
+  const selectedLocalModel=isLocal?(selectedOllamaTag(modelConfig.model)??''):'';
+  const primaryModel=isLocal?`local:${selectedLocalModel}`:modelConfig.model;
+  const primaryOption=savedCloud?'saved-current-model':primaryModel;
+  const defaultEndpoint=providerRegistry.getProvider('ollama')?.baseUrl??DEFAULT_OLLAMA_ENDPOINT;
+  const endpointChoice=resolveOllamaEndpointChoice(providerAccessPoints.ollama,isLocal?modelConfig.baseUrl:undefined,defaultEndpoint);
+  const localAddress=endpointChoice.ok?endpointChoice.endpoint:'';
+  const displayedLocalAddress=endpointChoice.ok?endpointChoice.endpoint:'Unconfirmed or invalid. Update it in Manage Endpoints.';
+  const [localRecheck,setLocalRecheck]=useState(0);
+  // Status and catalogs below are scoped to this render's exact endpoint
+  // and model choice rather than a previous answer for the same text.
+  const [scan,setScan]=useState<{scope:object;request:AbortController;names:string[];message:string;state:'pending'|'ready'|'failed'}>();
+  const [localCheck,setLocalCheck]=useState<{scope:object;request:AbortController;answer?:OllamaAvailability}>();
+  const liveEndpointMatches=(endpoint:string,model?:string)=>{
+    const live=useSettingsStore.getState();
+    const choice=resolveOllamaEndpointChoice(live.providerAccessPoints.ollama,live.modelConfig.provider==='ollama'?live.modelConfig.baseUrl:undefined,providerRegistry.getProvider('ollama')?.baseUrl??DEFAULT_OLLAMA_ENDPOINT);
+    return choice.ok&&choice.endpoint===endpoint&&(model===undefined||(live.modelConfig.provider==='ollama'&&selectedOllamaTag(live.modelConfig.model)===model));
   };
 
-  const selectedLocalModel = isLocal ? modelConfig.model : '';
-  const [localCheck, setLocalCheck] = useState<{ address: string; model: string; answer: OllamaAvailability }>();
-  const [localRecheck, setLocalRecheck] = useState(0);
-  const availability = localCheck?.address === localAddress && localCheck.model === selectedLocalModel
-    ? localCheck.answer : undefined;
-
-  const localOptions = selectedLocalModel && !localModels.includes(selectedLocalModel)
-    ? [selectedLocalModel, ...localModels]
-    : localModels;
-
   const handlePrimaryChange = (model: string) => {
-    // Derive provider from model prefix
+    // A local model selection belongs to the same validated endpoint used
+    // for discovery; never silently choose the default for an old address.
+    if(model.startsWith('local:')){
+      const tag=selectedOllamaTag(model);
+      if(!endpointChoice.ok||!liveEndpointMatches(endpointChoice.endpoint)||!tag||(!localModels.includes(tag)&&tag!==selectedLocalModel))return;
+    }
     const provider = model.startsWith('claude') || model.startsWith('gpt')
       ? model.startsWith('claude') ? 'anthropic' : 'openai'
       : model.startsWith('gemini') ? 'google'
@@ -77,7 +61,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
     setModelConfig({
       provider,
       model: model.replace(/^local:/, ''),
-      baseUrl: providerAccessPoints[provider]?.trim() || (modelConfig.provider === provider ? modelConfig.baseUrl : undefined),
+      baseUrl: provider==='ollama'?(endpointChoice.ok&&providerAccessPoints.ollama?.trim()?endpointChoice.endpoint:undefined):providerAccessPoints[provider]?.trim() || (modelConfig.provider === provider ? modelConfig.baseUrl : undefined),
     });
   };
 
@@ -125,23 +109,59 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   const matches = useSettingsFilter(items, searchQuery);
   const isVisible = matches.size > 0;
 
-  const localSectionVisible = matches.has('local');
-  useEffect(() => {
-    if (!localSectionVisible || !selectedLocalModel) return;
-    const controller = new AbortController();
-    setLocalCheck(undefined);
-    // Defer dispatch so StrictMode replay (or a discarded Settings view)
-    // can cancel the first setup before it issues a redundant request.
-    const timer = window.setTimeout(() => {
-      void checkOllamaAvailability(localAddress, selectedLocalModel, controller.signal).then(answer => {
-        if (!controller.signal.aborted) setLocalCheck({ address: localAddress, model: selectedLocalModel, answer });
-      }).catch(() => { /* stale or cancelled */ });
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
+  const localSectionVisible=matches.has('local');
+  const scanScope=useMemo(()=>({endpoint:localAddress,visible:localSectionVisible}),[localAddress,localSectionVisible]);
+  const availabilityScope=useMemo(()=>({endpoint:localAddress,model:selectedLocalModel,visible:localSectionVisible,recheck:localRecheck}),
+    [localAddress,selectedLocalModel,localSectionVisible,localRecheck]);
+  const scanOwner=useMemo(()=>new OllamaProbeOwner(),[scanScope]);
+  const availabilityOwner=useMemo(()=>new OllamaProbeOwner(),[availabilityScope]);
+  const currentScan=scan?.scope===scanScope?scan:undefined;
+  const localModels=currentScan?.state==='ready'?currentScan.names:[];
+  const isRefreshingLocal=currentScan?.state==='pending';
+  const localOptions=selectedLocalModel&&!localModels.includes(selectedLocalModel)?[selectedLocalModel,...localModels]:localModels;
+  const availability=localCheck?.scope===availabilityScope?localCheck.answer:undefined;
+
+  useEffect(()=>()=>scanOwner.cancel(),[scanOwner,scanScope]);
+  const scanLocalModels=async()=>{
+    if(!scanScope.visible||!scanScope.endpoint||!liveEndpointMatches(scanScope.endpoint))return;
+    const request=scanOwner.begin();
+    const sameSelectedModel=!!availabilityScope.model&&liveEndpointMatches(scanScope.endpoint,availabilityScope.model);
+    // This newer manual catalog request supersedes an older availability
+    // result for the same selected model. Share its single response rather
+    // than issuing another /api/tags check. Selection/recheck/unmount retain
+    // their own scopes and cannot receive an older manual result.
+    if(sameSelectedModel){
+      availabilityOwner.cancel();
+      setLocalCheck({scope:availabilityScope,request});
+    }
+    const publishSelectedCheck=(answer:OllamaAvailability)=>{
+      if(sameSelectedModel&&scanOwner.current(request)&&liveEndpointMatches(scanScope.endpoint,availabilityScope.model))
+        setLocalCheck(previous=>previous?.scope===availabilityScope&&previous.request===request?{scope:availabilityScope,request,answer}:previous);
     };
-  }, [localSectionVisible, localAddress, selectedLocalModel, localRecheck]);
+    setScan({scope:scanScope,request,names:[],message:'',state:'pending'});
+    try{
+      const catalog=await discoverOllamaCatalog(scanScope.endpoint,request.signal);
+      if(scanOwner.current(request)&&liveEndpointMatches(scanScope.endpoint))setScan(previous=>previous?.request===request?{scope:scanScope,request,names:catalog.tags,message:ollamaCatalogMessage(catalog),state:'ready'}:previous);
+      publishSelectedCheck(availabilityFromCatalog(catalog,availabilityScope.model));
+    }catch(cause){
+      if(scanOwner.current(request))setScan(previous=>previous?.request===request?{scope:scanScope,request,names:[],state:'failed',
+        message:cause instanceof OllamaCatalogError?cause.message:`Could not reach Ollama at ${scanScope.endpoint}. Check that it is installed and running, then try again.`}:previous);
+      publishSelectedCheck(availabilityFromCatalogFailure(scanScope.endpoint,cause));
+    }finally{scanOwner.finish(request);}
+  };
+  useEffect(()=>{
+    if(!availabilityScope.visible||!availabilityScope.endpoint||!availabilityScope.model)return;
+    const request=availabilityOwner.begin();
+    setLocalCheck({scope:availabilityScope,request});
+    // StrictMode or a hidden row can cancel before any probe is issued.
+    const timer=window.setTimeout(()=>{
+      if(!liveEndpointMatches(availabilityScope.endpoint,availabilityScope.model)){availabilityOwner.finish(request);return;}
+      void checkOllamaAvailability(availabilityScope.endpoint,availabilityScope.model,request.signal).then(answer=>{
+        if(availabilityOwner.current(request)&&liveEndpointMatches(availabilityScope.endpoint,availabilityScope.model))setLocalCheck(previous=>previous?.request===request?{scope:availabilityScope,request,answer}:previous);
+      }).catch(()=>{/* cancelled */}).finally(()=>availabilityOwner.finish(request));
+    },0);
+    return ()=>{window.clearTimeout(timer);availabilityOwner.cancel();};
+  },[availabilityOwner,availabilityScope]);
 
   const models = [
     {
@@ -190,28 +210,30 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
     <SettingsSection title="AI Models" isVisible={isVisible}>
       <SettingRow
         title="Local AI with Ollama"
-        description="Run models on this computer without an API key. Discover Ollama before picking a model from the list."
+        description="Discover model tags through the configured loopback Ollama endpoint without a Manus API key. A listed tag does not prove on-device inference."
         isMatch={localSectionVisible}
         searchQuery={searchQuery}
       >
         <div className="flex min-w-0 w-full flex-col gap-2">
-          <button type="button" onClick={scanLocalModels} disabled={isRefreshingLocal}
+          <button type="button" onClick={scanLocalModels} disabled={!endpointChoice.ok||isRefreshingLocal}
             className="flex items-center justify-center gap-2 rounded-lg bg-accent-purple px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-purple/90 disabled:opacity-50">
             <Network size={14} />
             {isRefreshingLocal ? 'Looking for local models…' : 'Find Ollama models'}
           </button>
           <span className="break-all text-xs text-text-tertiary">Access point: {displayedLocalAddress}</span>
-          {currentScan && <p role="status" className={`text-xs ${currentScan.failed ? 'text-red-400' : 'text-text-secondary'}`}>{currentScan.message}</p>}
+          {endpointChoice.ok===false&&<p role="status" className="text-xs text-red-400">{endpointChoice.message}</p>}
+          {currentScan&&currentScan.state!=='pending'&&<p role="status" className={`text-xs ${currentScan.state==='failed'?'text-red-400':'text-text-secondary'}`}>{currentScan.message}</p>}
           {localOptions.length > 0 && (
-            <select aria-label="Choose a local Ollama model" value={selectedLocalModel}
+            <select aria-label="Choose a local Ollama model" value={selectedLocalModel} disabled={!endpointChoice.ok}
               onChange={(event) => event.target.value && handlePrimaryChange(`local:${event.target.value}`)}
               className="w-full rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-1.5 text-sm text-text-primary">
               <option value="" disabled>Choose a local model</option>
-              {localOptions.map((model) => <option key={model} value={model}>{model}</option>)}
+              {localOptions.map((model) => <option key={model} value={model} disabled={currentScan?.state==='ready'&&!localModels.includes(model)}>{model}</option>)}
             </select>
           )}
+          {isLocal&&!selectedLocalModel&&<p role="status" className="text-xs text-amber-300">Choose a listed Ollama model tag. No model check has been run.</p>}
           {selectedLocalModel && <>
-            <span className="text-xs text-text-secondary">Primary model: {selectedLocalModel} (local, no API key)</span>
+            <span className="text-xs text-text-secondary">Primary model: {selectedLocalModel} (loopback, no Manus API key)</span>
             <label className="flex flex-col gap-1 text-xs text-text-secondary">
               Local response style
               <select aria-label="Local response style" value={localOptionsForRun.temperature}
@@ -227,15 +249,15 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
             </label>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <p role="status" className={`text-xs ${availability?.kind === 'available' ? 'text-accent-teal' : availability ? 'text-red-400' : 'text-text-tertiary'}`}>
-                {availability?.message ?? 'Checking selected local model…'}
+                {endpointChoice.ok?(availability?.message??'Checking the selected model tag…'):'Confirm the endpoint before checking this tag.'}
               </p>
-              <button type="button" onClick={() => setLocalRecheck(n => n + 1)} disabled={!availability}
+              <button type="button" onClick={() => setLocalRecheck(n => n + 1)} disabled={!endpointChoice.ok||!availability}
                 className="text-xs font-semibold text-accent-purple hover:underline disabled:opacity-50">
                 Check again
               </button>
             </div>
           </>}
-          <details open={currentScan?.failed || undefined} className="text-xs text-text-secondary">
+          <details open={currentScan?.state==='failed'||undefined} className="text-xs text-text-secondary">
             <summary className="cursor-pointer font-semibold text-accent-purple">Ollama setup and Windows troubleshooting</summary>
             <ol className="mt-2 list-decimal space-y-1 pl-5">
               <li>Install and open <a className="underline" href="https://ollama.com/download" target="_blank" rel="noreferrer">Ollama</a>.</li>
@@ -260,6 +282,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
             onChange={(e) => handlePrimaryChange(e.target.value)}
             className="w-full bg-bg-tertiary border border-border-subtle rounded-lg py-1.5 px-3 text-sm text-text-primary outline-none focus:border-accent-purple/40 cursor-pointer"
           >
+            {isLocal&&!selectedLocalModel&&<option value="local:" disabled>Choose an Ollama model tag</option>}
             {savedCloud && (
               <option value="saved-current-model" disabled>
                 {modelConfig.provider}: {modelConfig.model || 'No model configured'} (currently configured)
@@ -275,7 +298,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
             {localOptions.length > 0 && (
               <optgroup label="Local (Ollama)">
                 {localOptions.map((m) => (
-                  <option key={m} value={`local:${m}`}>
+                  <option key={m} value={`local:${m}`} disabled={!endpointChoice.ok||(currentScan?.state==='ready'&&!localModels.includes(m))}>
                     {m}
                   </option>
                 ))}
@@ -305,7 +328,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
 
       <SettingRow
         title="Model Fallback Order"
-        description="Cloud-primary tasks may try these providers before a reply starts. If Ollama is primary, tasks stay local and never switch to a cloud fallback."
+        description="Cloud-primary tasks may try these providers before a reply starts. If Ollama is primary, Manus sends to its configured loopback endpoint and never switches to a cloud fallback. Endpoint downstream behavior is not verified."
         isMatch={matches.has('fallback')}
         searchQuery={searchQuery}
       >
@@ -374,9 +397,10 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
         searchQuery={searchQuery}
       >
         <ModelSetupCheck
-          key={JSON.stringify([modelConfig.provider, modelConfig.model])}
+          key={JSON.stringify([modelConfig.provider, modelConfig.model, providerAccessPoints[modelConfig.provider], modelConfig.baseUrl])}
           provider={modelConfig.provider}
           model={modelConfig.model}
+          endpoint={{bound:providerAccessPoints[modelConfig.provider],legacy:modelConfig.baseUrl,defaultEndpoint:providerRegistry.getProvider(modelConfig.provider)?.baseUrl}}
         />
       </SettingRow>}
 
@@ -397,7 +421,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
 
 // Key the component by provider and model so a stale credential lookup cannot
 // publish a result for a different model after the user changes the selection.
-function ModelSetupCheck({ provider, model }: { provider: string; model: string }) {
+function ModelSetupCheck({ provider, model, endpoint }: { provider: string; model: string; endpoint:ModelSetupEndpoint }) {
   const [result, setResult] = useState<ModelSetupResult | null>(null);
   const [checking, setChecking] = useState(false);
 
@@ -405,7 +429,7 @@ function ModelSetupCheck({ provider, model }: { provider: string; model: string 
     setChecking(true);
     setResult(null);
     try {
-      setResult(await checkModelSetup(provider, model, id => secretManager.hasSecret(id)));
+      setResult(await checkModelSetup(provider, model, id => secretManager.hasSecret(id),endpoint));
     } finally {
       setChecking(false);
     }

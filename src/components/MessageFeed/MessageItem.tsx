@@ -1,9 +1,8 @@
 
 import React from 'react';
-import ReactMarkdown from 'react-markdown';
+import { InertMarkdown } from './InertMarkdown';
+import { CopyMessageText } from './CopyMessageText';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import remarkGfm from 'remark-gfm';
-import rehypeHighlight from 'rehype-highlight';
 import { hasVerifiedLocalNoteLookupSource } from '../../agent-core/noteDigitsReport';
 
 interface MessageItemProps {
@@ -36,17 +35,18 @@ export const MessageItem: React.FC<MessageItemProps> = ({ message }) => {
             <p className="font-mono whitespace-pre-wrap select-text">{message.content}</p>
           </div>
         ) : (
-          <div className="prose prose-invert prose-sm max-w-none">
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
-              rehypePlugins={[rehypeHighlight]}
+          <div className="prose prose-invert prose-sm max-w-none select-text">
+            <InertMarkdown
               components={{
-                code({ className, children, ...props }) {
-                  const match = /language-(\w+)/.exec(className || '');
-                  const isInline = !match;
-                  return !isInline ? (
+                code({ className, children }) {
+                  const match=/(?:^|\s)language-([a-z0-9_+\-]{1,32})(?:\s|$)/i.exec(className||'');
+                  const language=match?.[1]?.toLowerCase();
+                  // Do not string-coerce rehype token nodes; exactly one
+                  // highlighter receives the original fenced-code text.
+                  const code=typeof children==='string'?children:Array.isArray(children)&&children.every(value=>typeof value==='string')?children.join(''):null;
+                  return language&&code!==null&&code.length<=65536&&SyntaxHighlighter.supportedLanguages.includes(language) ? (
                     <SyntaxHighlighter
-                      language={match[1]}
+                      language={language}
                       PreTag="div"
                       customStyle={{
                         background: '#0D0D0F',
@@ -56,12 +56,11 @@ export const MessageItem: React.FC<MessageItemProps> = ({ message }) => {
                         border: '1px solid rgba(255,255,255,0.05)',
                       }}
                     >
-                      {String(children).replace(/\n$/, '')}
+                      {code.replace(/\n$/, '')}
                     </SyntaxHighlighter>
                   ) : (
                     <code
-                      className="bg-accent-purple/10 px-1.5 py-0.5 rounded-md text-sm text-accent-purple font-mono"
-                      {...(props as any)}
+                      className="bg-accent-purple/10 px-1.5 py-0.5 rounded-md text-sm text-accent-purple font-mono select-text"
                     >
                       {children}
                     </code>
@@ -75,18 +74,6 @@ export const MessageItem: React.FC<MessageItemProps> = ({ message }) => {
                 },
                 ol({ children }) {
                   return <ol className="list-decimal pl-4 mb-2">{children}</ol>;
-                },
-                a({ href, children }) {
-                  return (
-                    <a
-                      href={href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-accent-purple hover:text-accent-purple/80 underline decoration-accent-purple/30 hover:decoration-accent-purple/60 transition-colors"
-                    >
-                      {children}
-                    </a>
-                  );
                 },
                 table({ children }) {
                   return (
@@ -121,11 +108,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({ message }) => {
               }}
             >
               {message.content}
-            </ReactMarkdown>
+            </InertMarkdown>
           </div>
         )}
-        <div className={`text-[10px] mt-2 font-medium uppercase tracking-wider ${isUser ? 'text-white/60' : 'text-text-tertiary'}`}>
-          {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+        <div className={`flex flex-wrap items-center justify-between gap-2 text-[10px] mt-2 font-medium uppercase tracking-wider ${isUser ? 'text-white/60' : 'text-text-tertiary'}`}>
+          <span>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+          {!isUser&&<CopyMessageText text={message.content}/>}
         </div>
       </div>
     </div>

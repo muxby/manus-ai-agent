@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
 test.beforeEach(async ({ page }, info) => {
   await page.route('**/*', r => new URL(r.request().url()).origin === new URL(url).origin ? r.continue() : r.abort());
-  await page.addInitScript(({includeProvenance}) => {
+  await page.addInitScript(({includeProvenance,includePrivateAnswers}) => {
     const t = 1746460800000;
     const save = (key: string, state: object) => localStorage.setItem(key, JSON.stringify({ version: 0, state }));
     save('ai-agent-settings', { onboarding_complete: true, shownTips: [] });
@@ -32,6 +32,10 @@ test.beforeEach(async ({ page }, info) => {
     messages.state.messagesBySession.large = [m('large-1', 'user', '🌳'.repeat(35_000), 1)];
     messages.state.messagesBySession.pages = [m('pages-1', 'user', 'Line of notes\n'.repeat(2000), 1)];
     messages.state.messagesBySession.cancel = [m('cancel-1', 'user', 'Line of notes\n'.repeat(1000), 1)];
+    if(includePrivateAnswers) messages.state.messagesBySession.chosen.push(
+      {...m('file-answer','assistant','VISIBLE_FILE_ANSWER_FIXTURE',4),source:'agent',privateFileTask:true,hiddenSource:'HIDDEN_FILE_SOURCE'},
+      {...m('note-answer','assistant','VISIBLE_NOTE_ANSWER_FIXTURE',5),source:'agent',privateNoteTask:true,hiddenSource:'HIDDEN_NOTE_SOURCE'},
+    );
     if(includeProvenance) messages.state.messagesBySession.provenance = [
       {...m('note-user','user','Look up literal digits.',1),source:'composer',privateNoteTask:true},
       {...m('note-result','assistant','001234',2),source:'verified-note-lookup',privateNoteTask:true,
@@ -45,7 +49,8 @@ test.beforeEach(async ({ page }, info) => {
       configurable:true,
       value:{writeText:async (text: string) => { copied.push(text); }},
     });
-  }, {includeProvenance: info.title.includes('verified local note provenance')});
+  }, {includeProvenance: info.title.includes('verified local note provenance'),
+    includePrivateAnswers: info.title.includes('scoped export copy')});
   await page.goto(url);
 });
 
@@ -210,4 +215,80 @@ test('verified local note provenance appears only for the valid visible result, 
   expect(output.split(label)).toHaveLength(2);
   expect(output).toContain('"session_id","session_title","role","timestamp","message","source"');
   expect(output).toContain('"assistant","2025-05-05T16:00:00.002Z","001234","'+label+'"');
+});
+
+test('scoped export copy includes visible private answers but refuses delayed stale fallback across sessions',async({page})=>{
+  type Probe={attempts:string[];fallbacks:number;delay:boolean;reject?:()=>void};
+  await page.evaluate(()=>{
+    const probe:Probe={attempts:[],fallbacks:0,delay:true};
+    Object.defineProperty(window,'manusScopedCopyProbe',{value:probe});
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+      writeText:(text:string)=>{
+        probe.attempts.push(text);
+        if(!probe.delay)return Promise.resolve();
+        return new Promise<void>((_resolve,reject)=>{probe.reject=()=>reject(Error('Synthetic delayed clipboard denial'));});
+      }
+    }});
+    // No real clipboard access: both the direct write and legacy fallback
+    // are replaced by local counters before any copy is requested.
+    Object.defineProperty(document,'execCommand',{configurable:true,value:()=>{probe.fallbacks++;return true;}});
+  });
+  const state=()=>page.evaluate(()=>{
+    const probe=(window as unknown as {manusScopedCopyProbe:Probe}).manusScopedCopyProbe;
+    return {attempts:[...probe.attempts],fallbacks:probe.fallbacks};
+  });
+  const reject=()=>page.evaluate(async()=>{
+    const probe=(window as unknown as {manusScopedCopyProbe:Probe}).manusScopedCopyProbe;
+    probe.reject?.();await Promise.resolve();await Promise.resolve();
+  });
+  const select=async(title:string)=>{
+    const row=page.locator('div.group').filter({has:page.getByText(title,{exact:true})})
+      .filter({has:page.getByTitle('Session options')}).last();
+    await row.getByText(title,{exact:true}).click();
+  };
+  await select('Selected <Notes>');
+  const headerA=page.getByTitle('Copy saved chat as Markdown, including visible file or note answers');
+  await headerA.click();
+  await expect.poll(async()=>(await state()).attempts.length).toBe(1);
+  await select('Other chat');
+  await reject();
+  await expect(page.getByTitle('Copy saved chat as Markdown')).toHaveText('Export');
+  expect((await state()).fallbacks).toBe(0);
+
+  await select('Selected <Notes>');
+  await page.getByTitle('Operations Center',{exact:true}).click();
+  const operations=page.locator('section').filter({has:page.getByText('Operations Center',{exact:true})});
+  await operations.getByRole('button',{name:'Export',exact:true}).click();
+  await expect(operations.getByText(/including any visible file or note-based answers/)).toBeVisible();
+  await operations.getByRole('button',{name:'Copy chat Markdown',exact:true}).click();
+  await expect.poll(async()=>(await state()).attempts.length).toBe(2);
+  // Returning to the same session ID must not revive the earlier epoch.
+  await select('Other chat');await select('Selected <Notes>');await reject();
+  await expect(operations.getByRole('button',{name:'Copy chat Markdown',exact:true})).toBeVisible();
+  expect((await state()).fallbacks).toBe(0);
+
+  await page.evaluate(()=>{(window as unknown as {manusScopedCopyProbe:Probe}).manusScopedCopyProbe.delay=false;});
+  await operations.getByRole('button',{name:'Copy chat Markdown',exact:true}).click();
+  await expect.poll(async()=>(await state()).attempts.length).toBe(3);
+  const a=(await state()).attempts[2];
+  expect(a).toContain('VISIBLE_FILE_ANSWER_FIXTURE');expect(a).toContain('VISIBLE_NOTE_ANSWER_FIXTURE');
+  expect(a).not.toMatch(/HIDDEN_FILE_SOURCE|HIDDEN_NOTE_SOURCE|OTHER_SESSION_ONLY|privateFileTask|privateNoteTask|WORKSPACE_FILE_ONLY/);
+  await select('Other chat');
+  await expect(operations.getByRole('button',{name:'Copy chat Markdown',exact:true})).toBeVisible();
+  await operations.getByRole('button',{name:'Copy chat Markdown',exact:true}).click();
+  await expect.poll(async()=>(await state()).attempts.length).toBe(4);
+  expect((await state()).attempts[3]).toContain('OTHER_SESSION_ONLY');
+  expect((await state()).attempts[3]).not.toMatch(/VISIBLE_FILE_ANSWER_FIXTURE|VISIBLE_NOTE_ANSWER_FIXTURE/);
+
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await editor.fill('SYNTHETIC_UNSENT_BRIEF_B');
+  const brief=page.getByRole('button',{name:'Copy Brief',exact:true});
+  if(!await brief.isVisible())await page.getByRole('button',{name:'Options',exact:true}).click();
+  await page.evaluate(()=>{(window as unknown as {manusScopedCopyProbe:Probe}).manusScopedCopyProbe.delay=true;});
+  await brief.click();
+  await expect.poll(async()=>(await state()).attempts.length).toBe(5);
+  expect((await state()).attempts[4]).toContain('SYNTHETIC_UNSENT_BRIEF_B');
+  await select('Selected <Notes>');await reject();
+  await expect(headerA).toHaveText('Export');
+  expect((await state()).fallbacks).toBe(0);
 });

@@ -134,6 +134,8 @@ for (const decision of ['allow','deny'] as const) {
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText(/Read the selected memory note/)).toContainText(noteTitle);
     await expect(dialog.getByText(/Read the selected memory note/)).toContainText('ollama/memory-fixture ('+provider+')');
+    await expect(dialog.getByText(/Read the selected memory note/)).toContainText('The loopback Ollama service may forward requests.');
+    await expect(dialog.getByText(/Read the selected memory note/)).toContainText('Manus does not independently verify where inference runs.');
     expect(await dialog.getByLabel('Exact memory note text').textContent()).toBe(privateText);
     await expect(dialog.getByRole('button',{name:/Allow always|Allow this session/})).toHaveCount(0);
     expect(requests).toHaveLength(1);
@@ -160,6 +162,8 @@ for (const decision of ['allow','deny'] as const) {
       await expect(dialog).toBeVisible();
       await expect(dialog.getByText(/Read the selected memory note/)).toContainText(noteTitle);
       await expect(dialog.getByText(/Read the selected memory note/)).toContainText('ollama/memory-fixture ('+provider+')');
+      await expect(dialog.getByText(/Read the selected memory note/)).toContainText('The loopback Ollama service may forward requests.');
+      await expect(dialog.getByText(/Read the selected memory note/)).toContainText('Manus does not independently verify where inference runs.');
       expect(await dialog.getByLabel('Exact memory note text').textContent()).toBe(privateText);
       await expect(dialog.getByRole('button',{name:/Allow always|Allow this session/})).toHaveCount(0);
       expect(requests).toHaveLength(2);

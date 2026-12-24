@@ -55,7 +55,7 @@ export const ExportDialog = ({ data, onClose }: { data: TranscriptExport; onClos
       <DialogTitle className="text-lg font-bold">Export session</DialogTitle>
       <DialogDescription className="text-text-secondary">
         {data.session.title} · {data.messages.length} saved chat message{data.messages.length === 1 ? '' : 's'}.
-        {' '}Only this session’s saved user and assistant messages are included. Tool logs, workspace files and settings are excluded.
+        {' '}Only this session’s saved user and assistant messages are included, including any visible file or note-based answers. Separate source files, tool logs and settings are excluded.
         {data.messages.some(message => message.source === 'verified-note-lookup') &&
           ' Verified local lookup values are included as visible chat answers, with their source label; no hidden note fields are added.'}
         {' '}Review your conversation before sharing.

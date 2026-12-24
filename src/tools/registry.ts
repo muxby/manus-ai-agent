@@ -20,6 +20,7 @@ import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool,
 import { getWorkspace, workspaceTools, ReadWorkspaceLinesTool, prepareWorkspaceLines, workspaceLinesCurrent, readApprovedWorkspaceLines } from './workspace';
 import { commitNewText, CreateWorkspaceTextTool, getOutputFolder, newTextProposal, outputTarget } from './workspace/output';
 import { attachmentRecipient, attachmentUnavailable, findAttachment, readApprovedAttachment, ReadAttachmentTool } from './attachments';
+import { LOOPBACK_READ_DISCLOSURE } from './loopbackReadDisclosure';
 import { findMemoryNote, memoryNoteRecipient, memoryNoteUnavailable, readApprovedMemoryNote, ReadMemoryNoteTool } from './memoryNotes';
 import { toolDiscovery } from './ToolDiscoveryService';
 import { permissionManager } from '../agent-core/security/permissions';
@@ -286,19 +287,19 @@ export class ToolRegistry {
       if(lineRead){
         if(!workspaceLinesCurrent(lineRead,context))throw Error('Workspace line selection or local recipient changed. Request access again.');
         isGranted=await permissionManager.checkPermission(tool.name,'workspace:read-lines',
-          `Read lines ${lineRead.input.startLine}–${lineRead.input.endLine} of “${lineRead.input.path}” and send the text to ${lineRead.recipient}. It may appear in this session’s transcript. Allow once only.`,
+          `Read lines ${lineRead.input.startLine}–${lineRead.input.endLine} of “${lineRead.input.path}” and send the text to ${lineRead.recipient}. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE} Allow once only.`,
           context.signal,true,{kind:'utility',content:lineRead.jsonPreview});
       } else if (note && noteRecipient) {
         if (noteChanged()) throw Error(memoryNoteUnavailable);
         isGranted = await permissionManager.checkPermission(tool.name, 'memory-note:read',
           context.memoryNoteLookup
             ? `Read the selected memory note “${note.title}” locally for the explicit exact digit lookup. The verified result may appear in this session’s transcript. ${noteRecipient} proposed the read; the note text will not be sent back to the model for this lookup. Allow once only.`
-            : `Read the selected memory note “${note.title}” and send its text to ${noteRecipient}. It may appear in this session’s transcript. Allow once only.`,
+            : `Read the selected memory note “${note.title}” and send its text to ${noteRecipient}. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE} Allow once only.`,
           context.signal, true, {kind:'note',content:note.text});
       } else if (attachment && attachmentDestination) {
         if (attachment !== findAttachment(input, context) || attachmentDestination !== attachmentRecipient(context)) throw Error(attachmentUnavailable);
         isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
-          `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript`,
+          `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE}`,
           context.signal, true);
       } else if (outputFolder && proposal && workspaceDestination) {
         const producer = `${workspaceDestination.provider}/${workspaceDestination.model} (${workspaceDestination.endpoint})`;
@@ -310,8 +311,14 @@ export class ToolRegistry {
       } else if (workflow) {
         // An approval belongs to this step alone, not another step, a future
         // run, or any agent, workspace, or attachment permission.
+        // The filter or condition uses a user-configured fixed literal. Show its exact
+        // approved value, not the text being filtered or any raw result.
+        const literalDetail = tool.name === 'Workflow.filterLines' || tool.name === 'Workflow.containsLiteral'
+          ? ` Matching literal: ${JSON.stringify((input as { literal: string }).literal)}.` : '';
+        const repeatDetail = tool.name === 'Workflow.appendRepeatCopy'
+          ? ` Copy ${(input as { copy: number }).copy} of ${(input as { totalCopies: number }).totalCopies}.` : '';
         isGranted = await permissionManager.checkPermission(tool.name, workflow.permission,
-          `${workflow.action}. No text is sent to a model.`, context.signal, true);
+          `${workflow.action}.${literalDetail}${repeatDetail} No text is sent to a model.`, context.signal, true);
       } else {
         isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope, workspaceDestination, utility?.json);
       }

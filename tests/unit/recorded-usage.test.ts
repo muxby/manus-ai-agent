@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ScopedAgentEvent } from '../../src/agent-core/runScope';
 import type { CostRecord } from '../../src/store/useCostStore';
-import { apiFeeBasisForAttempt, apiFeeLabel, normalizeApiFeeBasis, recordedProviderAt, recordTokenBasis, scopedUsageRecords, summarizeUsage, validTokenCount } from '../../src/lib/recordedUsage';
+import { apiFeeBasisForAttempt, apiFeeLabel, normalizeApiFeeBasis, recordedProviderAt, recordTokenBasis, scopedUsageRecords, summarizeUsage, selectedSessionUsage, savedTokenLabel, validTokenCount } from '../../src/lib/recordedUsage';
 
 const verified = {
   selectedProvider:'ollama', attemptProvider:'ollama',
@@ -120,5 +120,43 @@ describe('saved usage is not a bill or a current context fraction',()=>{
       expect(records[3]).toEqual(legacy);
       expect(JSON.parse(memory.get('manus-cost-store')!).state.records[3]).toEqual(legacy);
     } finally {vi.unstubAllGlobals();}
+  });
+});
+
+describe('workspace saved usage follows the exact selected session, never the active stream',()=>{
+  it('attributes only known selected records and reports actual/estimate/legacy basis counts',()=>{
+    const records=[
+      record({id:'a',tokenCountBasis:'provider-reported',promptTokens:2,completionTokens:3}),
+      record({id:'b',tokenCountBasis:'task-answer-estimate',apiFeeBasis:'verified-loopback-ollama',promptTokens:5,completionTokens:7}),
+      record({id:'c',provider:'openai',promptTokens:11,completionTokens:13,estimatedCostUsd:999}),
+      record({sessionId:'other',promptTokens:9999}),record({sessionId:'orphan',promptTokens:9999}),
+    ];
+    const usage=selectedSessionUsage(records,['s','other'],'s');
+    expect(usage).toEqual({
+      hasSelection:true,count:3,localRecords:1,unpricedRecords:2,promptTokens:18,completionTokens:23,tokens:41,
+      missingTokenFields:0,knownPromptFields:3,knownCompletionFields:3,reportedRecords:1,estimatedRecords:1,unknownBasisRecords:1,
+    });
+    expect(apiFeeLabel(usage)).toBe('Not priced');
+    expect(records[2].estimatedCostUsd).toBe(999);
+  });
+  it.each([null,'deleted'])('never falls back to all-session totals for selection %j',selected=>{
+    const usage=selectedSessionUsage([record(),record({sessionId:'deleted'})],['s'],selected);
+    expect(usage).toMatchObject({hasSelection:false,count:0,tokens:null,knownPromptFields:0,knownCompletionFields:0});
+    expect(apiFeeLabel(usage)).toBe('Not recorded');
+  });
+  it('keeps known partial tokens and unrecorded fields separate; verified local fee remains an estimate',()=>{
+    const usage=selectedSessionUsage([record({promptTokens:13,completionTokens:null,apiFeeBasis:'verified-loopback-ollama',tokenCountBasis:'provider-reported'})],['s'],'s');
+    expect(usage).toMatchObject({tokens:13,promptTokens:13,completionTokens:null,knownPromptFields:1,knownCompletionFields:0,missingTokenFields:1,reportedRecords:1});
+    expect(savedTokenLabel(usage.completionTokens,usage.knownCompletionFields)).toBe('Not recorded');
+    expect(apiFeeLabel(usage)).toBe('$0 local estimate');
+  });
+  it('does not display missing or unrepresentable totals as an observed zero',()=>{
+    expect(savedTokenLabel(null,0)).toBe('Not recorded');
+    expect(savedTokenLabel(0,1)).toBe('0');
+    const overflow=selectedSessionUsage([record({promptTokens:Number.MAX_SAFE_INTEGER,completionTokens:1})],['s'],'s');
+    expect(overflow.tokens).toBeNull();
+    expect(savedTokenLabel(overflow.tokens,overflow.knownPromptFields+overflow.knownCompletionFields)).toBe('Unavailable total');
+    const empty=selectedSessionUsage([],['s'],'s');
+    expect(empty).toMatchObject({hasSelection:true,count:0,tokens:null});
   });
 });

@@ -9,3 +9,9 @@
 The inventory stores only the name, semantic version, and single-line description in this app profile. Extra fields are ignored. No source file, path or file handle is retained, and a provider never receives these entries. You may keep up to 50 entries. To replace a saved name/version, remove its metadata first. Removing metadata does not modify the original file.
 
 This is not an installer or a trust review. The app does not load plugin code, follow links, grant permissions, add tools to agents, or connect to any marketplace.
+
+## Back up and merge metadata
+
+Choose **Transfer inventory** in Saved manifests. **Export inventory JSON** previews a version 1 backup containing only the three visible fields of each saved reference. Select the text to copy it or request a download; check your downloads to confirm the file was actually saved. Review visible descriptions before sharing.
+
+To import, choose **Import inventory JSON**, then select the backup file (UTF-8 JSON, at most 128 KiB). The app validates the format, every metadata field, the 50-entry cap and duplicates before showing an exact unsaved preview. **Add new metadata** adds only the displayed new entries; already identical metadata is skipped. Conflicting name/version records reject the entire merge. A storage change invalidates the preview, and a failed write changes no entries. Discard the preview or close the dialog without saving to cancel. Neither the backup nor any original manifest is modified. No plugin code, source paths, grants, configuration, or executable entry points are imported, and the model receives no inventory data.

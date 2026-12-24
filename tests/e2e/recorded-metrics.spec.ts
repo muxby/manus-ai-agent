@@ -151,3 +151,90 @@ test('actual local-only composer run persists verified app-loopback fee and expl
   const fee=page.locator('[aria-label="Saved usage summary"]').getByText('API fee estimate',{exact:true}).locator('..');
   await expect(fee.getByText('$0 local estimate',{exact:true})).toBeVisible();
 });
+
+test('workspace saved usage: selected-session records only, explicit unknown/partial and no invented context or price',async({page})=>{
+  const url=process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+  await page.route('**/*',r=>new URL(r.request().url()).origin===new URL(url).origin?r.continue():r.abort());
+  await page.addInitScript(()=>{
+    const save=(key:string,state:object)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+    const timestamp=Date.now()-200000;
+    save('ai-agent-settings',{onboarding_complete:true,shownTips:[]});
+    save('manus-agent-store',{currentSessionId:null,sessions:[
+      {id:'mixed',title:'Mixed saved use',timestamp,status:'completed'},
+      {id:'local',title:'Loopback partial use',timestamp,status:'completed'},
+      {id:'unknown',title:'Unknown counts',timestamp,status:'completed'},
+      {id:'empty',title:'No saved use',timestamp,status:'idle'},
+    ]});
+    const row=(id:string,sessionId:string,provider:string,promptTokens:number|null,completionTokens:number|null,estimatedCostUsd:number,extra:object={})=>({
+      id,sessionId,provider,model:'synthetic-fixture',promptTokens,completionTokens,estimatedCostUsd,createdAt:timestamp,...extra,
+    });
+    save('manus-cost-store',{records:[
+      row('legacy-local','mixed','ollama',3,5,99.123),
+      row('legacy-cloud','mixed','openai',7,11,42.987),
+      row('verified-local','mixed','ollama',10,2,0,{apiFeeBasis:'verified-loopback-ollama',tokenCountBasis:'task-answer-estimate'}),
+      row('partial','local','ollama',13,null,0,{apiFeeBasis:'verified-loopback-ollama',tokenCountBasis:'provider-reported'}),
+      row('unknown-counts','unknown','google',null,null,88.321),
+      row('orphan','removed','openai',900000,500000,123456),
+    ]});
+  });
+  await page.goto(url);
+  const header=page.getByRole('region',{name:'Workspace saved usage',exact:true});
+  const trigger=header.getByRole('button',{name:'Saved session usage details',exact:true});
+  const panel=page.getByRole('dialog',{name:'Saved session usage details',exact:true});
+  const open=async()=>{
+    await trigger.press('Enter');await expect(panel).toBeVisible();
+  };
+  const close=async()=>{
+    await page.keyboard.press('Escape');await expect(panel).toBeHidden();
+  };
+  const select=async(id:string)=>{
+    const row=page.locator('[data-session-id="'+id+'"]');
+    await row.click();await expect(row).toHaveClass(/border-accent-purple/);
+  };
+  const field=(name:string)=>panel.getByText(name,{exact:true}).locator('..');
+
+  await expect(header.getByText('Not recorded',{exact:true})).toHaveCount(2);
+  await open();
+  await expect(panel.getByText('No session selected.',{exact:true})).toBeVisible();
+  await close();
+
+  await select('mixed');
+  await expect(header.getByText('38',{exact:true})).toBeVisible();
+  await expect(header.getByText('Not priced',{exact:true})).toBeVisible();
+  await open();
+  await expect(field('Prompt tokens').getByText('20',{exact:true})).toBeVisible();
+  await expect(field('Completion tokens').getByText('18',{exact:true})).toBeVisible();
+  await expect(field('Total saved tokens').getByText('38',{exact:true})).toBeVisible();
+  await expect(panel.getByText('Count basis (records): 0 provider-reported · 1 task/answer text estimate · 2 legacy/unknown.',{exact:true})).toBeVisible();
+  await expect(panel.getByText('1 verified loopback local record · 2 unpriced.',{exact:true})).toBeVisible();
+  await expect(panel.getByText(/not current context-window occupancy/)).toBeVisible();
+  await expect(panel.getByRole('button',{name:/Summarize Context/})).toHaveCount(0);
+  expect(await panel.innerText()).not.toMatch(/99\.123|42\.987|128,000|128000|1,400,000/);
+  await close();
+
+  await select('local');
+  await expect(header.getByText('13',{exact:true})).toBeVisible();
+  await expect(header.getByText('Saved tokens (partial)',{exact:true})).toBeVisible();
+  await expect(header.getByText('$0 local estimate',{exact:true})).toBeVisible();
+  await open();
+  await expect(field('Completion tokens').getByText('Not recorded',{exact:true})).toBeVisible();
+  await expect(panel.getByText('Partial saved counts: 1 token field not recorded.',{exact:true})).toBeVisible();
+  await expect(panel.getByText('Count basis (records): 1 provider-reported · 0 task/answer text estimate · 0 legacy/unknown.',{exact:true})).toBeVisible();
+  await close();
+
+  await select('unknown');
+  await expect(header.getByText('Not recorded',{exact:true})).toBeVisible();
+  await expect(header.getByText('Not priced',{exact:true})).toBeVisible();
+  await open();
+  await expect(panel.getByText('No valid token fields recorded in these records.',{exact:true})).toBeVisible();
+  await close();
+
+  await select('empty');
+  await expect(header.getByText('Not recorded',{exact:true})).toHaveCount(2);
+  await open();
+  await expect(panel.getByText('No saved usage records for this session.',{exact:true})).toBeVisible();
+  await close();
+  const records=await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-cost-store')!).state.records);
+  expect(records.find((row:{id:string})=>row.id==='legacy-cloud').estimatedCostUsd).toBe(42.987);
+  expect(records).toHaveLength(6);
+});

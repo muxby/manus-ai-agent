@@ -478,7 +478,7 @@ export const defaultConfig: UnifiedConfig = {
     notifications: {
       channels: [
         { type: 'in-app', enabled: true },
-        { type: 'os', enabled: true },
+        { type: 'os', enabled: false },
       ],
     },
   },

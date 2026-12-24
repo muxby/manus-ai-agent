@@ -113,3 +113,64 @@ test('MCP Settings saves locally, discovers real metadata on explicit click, and
     await new Promise<void>(resolve => fixture.close(() => resolve()));
   }
 });
+
+test('MCP metadata refuses stale saves and unreadable storage without contacting any endpoint', async ({page}) => {
+  const app=new URL(process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000');
+  const requests:string[]=[];
+  await page.route('**/*',route=>{
+    const req=route.request();
+    if(req.method()==='POST'||new URL(req.url()).origin!==app.origin){requests.push(req.url());return route.abort();}
+    return route.continue();
+  });
+  const key='manus-local-mcp-v1';
+  const original=JSON.stringify([{name:'Original',endpoint:'http://127.0.0.1:8765/mcp'}]);
+  const other=[{name:'Other',endpoint:'http://127.0.0.1:8766/mcp'}];
+  const corrupt='{"version":2,"private":"private-metadata-canary"}';
+  await page.goto(app.href);
+  await page.getByRole('button',{name:'Skip Setup'}).click();
+  await page.evaluate(({key,original})=>localStorage.setItem(key,original),{key,original});
+  await page.getByRole('button',{name:'Application settings'}).click();
+  await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+  await expect(page.getByText('Original',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Add MCP endpoint'}).click();
+  await page.getByLabel('Server label').fill('New metadata');
+  await page.getByLabel('Local MCP endpoint').fill('http://127.0.0.1:8767/mcp');
+  const replacement=JSON.stringify(other);
+  // A same-window write does not generate a storage event.
+  await page.evaluate(({key,replacement})=>localStorage.setItem(key,replacement),{key,replacement});
+  await page.getByRole('button',{name:'Save MCP endpoint'}).click();
+  await expect(page.getByRole('alert')).toContainText('Saved MCP endpoints changed');
+  await expect(page.getByText('Original',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('Other',{exact:true})).toBeVisible();
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(replacement);
+  await expect(page.getByLabel('Server label')).toHaveValue('New metadata');
+  await page.getByRole('button',{name:'Save MCP endpoint'}).click();
+  await expect(page.getByText('New metadata',{exact:true})).toBeVisible();
+  expect(JSON.parse((await page.evaluate(key=>localStorage.getItem(key),key))!)).toEqual([...other,{name:'New metadata',endpoint:'http://127.0.0.1:8767/mcp'}]);
+
+  await page.evaluate(({key,corrupt})=>localStorage.setItem(key,corrupt),{key,corrupt});
+  await page.getByRole('button',{name:'Remove Other',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Saved MCP endpoints could not be read');
+  await expect(page.getByText('No MCP servers configured.',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Add MCP endpoint'})).toBeDisabled();
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(corrupt);
+  await expect(page.getByText('private-metadata-canary',{exact:false})).toHaveCount(0);
+  await page.reload();
+  await page.getByRole('button',{name:'Application settings'}).click();
+  await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Saved MCP endpoints could not be read');
+  await expect(page.getByRole('button',{name:'Add MCP endpoint'})).toBeDisabled();
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(corrupt);
+  // Explicit local read-only recovery after a compatible list is restored.
+  const reload=page.getByRole('button',{name:'Reload saved endpoints',exact:true});
+  await reload.click();
+  await expect(page.getByRole('alert')).toContainText('Saved MCP endpoints could not be read');
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(corrupt);
+  await page.evaluate(({key,replacement})=>localStorage.setItem(key,replacement),{key,replacement});
+  await reload.click();
+  await expect(page.getByText('Other',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Add MCP endpoint'})).toBeEnabled();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(replacement);
+  expect(requests).toEqual([]);
+});

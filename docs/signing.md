@@ -17,7 +17,7 @@ To distribute Manus on macOS without triggering Gatekeeper warnings, the app mus
    - `APPLE_ID`: Your Apple Developer email.
    - `APPLE_PASSWORD`: App-specific password for notarization.
    - `APPLE_TEAM_ID`: Your 10-character team ID.
-3. **Packaging**: We ship a universal `.dmg`. Create a custom background image (`src-tauri/icons/dmg-background.png`) with a "Drag to Applications" arrow to providing a nice first-time user experience.
+3. **Current CI packaging**: The hosted Apple Silicon job archives `Manus.app` in `Manus-macos-arm64.zip`. It is an ARM64 build with macOS 11.0 as the declared minimum; package verification checks the Mach-O deployment target and bundle metadata. That check does not prove application launch on macOS 11, Intel compatibility, Developer ID signing, or notarization. A signed and notarized universal `.dmg` is a separate future distribution target.
 
 ## Windows
 

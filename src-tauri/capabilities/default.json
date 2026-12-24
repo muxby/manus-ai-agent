@@ -1,9 +1,30 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default application permissions for the main Manus window.",
-  "windows": ["main"],
+  "description": "Only the reviewed local main Manus WebView actions.",
   "permissions": [
-    "core:default"
+    "core:app:allow-version",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-capture-native-window-preview",
+    "allow-native-window-preview-state",
+    "allow-get-system-memory",
+    "allow-get-app-version",
+    "allow-open-external-url",
+    "allow-workspace-pick-output",
+    "allow-workspace-revoke-output",
+    "allow-workspace-create-new-text",
+    "allow-agent-start",
+    "allow-agent-abort",
+    "allow-is-agent-running",
+    "allow-emit-agent-event",
+    "allow-vault-set",
+    "allow-vault-has",
+    "allow-vault-get",
+    "allow-vault-delete"
+  ],
+  "local": true,
+  "webviews": [
+    "main"
   ]
 }

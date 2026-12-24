@@ -1,0 +1,94 @@
+import { describe, expect, it } from 'vitest';
+import { defaultWizardAccessPoint, discoveredSelection, SetupScanOwner, usableLocalModel, wizardEndpoint, wizardModelDraft } from '../../src/components/onboarding/modelSetupDraft';
+
+const first = 'http://127.0.0.1:12011';
+const second = 'http://localhost:12012';
+const saved = {provider:'ollama', model:'qwen2.5:1.5b', baseUrl:first};
+
+describe('onboarding model draft', () => {
+  it('restores saved local model and exact scoped endpoint but does not call it verified', () => {
+    expect(wizardModelDraft(saved,{ollama:first+'/'})).toEqual({
+      provider:'ollama',baseUrl:first+'/',cloudModel:'',
+      localChoice:{name:saved.model,endpoint:first,kind:'saved'},
+    });
+    expect(wizardModelDraft({...saved,baseUrl:undefined},{ollama:first}).localChoice)
+      .toEqual({name:saved.model,endpoint:first,kind:'saved'});
+  });
+  it('uses the canonical provider defaults even when registry omits a base URL', () => {
+    expect(defaultWizardAccessPoint('ollama')).toBe('http://localhost:11434');
+    expect(defaultWizardAccessPoint('anthropic')).toBe('https://api.anthropic.com');
+    expect(defaultWizardAccessPoint('openai')).toBe('https://api.openai.com/v1');
+    expect(defaultWizardAccessPoint('google')).toBe('https://generativelanguage.googleapis.com');
+    expect(wizardEndpoint('anthropic','')).toBe('https://api.anthropic.com');
+    expect(wizardEndpoint('ollama','')).toBe('http://localhost:11434');
+  });
+  it('retains a saved cloud model, not the registry default', () => {
+    expect(wizardModelDraft({provider:'openai',model:'synthetic-cloud-model',baseUrl:'https://api.openai.com/v1'},{}))
+      .toMatchObject({provider:'openai',cloudModel:'synthetic-cloud-model',baseUrl:'https://api.openai.com/v1'});
+  });
+  it('switches provider with no cross-provider base URL/model inheritance', () => {
+    const draft=wizardModelDraft(saved,{openai:'https://api.openai.com/v1'},'openai');
+    expect(draft).toMatchObject({provider:'openai',baseUrl:'https://api.openai.com/v1'});
+    expect(draft.cloudModel).not.toEqual(saved.model);
+    expect(draft.localChoice).toBeUndefined();
+    expect(wizardModelDraft({provider:'openai',model:'example',baseUrl:'https://api.openai.com/v1'},{ollama:first},'ollama'))
+      .toEqual({provider:'ollama',baseUrl:first,cloudModel:'',localChoice:undefined});
+  });
+  it('blocks unsupported selection rather than silently substituting another provider', () => {
+    expect(wizardModelDraft({provider:'unsupported',model:'test'},{}))
+      .toEqual({provider:'',baseUrl:'',cloudModel:''});
+    expect(()=>wizardEndpoint('unsupported',first)).toThrow(/not supported/);
+  });
+  it('does not retain a model for invalid or conflicting legacy access points', () => {
+    expect(wizardModelDraft(saved,{ollama:'https://remote.invalid'}).localChoice).toBeUndefined();
+    expect(wizardModelDraft(saved,{ollama:second}).localChoice).toBeUndefined();
+    expect(()=>wizardEndpoint('ollama','https://remote.invalid')).toThrow(/loopback/);
+    expect(()=>wizardEndpoint('openai',first)).toThrow(/official provider/);
+  });
+  it.each(['',' ', 'local:', 'qwen\u200b', 'qwen\u202e', 'qwen\u0000', 'x'.repeat(257)])('rejects malformed saved model %j',model=>{
+    expect(wizardModelDraft({...saved,model},{}).localChoice).toBeUndefined();
+  });
+  it('normalizes the existing local model marker without inheriting another endpoint',()=>{
+    const choice=wizardModelDraft({...saved,model:' local:qwen2.5:1.5b '},{}).localChoice;
+    expect(usableLocalModel(choice,first)).toBe('qwen2.5:1.5b');
+    expect(usableLocalModel(choice,second)).toBe('');
+    expect(usableLocalModel(choice,undefined)).toBe('');
+  });
+  it('selects exactly the current choice when still installed, otherwise requires an explicit multi-model selection',()=>{
+    const previous=wizardModelDraft(saved,{}).localChoice;
+    expect(discoveredSelection(['other',saved.model],first,previous))
+      .toEqual({name:saved.model,endpoint:first,kind:'discovered'});
+    expect(discoveredSelection(['other','third'],first,previous)).toBeUndefined();
+    expect(discoveredSelection(['other',saved.model],second,previous)).toBeUndefined();
+    expect(discoveredSelection(['other'],second,previous)).toEqual({name:'other',endpoint:second,kind:'discovered'});
+    expect(discoveredSelection([],first,previous)).toBeUndefined();
+  });
+});
+
+describe('one explicit onboarding discovery owner',()=>{
+  it('cancels and invalidates a pending result, even if its finally completes after a new request',()=>{
+    const owner=new SetupScanOwner();
+    const old=owner.begin(first)!;
+    expect(old.endpoint).toBe(first);
+    expect(owner.begin(second)).toBeUndefined();
+    expect(owner.owns(old)).toBe(true);
+    expect(owner.cancel()).toBe(true);
+    expect(old.controller.signal.aborted).toBe(true);
+    const fresh=owner.begin(second)!;
+    expect(owner.owns(old)).toBe(false);
+    expect(owner.finish(old)).toBe(false);
+    expect(owner.owns(fresh)).toBe(true);
+    expect(owner.finish(fresh)).toBe(true);
+    expect(owner.owns(fresh)).toBe(false);
+    expect(owner.cancel()).toBe(false);
+  });
+  it('leaving setup invalidates a pending response without starting another scan',()=>{
+    const owner=new SetupScanOwner();
+    const ticket=owner.begin(first)!;
+    owner.cancel();
+    expect(ticket.controller.signal.aborted).toBe(true);
+    expect(owner.owns(ticket)).toBe(false);
+    expect(owner.finish(ticket)).toBe(false);
+    expect(owner.cancel()).toBe(false);
+  });
+});

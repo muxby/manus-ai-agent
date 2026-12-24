@@ -1,5 +1,7 @@
 import { addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react';
 import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/react';
+import { validWorkflowLiteral } from '../../lib/workflowLiteral';
+import { validWorkflowCopies } from '../../lib/workflowRepeat';
 
 export const WORKFLOW_DRAFT_KEY = 'manus-workflow-draft';
 export const MAX_DRAFT_BYTES = 256 * 1024;
@@ -9,14 +11,25 @@ const MAX_LABEL_LENGTH = 256;
 export const MAX_DRAFT_POSITION = 1_000_000;
 const schemaError = 'Invalid workflow diagram. Use version 1 JSON with supported node types, valid IDs, positions, and connections only.';
 const sizeError = 'Workflow JSON must be at most 256 KiB.';
+const incompatibleError = 'This saved workflow uses a different diagram version. Use a compatible app version; the stored diagram is unchanged.';
 const shapeError = 'Workflow diagrams support up to 64 nodes and 128 connections, with labels of at most 256 characters.';
-const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
+const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'FilterLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
-type WorkflowNode = Node<{ label: string }, WorkflowNodeKind>;
+type WorkflowNodeData = { label: string; filterLiteral?: string; conditionLiteral?: string; repeatCount?: number };
+type WorkflowNode = Node<WorkflowNodeData, WorkflowNodeKind>;
 export type WorkflowGraph = { nodes: WorkflowNode[]; edges: Edge[] };
 
 export const isWorkflowNodeKind = (value: unknown): value is WorkflowNodeKind =>
   kinds.some(kind => kind === value);
+
+function literalKey(kind: unknown): 'filterLiteral' | 'conditionLiteral' | undefined {
+  return kind === 'FilterLines' ? 'filterLiteral' : kind === 'Condition' ? 'conditionLiteral' : undefined;
+}
+
+export function newWorkflowNodeData(kind: WorkflowNodeKind): WorkflowNodeData {
+  const key = literalKey(kind);
+  return key ? { label: `New ${kind}`, [key]: '' } : { label: `New ${kind}` };
+}
 
 export const sampleGraph: WorkflowGraph = {
   nodes: [
@@ -29,9 +42,13 @@ export const sampleGraph: WorkflowGraph = {
 // Persist only the diagram, not React Flow's transient selection, drag and layout state.
 function diagram({ nodes, edges }: WorkflowGraph): WorkflowGraph {
   return {
-    nodes: nodes.map(({ id, type, position, data }) => ({
-      id, type, position: { x: position.x, y: position.y }, data: { label: data.label },
-    })),
+    nodes: nodes.map(({ id, type, position, data }) => {
+      const key = literalKey(type);
+      return { id, type, position: { x: position.x, y: position.y },
+        data: key ? { label: data.label, [key]: Object.hasOwn(data, key) ? data[key] : '' }
+          : type === 'Loop' && Object.hasOwn(data, 'repeatCount') && data.repeatCount !== undefined
+            ? { label: data.label, repeatCount: data.repeatCount } : { label: data.label } };
+    }),
     edges: edges.map(({ id, source, target, sourceHandle, targetHandle, animated }) => ({
       id, source, target, sourceHandle: sourceHandle ?? null, targetHandle: targetHandle ?? null,
       animated: animated === true,
@@ -51,7 +68,7 @@ const validCoordinate = (value: unknown): value is number => typeof value === 'n
 export function validDraftPosition(value: unknown): value is { x: number; y: number } {
   return record(value) && only(value, ['x', 'y']) && validCoordinate(value.x) && validCoordinate(value.y);
 }
-type DraftError = { ok: false; message: string; conflict?: true };
+type DraftError = { ok: false; message: string; conflict?: true; incompatibleVersion?: true };
 export type DraftRead = { ok: true; graph: WorkflowGraph } | DraftError;
 export type DraftWrite = { ok: true; json: string } | DraftError;
 const failure = (message: string): DraftError => ({ ok: false, message });
@@ -62,6 +79,13 @@ export function decodeDraft(raw: string): DraftRead {
       new TextEncoder().encode(raw).byteLength > MAX_DRAFT_BYTES) return failure(sizeError);
   let saved: unknown;
   try { saved = JSON.parse(raw); } catch { return failure(schemaError); }
+  // Preserve a bounded, recognizable versioned payload from a different
+  // app version without guessing its schema. It is not a corrupt v1 draft
+  // that this older app is authorized to erase or replace.
+  if (record(saved) && typeof saved.version === 'number' && Number.isSafeInteger(saved.version) &&
+      saved.version >= 0 && saved.version !== 1) {
+    return { ok: false, message: 'Unsupported workflow diagram version. This app reads version 1 only.', incompatibleVersion: true };
+  }
   if (!record(saved) || !only(saved, ['version', 'nodes', 'edges']) || saved.version !== 1 ||
       !Array.isArray(saved.nodes) || !Array.isArray(saved.edges)) return failure(schemaError);
   if (saved.nodes.length > MAX_DRAFT_NODES || saved.edges.length > MAX_DRAFT_EDGES) return failure(shapeError);
@@ -73,11 +97,21 @@ export function decodeDraft(raw: string): DraftRead {
   for (const n of saved.nodes as unknown[]) {
     if (!record(n) || !only(n, ['id', 'type', 'position', 'data']) ||
         !validId(n.id) || nodeIds.has(n.id) || !isWorkflowNodeKind(n.type) ||
-        !validDraftPosition(n.position) || !record(n.data) || !only(n.data, ['label']) ||
+        !validDraftPosition(n.position) || !record(n.data) ||
+        !only(n.data, literalKey(n.type) ? ['label', literalKey(n.type)!]
+          : n.type === 'Loop' ? ['label', 'repeatCount'] : ['label']) ||
         typeof n.data.label !== 'string' || /[\u0000-\u001f\u007f]/.test(n.data.label)) return failure(schemaError);
     if (n.data.label.length > MAX_LABEL_LENGTH) return failure(shapeError);
+    const key = literalKey(n.type);
+    const literal = key && Object.hasOwn(n.data, key) ? n.data[key] : '';
+    if (!validWorkflowLiteral(literal, true)) return failure(schemaError);
+    const hasRepeat = n.type === 'Loop' && Object.hasOwn(n.data, 'repeatCount');
+    const repeatCount = n.data.repeatCount;
+    if (hasRepeat && !validWorkflowCopies(repeatCount)) return failure(schemaError);
     nodeIds.add(n.id);
-    nodes.push({ id: n.id, type: n.type, position: { x: n.position.x, y: n.position.y }, data: { label: n.data.label } });
+    nodes.push({ id: n.id, type: n.type, position: { x: n.position.x, y: n.position.y },
+      data: key ? { label: n.data.label, [key]: literal }
+        : hasRepeat && validWorkflowCopies(repeatCount) ? { label: n.data.label, repeatCount } : { label: n.data.label } });
   }
   for (const e of saved.edges as unknown[]) {
     if (!record(e) || !only(e, ['id', 'source', 'target', 'sourceHandle', 'targetHandle', 'animated']) ||
@@ -114,7 +148,7 @@ export function prepareDraft(graph: WorkflowGraph, pretty = false): DraftWrite {
  */
 export type DraftObservation =
   | { kind: 'valid'; canonical: string }
-  | { kind: 'empty' | 'unreadable' | 'unavailable' };
+  | { kind: 'empty' | 'unreadable' | 'unavailable' | 'incompatible' };
 
 export function sameDraftObservation(a: DraftObservation, b: DraftObservation): boolean {
   if (a.kind === 'valid') return b.kind === 'valid' && a.canonical === b.canonical;
@@ -138,6 +172,10 @@ export function loadStoredDraft(storage: Pick<Storage, 'getItem'>): LoadedWorkfl
       const saved = serializeDraft(decoded.graph);
       return { graph: decoded.graph, saved, error: '', rejected: false, observation: { kind: 'valid', canonical: saved } };
     }
+    if (decoded.incompatibleVersion) {
+      return { graph: sampleGraph, saved: null, error: incompatibleError,
+        rejected: false, observation: { kind: 'incompatible' } };
+    }
     // Never put raw contents into a UI error or rewrite storage on restore.
     return { graph: sampleGraph, saved: null, error: 'Could not read the saved draft. Showing the sample diagram.',
       rejected: true, observation: { kind: 'unreadable' } };
@@ -159,6 +197,10 @@ export function saveStoredDraft(storage: Pick<Storage, 'getItem' | 'setItem'>, g
     // this is conservative optimistic protection for observed changes.
     const current = loadStoredDraft(storage).observation;
     if (current.kind === 'unavailable') return failure('Could not save on this device. Your diagram is still open.');
+    if (current.kind === 'incompatible') return { ok: false, message: incompatibleError, conflict: true, incompatibleVersion: true };
+    // Recovery from a different version requires an explicit reload of a
+    // now-compatible or empty slot. Saving stale fallback edits cannot do it.
+    if (observed.kind === 'incompatible') return conflict();
     const safeReplacement = observed.kind === 'unreadable'
       ? current.kind === 'unreadable' || current.kind === 'empty'
       : observed.kind === 'unavailable' ? current.kind === 'empty'
@@ -169,12 +211,14 @@ export function saveStoredDraft(storage: Pick<Storage, 'getItem' | 'setItem'>, g
   } catch { return failure('Could not save on this device. Your diagram is still open.'); }
 }
 
-/** Only remove an unreadable stored value; never clear a valid replacement. */
+/** Only remove an unreadable stored value; never clear a valid or incompatible version. */
 export function clearUnreadableDraft(storage: Pick<Storage, 'getItem' | 'removeItem'>): { ok: true } | DraftError {
   try {
     const current = storage.getItem(WORKFLOW_DRAFT_KEY);
     if (current !== null) {
-      if (parseDraft(current)) return conflict();
+      const decoded = decodeDraft(current);
+      if ('graph' in decoded) return conflict();
+      if (decoded.incompatibleVersion) return { ok: false, message: incompatibleError, conflict: true, incompatibleVersion: true };
       storage.removeItem(WORKFLOW_DRAFT_KEY);
     }
     return { ok: true };
@@ -211,7 +255,7 @@ type ManualConnection = { connection: Connection; message?: never } | { message:
  * It never authorizes or starts a workflow. Reject impossible handle pairs,
  * occupied inputs, duplicated parents and cycles up front.
  */
-export function prepareManualConnection(graph: WorkflowGraph, source: string, target: string, port: string | null): ManualConnection {
+export function prepareManualConnection(graph: WorkflowGraph, source: string, target: string, port: string | null, sourcePort: string | null = null): ManualConnection {
   if (graph.edges.length >= MAX_DRAFT_EDGES || graph.nodes.length > MAX_DRAFT_NODES) return { message: 'Diagram limit: remove a step or connection before adding another.' };
   if (!validId(source) || !validId(target)) return { message: 'Choose an existing source and destination step.' };
   const from = graph.nodes.find(node => node.id === source);
@@ -219,6 +263,12 @@ export function prepareManualConnection(graph: WorkflowGraph, source: string, ta
   if (!from || !to) return { message: 'Choose an existing source and destination step.' };
   if (source === target) return { message: 'A step cannot connect to itself.' };
   if (from.type === 'ToolCall' || to.type === 'UserMessage') return { message: 'Choose a source with an output and a destination with an input.' };
+  if (from.type === 'Condition') {
+    if (sourcePort !== 'match' && sourcePort !== 'otherwise') return { message: 'Choose the Match or Otherwise condition output.' };
+    if (graph.edges.some(edge => edge.source === source && edge.sourceHandle === sourcePort)) {
+      return { message: 'That condition output already has a connection. Remove it before adding another.' };
+    }
+  } else if (sourcePort !== null) return { message: 'Only If text contains has named outputs.' };
   if (to.type === 'JoinText') {
     if (port !== 'first' && port !== 'second') return { message: 'Choose the First or Second Join text input.' };
   } else if (port !== null) return { message: 'Only Join text has named inputs.' };
@@ -237,7 +287,30 @@ export function prepareManualConnection(graph: WorkflowGraph, source: string, ta
     visited.add(id);
     for (const edge of graph.edges) if (edge.source === id && !visited.has(edge.target)) pending.push(edge.target);
   }
-  return { connection: { source, target, sourceHandle: null, targetHandle: port } };
+  return { connection: { source, target, sourceHandle: sourcePort, targetHandle: port } };
+}
+
+export type ManualRemovalItem = Readonly<{ kind: 'node' | 'edge'; id: string }>;
+type DeleteEdit = { type: 'delete'; nodeIds: string[]; edgeIds: string[] };
+type ManualRemoval = { action: DeleteEdit; incidentEdges: number; message?: never }
+  | { message: string; action?: never; incidentEdges?: never };
+
+/** Explicit keyboard/button removal uses the same atomic, undoable delete
+ * action as the canvas. IDs in node and connection namespaces may coincide;
+ * require an exact typed choice, never a stale or ambiguous selection.
+ */
+export function prepareManualRemoval(graph: WorkflowGraph, item: ManualRemovalItem): ManualRemoval {
+  if (!validId(item.id)) return { message: 'Choose an existing step or connection.' };
+  if (item.kind === 'node' && graph.nodes.filter(node => node.id === item.id).length === 1) {
+    return {
+      action: { type: 'delete', nodeIds: [item.id], edgeIds: [] },
+      incidentEdges: graph.edges.filter(edge => edge.source === item.id || edge.target === item.id).length,
+    };
+  }
+  if (item.kind === 'edge' && graph.edges.filter(edge => edge.id === item.id).length === 1) {
+    return { action: { type: 'delete', nodeIds: [], edgeIds: [item.id] }, incidentEdges: 1 };
+  }
+  return { message: 'Choose an existing step or connection.' };
 }
 
 export type WorkflowHistory = {
@@ -254,7 +327,10 @@ type Edit =
   | { type: 'add'; node: WorkflowNode }
   | { type: 'replace'; graph: WorkflowGraph }
   | { type: 'reset'; graph: WorkflowGraph }
-  | { type: 'delete'; nodeIds: string[]; edgeIds: string[] }
+  | { type: 'filter-literal'; nodeId: string; literal: string }
+  | { type: 'condition-literal'; nodeId: string; literal: string }
+  | { type: 'repeat-count'; nodeId: string; count: number | undefined }
+  | DeleteEdit
   | { type: 'undo' }
   | { type: 'redo' };
 
@@ -282,6 +358,24 @@ export function workflowReducer(state: WorkflowHistory, action: Edit): WorkflowH
     case 'add': return edit(state, { ...present, nodes: [...present.nodes, action.node] });
     case 'replace': return edit(state, diagram(action.graph));
     case 'reset': return createHistory(action.graph);
+    case 'repeat-count': {
+      if (action.count !== undefined && !validWorkflowCopies(action.count)) return state;
+      if (!present.nodes.some(node => node.id === action.nodeId && node.type === 'Loop')) return state;
+      return edit(state, { ...present, nodes: present.nodes.map(node => {
+        if (node.id !== action.nodeId || node.type !== 'Loop') return node;
+        const { repeatCount: _previous, ...rest } = node.data;
+        return { ...node, data: action.count === undefined ? rest : { ...rest, repeatCount: action.count } };
+      }) });
+    }
+    case 'filter-literal':
+    case 'condition-literal': {
+      if (!validWorkflowLiteral(action.literal, true)) return state;
+      const kind = action.type === 'filter-literal' ? 'FilterLines' : 'Condition';
+      const key = literalKey(kind)!;
+      if (!present.nodes.some(node => node.id === action.nodeId && node.type === kind)) return state;
+      return edit(state, { ...present, nodes: present.nodes.map(node => node.id === action.nodeId && node.type === kind
+        ? { ...node, data: { ...node.data, [key]: action.literal } } : node) });
+    }
     case 'connect': {
       // React Flow's default ID concatenates the source, target and handle
       // IDs. Two legal imported IDs can exceed the persisted ID limit.

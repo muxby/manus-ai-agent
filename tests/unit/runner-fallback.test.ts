@@ -2,6 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelProvider } from '../../src/agent-core/os';
 import type { AgentEvent } from '../../src/agent-core/types';
 import { useAgentRunner } from '../../src/hooks/useAgentRunner';
+import { agentIPC } from '../../src/lib/tauri';
+import { encodeQueuedRun } from '../../src/agent-core/sessionHistory';
+import { encodeComposerBrief } from '../../src/agent-core/composerBrief';
+import { useTaskQueueStore } from '../../src/store/useTaskQueueStore';
+import { useWorkspaceIndexStore } from '../../src/store/useWorkspaceIndexStore';
+import { memoryNoteUnavailable, stageMemoryNote, revokeTaskMemoryNote } from '../../src/tools/memoryNotes';
+import { attachmentUnavailable, revokeSessionAttachments, revokeAttachmentFiles, stageAttachmentFiles } from '../../src/tools/attachments';
+import { Agent } from '../../src/agent-core/agent';
+import { selectWorkspace, revokeWorkspace, workspaceObservationUnavailable, workspaceTools } from '../../src/tools/workspace';
 
 const mock = vi.hoisted(() => ({
   listeners: new Map<string, (evt: { payload: any }) => any>(),
@@ -10,7 +19,7 @@ const mock = vi.hoisted(() => ({
   isRunning: vi.fn(),
   provider: vi.fn(),
   getKey: vi.fn(),
-  registry: { getAll: () => [{name: 'test_counter', schema: {type:'object',properties:{}}}], execute: vi.fn() },
+  registry: { getAll: (): Array<{name:string;schema:Record<string,unknown>}> => [{name: 'test_counter', schema: {type:'object',properties:{}}}], execute: vi.fn() },
 }));
 // Exercise the actual 'agent:start' listener, Agent, parser and working memory.
 // Replace the React lifecycle, tool execution and all IO with deterministic fakes.
@@ -239,6 +248,131 @@ describe('agent:start provider selection', () => {
     expect(JSON.stringify(mock.events)).not.toContain('I counted 100.');
   });
 
+  it.each(['attachment','note'] as const)('does not POST a %s task revoked during awaited provider status IPC', async (selection) => {
+    const sessionId='dispatch-session', taskId='dispatch-task', runId='dispatch-run';
+    const file=new File(['private-test-only-canary'],'private-fixture.txt',{type:'text/plain'});
+    const bytes=vi.spyOn(file,'arrayBuffer');
+    const isNote=selection==='note';
+    const payload=encodeComposerBrief(isNote
+      ? {objective:'Use Memory.readNote on the selected note.',context:'One selected note'}
+      : {objective:'Use Attachments.readText to read private-fixture.txt.',
+        context:'Attached references: private-fixture.txt',attachmentCount:1});
+    vi.stubGlobal('localStorage',{getItem:()=>JSON.stringify({state:{modelConfig:{provider:'ollama',model:'fixture'},
+      providerAccessPoints:{ollama:'http://localhost:11434'},fallbackProviderIds:['openai']}}),
+      setItem:()=>{}});
+    const fetchFixture=vi.fn(async (url:string)=>{
+      if(url==='http://localhost:11434/api/tags')
+        return new Response(JSON.stringify({models:[{name:'fixture'}]}),{status:200});
+      throw Error('Unexpected request');
+    });
+    vi.stubGlobal('fetch',fetchFixture);
+    const {OllamaProvider}=await vi.importActual<typeof import('../../src/agent-core/os')>('../../src/agent-core/os');
+    mock.provider.mockImplementation(config=>new OllamaProvider(config));
+    useTaskQueueStore.setState({tasks:[{id:taskId, sessionId,title:'test',payload,status:'running',
+      createdAt:0,updatedAt:0,attachmentCount:isNote?undefined:1,requiresLocalNote:isNote?true:undefined,attempts:1}]});
+    if(isNote) {
+      const id=useWorkspaceIndexStore.getState().saveMemoryNote('Private dispatch note','private-test-only-canary');
+      const note=useWorkspaceIndexStore.getState().documents.find(item=>item.id===id)!;
+      expect(stageMemoryNote(sessionId,taskId,note)).toBe(true);
+    }else expect(stageAttachmentFiles(sessionId,taskId,[file])).toBe(true);
+    let parked!:()=>void;
+    let release!:()=>void;
+    const atStatus=new Promise<void>(r=>{parked=r;});
+    const resume=new Promise<void>(r=>{release=r;});
+    const original=agentIPC.emitEvent;
+    const emit=vi.spyOn(agentIPC,'emitEvent').mockImplementation(async (run,event)=>{
+      if(event.type==='orchestrator_event'&&event.eventType==='task_delegated') {
+        parked();
+        await resume;
+      }
+      await original(run,event);
+    });
+    try {
+      const pending=mock.listeners.get('agent:start')!({payload:{text:encodeQueuedRun(taskId,payload),sessionId,runId}});
+      await atStatus;
+      expect(fetchFixture.mock.calls.map(([url])=>url)).toEqual(['http://localhost:11434/api/tags']);
+      if(isNote)revokeTaskMemoryNote(sessionId,taskId);
+      else revokeAttachmentFiles(sessionId,taskId,'private-fixture.txt');
+      release();
+      await pending;
+      expect(fetchFixture.mock.calls.map(([url])=>url)).toEqual(['http://localhost:11434/api/tags']);
+      expect(bytes).not.toHaveBeenCalled();
+      expect(mock.registry.execute).not.toHaveBeenCalled();
+      expect(mock.getKey).not.toHaveBeenCalled();
+      expect(terminals()).toMatchObject([{type:'error',message:isNote?memoryNoteUnavailable:attachmentUnavailable,runId}]);
+      expect(JSON.stringify(mock.events)).not.toContain('private-test-only-canary');
+    } finally {
+      release();
+      emit.mockRestore();
+      revokeSessionAttachments(sessionId);
+      revokeTaskMemoryNote(sessionId,taskId);
+      useWorkspaceIndexStore.setState({documents:[]});
+      useTaskQueueStore.setState({tasks:[]});
+    }
+  });
+
+  it('suppresses the queued final if a workspace grant is revoked before deferred IPC publication',async()=>{
+    const marker='SYNTHETIC_DEFERRED_WORKSPACE_4981', endpoint='http://localhost:11434';
+    const file=new File([marker],'note.txt',{type:'text/plain'});
+    Object.defineProperty(file,'webkitRelativePath',{value:'fixture/note.txt'});
+    selectWorkspace('test',[file]);
+    vi.stubGlobal('localStorage',{getItem:()=>JSON.stringify({state:{modelConfig:{provider:'ollama',model:'fixture'},
+      providerAccessPoints:{ollama:endpoint},fallbackProviderIds:['openai']}}),setItem:()=>{}});
+    const posted:unknown[]=[];
+    const transport=vi.fn(async(url:string,init?:RequestInit)=>{
+      if(url===endpoint+'/api/tags')return new Response(JSON.stringify({models:[{name:'fixture'}]}),{status:200});
+      if(url!==endpoint+'/api/chat')throw Error('Unexpected transport request');
+      posted.push(JSON.parse(init?.body as string).messages);
+      const text=posted.length===1
+        ? 'Action: Workspace.readText\nAction Input: {"path":"note.txt"}'
+        : 'Final Answer: '+marker;
+      return new Response(JSON.stringify({done:false,message:{content:text}})+'\n'+JSON.stringify({done:true})+'\n',{status:200});
+    });
+    vi.stubGlobal('fetch',transport);
+    const {OllamaProvider}=await vi.importActual<typeof import('../../src/agent-core/os')>('../../src/agent-core/os');
+    mock.provider.mockImplementation(config=>new OllamaProvider(config));
+    // As elsewhere in this hook suite, only registry execution is a fixture.
+    // The independent workspace-observation-scope suite reads real synthetic
+    // File objects through the actual registry and permission manager.
+    const registry=vi.spyOn(mock.registry,'getAll').mockReturnValue([workspaceTools.find(t=>t.name==='Workspace.readText')!]);
+    mock.registry.execute.mockResolvedValue({success:true,output:{path:'note.txt',text:marker,nextOffset:null},duration_ms:1});
+    let parked=false,finished=false,release!:()=>void;
+    const resume=new Promise<void>(r=>{release=r;});
+    const originalEmit=agentIPC.emitEvent;
+    const emit=vi.spyOn(agentIPC,'emitEvent').mockImplementation(async(run,event)=>{
+      if(event.type==='tool_result'&&event.success){parked=true;await resume;}
+      await originalEmit(run,event);
+    });
+    const originalRun=Agent.prototype.run;
+    const run=vi.spyOn(Agent.prototype,'run').mockImplementation(async function(this:Agent,...args:Parameters<Agent['run']>){
+      try { return await originalRun.apply(this,args); } finally {finished=true;}
+    });
+    let pending:Promise<unknown>|undefined;
+    try {
+      pending=start();
+      // The real Agent finished after the second mocked HTTP response, but
+      // the final IPC event is queued behind a still-pending activity event.
+      await vi.waitFor(()=>expect(parked&&finished).toBe(true));
+      expect(posted).toHaveLength(2);
+      expect(JSON.stringify(posted[0])).not.toContain(marker);
+      expect(JSON.stringify(posted[1])).toContain(marker);
+      expect(terminals()).toEqual([]);
+      revokeWorkspace('test');
+      release();
+      await pending;
+      expect(mock.registry.execute).toHaveBeenCalledTimes(1);
+      expect(mock.provider).toHaveBeenCalledTimes(1);
+      expect(mock.getKey).not.toHaveBeenCalled();
+      expect(terminals()).toMatchObject([{type:'error',message:workspaceObservationUnavailable,runId:'test-run'}]);
+      expect(JSON.stringify(mock.events)).not.toContain(marker);
+    } finally {
+      release();
+      await pending?.catch(()=>{});
+      emit.mockRestore();run.mockRestore();registry.mockRestore();
+      revokeWorkspace('test');
+    }
+  });
+
   it('a failure during configuration still releases the active run through an error event', async () => {
     mock.getKey.mockRejectedValue(new Error('vault unavailable'));
     await start();
@@ -274,5 +408,28 @@ describe('saved unsupported provider privacy', () => {
     expect(mock.getKey.mock.calls.map(([id])=>id)).toEqual(['openai','google']);
     expect(mock.provider.mock.calls.map(([c])=>c.provider)).toEqual(['openai','google']);
     expect(terminals()).toMatchObject([{type:'final_answer', content:'done'}]);
+  });
+
+  it.each([
+    ['missing model tag',{provider:'ollama',model:''},{},'Select a valid Ollama model tag'],
+    ['unconfirmed legacy endpoint',{provider:'ollama',model:'fixture:1b',baseUrl:'http://127.0.0.1:12011'},{},'Confirm the access point'],
+  ])('rejects local selection with %s before any provider request',async(_name,modelConfig,providerAccessPoints,message)=>{
+    mock.events.length=0;mock.listeners.clear();vi.resetAllMocks();mock.isRunning.mockResolvedValue(true);
+    vi.stubGlobal('localStorage',{getItem:(key:string)=>key==='ai-agent-settings'?JSON.stringify({state:{modelConfig,providerAccessPoints,fallbackProviderIds:['openai']}}):null});
+    const transport=vi.fn();vi.stubGlobal('fetch',transport);
+    useAgentRunner();await start();
+    expect(terminals()).toMatchObject([{type:'error',message:expect.stringContaining(message)}]);
+    expect(transport).not.toHaveBeenCalled();expect(mock.getKey).not.toHaveBeenCalled();expect(mock.provider).not.toHaveBeenCalled();
+  });
+
+  it('never starts inference or a cloud fallback for an explicitly remote Ollama tag',async()=>{
+    mock.events.length=0;mock.listeners.clear();vi.resetAllMocks();mock.isRunning.mockResolvedValue(true);
+    vi.stubGlobal('localStorage',{getItem:(key:string)=>key==='ai-agent-settings'?JSON.stringify({state:{modelConfig:{provider:'ollama',model:'fixture:cloud'},providerAccessPoints:{ollama:'http://127.0.0.1:12011'},fallbackProviderIds:['openai']}}):null});
+    const transport=vi.fn(async()=>new Response(JSON.stringify({models:[{name:'fixture:cloud',remote_model:'synthetic',remote_host:'https://synthetic-remote.invalid'}]})));
+    vi.stubGlobal('fetch',transport);useAgentRunner();await start();
+    expect(transport).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:12011/api/tags',expect.objectContaining({credentials:'omit',redirect:'error'}));
+    expect(terminals()).toMatchObject([{type:'error',message:expect.stringContaining('explicitly remote/cloud-backed')}]);
+    expect(JSON.stringify(mock.events)).not.toContain('synthetic-remote.invalid');
+    expect(mock.getKey).not.toHaveBeenCalled();expect(mock.provider).not.toHaveBeenCalled();
   });
 });
