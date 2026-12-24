@@ -41,9 +41,20 @@ test('a manual local workflow counts real words only after its scoped approval',
 
   await run.click();
   await expect(prompt).toBeVisible();
-  await prompt.getByRole('button', { name: /^Stop task/ }).click();
+  // Check the real background controls via DOM while the consent modal owns focus.
+  const stop = page.locator('button').filter({ hasText: /^\s*Stop Run\s*$/ });
+  await expect(stop).toBeVisible();
+  await expect(page.locator('button').filter({ hasText: /^\s*Run Now\s*$/ })).toBeDisabled();
+  await expect(page.locator('#workflow-run-text')).toBeDisabled();
+  for (const title of [/^\s*Close\s*$/, /^\s*Save\s*$/, /^\s*Transfer diagram\s*$/]) {
+    await expect(page.locator('button').filter({ hasText: title })).toBeDisabled();
+  }
+  await prompt.getByRole('button', { name: /^Stop workflow/ }).click();
   await expect(prompt).toBeHidden();
   await expect(page.getByText('Workflow cancelled. No result was produced.')).toBeVisible();
+  await expect(stop).toHaveCount(0);
+  await expect(run).toBeEnabled();
+  await expect(input).toHaveValue('These five words sound right');
   await expect(page.getByText('Word count: 5')).toHaveCount(0);
 
   await run.click();
@@ -51,6 +62,15 @@ test('a manual local workflow counts real words only after its scoped approval',
   await prompt.getByRole('button', { name: /^Allow once/ }).click();
   await expect(page.getByText('Word count: 5')).toBeVisible();
   await expect(prompt).toBeHidden();
+
+  // A changed diagram hides the old result; undo restores the diagram only.
+  await page.getByRole('complementary', { name: 'Step Library' }).getByText('Loop', { exact: true })
+    .dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 220, y: 100 } });
+  await expect(page.getByText(/Remove unsupported steps/)).toBeVisible();
+  await expect(page.getByText('Word count: 5')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(run).toBeEnabled();
+  await expect(page.getByText('Word count: 5')).toHaveCount(0);
 
   await input.fill('three\nword\tlines');
   await expect(page.getByText('Word count: 5')).toHaveCount(0);
