@@ -9,7 +9,17 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 Add-Type -AssemblyName 'System.Windows.Forms'
 Add-Type -AssemblyName 'System.Drawing'
 [Windows.Forms.Application]::EnableVisualStyles()
-$form = New-Object Windows.Forms.Form
+# The disposable fixture must never take focus away from the already-open
+# Manus consent picker during the stale-replacement case. This documented
+# Form property avoids activation when shown; no permanent window style or
+# arbitrary foreground activation is needed. All fixtures use the same type.
+Add-Type -ReferencedAssemblies @('System.dll','System.Windows.Forms.dll','System.Drawing.dll') -TypeDefinition @'
+using System.Windows.Forms;
+public sealed class ManusPassivePreviewFixtureForm : Form {
+    protected override bool ShowWithoutActivation { get { return true; } }
+}
+'@
+$form = New-Object ManusPassivePreviewFixtureForm
 try {
     $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     $form.StartPosition = [Windows.Forms.FormStartPosition]::Manual

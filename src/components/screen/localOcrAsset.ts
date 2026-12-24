@@ -8,6 +8,15 @@ export type LocalOcrAsset = {
 
 // The package-lock pins the three distributions. Keep these exact byte
 // identities next to the loader and verify them in the unit suite.
+// Vite's dev transform middleware treats a .js URL as a module even
+// when the caller wanted exact file bytes. The dev server exposes these
+// three literal dependency-only routes before that transform pipeline.
+export const DEV_OCR_ASSET_PATHS = {
+  worker: '/__manus-local-ocr/worker.min.js',
+  core: '/__manus-local-ocr/tesseract-core-lstm.wasm.js',
+  english: '/__manus-local-ocr/eng.traineddata.gz',
+} as const;
+
 export const OCR_ASSET_DIGESTS = {
   worker: [
     { size: 111307, sha256: '576b7df7e3393e137e51849357c9adb53fe7ac1bb69bfa06cf3d61520f182c6d' },

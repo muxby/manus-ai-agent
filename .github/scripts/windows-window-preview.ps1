@@ -317,6 +317,17 @@ public static class ManusWindowPreviewSmokeNative {
         }
     }
 
+    public static RECT VerifiedTargetFixtureBounds(int targetPid, IntPtr target) {
+        uint actualPid;
+        RECT bounds;
+        if (target == IntPtr.Zero || !IsWindow(target) || !IsWindowVisible(target) ||
+            GetWindowThreadProcessId(target, out actualPid) == 0 || actualPid != targetPid ||
+            Text(target) != "MANUS WGC FIXTURE TARGET" || !GetWindowRect(target, out bounds) ||
+            bounds.Right <= bounds.Left || bounds.Bottom <= bounds.Top)
+            throw new InvalidOperationException("The exact visible disposable target fixture was not verified.");
+        return bounds;
+    }
+
     public static bool DecoyCoversTarget(IntPtr target, IntPtr decoy) {
         RECT a; RECT b;
         return IsWindowVisible(target) && IsWindowVisible(decoy)
@@ -341,7 +352,9 @@ function Start-PreviewFixtureProcess([string]$Role) {
     $script = Join-Path $PSScriptRoot 'windows-preview-fixture.ps1'
     $pwsh = Join-Path $PSHOME 'powershell.exe'
     $quotedScript = '"' + $script + '"'
-    $process = Start-Process -FilePath $pwsh -ArgumentList @(
+    # Reuse the runner console, not a newly activated PowerShell console.
+    # The fixture Form itself also shows without activation.
+    $process = Start-Process -FilePath $pwsh -NoNewWindow -ArgumentList @(
         '-NoProfile','-NonInteractive','-STA','-File',$quotedScript,"-Role",$Role
     ) -PassThru
     try {
@@ -763,15 +776,37 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         $dialog = PreviewDialog 'closed-target'
         PreviewSelectTarget $dialog
         PreviewNoFrame
+        # Fixed, sanitized booleans only. The real selected list and modal
+        # remain unchanged. Never restore/steal foreground to make a test pass.
+        $stale = [ordered]@{foreground_before_close=$false; target_exited=$false;
+            foreground_after_close=$false; replacement_distinct_process=$false;
+            replacement_same_bounds=$false; replacement_covered=$false; foreground_after_replacement=$false}
+        $report.capture_stale = $stale
+        $oldPid = $fixtures.Target.Id
+        $bounds = [ManusWindowPreviewSmokeNative]::VerifiedTargetFixtureBounds($oldPid,$fixtures.TargetHandle)
+        $stale.foreground_before_close = [ManusWindowPreviewSmokeNative]::IsForegroundPreviewDialog($app.Id,$owner,$dialog)
+        if (-not $stale.foreground_before_close) { throw 'The exact picker lost foreground before the stale-target test.' }
         [void]$fixtures.Target.CloseMainWindow()
-        if (-not $fixtures.Target.WaitForExit(5000)) { throw 'Fixture target did not close before capture confirmation.' }
-        # Same title/content/geometry in a different fixture process must not
-        # become the target of a grant the user selected for the old window.
+        $stale.target_exited = $fixtures.Target.WaitForExit(5000)
+        if (-not $stale.target_exited) { throw 'Fixture target did not close before capture confirmation.' }
+        $stale.foreground_after_close = [ManusWindowPreviewSmokeNative]::IsForegroundPreviewDialog($app.Id,$owner,$dialog)
+        if (-not $stale.foreground_after_close) { throw 'The exact picker lost foreground when the old fixture closed.' }
+        # The same title/content/geometry in a different no-activation
+        # fixture process must not become the target of the old grant.
         $replacement = Start-PreviewFixtureProcess 'Target'
         $fixtures.Replacement = $replacement.Process
-        if ($fixtures.Replacement.Id -eq $fixtures.Target.Id) {
-            throw 'Fixture process identity was not distinct.'
-        }
+        $stale.replacement_distinct_process = $fixtures.Replacement.Id -ne $oldPid
+        if (-not $stale.replacement_distinct_process) { throw 'Fixture process identity was not distinct.' }
+        $replacementBounds = [ManusWindowPreviewSmokeNative]::VerifiedTargetFixtureBounds($fixtures.Replacement.Id,$replacement.Handle)
+        $stale.replacement_same_bounds = $replacementBounds.Left -eq $bounds.Left -and
+            $replacementBounds.Top -eq $bounds.Top -and $replacementBounds.Right -eq $bounds.Right -and
+            $replacementBounds.Bottom -eq $bounds.Bottom
+        $stale.replacement_covered = [ManusWindowPreviewSmokeNative]::DecoyCoversTarget($replacement.Handle,$fixtures.DecoyHandle)
+        $stale.foreground_after_replacement = [ManusWindowPreviewSmokeNative]::IsForegroundPreviewDialog($app.Id,$owner,$dialog)
+        if (-not $stale.replacement_same_bounds -or -not $stale.replacement_covered) { throw 'The replacement fixture did not preserve the exact covered bounds.' }
+        if (-not $stale.foreground_after_replacement) { throw 'The passive replacement fixture interrupted the exact foreground picker.' }
+        # Independent native and MSAA selection recheck, and actual
+        # separately verified foreground confirmation, still required.
         PreviewPress $dialog 'closed-target'
         [void](Until { Find-PreviewName $root $changedName } 'closed-target refusal after explicit selection' 14)
         PreviewNoFrame

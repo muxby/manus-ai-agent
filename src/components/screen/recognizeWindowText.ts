@@ -3,7 +3,7 @@
 import workerAsset from 'tesseract.js/dist/worker.min.js?url';
 import coreAsset from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
 import englishAsset from '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url';
-import { OCR_ASSET_DIGESTS, readExactOcrAsset, type LocalOcrAsset } from './localOcrAsset';
+import { DEV_OCR_ASSET_PATHS, OCR_ASSET_DIGESTS, readExactOcrAsset, type LocalOcrAsset } from './localOcrAsset';
 
 export class WindowOcrError extends Error {}
 
@@ -13,9 +13,12 @@ const OCR_TIMEOUT_MS = 20_000;
 // distribution bytes. English accepts the exact gzip file or its exact
 // decoded bytes because the local Vite server can supply Content-Encoding.
 const OCR_ASSETS: readonly LocalOcrAsset[] = [
-  { path: workerAsset, mime: 'text/javascript', variants: OCR_ASSET_DIGESTS.worker },
-  { path: coreAsset, mime: 'text/javascript', variants: OCR_ASSET_DIGESTS.core },
-  { path: englishAsset, mime: 'application/octet-stream', variants: OCR_ASSET_DIGESTS.english },
+  { path: import.meta.env.DEV ? DEV_OCR_ASSET_PATHS.worker : workerAsset,
+    mime: 'text/javascript', variants: OCR_ASSET_DIGESTS.worker },
+  { path: import.meta.env.DEV ? DEV_OCR_ASSET_PATHS.core : coreAsset,
+    mime: 'text/javascript', variants: OCR_ASSET_DIGESTS.core },
+  { path: import.meta.env.DEV ? DEV_OCR_ASSET_PATHS.english : englishAsset,
+    mime: 'application/octet-stream', variants: OCR_ASSET_DIGESTS.english },
 ];
 
 // Reads only the current, user-captured local canvas. Own the worker and all
