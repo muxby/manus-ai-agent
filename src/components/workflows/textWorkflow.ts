@@ -122,7 +122,7 @@ type StepProgress = { step: number; total: number; label: string };
 const activeRuns = new Map<AbortSignal, AbortController>();
 
 export function canStopTextWorkflow(signal?: AbortSignal): boolean {
-  return Boolean(signal && activeRuns.has(signal));
+  return Boolean(signal && !signal.aborted && activeRuns.has(signal));
 }
 
 export function stopTextWorkflow(signal?: AbortSignal): boolean {

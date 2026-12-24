@@ -69,6 +69,7 @@ export const RootLayout: React.FC<RootLayoutProps> = ({ children }) => {
       <PermissionPromptOverlay
         canStopTask={signal => canStopTextWorkflow(signal) || canStopForPermission(signal)}
         onStopTask={signal => { if (!stopTextWorkflow(signal)) stopForPermission(signal); }}
+        stopLabel={signal => canStopTextWorkflow(signal) ? 'Stop workflow' : 'Stop task'}
       />
     </div>
   );

@@ -108,3 +108,58 @@ test('recover from a corrupt workflow draft without silently replacing it', asyn
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Saved on this device')).toBeVisible();
 });
+
+
+test('reject an oversized stored diagram, never run it, and clear only on confirmation', async ({ page }) => {
+  const rejectedSize = 256 * 1024 + 1;
+  await page.evaluate(size => {
+    localStorage.setItem('manus-workflow-draft', ' '.repeat(size));
+    localStorage.setItem('unrelated-draft-canary', 'keep');
+  }, rejectedSize);
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  const clear = page.getByRole('button', { name: 'Clear unreadable draft', exact: true });
+  await expect(page.getByText('Could not read the saved draft. Showing the sample diagram.')).toBeVisible();
+  await expect(page.locator('.react-flow__node')).toHaveCount(2);
+  await expect(page.getByLabel('Input text', { exact: true })).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Run Now', exact: true })).toBeDisabled();
+  await expect(page.getByRole('dialog', { name: 'Permission Required', exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft')!.length)).toBe(rejectedSize);
+  page.once('dialog', dialog => dialog.dismiss());
+  await clear.click();
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft')!.length)).toBe(rejectedSize);
+
+  // Clear never resets unsaved edits to the open diagram.
+  await page.getByRole('complementary', { name: 'Step Library' }).getByText('Loop', { exact: true })
+    .dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 220, y: 100 } });
+  await expect(page.locator('.react-flow__node')).toHaveCount(3);
+  page.once('dialog', dialog => dialog.accept());
+  await clear.click();
+  await expect(clear).toHaveCount(0);
+  await expect(page.locator('.react-flow__node')).toHaveCount(3);
+  await expect(page.getByText('Unsaved changes')).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft'))).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem('unrelated-draft-canary'))).toBe('keep');
+  await expect(page.getByRole('button', { name: 'Run Now', exact: true })).toBeDisabled();
+});
+
+test('a rejected draft recovery never deletes or replaces another valid saved diagram', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('manus-workflow-draft', '{bad'));
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  const valid = JSON.stringify({
+    version:1, nodes:[
+      {id:'a',type:'UserMessage',position:{x:50,y:50},data:{label:'Input'}},
+      {id:'b',type:'CreateSlug',position:{x:50,y:200},data:{label:'Slug'}},
+    ], edges:[{id:'ab',source:'a',target:'b'}],
+  });
+  await page.evaluate(json => localStorage.setItem('manus-workflow-draft', json), valid);
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Clear unreadable draft', exact: true }).click();
+  await expect(page.getByText(/saved draft has changed/)).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft'))).toBe(valid);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft'))).toBe(valid);
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  await expect(page.locator('.react-flow__node').filter({ hasText:'Create slug' })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Run Now', exact: true })).toBeDisabled();
+});

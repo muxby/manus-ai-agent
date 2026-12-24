@@ -8,7 +8,7 @@ const actorNames = new Set(['agent','manual-workflow','user','system']);
 const toolNames = new Set([
   'Workflow.normalizeWhitespace','Workflow.joinText','Workspace.listFiles','Workspace.readText','Workspace.createText','Attachments.readText',
   ...['wordCount','slugify','prettyJson','validateJson','base64Encode','base64Decode','textDiff','textTruncate','htmlToText',
-    'numberBaseConvert','colorConvert','urlParse','generateRandomInt','generateRandomFloat'].map(s=>'Utility.'+s)
+    'textHash','jsonSchemaValidate','numberBaseConvert','colorConvert','urlParse','generateRandomInt','generateRandomFloat'].map(s=>'Utility.'+s)
 ]);
 
 function httpOrigin(value: unknown): string | undefined {

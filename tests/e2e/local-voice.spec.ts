@@ -11,6 +11,9 @@ async function open(page: Page) {
 
 // This stream is generated in the browser. It does not request or open a physical input device.
 async function syntheticMic(page: Page, denied = false) {
+  // Later, exact service fixture routes override this default denial. No
+  // actual network or inference is allowed in synthetic tests.
+  await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(app).origin?route.continue():route.abort());
   await page.addInitScript(deny => {
     (window as any).__micCalls = 0;
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
@@ -106,5 +109,109 @@ test('live local Whisper recognizes generated microphone speech into the draft o
   await expect(editor).toHaveValue(/^Typed first\. .*blue train.*station/i,{timeout:60_000});
   console.log('Synthetic voice result:', await editor.inputValue());
   expect(voice).toEqual(['GET /health','POST /inference']); expect(unexpected).toEqual([]);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+});
+
+test('unavailable microphone APIs and loading local service never claim working dictation',async({page,browser})=>{
+  // Use only a synthetic microphone spy: the missing API should disable both
+  // checking and recording before any request. No physical microphone.
+  await syntheticMic(page);
+  await page.addInitScript(()=>Object.defineProperty(window,'AudioWorkletNode',{value:undefined,configurable:true}));
+  const requests:string[]=[];
+  await page.route(service+'/**',route=>{requests.push(route.request().method());return route.abort();});
+  await open(page);
+  await expect(page.getByRole('alert')).toContainText('Microphone recording APIs are not available');
+  await expect(page.getByRole('button',{name:'Check local model'})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Record microphone'})).toHaveCount(0);
+  expect(requests).toEqual([]);
+  expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
+  // In a separate ordinary synthetic host, distinguish a reachable loading
+  // server from a fully recognized dictation (no audio requested on health).
+  const other=await browser.newPage();
+  try {
+    await syntheticMic(other);
+    await other.route(service+'/**',route=>route.fulfill({status:503,headers:cors,json:{status:'loading',private:'not displayed'}}));
+    await open(other);await other.getByRole('button',{name:'Check local model'}).click();
+    await expect(other.getByRole('alert')).toContainText('speech model is still loading');
+    await expect(other.getByRole('alert')).not.toContainText('private');
+    await expect(other.getByRole('button',{name:'Record microphone'})).toHaveCount(0);
+    expect(await other.evaluate(()=>(window as any).__micCalls)).toBe(0);
+  } finally {await other.close();}
+});
+
+test('keyboard session switch stops an active recording before any audio is sent',async({page})=>{
+  await syntheticMic(page);
+  const posts:string[]=[];
+  await page.route(service+'/**',route=>{
+    if(route.request().method()==='POST')posts.push(route.request().url());
+    return route.fulfill({headers:cors,json:{status:'ok'}});
+  });
+  await open(page);
+  await page.getByRole('button',{name:'Check local model'}).click();
+  await expect(page.getByText(/No transcription has been tested/)).toBeVisible();
+  await page.getByRole('button',{name:'Record microphone'}).click();
+  await expect(page.getByRole('button',{name:'Stop recording'})).toBeVisible();
+  const session=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state?.currentSessionId??null);
+  const old=await session();
+  // No outside pointer click: this is the actual keyboard command changing sessions.
+  await page.keyboard.press('Control+n');
+  await expect.poll(session).not.toBe(old);
+  await expect(page.getByRole('region',{name:'Local voice dictation'})).toHaveCount(0);
+  expect(await page.evaluate(()=>(window as any).__testTrack.readyState)).toBe('ended');
+  expect(posts).toEqual([]);
+});
+
+test('a late local speech response cannot append to a different keyboard-selected session',async({page})=>{
+  await syntheticMic(page);
+  let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
+  let posted=0;
+  await page.route(service+'/**',async route=>{
+    if(route.request().method()==='POST'){
+      posted++;
+      await gate;
+      try{await route.fulfill({headers:cors,json:{text:'LATE_DISCARDED_TRANSCRIPT'}});}catch{/* client cancelled on session change */}
+      return;
+    }
+    return route.fulfill({headers:cors,json:{status:'ok'}});
+  });
+  await open(page);
+  await page.getByRole('button',{name:'Check local model'}).click();
+  await page.getByRole('button',{name:'Record microphone'}).click();
+  await expect(page.getByRole('button',{name:'Stop recording'})).toBeVisible();
+  await page.waitForTimeout(700);
+  await page.getByRole('button',{name:'Stop recording'}).click();
+  await page.getByRole('button',{name:'Transcribe to draft'}).click();
+  await expect.poll(()=>posted).toBe(1);
+  const session=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state?.currentSessionId??null);
+  const old=await session();
+  try {
+    await page.keyboard.press('Control+n');
+    await expect.poll(session).not.toBe(old);
+    await expect(page.getByRole('region',{name:'Local voice dictation'})).toHaveCount(0);
+    const composer=page.getByPlaceholder('Describe your next objective...');
+    await composer.fill('New session typed draft.');
+    release();
+    await page.waitForTimeout(250);
+    await expect(composer).toHaveValue('New session typed draft.');
+    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+  } finally {release();}
+});
+
+test('same-session local transcript is appended only after explicit transcription, never submitted',async({page})=>{
+  await syntheticMic(page);const trace:string[]=[];
+  await page.route(service+'/**',route=>{
+    const method=route.request().method();trace.push(method+' '+new URL(route.request().url()).pathname);
+    return route.fulfill({headers:cors,json:method==='POST'?{text:'synthetic same-session words'}:{status:'ok'}});
+  });
+  await open(page);
+  await page.getByRole('button',{name:'Check local model'}).click();
+  await page.getByRole('button',{name:'Record microphone'}).click();
+  await expect(page.getByRole('button',{name:'Stop recording'})).toBeVisible();
+  await page.waitForTimeout(750);
+  await page.getByRole('button',{name:'Stop recording'}).click();
+  expect(trace).toEqual(['GET /health']);
+  await page.getByRole('button',{name:'Transcribe to draft'}).click();
+  await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('Typed first. synthetic same-session words');
+  expect(trace).toEqual(['GET /health','POST /inference']);
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
 });
