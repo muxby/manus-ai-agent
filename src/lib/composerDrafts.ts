@@ -13,6 +13,7 @@ const invalidSnapshot=Object.freeze({text:'',issue:'Select a live session before
 const unavailable='Could not save this draft locally. It will stay in this app run only. A previous saved copy may remain.';
 const oversized='This draft exceeds the 256 KiB local save limit. It is kept in this app run only.';
 export interface ComposerFocusRequest {readonly id:number;readonly scope:ComposerDraftScope;}
+export type ReviewedDraftAppendOutcome='applied'|'stale'|'storage-warning'|'storage-changed'|'storage-failed'|'limit';
 
 export function composerDraftKey(owner:DraftOwner):string|undefined{
   if(owner===undefined)return;
@@ -87,6 +88,30 @@ export class SessionComposerDrafts {
     this.snapshots.set(key,Object.freeze({text,issue}));
     this.notify();
     return true;
+  }
+  /** Explicit external-review handoff, unlike ordinary in-progress typing.
+   * Append only to the exact clean cached snapshot whose saved text still
+   * matches. A failed write must never erase the prior saved draft or replace
+   * the in-memory copy. This is a synchronous observed-value guard, not a
+   * cross-window atomic storage transaction.
+   */
+  appendReviewed(scope:ComposerDraftScope,expected:ComposerDraftSnapshot,text:string,signal:AbortSignal):ReviewedDraftAppendOutcome {
+    if(signal.aborted||!this.isCurrent(scope)||this.snapshot(scope)!==expected)return 'stale';
+    if(expected.issue)return 'storage-warning';
+    const key=composerDraftKey(scope.owner)!;
+    const next=expected.text?expected.text+'\n\n'+text:text;
+    if(!withinLimit(next))return 'limit';
+    try{
+      const storage=this.storage();
+      if(!storage)return 'storage-failed';
+      const saved=storage.getItem(key);
+      if(signal.aborted||!this.isCurrent(scope)||this.snapshot(scope)!==expected)return 'stale';
+      if((saved??'')!==expected.text)return 'storage-changed';
+      storage.setItem(key,next);
+    }catch{return 'storage-failed';}
+    this.snapshots.set(key,Object.freeze({text:next,issue:''}));
+    this.notify();
+    return 'applied';
   }
   append(scope:ComposerDraftScope,text:string){
     return this.update(scope,previous=>appendDraftText(previous,text));

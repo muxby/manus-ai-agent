@@ -20,6 +20,7 @@ const LOG_EVENT_TYPES: ReadonlySet<TranscriptEvent['type']> = new Set([
 export const ToolOutputPanel: React.FC = () => {
   const [activeTab, setActiveTab] = useState<Tab>('coordination');
   const sessionId = useAgentStore(state => state.currentSessionId);
+  const workspaceVisible = useAgentStore(state => state.view==='workspace');
   const { events } = useAgentStream(sessionId);
   const sessionEvents = useTranscriptStore(state =>
     (sessionId && state.eventsBySession[sessionId]) || NO_EVENTS);
@@ -94,7 +95,7 @@ export const ToolOutputPanel: React.FC = () => {
               className="h-full w-full"
             >
               <Suspense fallback={<div className="p-4"><Loader2 className="animate-spin text-blue-400" size={24} /></div>}>
-                <BrowserPanel key={sessionId ?? 'no-session'} />
+                {workspaceVisible&&<BrowserPanel key={sessionId ?? 'no-session'} />}
               </Suspense>
             </motion.div>
           )}

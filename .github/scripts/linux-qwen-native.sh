@@ -8,15 +8,36 @@ report="$repo/native-smoke-evidence/linux-qwen.json"
 team_report="$repo/native-smoke-evidence/linux-qwen-team.json"
 note_report="$repo/native-smoke-evidence/linux-qwen-notes.json"
 lookup_report="$repo/native-smoke-evidence/linux-qwen-note-lookup.json"
+html_report="$repo/native-smoke-evidence/linux-qwen-html.json"
 mkdir -p "$(dirname "$report")" "$w/home" "$w/model" "$w/runtime" "$w/xdg"
 chmod 700 "$w/home" "$w/xdg"
 sha="$(git rev-parse HEAD)"
+# A branch03 synchronize event may run only after the separate read-only PR35
+# current-head precheck has passed for this actual checkout. Opened and legacy
+# lanes retain their previous event guards and must not receive this receipt.
+if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e '.action == "synchronize" and (.pull_request.number == 35 or .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03")' "$GITHUB_EVENT_PATH" >/dev/null; then
+  [[ "${MANUS_PR35_SYNC_VERIFIED_SHA:-}" == "$sha" && "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'PR35 sync acceptance refused: exact current-head precheck receipt required.' >&2; exit 1; }
+elif [[ -n "${MANUS_PR35_SYNC_VERIFIED_SHA:-}" ]]; then
+  echo 'PR35 sync acceptance refused: unexpected precheck receipt.' >&2
+  exit 1
+fi
+
+# Separate artifact-free public opened-only lane. A stray receipt or exact
+# branch without receipt is terminal; it cannot fall through to legacy
+# admissions. The Python helper only rechecks the current event and checkout.
+public_open=false
+if [[ -n "${MANUS_PUBLIC_OPEN_VERIFIED_SHA:-}" || -n "${MANUS_PUBLIC_OPEN_VERIFIED_PR:-}" ]] ||
+   { [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e '.pull_request.head.ref == "manus-sprint-native-html-20261224-artifact-free"' "$GITHUB_EVENT_PATH" >/dev/null; }; then
+  python3 -B .github/scripts/public_native_open_scope.py --verify
+  public_open=true
+fi
+
 jq -n --arg sha "$sha" '{source_commit:$sha,status:"incomplete",stage:"prepare",checks:[]}' > "$report"
 team=${MANUS_NATIVE_QWEN_TEAM:-false}
 [[ "$team" == true || "$team" == false ]]
 if [[ "$team" == true ]]; then
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"event-guard",checks:[],cases:[]}' > "$team_report"
-  if [[ "${GITHUB_EVENT_NAME:-}" != pull_request ]] || ! jq -e --arg sha "$sha" 'def pr32: (.repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 32 and .pull_request.head.ref == "manus-sprint-native-ipc-tauri-security-20261224" and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.base.repo.id == .repository.id); def pr27: (.repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 27 and .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224" and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.base.repo.id == .repository.id); (((.action == "opened" or (.action == "synchronize" and .repository.full_name == "muxby/manus-ai-agent" and ((.pull_request.number == 28 and .pull_request.head.ref == "manus-sprint-independent-ui-20261224") or (.pull_request.number == 25 and .pull_request.head.ref == "manus-sprint-native-capture-v3-20261223") or (.pull_request.number == 31 and .pull_request.head.ref == "manus-sprint-local-experience-20261224") or pr32 or pr27))) and .pull_request.draft == true and .pull_request.base.ref == "main" and (.repository.id | type == "number" and . > 0) and .pull_request.head.repo.id == .repository.id and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$")) and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223" or .pull_request.head.ref == "manus-sprint-native-validated-20261223" or .pull_request.head.ref == "manus-sprint-native-grounded-20261223" or .pull_request.head.ref == "manus-sprint-native-release-20261223" or .pull_request.head.ref == "manus-sprint-next-features-20261223" or .pull_request.head.ref == "manus-sprint-independent-features-20261223" or .pull_request.head.ref == "manus-sprint-independent-ui-20261224" or .pull_request.head.ref == "manus-sprint-scoped-workflow-export-20261224" or .pull_request.head.ref == "manus-sprint-attachment-workflow-usage-20261224" or .pull_request.head.ref == "manus-sprint-local-experience-20261224" or pr32 or pr27 or (.repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 25 and .pull_request.head.ref == "manus-sprint-native-capture-v3-20261223"))) or (.action == "opened" and .repository.full_name == "muxby/manus-ai-agent" and (.repository.id | if type == "number" then (. > 0 and . == floor) else false end) and (.pull_request.number | if type == "number" then (. > 0 and . == floor) else false end) and .pull_request.draft == true and .pull_request.base.ref == "main" and (.pull_request.head.ref == "manus-sprint-next-cycle-20261224-01" or .pull_request.head.ref == "manus-sprint-next-cycle-20261224-02") and .pull_request.head.repo.id == .repository.id and .pull_request.base.repo.id == .repository.id and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))))' "$GITHUB_EVENT_PATH" >/dev/null; then
+  if [[ "$public_open" != true ]] && { [[ "${GITHUB_EVENT_NAME:-}" != pull_request ]] || ! jq -e --arg sha "$sha" 'def pr32: (.repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 32 and .pull_request.head.ref == "manus-sprint-native-ipc-tauri-security-20261224" and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.base.repo.id == .repository.id); def pr27: (.repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 27 and .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224" and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.base.repo.id == .repository.id); (((.action == "opened" or (.action == "synchronize" and .repository.full_name == "muxby/manus-ai-agent" and ((.pull_request.number == 28 and .pull_request.head.ref == "manus-sprint-independent-ui-20261224") or (.pull_request.number == 25 and .pull_request.head.ref == "manus-sprint-native-capture-v3-20261223") or (.pull_request.number == 31 and .pull_request.head.ref == "manus-sprint-local-experience-20261224") or pr32 or pr27))) and .pull_request.draft == true and .pull_request.base.ref == "main" and (.repository.id | type == "number" and . > 0) and .pull_request.head.repo.id == .repository.id and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$")) and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223" or .pull_request.head.ref == "manus-sprint-native-validated-20261223" or .pull_request.head.ref == "manus-sprint-native-grounded-20261223" or .pull_request.head.ref == "manus-sprint-native-release-20261223" or .pull_request.head.ref == "manus-sprint-next-features-20261223" or .pull_request.head.ref == "manus-sprint-independent-features-20261223" or .pull_request.head.ref == "manus-sprint-independent-ui-20261224" or .pull_request.head.ref == "manus-sprint-scoped-workflow-export-20261224" or .pull_request.head.ref == "manus-sprint-attachment-workflow-usage-20261224" or .pull_request.head.ref == "manus-sprint-local-experience-20261224" or pr32 or pr27 or (.repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 25 and .pull_request.head.ref == "manus-sprint-native-capture-v3-20261223"))) or ((.action == "opened" or (.action == "synchronize" and .pull_request.number == 35 and .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03" and .repository.private == true and .pull_request.head.repo.private == true and .pull_request.base.repo.private == true)) and .repository.full_name == "muxby/manus-ai-agent" and (.repository.id | if type == "number" then (. > 0 and . == floor) else false end) and (.pull_request.number | if type == "number" then (. > 0 and . == floor) else false end) and .pull_request.draft == true and .pull_request.base.ref == "main" and (.pull_request.head.ref == "manus-sprint-next-cycle-20261224-01" or .pull_request.head.ref == "manus-sprint-next-cycle-20261224-02" or .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03") and .pull_request.head.repo.id == .repository.id and .pull_request.base.repo.id == .repository.id and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))))' "$GITHUB_EVENT_PATH" >/dev/null; }; then
     echo 'Native Qwen team test refused: expected an approved same-repository draft PR event and exact checked-out head.' >&2
     exit 1
   fi
@@ -27,18 +48,35 @@ lookup=${MANUS_NATIVE_QWEN_LOOKUP:-false}
 [[ "$notes" == true || "$notes" == false ]]
 [[ "$lookup" == true || "$lookup" == false ]]
 note_event=false
-if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e --arg sha "$sha" '(((.action == "opened" or .action == "synchronize") and .repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 27 and .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224" and .pull_request.draft == true and .pull_request.base.ref == "main" and (.repository.id | type == "number" and . > 0) and .pull_request.head.repo.id == .repository.id and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))) or (.action == "opened" and .repository.full_name == "muxby/manus-ai-agent" and (.repository.id | if type == "number" then (. > 0 and . == floor) else false end) and (.pull_request.number | if type == "number" then (. > 0 and . == floor) else false end) and .pull_request.draft == true and .pull_request.base.ref == "main" and (.pull_request.head.ref == "manus-sprint-next-cycle-20261224-01" or .pull_request.head.ref == "manus-sprint-next-cycle-20261224-02") and .pull_request.head.repo.id == .repository.id and .pull_request.base.repo.id == .repository.id and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))))' "$GITHUB_EVENT_PATH" >/dev/null; then
+if [[ "$public_open" == true ]] || { [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e --arg sha "$sha" '(((.action == "opened" or .action == "synchronize") and .repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 27 and .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224" and .pull_request.draft == true and .pull_request.base.ref == "main" and (.repository.id | type == "number" and . > 0) and .pull_request.head.repo.id == .repository.id and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))) or ((.action == "opened" or (.action == "synchronize" and .pull_request.number == 35 and .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03" and .repository.private == true and .pull_request.head.repo.private == true and .pull_request.base.repo.private == true)) and .repository.full_name == "muxby/manus-ai-agent" and (.repository.id | if type == "number" then (. > 0 and . == floor) else false end) and (.pull_request.number | if type == "number" then (. > 0 and . == floor) else false end) and .pull_request.draft == true and .pull_request.base.ref == "main" and (.pull_request.head.ref == "manus-sprint-next-cycle-20261224-01" or .pull_request.head.ref == "manus-sprint-next-cycle-20261224-02" or .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03") and .pull_request.head.repo.id == .repository.id and .pull_request.base.repo.id == .repository.id and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))))' "$GITHUB_EVENT_PATH" >/dev/null; }; then
   note_event=true
 fi
 if [[ "$notes" == true || "$lookup" == true || "$note_event" == true ]]; then
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"event-guard",checks:[]}' > "$note_report"
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"event-guard",checks:[],result_kind:"app-verified-local-lookup-not-model-report"}' > "$lookup_report"
   if [[ "$notes" != true || "$lookup" != true || "$team" != true || "$note_event" != true ]]; then
-    echo 'Native note tests refused: both separate note gates and the team gate require the exact approved same-repository draft PR27 head or an explicitly approved next-cycle draft opening.' >&2
+    echo 'Native note tests refused: both separate note gates and the team gate require the exact approved same-repository draft PR27 head or an explicitly approved next-cycle draft opening or exact verified PR35 sync.' >&2
     exit 1
   fi
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[]}' > "$note_report"
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[],result_kind:"app-verified-local-lookup-not-model-report"}' > "$lookup_report"
+fi
+html=${MANUS_NATIVE_QWEN_HTML:-false}
+[[ "$html" == true || "$html" == false ]]
+if [[ "$public_open" == true && ( "$team" != true || "$notes" != true || "$lookup" != true || "$html" != true ) ]]; then
+  echo 'Artifact-free native acceptance requires every genuine model suite.' >&2; exit 1
+fi
+html_event=false
+if [[ "$public_open" == true ]] || { [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e --arg sha "$sha" '(.action == "opened" or (.action == "synchronize" and .pull_request.number == 35 and .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03" and .repository.private == true and .pull_request.head.repo.private == true and .pull_request.base.repo.private == true)) and .repository.full_name == "muxby/manus-ai-agent" and (.repository.id | if type == "number" then (. > 0 and . == floor) else false end) and (.pull_request.number | if type == "number" then (. > 0 and . == floor) else false end) and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03" and .pull_request.head.repo.id == .repository.id and .pull_request.base.repo.id == .repository.id and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH" >/dev/null; }; then
+  html_event=true
+fi
+if [[ "$html" == true || "$html_event" == true ]]; then
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"event-guard",checks:[],selection_method:"standard WebDriver native WebView file input; not OS-picker proof"}' > "$html_report"
+  if [[ "$html" != true || "$html_event" != true || "$team" != true || "$notes" != true || "$lookup" != true ]]; then
+    echo 'Native HTML test refused: requires exact approved branch03 same-repository draft opening or exact verified PR35 sync and all existing real-model gates.' >&2
+    exit 1
+  fi
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[],selection_method:"standard WebDriver native WebView file input; not OS-picker proof"}' > "$html_report"
 fi
 stage() { jq --arg s "$1" '.stage=$s' "$report" > "$w/report" && mv "$w/report" "$report"; }
 stop_stage_server() { if [[ -n "${server_pid:-}" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true; server_pid=; fi; }
@@ -62,6 +100,7 @@ stamp_package "$report"
 if [[ "$team" == true ]]; then stamp_package "$team_report"; fi
 if [[ "$notes" == true ]]; then stamp_package "$note_report"; fi
 if [[ "$lookup" == true ]]; then stamp_package "$lookup_report"; fi
+if [[ "$html" == true ]]; then stamp_package "$html_report"; fi
 
 stage provider-download
 # Official version-qualified CPU-capable binary; no install script or GPU libraries needed.
@@ -117,4 +156,8 @@ notes_rc=0
 if [[ "$notes" == true ]]; then
   run_suite notes "$note_report" || notes_rc=$?
 fi
-if ((core_rc != 0 || team_rc != 0 || notes_rc != 0 || lookup_rc != 0)); then exit 1; fi
+html_rc=0
+if [[ "$html" == true ]]; then
+  run_suite html-attachment "$html_report" || html_rc=$?
+fi
+if ((core_rc != 0 || team_rc != 0 || notes_rc != 0 || lookup_rc != 0 || html_rc != 0)); then exit 1; fi
