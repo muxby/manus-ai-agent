@@ -15,12 +15,15 @@ import { checkReport, reportMessages, utilityReport, type ReportValue } from './
 import { answerDirectScalar, directArithmeticScalar } from './directScalar';
 import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, noteDigitsUnavailable, requestedLocalNoteDigitsField, verifiedLocalNoteDigits, type NoteDigitsReport } from './noteDigitsReport';
 import { captureWorkspaceObservationCheck, getWorkspace, workspaceObservationUnavailable, workspaceTools } from '../tools/workspace';
+import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, checkHtmlVerbatimReport,
+  htmlVerbatimUnavailable, htmlVerbatimMismatch, MAX_HTML_VERBATIM_WIRE_BYTES, type HtmlVerbatimReport } from './htmlVerbatimReport';
 import { prepareUtilityInput } from '../tools/utilityInput';
 import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralArgs } from './namedUtility';
 import { pureCallKey } from './pureObservation';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 import { activeAttachmentFiles, attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent,
-  attachmentUnavailable, attachmentMarkupUnsupported, attachmentTransferDenied, ReadAttachmentTool, requestsAttachmentRead } from '../tools/attachments';
+  attachmentUnavailable, attachmentMarkupUnsupported, attachmentTransferDenied, ReadAttachmentTool, requestsAttachmentRead,
+  findAttachment, isHtmlAttachment } from '../tools/attachments';
 import { conflictingPrivateSelection, activeMemoryNote, memoryNoteNotRead, memoryNoteRecipient, memoryNoteSelectionRequired, memoryNoteUnavailable, ReadMemoryNoteTool, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
 import { CreateWorkspaceTextTool, getOutputFolder } from '../tools/workspace/output';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
@@ -125,9 +128,19 @@ export class Agent {
     if(!toolContext.attachmentTaskId && requestsAttachmentRead(objective))throw Error(attachmentUnavailable);
     const expectedAttachmentRecipient = toolContext.attachmentTaskId ? attachmentRecipient(toolContext) : undefined;
     if(toolContext.attachmentTaskId && !expectedAttachmentRecipient)throw Error(attachmentLocalRequired);
+    const verbatimName=requestedHtmlVerbatimFile(objective);
+    const selectedHtml=verbatimName?activeAttachmentFiles(toolContext):[];
+    const verbatimFile=verbatimName&&selectedHtml.length===1&&selectedHtml[0].name===verbatimName&&
+      isHtmlAttachment(selectedHtml[0])&&selectedHtml[0].type==='text/html'?selectedHtml[0]:undefined;
+    if(verbatimName&&!verbatimFile)throw Error(htmlVerbatimUnavailable);
     const checkAttachmentScope = () => {
       if(toolContext.attachmentTaskId && (!attachmentScopeCurrent(toolContext)
         || attachmentRecipient(toolContext)!==expectedAttachmentRecipient)) {
+        this._abortCtrl=null;
+        throw Error(attachmentUnavailable);
+      }
+      if(verbatimFile&&(activeAttachmentFiles(toolContext).length!==1||
+          activeAttachmentFiles(toolContext)[0]!==verbatimFile)){
         this._abortCtrl=null;
         throw Error(attachmentUnavailable);
       }
@@ -179,7 +192,9 @@ export class Agent {
     // Explicit attachment asks the model to propose the note read first, not
     // to automatically retrieve any text; the registry still requires approval.
     let firstTool = toolContext.memoryNoteTaskId ? byName.get(ReadMemoryNoteTool.name)
+      : verbatimFile ? byName.get(ReadAttachmentTool.name)
       : explicitName ? byName.get(explicitName) : undefined;
+    if(verbatimFile&&firstTool!==ReadAttachmentTool)throw Error(htmlVerbatimUnavailable);
     // A complete literal JSON argument object is a precise request, not model-
     // inferred data. Clearly malformed explicit JSON fails before any provider/tool request.
     let literalArgs: ReturnType<typeof literalUtilityArguments>;
@@ -192,6 +207,7 @@ export class Agent {
       ' and Action Input: followed by a JSON object matching its schema. Copy only the requested data, not the instructions, into its arguments. Do not invent missing arguments. The application requests approval and supplies the result.' : undefined;
     let report: ReportValue | undefined;
     let noteReport: NoteDigitsReport | undefined;
+    let verbatimReport:HtmlVerbatimReport|undefined;
     let approvedNoteRecipient: string | undefined;
     let consecutiveFailures = 0;
     let rejectedSteps = 0;
@@ -249,7 +265,9 @@ export class Agent {
       this.assertWorkspaceObservationCurrent();
       let responseText = '';
       try {
-        const stream = noteReport
+        const stream = verbatimReport
+          ? this.provider.chat(htmlVerbatimMessages(verbatimReport),{signal:activeSignal,htmlVerbatim:true})
+          : noteReport
           ? this.provider.chat(noteDigitsMessages(noteReport), { signal: activeSignal, noteDigits: true })
           : report
             ? this.provider.chat(reportMessages(report, objective), { signal: activeSignal, scalar: report.type, ...(report.closed ? {strictScalar:true} : {}) })
@@ -257,6 +275,7 @@ export class Agent {
         for await (const chunk of stream) {
           if (activeSignal.aborted) break;
           if (chunk.type === 'text' && chunk.text) {
+            if (verbatimReport&&responseText.length+chunk.text.length>MAX_HTML_VERBATIM_WIRE_BYTES)throw Error(htmlVerbatimMismatch);
             if (noteReport && responseText.length + chunk.text.length > 256) throw Error(noteDigitsMismatch);
             if (report && responseText.length + chunk.text.length > 256) throw Error('The model exceeded the scalar report size limit. No verified final answer was produced.');
             responseText += chunk.text;
@@ -283,7 +302,22 @@ export class Agent {
         throw Error(memoryNoteUnavailable);
       }
       let step: ParsedReactStep;
-      if (noteReport) {
+      let verifiedHtmlFinal=false;
+      if(verbatimReport){
+        const actual=checkHtmlVerbatimReport(verbatimReport,responseText);
+        if(actual!==undefined){
+          step={kind:'final',thought:'',finalAnswer:actual};
+          verifiedHtmlFinal=true;
+          verbatimReport=undefined;
+        }else{
+          if(verbatimReport.retry||iteration+1>=maxIterations)throw Error(htmlVerbatimMismatch);
+          // One bounded actual repair at the same approved recipient. Never
+          // echo the wrong answer, reread the File or substitute our text.
+          verbatimReport.retry=true;
+          this.emit({type:'self_correction',originalError:'Unverified HTML verbatim report discarded.',iteration});
+          continue;
+        }
+      } else if (noteReport) {
         const actual = checkNoteDigitsReport(noteReport, responseText);
         if (actual !== undefined) {
           step = {kind:'final',thought:'',finalAnswer:actual};
@@ -337,8 +371,11 @@ export class Agent {
       // Here malformed proposals are corrected without publishing or prompting for them.
       const literalMismatch = firstTool && literalArgs && preview && 'input' in preview
         && !sameLiteralArgs(literalArgs, preview.input);
+      const verbatimInputMismatch=!!verbatimFile&&step.kind==='action'&&offered===ReadAttachmentTool&&
+        findAttachment(step.actionInput,toolContext)!==verbatimFile;
       const inputError = preview && 'error' in preview ? preview.error
-        : literalMismatch ? 'The proposed arguments differ from the exact JSON supplied in the user objective. Preserve every supplied field and value. The tool did not run.' : undefined;
+        : literalMismatch ? 'The proposed arguments differ from the exact JSON supplied in the user objective. Preserve every supplied field and value. The tool did not run.'
+        : verbatimInputMismatch ? 'Use the exact single selected HTML filename supplied by the user. No file was read.' : undefined;
       if (step.kind === 'invalid' || unavailable || inputError || (repairRequiresAction && step.kind !== 'action')) {
         repairRequiresAction ||= unavailable || !!inputError || (step.kind === 'invalid' && step.attemptedAction);
         if (rejectedSteps >= maxProtocolRepairs || iteration + 1 >= maxIterations) {
@@ -360,6 +397,7 @@ export class Agent {
       repairRequiresAction = false;
 
       if (step.kind === 'final') {
+        if(verbatimFile&&!verifiedHtmlFinal)throw Error(htmlVerbatimUnavailable);
         if (toolContext.memoryNoteTaskId && !approvedNoteRecipient) {
           this._abortCtrl = null;
           throw Error(memoryNoteNotRead);
@@ -373,7 +411,8 @@ export class Agent {
         this.assertWorkspaceObservationCurrent();
         if(toolContext.memoryNoteTaskId && (!approvedNoteRecipient || !activeMemoryNote(toolContext)
           || memoryNoteRecipient(toolContext)!==approvedNoteRecipient))throw Error(memoryNoteUnavailable);
-        this.emit({ type: 'final_answer', content: step.finalAnswer, iteration });
+        this.emit({ type: 'final_answer', content: step.finalAnswer, iteration,
+          ...(verifiedHtmlFinal?{htmlVerbatimReport:true as const}:{}) });
         this.memory.add({ role: 'assistant', content: step.finalAnswer });
 
         if (this.vectorMemory && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId && !this.fileScopeActive) {
@@ -470,6 +509,9 @@ export class Agent {
           // or a retry that might treat a failed extraction as data.
           throw Error(attachmentMarkupUnsupported);
         }
+        if(verbatimFile&&step.action===ReadAttachmentTool.name&&!result.success&&result.errorCode!=='permission_denied'){
+          throw Error(result.error===attachmentUnavailable?attachmentUnavailable:htmlVerbatimUnavailable);
+        }
         if (!result.success && result.errorCode === 'permission_denied') {
           // The consent decision is an application boundary, not a model
           // observation to reinterpret, retry, or turn into a guess.
@@ -516,12 +558,16 @@ export class Agent {
           consecutiveFailures = 0;
           // Opt in only immediately after the explicitly named, supported utility.
           // A JSON null leaves any additional subtasks to the full agent with its normal consent.
+          if(verbatimFile&&step.action===ReadAttachmentTool.name){
+            checkAttachmentScope();
+            verbatimReport=htmlVerbatimReport(verbatimFile.name,result.output);
+          }
           if (step.action === ReadMemoryNoteTool.name) {
             // Exact labeled digit lookup receives a tool-free report only
             // after the approved, still-live note read has actually succeeded.
             noteReport = noteDigitsReport(objective, result.output);
           }
-          report = noteReport ? undefined : utilityReport(firstTool, result.output, objective);
+          report = noteReport||verbatimReport ? undefined : utilityReport(firstTool, result.output, objective);
           firstTool = undefined;
           literalArgs = undefined;
         }
@@ -543,7 +589,7 @@ export class Agent {
     this._abortCtrl = null;
     // Exhaustion is not a model answer. The outer runner emits exactly one error.
     // Do not dump raw observations or stale working memory in a synthetic final.
-    throw Error('The agent reached its step limit without completing the task. No final answer was produced.');
+    throw Error(verbatimFile?htmlVerbatimMismatch:'The agent reached its step limit without completing the task. No final answer was produced.');
   }
 
   /** Signal the internal AbortController to cancel the running loop. */

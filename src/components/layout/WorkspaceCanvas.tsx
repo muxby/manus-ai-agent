@@ -75,6 +75,7 @@ import { captureCurrentTranscript, copyScopedText, ownsWorkspaceCopy } from '../
 import { encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
 import { composerTextOnly } from '../../agent-core/textOnly';
 import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
+import { showHtmlVerbatimPlainText } from '../../agent-core/htmlVerbatimReport';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
 import { visibleSessionTitle } from '../../lib/sessionPresentation';
@@ -515,6 +516,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 conversationScope: event.conversationScope,
                 privateNoteTask: event.privateNoteTask,
                 privateFileTask: event.privateFileTask,
+                htmlVerbatimReport: showHtmlVerbatimPlainText('assistant',
+                  event.answerSource==='verified-note-lookup'?'verified-note-lookup':'agent',
+                  event.privateFileTask,event.htmlVerbatimReport,event.content)?true:undefined,
               }
             );
           } else if (event.type === 'error' && event.code === 'permission_denied') {
@@ -953,6 +957,7 @@ ${objective}` +
     timestamp: m.created_at,
     source: undefined,
     privateNoteTask: undefined,
+    htmlVerbatimReport: undefined,
   }));
   const mappedMessages = Array.from(
     new Map(
@@ -966,6 +971,7 @@ ${objective}` +
         source: m.source === 'verified-note-lookup'
           && !hasVerifiedLocalNoteLookupSource(m.role,m.source,m.privateNoteTask,m.content) ? undefined : m.source,
         privateNoteTask: m.privateNoteTask,
+        htmlVerbatimReport: showHtmlVerbatimPlainText(m.role,m.source,m.privateFileTask,m.htmlVerbatimReport,m.content)?true as const:undefined,
       }))].map((message) => [message.id, message])
     ).values()
   ).sort((a, b) => a.timestamp - b.timestamp);

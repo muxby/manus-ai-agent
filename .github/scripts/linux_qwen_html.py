@@ -104,6 +104,16 @@ def classify_response(wire, status, overflow, complete, fixture, phase):
         parts = [line.get("message", {}).get("content", "") for line in lines]
         if any(not isinstance(part, str) for part in parts):
             return "invalid-stream"
+        if phase == "report":
+            # The closed verbatim report has a generic JSON string transport,
+            # NOT the earlier ReAct action protocol or an app-substituted value.
+            try:
+                value=json.loads("".join(parts))
+            except (ValueError,TypeError):
+                return "invalid-report-format"
+            if not isinstance(value,str):
+                return "invalid-report-format"
+            return "exact-model-final" if value==fixture.expected else "different-model-final"
         text = unwrap("".join(parts).replace("\r\n", "\n").replace("\r", "\n").strip(), "text|plaintext|markdown")
         headers = list(HEADERS.finditer(text))
         if not headers or text[:headers[0].start()].strip():
@@ -119,8 +129,7 @@ def classify_response(wire, status, overflow, complete, fixture, phase):
             return "exact-proposal" if json.loads(unwrap(values[1], "json")) == {"name": fixture.name} else "different-proposal"
         if names != ["final answer"]:
             return "different-report"
-        expected = fixture.expected if phase == "report" else FOLLOWUP
-        return "exact-model-final" if values[0] == expected else "different-model-final"
+        return "exact-model-final" if values[0] == FOLLOWUP else "different-model-final"
     except (ValueError, TypeError, AttributeError, KeyError, UnicodeError, IndexError):
         return "invalid-protocol"
 
@@ -173,7 +182,7 @@ class HtmlAttachmentTap(NoteTap):
             stage = self.stage
             fixture = self.fixtures.get(stage)
             phase = "followup" if stage == "after" else "report" if self.approved else "proposal"
-            row = {"stage":stage, "phase":phase, "exact_observation":False, "reply":"pending"}
+            row = {"stage":stage, "phase":phase, "exact_observation":False, "generic_report_shape":False, "reply":"pending"}
             reasons = []
             if stage not in (*STAGES, "after"):
                 reasons.append("invalid-stage")
@@ -200,7 +209,12 @@ class HtmlAttachmentTap(NoteTap):
                     except (ValueError, TypeError):
                         exact = False
                     unrelated = json.dumps({**body,"messages":[m for j,m in enumerate(messages) if j != i]},ensure_ascii=False)
-                    row["exact_observation"] = exact and fixture.code not in unrelated and fixture.expected not in unrelated
+                    row["generic_report_shape"] = (
+                        len(messages)==2 and i==1 and messages[0].get("role")=="system"
+                        and messages[1].get("role")=="user" and body.get("format")=={"type":"string"}
+                    )
+                    row["exact_observation"] = (exact and row["generic_report_shape"]
+                        and fixture.name not in unrelated and fixture.code not in unrelated and fixture.expected not in unrelated)
                     if not row["exact_observation"]:
                         reasons.append("nonexact-or-extra-observation")
             elif observations or TOOL.casefold() in wire.casefold() or "Attached references:" in wire:
@@ -231,11 +245,33 @@ class HtmlAttachmentTap(NoteTap):
                 "proposal_requests":sum(r["phase"]=="proposal" for r in items),
                 "genuine_exact_proposals":sum(r["phase"]=="proposal" and r["reply"]=="exact-proposal" for r in items),
                 "approved_exact_observations":sum(r["phase"]=="report" and r["exact_observation"] for r in items),
+                "generic_json_string_reports":sum(r["phase"]=="report" and r["generic_report_shape"] for r in items),
                 "genuine_exact_model_finals":sum(r["phase"]!="proposal" and r["reply"]=="exact-model-final" for r in items),
                 "reply_categories":[r["reply"] for r in items],
                 "violation_categories":sorted({v for r in items for v in r["violations"]}),
             }
         return {"requests":len(rows),"violation":self.violation,"rejected_chats":self.rejected_chats,"cases":by_stage}
+
+
+
+def exact_visible_html_report(bubbles, expected):
+    """A persisted final can precede the React/virtual-list paint. Wait only
+    for the unique literal current report, never accept an unlabeled older
+    bubble or substitute its text. The caller already verified provenance.
+    """
+    literal = [node for node in bubbles if node.get_attribute("aria-label") == "Exact extracted-text report"]
+    if len(literal) > 1:
+        raise RuntimeError("Ambiguous visible exact extracted-text report")
+    if not literal:
+        return False
+    node = literal[0]
+    # Once the literal marker is actually visible, malformed text is a real
+    # failure, not a transient missing paint. Keep both existing checks.
+    if node.get_property("textContent") != expected or node.text.strip() != expected:
+        raise RuntimeError("Exact model-authored text was not presented literally")
+    # A still-mounted report must be the final visible bubble. Requery on
+    # the next poll if the virtual list has not yet settled into that order.
+    return bool(bubbles) and node == bubbles[-1]
 
 
 def create_fixture(private, fixture):
@@ -257,6 +293,7 @@ def create_fixture(private, fixture):
 def run_html_smoke(tap, report, save, driver, btn, visible, wait, submit, transcript, chat_count, private, pid, binary):
     from selenium.webdriver.common.by import By
     from selenium.webdriver.remote.file_detector import UselessFileDetector
+    from selenium.common.exceptions import StaleElementReferenceException
 
     report["selection_method"] = "standard WebDriver file input; not an OS file chooser"
     evidence = report.setdefault("html_ui_evidence", {})
@@ -431,8 +468,15 @@ def run_html_smoke(tap, report, save, driver, btn, visible, wait, submit, transc
             reply=replies[0]
             exact=reply.get("content")==expected
             mark(stage,"exact_final_transcript",exact)
-            if not exact or reply.get("source")!="agent" or (reply.get("privateFileTask") is True)!=(stage=="allow"):
+            if not exact or reply.get("source")!="agent" or (reply.get("privateFileTask") is True)!=(stage=="allow") or (reply.get("htmlVerbatimReport") is True)!=(stage=="allow"):
                 raise RuntimeError("Actual model-authored final did not match expected result or provenance")
+            if stage=="allow":
+                try:
+                    return exact_visible_html_report(shown("[data-index] .prose"),expected)
+                except StaleElementReferenceException:
+                    # React replaced a node during the read; requery and
+                    # recheck the exact transcript and actual visible report.
+                    return False
             bubbles=shown("[data-index] .prose")
             return bool(bubbles) and bubbles[-1].text.strip()==expected
         wait(observed,160)

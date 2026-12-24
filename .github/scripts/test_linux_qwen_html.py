@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from linux_qwen_html import (MODEL, STAGES, FOLLOWUP, TOOL, HtmlAttachmentTap, classify_response,
+from linux_qwen_html import (exact_visible_html_report, MODEL, STAGES, FOLLOWUP, TOOL, HtmlAttachmentTap, classify_response,
     expected_action, safe_dialog_text, exact_audit_entries)
 
 
@@ -14,9 +14,10 @@ def body(fixture=None, observation=None, extras=()):
     messages=[{"role":"system","content":"Propose "+TOOL if fixture else "Answer the ordinary objective."},
               {"role":"user","content":"Read "+fixture.name if fixture else "Reply with READY."}]
     if observation is not None:
-        messages.append({"role":"user","content":"Observation: "+json.dumps(observation)})
+        messages=[{"role":"system","content":"Return the approved observation's exact text as a JSON string."},
+                  {"role":"user","content":"Observation: "+json.dumps(observation)}]
     messages.extend(extras)
-    return {"model":MODEL,"messages":messages}
+    return {"model":MODEL,"messages":messages,**({"format":{"type":"string"}} if observation is not None else {})}
 
 
 def propose(tap, stage):
@@ -28,6 +29,57 @@ def propose(tap, stage):
     return f
 
 
+class VisibleBubble:
+    def __init__(self, label, content, visible_text=None):
+        self.label=label
+        self.content=content
+        self.text=content if visible_text is None else visible_text
+    def get_attribute(self,name):
+        self.assert_name(name,"aria-label")
+        return self.label
+    def get_property(self,name):
+        self.assert_name(name,"textContent")
+        return self.content
+    @staticmethod
+    def assert_name(name,expected):
+        if name!=expected: raise AssertionError("Unexpected DOM property")
+
+
+class ExactVisibleHtmlReportTest(unittest.TestCase):
+    expected="River & pine 123456"
+    label="Exact extracted-text report"
+
+    def test_persisted_final_waits_for_visible_literal_marker(self):
+        self.assertFalse(exact_visible_html_report([],self.expected))
+        older=VisibleBubble(None,"Older system denial")
+        self.assertFalse(exact_visible_html_report([older],self.expected))
+        # Even an ordinary bubble containing the expected text is not the
+        # verified literal presentation of this actual private final.
+        self.assertFalse(exact_visible_html_report([older,VisibleBubble(None,self.expected)],self.expected))
+        actual=VisibleBubble(self.label,self.expected)
+        self.assertTrue(exact_visible_html_report([older,actual],self.expected))
+
+    def test_unique_exact_literal_must_be_last_visible_bubble(self):
+        actual=VisibleBubble(self.label,self.expected)
+        later=VisibleBubble(None,"Unsettled visible bubble")
+        self.assertFalse(exact_visible_html_report([actual,later],self.expected))
+        self.assertTrue(exact_visible_html_report([later,actual],self.expected))
+
+    def test_multiple_visible_marked_reports_are_rejected(self):
+        a,b=VisibleBubble(self.label,self.expected),VisibleBubble(self.label,self.expected)
+        with self.assertRaisesRegex(RuntimeError,"Ambiguous"):
+            exact_visible_html_report([a,b],self.expected)
+        with self.assertRaisesRegex(RuntimeError,"Ambiguous"):
+            exact_visible_html_report([a,VisibleBubble(self.label,"Other" )],self.expected)
+
+    def test_marked_report_with_wrong_literal_or_visible_text_is_rejected(self):
+        for wrong in (VisibleBubble(self.label,self.expected+" "),VisibleBubble(self.label,"Different result"),
+                      VisibleBubble(self.label,self.expected,"Not visible as literal")):
+            with self.subTest(wrong=wrong):
+                with self.assertRaisesRegex(RuntimeError,"not presented literally"):
+                    exact_visible_html_report([wrong],self.expected)
+
+
 class HtmlTapTest(unittest.TestCase):
     def test_distinct_fixture_bytes_and_real_reply_classification(self):
         tap=HtmlAttachmentTap()
@@ -37,10 +89,12 @@ class HtmlTapTest(unittest.TestCase):
             self.assertLess(len(f.source.encode("utf-8")),4096)
             self.assertNotIn(f.expected,f.source)
             self.assertTrue(all(marker in f.source for marker in f.raw_markers))
-            good="Thought: The observation is enough.\nFinal Answer: "+f.expected
+            good=json.dumps(f.expected)
             self.assertEqual(classify_response(stream(good),200,False,True,f,"report"),"exact-model-final")
-            self.assertEqual(classify_response(stream("Final Answer: River & pine 0"),200,False,True,f,"report"),"different-model-final")
-            self.assertEqual(classify_response(stream(good+"\nAction: "+TOOL),200,False,True,f,"report"),"different-report")
+            self.assertEqual(classify_response(stream(json.dumps("River & pine 0")),200,False,True,f,"report"),"different-model-final")
+            self.assertEqual(classify_response(stream(good+"\nAction: "+TOOL),200,False,True,f,"report"),"invalid-report-format")
+            self.assertEqual(classify_response(stream("Final Answer: "+f.expected),200,False,True,f,"report"),"invalid-report-format")
+            self.assertEqual(classify_response(stream(json.dumps({"text":f.expected})),200,False,True,f,"report"),"invalid-report-format")
             self.assertEqual(classify_response(stream(good),200,True,True,f,"report"),"invalid-transport")
             self.assertEqual(classify_response(stream(good),200,False,False,f,"report"),"invalid-transport")
             self.assertEqual(classify_response(stream("Action: "+TOOL+"\nAction Input: "+json.dumps({"name":f.name})),200,False,True,f,"proposal"),"exact-proposal")
@@ -79,7 +133,7 @@ class HtmlTapTest(unittest.TestCase):
         f=propose(tap,"allow")
         tap.allow()
         row=tap.observe(body(f,{"name":f.name,"text":f.expected}))
-        tap.record_report_reply(row,stream("Final Answer: "+f.expected),200,False,True)
+        tap.record_report_reply(row,stream(json.dumps(f.expected)),200,False,True)
         tap.begin("after")
         row=tap.observe(body())
         tap.record_report_reply(row,stream("Final Answer: "+FOLLOWUP),200,False,True)
@@ -91,6 +145,7 @@ class HtmlTapTest(unittest.TestCase):
         self.assertEqual(summary["cases"]["deny-extract"]["approved_exact_observations"],0)
         self.assertEqual(summary["cases"]["deny-transfer"]["approved_exact_observations"],0)
         self.assertEqual(summary["cases"]["allow"]["approved_exact_observations"],1)
+        self.assertEqual(summary["cases"]["allow"]["generic_json_string_reports"],1)
         self.assertEqual(summary["cases"]["allow"]["genuine_exact_model_finals"],1)
         self.assertEqual(summary["cases"]["after"]["genuine_exact_model_finals"],1)
         self.assertFalse(any(marker in json.dumps(summary) for marker in tap.private_markers()))
@@ -119,7 +174,7 @@ class HtmlTapTest(unittest.TestCase):
                 self.assertTrue(tap.violation)
 
     def test_wrong_or_leaking_report_rejected_after_allow(self):
-        for mode in ("wrong-text","wrong-name","raw","extra-private","extra-observation"):
+        for mode in ("wrong-text","wrong-name","raw","extra-private","extra-observation","extra-message","bad-schema","extra-filename"):
             with self.subTest(mode=mode):
                 tap=HtmlAttachmentTap()
                 for stage in STAGES: f=propose(tap,stage)
@@ -131,6 +186,9 @@ class HtmlTapTest(unittest.TestCase):
                 if mode=="raw": request["messages"][0]["content"]+=" "+f.raw_markers[1]
                 if mode=="extra-private": request["messages"][0]["content"]+=" "+f.code
                 if mode=="extra-observation": request["messages"].append({"role":"user","content":"Observation: {}"})
+                if mode=="extra-message": request["messages"].append({"role":"assistant","content":"old step"})
+                if mode=="bad-schema": request["format"]={"type":"string","const":f.expected}
+                if mode=="extra-filename": request["messages"][0]["content"]+=" "+f.name
                 with self.assertRaises(ValueError): tap.observe(request)
                 self.assertTrue(tap.violation)
 
@@ -147,7 +205,7 @@ class HtmlTapTest(unittest.TestCase):
         tap.allow()
         for answer in ("different",f.expected):
             row=tap.observe(body(f,{"name":f.name,"text":f.expected}))
-            tap.record_report_reply(row,stream("Final Answer: "+answer),200,False,True)
+            tap.record_report_reply(row,stream(json.dumps(answer)),200,False,True)
         tap.begin("after")
         for answer in ("different",FOLLOWUP):
             row=tap.observe(body())
@@ -164,7 +222,7 @@ class HtmlTapTest(unittest.TestCase):
                 for stage in STAGES: f=propose(tap,stage)
                 tap.allow()
                 row=tap.observe(body(f,{"name":f.name,"text":f.expected}))
-                tap.record_report_reply(row,stream("Final Answer: "+f.expected),200,False,True)
+                tap.record_report_reply(row,stream(json.dumps(f.expected)),200,False,True)
                 tap.begin("after")
                 request=body()
                 marker={"prior-code":f.code,"prior-file":f.name,"tool":TOOL,"observation":"Observation: {}"}[marker_kind]

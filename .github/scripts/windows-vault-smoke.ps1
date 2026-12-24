@@ -28,7 +28,11 @@ $branchApproved = ($previousBranches -ccontains $pr.head.ref) -or
      ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and
      ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and
      $pr.head.ref -ceq 'manus-sprint-native-note-qwen-v2-20261224') -or
-    ($event.action -ceq 'opened' -and
+    (($event.action -ceq 'opened' -or ($event.action -ceq 'synchronize' -and $pr.number -eq 35 -and
+      $pr.head.ref -ceq 'manus-sprint-next-cycle-20261224-03' -and
+      $event.repository.private -is [bool] -and $event.repository.private -eq $true -and
+      $pr.head.repo.private -is [bool] -and $pr.head.repo.private -eq $true -and
+      $pr.base.repo.private -is [bool] -and $pr.base.repo.private -eq $true)) -and
      ($pr.number -is [int] -or $pr.number -is [long]) -and $pr.number -gt 0 -and
      $pr.draft -is [bool] -and $pr.draft -eq $true -and
      ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and
