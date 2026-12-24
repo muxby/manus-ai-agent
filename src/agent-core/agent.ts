@@ -20,7 +20,7 @@ import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralA
 import { pureCallKey } from './pureObservation';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 import { activeAttachmentFiles, attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent,
-  attachmentUnavailable, ReadAttachmentTool, requestsAttachmentRead } from '../tools/attachments';
+  attachmentUnavailable, attachmentMarkupUnsupported, attachmentTransferDenied, ReadAttachmentTool, requestsAttachmentRead } from '../tools/attachments';
 import { conflictingPrivateSelection, activeMemoryNote, memoryNoteNotRead, memoryNoteRecipient, memoryNoteSelectionRequired, memoryNoteUnavailable, ReadMemoryNoteTool, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
 import { CreateWorkspaceTextTool, getOutputFolder } from '../tools/workspace/output';
 import { sandboxConfigService } from '../sandbox/SandboxConfigService';
@@ -465,10 +465,17 @@ export class Agent {
           iteration,
         });
 
+        if (!result.success && step.action === ReadAttachmentTool.name && result.error === attachmentMarkupUnsupported) {
+          // Unsupported markup must stop rather than invite a guessed answer
+          // or a retry that might treat a failed extraction as data.
+          throw Error(attachmentMarkupUnsupported);
+        }
         if (!result.success && result.errorCode === 'permission_denied') {
           // The consent decision is an application boundary, not a model
           // observation to reinterpret, retry, or turn into a guess.
-          const message = `Permission not granted for ${step.action}. The tool did not run, and the task was stopped.`;
+          const message = step.action === ReadAttachmentTool.name && result.error === attachmentTransferDenied
+            ? `Permission not granted for ${step.action}. Local extraction completed inside Manus, but no extracted text was sent by this tool, and the task was stopped.`
+            : `Permission not granted for ${step.action}. The tool did not run, and the task was stopped.`;
           this._abortCtrl = null;
           if (!activeSignal.aborted) this.emit({type: 'error', code: 'permission_denied', message, iteration});
           return message;

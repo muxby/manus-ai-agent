@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { composerDrafts, type ComposerDraftScope, type ComposerFocusRequest } from '@/lib/composerDrafts';
+import { commitManualMcpDraft, discardManualMcpDraft, type CommitManualMcpDraft } from '@/lib/manualMcpComposerDraft';
 import { RootLayout } from "@/components/layout/RootLayout";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useThemeStore } from "@/store/useThemeStore";
@@ -44,6 +45,18 @@ function AppShell() {
     setComposerFocus({id:++focusId.current,scope});
     setView("workspace");
     return true;
+  };
+  const addReviewedMcpDraft:CommitManualMcpDraft=(review,manifest,signal)=>{
+    if(!useSettingsStore.getState().onboarding_complete||useAgentStore.getState().view!=='settings'){
+      discardManualMcpDraft(review);
+      return {ok:false,message:'Complete setup and reopen the selected MCP contract before preparing a composer draft.'};
+    }
+    const result=commitManualMcpDraft(review,manifest,signal);
+    if(result.ok&&composerDrafts.isCurrent(result.scope)&&useAgentStore.getState().view==='settings'){
+      setComposerFocus({id:++focusId.current,scope:result.scope});
+      setView("workspace");
+    }
+    return result;
   };
   const openPromptLibrary=()=>{
     promptOwner.current=composerDrafts.getScope();
@@ -91,7 +104,7 @@ function AppShell() {
             />
           </div>
         )}
-        {view === "settings" && <SettingsView />}
+        {view === "settings" && <SettingsView onMcpComposerDraft={onboarding_complete?addReviewedMcpDraft:undefined} />}
         {view === "plugins" && <PluginManagerView />}
         {view === "workflows" && <WorkflowEditorView />}
         {view === "history" && <HistoryView />}

@@ -317,3 +317,55 @@ test('palette unavailable tools: unsupported browser/code/search are disabled an
   await expect(page.locator('body')).toHaveAttribute('data-unavailable-insert','0');
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
 });
+
+
+test('fixed voice shortcut opens controls only for intentional workspace key presses',async({page})=>{
+  await page.addInitScript(()=>{
+    (window as any).__voiceShortcutMicCalls=0;
+    if (navigator.mediaDevices) Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:()=>{
+      (window as any).__voiceShortcutMicCalls++;
+      throw new Error('Synthetic shortcut fixture must not request microphone access.');
+    }});
+  });
+  const outside:string[]=[];
+  // No capture, speech generation, transcription, device access or service.
+  await page.route('**/*',r=>{const address=new URL(r.request().url());if(address.origin===new URL(url).origin)return r.continue();outside.push(address.href);return r.abort();});
+  await page.addInitScript(()=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:['tip1','tip2','tip3']}})));
+  await page.goto(url);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  await expect(composer).toBeVisible();
+  await composer.fill('Keep this typed draft.');
+  const voice=page.getByRole('button',{name:'Voice dictation',exact:true});
+  const panel=page.getByRole('region',{name:'Local voice dictation'});
+  const press=(extras:Pick<KeyboardEventInit,'isComposing'|'repeat'|'shiftKey'|'altKey'|'metaKey'|'ctrlKey'>={},consumed=false)=>page.evaluate(({extras,consumed})=>{
+    const target=document.activeElement??document.body;
+    if(consumed)target.addEventListener('keydown',e=>e.preventDefault(),{once:true});
+    const event=new KeyboardEvent('keydown',{key:' ',code:'Space',ctrlKey:true,bubbles:true,cancelable:true,...extras});
+    target.dispatchEvent(event);return event.defaultPrevented;
+  },{extras,consumed});
+  for(const extras of [{isComposing:true},{repeat:true},{shiftKey:true},{altKey:true},{metaKey:true},{ctrlKey:false}]){
+    expect(await press(extras)).toBe(false);
+    await expect(voice).toHaveAttribute('aria-expanded','false');
+    await expect(composer).toBeFocused();
+  }
+  expect(await press({},true)).toBe(true);
+  await expect(voice).toHaveAttribute('aria-expanded','false');
+  expect(await press()).toBe(true);
+  await expect(panel).toBeVisible();
+  await expect(voice).toHaveAttribute('aria-expanded','true');
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+  await expect(composer).toHaveValue('Keep this typed draft.');
+  await page.getByRole('button',{name:'Application settings',exact:true}).click();
+  await page.getByRole('button',{name:'Keyboard Shortcuts',exact:true}).click();
+  await expect(page.getByRole('row').filter({hasText:'Open voice dictation controls'})).toContainText('Ctrl+Space / ⌘+Space (fixed)');
+  await expect(page.getByRole('combobox')).toHaveCount(4);
+  const search=page.getByPlaceholder('Search settings...');
+  await search.fill('voice dictation');
+  await expect(page.getByRole('row').filter({hasText:'Open voice dictation controls'})).toBeVisible();
+  expect(await press()).toBe(false); // Hidden workspace must not consume the key or move focus.
+  await expect(search).toBeFocused();
+  await expect(panel).toHaveCount(0);
+  expect(await page.evaluate(()=>(window as any).__voiceShortcutMicCalls)).toBe(0);
+  expect(outside).toEqual([]);
+});

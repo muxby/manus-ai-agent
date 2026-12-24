@@ -11,7 +11,7 @@ import { composerAttachmentCount, planAgentTask } from '../agent-core/composerBr
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
-import { attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent, attachmentUnavailable,
+import { attachmentLocalRequired, attachmentMarkupUnsupported, attachmentRecipient, attachmentScopeCurrent, attachmentUnavailable,
   bindAttachmentFiles, releaseAttachmentRun, requestsAttachmentRead } from '../tools/attachments';
 import { conflictingPrivateSelection, activeMemoryNote, bindMemoryNote, memoryNoteRecipient, memoryNoteNotRead, memoryNoteSelectionRequired, memoryNoteUnavailable, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
 import { noteDigitsMismatch, noteDigitsUnavailable, requestedLocalNoteDigitsField } from '../agent-core/noteDigitsReport';
@@ -448,7 +448,7 @@ export function useAgentRunner() {
             ? [memoryNoteUnavailable, memoryNoteNotRead, noteDigitsMismatch, noteDigitsUnavailable, conflictingPrivateSelection, workspaceObservationUnavailable].includes(err?.message) ? err.message
               : 'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.'
             : fileScopedRun
-              ? [attachmentUnavailable, attachmentLocalRequired, workspaceObservationUnavailable].includes(err?.message) ? err.message : fileActivityError
+              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable].includes(err?.message) ? err.message : fileActivityError
               : err?.message || String(err),
           timestamp: Date.now(),
         });

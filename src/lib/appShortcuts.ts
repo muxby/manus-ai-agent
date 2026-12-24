@@ -55,3 +55,10 @@ export function actionForKey(e: Pick<KeyboardEvent,'key'|'code'|'ctrlKey'|'metaK
   }
   return null;
 }
+
+// Fixed in-app shortcut: opens dictation controls, never records or sends audio.
+export const VOICE_DICTATION_SHORTCUT_LABEL = 'Ctrl+Space / ⌘+Space';
+export function isVoiceDictationShortcut(e: Pick<KeyboardEvent,'code'|'ctrlKey'|'metaKey'|'shiftKey'|'altKey'|'repeat'|'isComposing'|'defaultPrevented'>): boolean {
+  return !e.defaultPrevented && !e.isComposing && !e.repeat && !e.altKey && !e.shiftKey &&
+    e.ctrlKey !== e.metaKey && e.code === 'Space';
+}

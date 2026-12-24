@@ -19,7 +19,8 @@ BRANCH = "manus-sprint-native-ipc-tauri-security-20261224"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 NEXT_BRANCH = "manus-sprint-next-cycle-20261224-01"
 NEXT_BRANCH_02 = "manus-sprint-next-cycle-20261224-02"
-NEXT_BRANCHES = (NEXT_BRANCH, NEXT_BRANCH_02)
+NEXT_BRANCH_03 = "manus-sprint-next-cycle-20261224-03"
+NEXT_BRANCHES = (NEXT_BRANCH, NEXT_BRANCH_02, NEXT_BRANCH_03)
 
 
 def event(action="synchronize", ref=BRANCH, number=32):
@@ -154,8 +155,20 @@ class ExactPr32GuardTests(unittest.TestCase):
         cls.next_current = assignment(cls.vault_workflow_source, "nextCycleCurrent", "if ($pr.number")
         qwen = (paths / "scripts/linux-qwen-native.sh").read_text()
         all_qwen = re.findall(r"""jq -e --arg sha "\$sha" '([^']+)'""", qwen)
-        assert len(all_qwen) == 2
+        assert len(all_qwen) == 3
         cls.note_query = all_qwen[1]
+        cls.html_query = all_qwen[2]
+        cls.html_workflow = [
+            re.search(r"MANUS_NATIVE_QWEN_HTML: (\$\{\{.*\}\})", pack).group(1),
+            re.search(r"(?m)^        if: (.+)$", pack.split("- name: Preserve separate real-Qwen native HTML attachment evidence",1)[1]).group(1),
+        ]
+        workflow_script = (paths / "scripts/linux-workflow-native.sh").read_text()
+        cls.workflow_query = re.search(r"""jq -e --arg sha "\$sha" '([^']+)'""", workflow_script).group(1)
+        cls.workflow_only_admission = [
+            re.search(r"(?m)^        if: (.+)$", pack.split("- name: " + title, 1)[1]).group(1)
+            for title in ("Exercise installed Linux local workflow without a model", "Preserve native local workflow evidence")
+        ]
+        cls.workflow_script = workflow_script
         cls.next_qwen_workflow = [re.search(r"MANUS_NATIVE_QWEN_" + name + r": (\$\{\{.*\}\})", pack).group(1)
                                   for name in ("TEAM", "NOTES", "LOOKUP")]
         for title in ("Preserve genuine native Qwen note report evidence", "Preserve separate native verified local lookup evidence"):
@@ -310,6 +323,78 @@ class ExactPr32GuardTests(unittest.TestCase):
         self.assertIn("test \"$(git rev-parse HEAD)\" = \"$EXPECTED_SHA\"", self.vault_workflow_source)
         return ps_expression(self.next_current, e, extra)
 
+    def test_branch03_html_only_exact_opening_guard(self):
+        good=event(action="opened",ref=NEXT_BRANCH_03,number=97)
+        self.assertTrue(self.strict_jq(self.html_query,good))
+        for q in self.html_workflow:
+            self.assertTrue(actions(q,good))
+        for path,value in (
+            ("action","synchronize"),("action","reopened"),("action","OPENED"),
+            ("pull_request.head.ref",NEXT_BRANCH),("pull_request.head.ref",NEXT_BRANCH_02),("pull_request.head.ref",NEXT_BRANCH_03+"-copy"),
+            ("pull_request.head.ref",NEXT_BRANCH_03.upper()),("pull_request.number",0),("pull_request.number",97.5),("pull_request.number","97"),
+            ("pull_request.draft",False),("pull_request.draft","true"),("pull_request.base.ref","other"),("pull_request.base.ref","MAIN"),
+            ("repository.full_name","other/repo"),("repository.full_name",REPO.upper()),("repository.id",0),("repository.id",71.5),("repository.id","71"),
+            ("pull_request.head.repo.id",72),("pull_request.head.repo.id","71"),("pull_request.base.repo.id",72),("pull_request.base.repo.id","71"),
+            ("pull_request.head.repo.full_name","fork/repo"),("pull_request.base.repo.full_name","fork/repo"),
+            ("pull_request.head.sha","a"*40),("pull_request.head.sha",SHA.upper()),("pull_request.head.sha",""),
+        ):
+            with self.subTest(path=path,value=value):
+                self.assertFalse(self.strict_jq(self.html_query,change(good,path,value)))
+        for path,value in (("action","synchronize"),("action","reopened"),("pull_request.head.ref",NEXT_BRANCH),
+                            ("pull_request.head.ref",NEXT_BRANCH_02),("pull_request.head.ref",NEXT_BRANCH_03+"-copy"),
+                            ("pull_request.number",0),("pull_request.draft",False),("pull_request.base.ref","other"),
+                            ("repository.full_name","other/repo"),("repository.id",0),("pull_request.head.repo.id",72),
+                            ("pull_request.base.repo.id",72),("pull_request.head.repo.full_name","fork/repo"),
+                            ("pull_request.base.repo.full_name","fork/repo"),("pull_request.head.sha","")):
+            with self.subTest(workflow_path=path,value=value):
+                for q in self.html_workflow: self.assertFalse(actions(q,change(good,path,value)))
+        self.assertNotEqual(subprocess.run(["jq","-e","--arg","sha","b"*40,self.html_query],
+            input=json.dumps(good),text=True,capture_output=True).returncode,0)
+        for ref,num in ((BRANCH,32),("manus-sprint-native-note-qwen-v2-20261224",27),("manus-sprint-next-cycle-20261224-04",98)):
+            self.assertFalse(self.strict_jq(self.html_query,event(action="opened",ref=ref,number=num)))
+        self.assertFalse(actions(self.html_workflow[1],good,"Windows"))
+
+    def test_local_workflow_only_exact_branch03_and_separate_gate(self):
+        self.assertEqual(self.workflow_query, self.html_query)
+        good = event(action="opened", ref=NEXT_BRANCH_03, number=97)
+        self.assertTrue(self.strict_jq(self.workflow_query, good))
+        for q in self.workflow_only_admission:
+            self.assertTrue(actions(q, good))
+            self.assertFalse(actions(q, good, "Windows"))
+        self.assertFalse(self.strict_jq(self.queries[1], good))
+        for q in self.linux_workflow[2:]:
+            self.assertFalse(actions(q, good))
+        self.assertFalse(self.strict_preview(good))
+        for path, value in (
+            ("action", "synchronize"), ("action", "reopened"), ("action", "OPENED"),
+            ("pull_request.head.ref", NEXT_BRANCH), ("pull_request.head.ref", NEXT_BRANCH_02),
+            ("pull_request.head.ref", NEXT_BRANCH_03+"-copy"), ("pull_request.head.ref", NEXT_BRANCH_03.upper()),
+            ("pull_request.number", 0), ("pull_request.number", 97.5), ("pull_request.number", "97"),
+            ("pull_request.draft", False), ("pull_request.draft", "true"),
+            ("pull_request.base.ref", "other"), ("repository.full_name", "other/repo"),
+            ("repository.id", 0), ("repository.id", 71.5), ("repository.id", "71"),
+            ("pull_request.head.repo.id", 72), ("pull_request.base.repo.id", 72),
+            ("pull_request.head.repo.full_name", "fork/repo"), ("pull_request.base.repo.full_name", "fork/repo"),
+            ("pull_request.head.sha", "a"*40), ("pull_request.head.sha", ""),
+        ):
+            with self.subTest(path=path,value=value):
+                self.assertFalse(self.strict_jq(self.workflow_query,change(good,path,value)))
+        for path,value in (("action","synchronize"),("action","reopened"),("pull_request.head.ref",NEXT_BRANCH),
+                            ("pull_request.head.ref",NEXT_BRANCH_02),("pull_request.head.ref",NEXT_BRANCH_03+"-copy"),
+                            ("pull_request.number",0),("pull_request.draft",False),("pull_request.base.ref","other"),
+                            ("repository.full_name","other/repo"),("repository.id",0),("pull_request.head.repo.id",72),
+                            ("pull_request.base.repo.id",72),("pull_request.head.repo.full_name","fork/repo"),
+                            ("pull_request.base.repo.full_name","fork/repo"),("pull_request.head.sha","")):
+            for q in self.workflow_only_admission:
+                self.assertFalse(actions(q,change(good,path,value)))
+        self.assertNotEqual(subprocess.run(["jq","-e","--arg","sha","b"*40,self.workflow_query],
+            input=json.dumps(good),text=True,capture_output=True).returncode,0)
+        self.assertFalse(self.strict_jq(self.workflow_query,event(action="opened",ref=BRANCH,number=32)))
+        self.assertIn('cmp "$app" "$RUNNER_TEMP/manus-deb$app"', self.workflow_script)
+        self.assertIn('workflow-only',self.workflow_script)
+        self.assertIn('env -i HOME=',self.workflow_script)
+        self.assertIn('sudo timeout --signal=TERM --kill-after=10s 540s unshare --net',self.workflow_script)
+
     def test_next_cycle_unique_opening_only_and_no_extra_native_lanes(self):
         # Actual PR number is assigned by GitHub at opening. No sync admission
         # until that exact number is independently confirmed in a later patch.
@@ -399,15 +484,18 @@ class ExactPr32GuardTests(unittest.TestCase):
 
     def test_current_vault_branch_must_match_this_opening_not_another_approved_literal(self):
         # Even same PR number and SHA cannot authorize a different current ref.
-        for branch,other in ((NEXT_BRANCH,NEXT_BRANCH_02),(NEXT_BRANCH_02,NEXT_BRANCH)):
+        for branch in NEXT_BRANCHES:
             exact=event(action="opened",ref=branch,number=97)
             current=dict(exact["pull_request"],state="open")
             self.assertTrue(self.strict_next_vault_api(exact,current,expected_number=97))
-            self.assertFalse(self.strict_next_vault_api(exact,change(current,"head.ref",other),expected_number=97))
+            for other in NEXT_BRANCHES:
+                if other!=branch:
+                    with self.subTest(opened_ref=branch,current_ref=other):
+                        self.assertFalse(self.strict_next_vault_api(exact,change(current,"head.ref",other),expected_number=97))
         self.assertIn("$pr.head.ref -ceq $eventPr.head.ref", self.vault_workflow_source)
 
     def test_unapproved_neighboring_next_cycle_branch_cannot_enter_any_native_acceptance_lane(self):
-        for ref in ("manus-sprint-next-cycle-20261224-03", "manus-sprint-next-cycle-20261224", NEXT_BRANCH_02+"-suffix"):
+        for ref in ("manus-sprint-next-cycle-20261224-04", "manus-sprint-next-cycle-20261224", *(branch+"-suffix" for branch in NEXT_BRANCHES)):
             for action in ("opened","synchronize"):
                 e=event(action=action,ref=ref,number=97)
                 for query in (self.queries[0],self.note_query,self.queries[1]): self.assertFalse(self.strict_jq(query,e))

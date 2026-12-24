@@ -407,3 +407,50 @@ test('rerunning setup hides unsafe saved endpoint text and requires an explicitl
   expect((await preferences()).modelConfig.baseUrl).toBe('https://api.openai.com/v1');
   expect((await preferences()).providerAccessPoints.openai).toBe('https://api.openai.com/v1'); expect(calls).toEqual([]);
 });
+
+
+test('startup preference never claims model verification when entering the workspace without setup', async ({page}) => {
+  // No model, endpoint or key is tested. The only change is the startup preference.
+  const outside: string[] = [];
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).origin === origin) return route.continue();
+    outside.push(route.request().method() + ' ' + route.request().url());
+    return route.abort();
+  });
+  const saved = {provider:'ollama', model:'fixture-not-checked:1b', maxTokens:256, temperature:0};
+  await page.addInitScript(saved => {
+    if (localStorage.getItem('ai-agent-settings')) return;
+    localStorage.setItem('ai-agent-settings', JSON.stringify({version:0,state:{
+      onboarding_complete:false, shownTips:[], modelConfig:saved,
+      providerAccessPoints:{}, fallbackProviderIds:[],
+    }}));
+  },saved);
+  const preferences = () => page.evaluate(() => JSON.parse(localStorage.getItem('ai-agent-settings')!).state);
+  await page.goto(url);
+  const setup = page.getByRole('region',{name:'Starting setup'});
+  await setup.getByRole('button',{name:'Settings',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Startup wizard preference'})).toBeVisible();
+  await expect(page.getByText('Starts in setup',{exact:true})).toBeVisible();
+  await expect(page.getByText(/This preference selects the startup screen; it does not verify the model, endpoint or API key/)).toBeVisible();
+  const before = await preferences();
+  expect(before.onboarding_complete).toBe(false);
+  await page.getByRole('button',{name:'Continue without setup',exact:true}).click();
+  await expect(page.getByText('Manus Command Deck')).toBeVisible();
+  expect((await preferences()).onboarding_complete).toBe(true);
+  expect((await preferences()).modelConfig).toEqual(before.modelConfig);
+  expect((await preferences()).providerAccessPoints).toEqual(before.providerAccessPoints);
+  expect((await preferences()).fallbackProviderIds).toEqual(before.fallbackProviderIds);
+  await page.reload();
+  await expect(page.getByText('Manus Command Deck')).toBeVisible();
+  await page.getByRole('button',{name:'Application settings',exact:true}).click();
+  await expect(page.getByText('Starts in workspace',{exact:true})).toBeVisible();
+  await expect(page.getByText(/Saved model preference: ollama - fixture-not-checked:1b/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Return to workspace',exact:true})).toBeVisible();
+  expect(outside).toEqual([]);
+  // Reopen the wizard normally; the same saved preference is not treated as a
+  // verification result, nor does opening the wizard contact the endpoint.
+  await page.getByRole('button',{name:'Run Setup',exact:true}).click();
+  await expect(setup.getByRole('heading',{name:'Welcome to AI Agent'})).toBeVisible();
+  expect((await preferences()).onboarding_complete).toBe(false);
+  expect(outside).toEqual([]);
+});

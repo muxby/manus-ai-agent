@@ -263,3 +263,58 @@ test('incompatible attachments cannot create a new task from Enter or preview; e
   expect(await composerRecords(page)).toEqual(before);
   expect(requests).toHaveLength(0);expect(blockedCloud).toEqual([]);
 });
+
+for(const allowTransfer of [true,false])test('HTML fragment attachment requires local extraction and exact plain-text transfer approval: '+allowTransfer,async({page})=>{
+  const endpoint='http://127.0.0.1:11989',name='fragment.html';
+  const html='<main><p>Visible &amp; text</p><img src="https://fixture.invalid/RAW_URL" alt="RAW_ATTRIBUTE"><script>RAW_SCRIPT</script><div hidden>REVIEW_HIDDEN_TEXT</div></main>';
+  const expected='Visible & text REVIEW_HIDDEN_TEXT';
+  const wire:Message[][]=[],resourceRequests:string[]=[];
+  await page.addInitScript(endpoint=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+    onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+    modelConfig:{provider:'ollama',model:'html-attachment-fixture',baseUrl:endpoint,maxTokens:256,temperature:0},
+    providerAccessPoints:{ollama:endpoint},
+  }})),endpoint);
+  await page.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===origin)return route.continue();
+    if(u.origin!==endpoint){if(u.hostname==='fixture.invalid')resourceRequests.push(u.pathname);return route.abort();}
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(req.method()==='GET'&&u.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'html-attachment-fixture'}]}});
+    if(req.method()!=='POST'||u.pathname!=='/api/chat')return route.abort();
+    const messages=req.postDataJSON().messages as Message[];
+    wire.push(messages);
+    const response=wire.length===1?'Action: Attachments.readText\nAction Input: '+JSON.stringify({name}):'Final Answer: '+expected;
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+      JSON.stringify({done:false,message:{content:response}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  await page.goto(app);
+  const picker=page.getByLabel('Attach text files',{exact:true});
+  await picker.setInputFiles({name:'unsupported.pdf',mimeType:'application/pdf',buffer:Buffer.from('synthetic-not-a-real-PDF')});
+  await expect(page.getByText(/PDF, Word, spreadsheets, images.*not supported/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'unsupported.pdf',exact:true})).toHaveCount(0);
+  await picker.setInputFiles({name,mimeType:'text/html',buffer:Buffer.from(html)});
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await editor.fill('Use Attachments.readText to read the attached HTML fragment.');
+  await editor.press('Enter');
+  const dialog=page.getByRole('dialog',{name:'Permission Required'});
+  await expect(dialog.getByText(/No markup or extracted text is sent by this approval/)).toBeVisible();
+  await expect(dialog.getByLabel('Exact extracted attachment text')).toHaveCount(0);
+  expect(wire).toHaveLength(1);
+  expect(JSON.stringify(wire[0])).not.toMatch(/RAW_URL|RAW_ATTRIBUTE|RAW_SCRIPT|REVIEW_HIDDEN_TEXT/);
+  await dialog.getByRole('button',{name:/^Allow once/}).click();
+  await expect(dialog.getByLabel('Exact extracted attachment text')).toHaveText(expected);
+  await expect(dialog.getByText(/hidden by styling/)).toBeVisible();
+  expect(wire).toHaveLength(1);expect(resourceRequests).toEqual([]);
+  if(allowTransfer){
+    await dialog.getByRole('button',{name:/^Allow once/}).click();
+    await expect(page.getByText(expected,{exact:true}).first()).toBeVisible();
+    expect(wire).toHaveLength(2);expect(wire[1].at(-1)?.content).toContain(expected);
+  }else{
+    await dialog.getByRole('button',{name:/^Deny/}).click();
+    await expect(page.getByText('Permission not granted for Attachments.readText. Local extraction completed inside Manus, but no extracted text was sent by this tool, and the task was stopped.',{exact:true}).first()).toBeVisible();
+    expect(wire).toHaveLength(1);
+  }
+  expect(JSON.stringify(wire)).not.toMatch(/RAW_URL|RAW_ATTRIBUTE|RAW_SCRIPT/);
+  expect(resourceRequests).toEqual([]);
+});
