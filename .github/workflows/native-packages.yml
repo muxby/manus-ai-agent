@@ -75,9 +75,10 @@ jobs:
   package:
     needs: pr35_sync_current
     if: >-
+      github.event.repository.private == true && github.ref != 'refs/heads/manus-sprint-native-html-20261224-artifact-free' && (github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-artifact-free') && (
       !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       ((github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id > 0 && github.event.repository.private == true && github.event.pull_request.number == 35 && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-sprint-next-cycle-20261224-03' && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.base.repo.id == github.event.repository.id && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == true && github.event.pull_request.base.repo.private == true && github.event.pull_request.head.sha != '' && needs.pr35_sync_current.result == 'success' && needs.pr35_sync_current.outputs.verified_sha == github.event.pull_request.head.sha) ||
-      ((github.event_name != 'pull_request' || github.event.action != 'synchronize' || (github.event.pull_request.number != 35 && github.event.pull_request.head.ref != 'manus-sprint-next-cycle-20261224-03')) && needs.pr35_sync_current.result == 'skipped'))
+      ((github.event_name != 'pull_request' || github.event.action != 'synchronize' || (github.event.pull_request.number != 35 && github.event.pull_request.head.ref != 'manus-sprint-next-cycle-20261224-03')) && needs.pr35_sync_current.result == 'skipped')))
     name: Package ${{ matrix.platform }}
     strategy:
       fail-fast: false

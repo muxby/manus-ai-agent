@@ -66,10 +66,11 @@ def boolean(expression):
         return False
 
 
-def actions(expression, e, runner="Linux", *, event_name="pull_request", needs_result="skipped", verified_sha=""):
+def actions(expression, e, runner="Linux", *, event_name="pull_request", needs_result="skipped", verified_sha="", github_ref=None):
     """Actual extracted expression, including Actions case-insensitive strings."""
     expression = expression.strip().removeprefix("${{").removesuffix("}}").strip()
     values = {"github.event_name": event_name, "github.repository": e["repository"]["full_name"],
+              "github.ref": github_ref if github_ref is not None else ("refs/pull/"+str(e["pull_request"]["number"])+"/merge" if event_name=="pull_request" else "refs/heads/main"),
               "runner.os": runner, "steps.package_verified.outcome": "success",
               "needs.pr35_sync_current.result": needs_result, "needs.pr35_sync_current.outputs.verified_sha":verified_sha}
     def substitute(match):
@@ -78,7 +79,7 @@ def actions(expression, e, runner="Linux", *, event_name="pull_request", needs_r
         if type(value) is str:
             value = value.casefold()
         return repr(value)
-    expression = re.sub(r"\b(?:github\.event\.[\w.]+|github\.event_name|github\.repository|runner\.os|steps\.package_verified\.outcome|needs\.pr35_sync_current\.result|needs\.pr35_sync_current\.outputs\.verified_sha)\b",
+    expression = re.sub(r"\b(?:github\.event\.[\w.]+|github\.event_name|github\.repository|github\.ref|runner\.os|steps\.package_verified\.outcome|needs\.pr35_sync_current\.result|needs\.pr35_sync_current\.outputs\.verified_sha)\b",
                         substitute, expression)
     expression = re.sub(r"'([^']*)'", lambda m: repr(m.group(1).casefold()), expression)
     # Lowercased string literals, not Python boolean constants.

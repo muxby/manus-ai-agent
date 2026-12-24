@@ -9,6 +9,24 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 # The workflow has independently verified the current open draft via the API.
 $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
 $pr = $event.pull_request
+# Separate artifact-free public draft opening, positively recheck exact current
+# precheck receipt and all event identity fields. This is not a PR35 sync route.
+$publicOpen = $false
+if ($env:MANUS_PUBLIC_OPEN_VERIFIED_SHA -or $env:MANUS_PUBLIC_OPEN_VERIFIED_PR -or $pr.head.ref -ceq 'manus-sprint-native-html-20261224-artifact-free') {
+  $publicOpen = $event.action -ceq 'opened' -and $event.repository.full_name -ceq 'muxby/manus-ai-agent' -and
+      ($event.repository.id -is [int] -or $event.repository.id -is [long]) -and $event.repository.id -eq 1245806311 -and
+      $event.repository.private -is [bool] -and $event.repository.private -eq $false -and
+      ($pr.number -is [int] -or $pr.number -is [long]) -and $pr.number -gt 0 -and
+      $env:MANUS_PUBLIC_OPEN_VERIFIED_PR -ceq [string]$pr.number -and $env:MANUS_PUBLIC_OPEN_VERIFIED_SHA -ceq $env:EXPECTED_SHA -and
+      $pr.draft -is [bool] -and $pr.draft -eq $true -and $pr.base.ref -ceq 'main' -and
+      $pr.head.ref -ceq 'manus-sprint-native-html-20261224-artifact-free' -and $pr.head.sha -ceq $env:EXPECTED_SHA -and
+      ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and $pr.head.repo.id -eq 1245806311 -and
+      ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and $pr.base.repo.id -eq 1245806311 -and
+      $pr.head.repo.full_name -ceq 'muxby/manus-ai-agent' -and $pr.base.repo.full_name -ceq 'muxby/manus-ai-agent' -and
+      $pr.head.repo.private -is [bool] -and $pr.head.repo.private -eq $false -and
+      $pr.base.repo.private -is [bool] -and $pr.base.repo.private -eq $false
+  if (!$publicOpen) { throw 'Artifact-free native vault scope/receipt refused.' }
+}
 $previousBranches = @(
     'manus-sprint-native-vault-20261223', 'manus-sprint-native-lifecycle-20261223',
     'manus-sprint-native-observation-20261223', 'manus-sprint-native-validated-20261223',
@@ -16,7 +34,7 @@ $previousBranches = @(
     'manus-sprint-next-features-20261223', 'manus-sprint-independent-features-20261223',
     'manus-sprint-independent-ui-20261224', 'manus-sprint-scoped-workflow-export-20261224', 'manus-sprint-attachment-workflow-usage-20261224', 'manus-sprint-local-experience-20261224'
 )
-$branchApproved = ($previousBranches -ccontains $pr.head.ref) -or
+$branchApproved = $publicOpen -or ($previousBranches -ccontains $pr.head.ref) -or
     ($pr.number -eq 25 -and $pr.head.ref -ceq 'manus-sprint-native-capture-v3-20261223') -or
     (($pr.number -is [int] -or $pr.number -is [long]) -and $pr.number -eq 32 -and
      $pr.draft -is [bool] -and $pr.draft -eq $true -and

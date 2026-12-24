@@ -14,10 +14,20 @@ elif [[ -n "${MANUS_PR35_SYNC_VERIFIED_SHA:-}" ]]; then
   exit 1
 fi
 
+# Separate artifact-free public opened-only lane. A stray receipt or exact
+# branch without receipt is terminal; it cannot fall through to legacy
+# admissions. The Python helper only rechecks the current event and checkout.
+public_open=false
+if [[ -n "${MANUS_PUBLIC_OPEN_VERIFIED_SHA:-}" || -n "${MANUS_PUBLIC_OPEN_VERIFIED_PR:-}" ]] ||
+   { [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e '.pull_request.head.ref == "manus-sprint-native-html-20261224-artifact-free"' "$GITHUB_EVENT_PATH" >/dev/null; }; then
+  python3 -B .github/scripts/public_native_open_scope.py --verify
+  public_open=true
+fi
+
 report="$repo/native-smoke-evidence/linux-native-manual-workflow.json"
 mkdir -p "$(dirname "$report")"
 jq -n --arg sha "$sha" '{source_commit:$sha,method:"installed native GTK WebView; explicit local text workflow; no model or provider fixture",status:"not-run",stage:"event-guard",checks:[]}' > "$report"
-if [[ "${GITHUB_EVENT_NAME:-}" != pull_request ]] || ! jq -e --arg sha "$sha" '(.action == "opened" or (.action == "synchronize" and .pull_request.number == 35 and .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03" and .repository.private == true and .pull_request.head.repo.private == true and .pull_request.base.repo.private == true)) and .repository.full_name == "muxby/manus-ai-agent" and (.repository.id | if type == "number" then (. > 0 and . == floor) else false end) and (.pull_request.number | if type == "number" then (. > 0 and . == floor) else false end) and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03" and .pull_request.head.repo.id == .repository.id and .pull_request.base.repo.id == .repository.id and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH" >/dev/null; then
+if [[ "$public_open" != true ]] && { [[ "${GITHUB_EVENT_NAME:-}" != pull_request ]] || ! jq -e --arg sha "$sha" '(.action == "opened" or (.action == "synchronize" and .pull_request.number == 35 and .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03" and .repository.private == true and .pull_request.head.repo.private == true and .pull_request.base.repo.private == true)) and .repository.full_name == "muxby/manus-ai-agent" and (.repository.id | if type == "number" then (. > 0 and . == floor) else false end) and (.pull_request.number | if type == "number" then (. > 0 and . == floor) else false end) and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.ref == "manus-sprint-next-cycle-20261224-03" and .pull_request.head.repo.id == .repository.id and .pull_request.base.repo.id == .repository.id and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH" >/dev/null; }; then
   echo 'Native local workflow test refused: expected exact approved branch03 same-repository draft opening or exact verified PR35 sync and checked-out head.' >&2
   exit 1
 fi
