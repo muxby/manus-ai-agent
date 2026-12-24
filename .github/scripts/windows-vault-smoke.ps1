@@ -14,7 +14,7 @@ $previousBranches = @(
     'manus-sprint-native-observation-20261223', 'manus-sprint-native-validated-20261223',
     'manus-sprint-native-grounded-20261223', 'manus-sprint-native-release-20261223',
     'manus-sprint-next-features-20261223', 'manus-sprint-independent-features-20261223',
-    'manus-sprint-independent-ui-20261224', 'manus-sprint-scoped-workflow-export-20261224'
+    'manus-sprint-independent-ui-20261224', 'manus-sprint-scoped-workflow-export-20261224', 'manus-sprint-attachment-workflow-usage-20261224'
 )
 $branchApproved = ($previousBranches -ccontains $pr.head.ref) -or
     ($pr.number -eq 25 -and $pr.head.ref -ceq 'manus-sprint-native-capture-v3-20261223')

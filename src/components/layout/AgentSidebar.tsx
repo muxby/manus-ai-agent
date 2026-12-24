@@ -18,7 +18,7 @@ import {
 import { useAgentStore, AgentSession } from '../../store/useAgentStore';
 import { useCostStore } from '../../store/useCostStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
-import { providerRegistry } from '../../providers/ProviderRegistry';
+import { apiFeeLabel, API_FEE_EXPLANATION, scopedUsageRecords, summarizeUsage, TOKEN_USAGE_EXPLANATION } from '../../lib/recordedUsage';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useNativeMemory } from '../../hooks/useNativeMemory';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
@@ -37,13 +37,6 @@ function formatTokenCount(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
   if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
   return String(tokens);
-}
-
-/** Sub-cent costs still need to read as non-zero, hence the 4-decimal branch. */
-function formatCostUsd(costUsd: number): string {
-  if (costUsd <= 0) return '$0.00';
-  if (costUsd < 0.01) return `$${costUsd.toFixed(4)}`;
-  return `$${costUsd.toFixed(2)}`;
 }
 
 const SessionItem = React.memo(({
@@ -153,29 +146,12 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
   });
   const favoriteCount = useMemo(() => sessions.filter(session => session.favorite).length, [sessions]);
 
-  // Real token/cost usage: scoped to the active session when there is one, otherwise all-time.
-  const usage = useMemo(() => {
-    const scoped = currentSessionId
-      ? costRecords.filter(record => record.sessionId === currentSessionId)
-      : costRecords;
-
-    const tokens = scoped.reduce((sum, r) => sum + r.promptTokens + r.completionTokens, 0);
-    const costUsd = scoped.reduce((sum, r) => sum + r.estimatedCostUsd, 0);
-
-    // Prefer the configured model's real context window; fall back to its max output tokens.
-    const contextWindow = providerRegistry
-      .getModelsForProvider(modelConfig.provider)
-      .find(entry => entry.id === modelConfig.model)?.contextWindow
-      ?? modelConfig.maxTokens;
-
-    return {
-      tokens,
-      costUsd,
-      contextWindow,
-      scope: currentSessionId ? 'session' : 'all time',
-      percent: contextWindow > 0 ? Math.min(100, (tokens / contextWindow) * 100) : 0,
-    };
-  }, [costRecords, currentSessionId, modelConfig.provider, modelConfig.model, modelConfig.maxTokens]);
+  // Cumulative saved counts never imply the current model's context fill.
+  // Historical tariffs and orphaned session records are not billing evidence.
+  const usage = useMemo(() => ({
+    ...summarizeUsage(scopedUsageRecords(costRecords, sessions.map(session => session.id), currentSessionId)),
+    scope: currentSessionId ? 'session' : 'all sessions',
+  }), [costRecords, currentSessionId, sessions]);
 
   // Build flat list for virtualizer (group headers + session items)
   const flatItems = useMemo(() => {
@@ -497,25 +473,18 @@ export const AgentSidebar: React.FC<AgentSidebarProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-col gap-1.5 pt-2 border-t border-border-subtle/50">
-          <div className="flex justify-between items-center text-[10px] text-text-tertiary font-medium uppercase tracking-tighter">
-            <span>Tokens ({usage.scope})</span>
-            <span className="text-text-secondary uppercase" title={`${usage.tokens.toLocaleString()} of ${usage.contextWindow.toLocaleString()} tokens`}>
-              {formatTokenCount(usage.tokens)} / {formatTokenCount(usage.contextWindow)}
+        <div aria-label="Saved usage summary" className="flex flex-col gap-1.5 pt-2 border-t border-border-subtle/50">
+          <div className="flex justify-between items-center gap-2 text-[10px] text-text-tertiary font-medium uppercase tracking-tighter">
+            <span title={TOKEN_USAGE_EXPLANATION}>Saved tokens ({usage.scope})</span>
+            <span className="text-text-secondary uppercase" title={usage.tokens === null ? 'No valid saved token counts' : `${usage.tokens.toLocaleString()} recorded or estimated tokens. ${TOKEN_USAGE_EXPLANATION}`}>
+              {usage.tokens === null ? 'Not recorded' : formatTokenCount(usage.tokens)}
             </span>
           </div>
-          <div className="w-full h-1 bg-bg-tertiary rounded-full overflow-hidden">
-            <motion.div
-              className={`h-full ${usage.percent >= 90 ? 'bg-red-500' : usage.percent >= 70 ? 'bg-amber-400' : 'bg-accent-purple'}`}
-              initial={{ width: 0 }}
-              animate={{ width: `${usage.percent}%` }}
-              transition={{ duration: 0.4 }}
-            />
+          <div className="flex justify-between items-center gap-2 text-[10px] text-text-tertiary font-medium mb-2">
+            <span title={API_FEE_EXPLANATION}>API fee estimate</span>
+            <span className="text-text-secondary font-mono text-right" title={API_FEE_EXPLANATION}>{apiFeeLabel(usage)}</span>
           </div>
-          <div className="flex justify-between items-center text-[10px] text-text-tertiary font-medium mb-2">
-            <span>Est. cost</span>
-            <span className="text-text-secondary font-mono">{formatCostUsd(usage.costUsd)}</span>
-          </div>
+          {usage.count > 0 && <p className="text-[10px] text-text-tertiary leading-4 -mt-1">Saved counts{usage.missingTokenFields > 0 ? ' (partial)' : ''}, not live context usage.</p>}
           {memUsage && (
             <div className="flex justify-between items-center text-[10px] text-text-tertiary font-medium">
               <div className="flex items-center gap-1">

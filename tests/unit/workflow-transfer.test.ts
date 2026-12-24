@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHistory, sampleGraph, serializeDraft, workflowReducer, type WorkflowGraph,
   MAX_DRAFT_BYTES, MAX_DRAFT_EDGES, MAX_DRAFT_NODES, WORKFLOW_DRAFT_KEY,
-  decodeDraft, parseDraft, loadStoredDraft, saveStoredDraft, clearUnreadableDraft,
+  decodeDraft, parseDraft, loadStoredDraft, saveStoredDraft, clearUnreadableDraft, sameDraftObservation,
   nextWorkflowNodePosition, prepareManualConnection, MAX_DRAFT_POSITION, validDraftPosition } from '../../src/components/workflows/workflowDraft';
 import { MAX_TRANSFER_BYTES, readWorkflowTransfer, writeWorkflowTransfer } from '../../src/components/workflows/workflowTransfer';
 import { validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
@@ -234,12 +234,12 @@ describe('bounded local workflow draft restore', () => {
     const storage = stored('{private old draft}');
     const invalid = structuredClone(sampleGraph);
     invalid.nodes[0].position.x = Infinity;
-    expect(saveStoredDraft(storage, invalid, true).ok).toBe(false);
+    expect(saveStoredDraft(storage, invalid, {kind:'unreadable'}).ok).toBe(false);
     expect(storage.setItem).not.toHaveBeenCalled();
     expect(storage.getItem(WORKFLOW_DRAFT_KEY)).toBe('{private old draft}');
     const graph = structuredClone(sampleGraph) as WorkflowGraph & { runText:string };
     graph.runText = 'private runtime';
-    const saved = saveStoredDraft(storage, graph, true);
+    const saved = saveStoredDraft(storage, graph, {kind:'unreadable'});
     expect(saved.ok).toBe(true);
     expect(storage.getItem(WORKFLOW_DRAFT_KEY)).toBe(serializeDraft(sampleGraph));
     expect(storage.getItem('unrelated-session')).toBe('keep');
@@ -254,7 +254,7 @@ describe('bounded local workflow draft restore', () => {
 
     const newer = stored(serializeDraft(sampleGraph));
     expect(clearUnreadableDraft(newer).ok).toBe(false);
-    expect(saveStoredDraft(newer, sampleGraph, true).ok).toBe(false);
+    expect(saveStoredDraft(newer, sampleGraph, {kind:'unreadable'}).ok).toBe(false);
     expect(newer.removeItem).not.toHaveBeenCalled();
     expect(newer.setItem).not.toHaveBeenCalled();
 
@@ -269,7 +269,7 @@ describe('bounded local workflow draft restore', () => {
     expect(loadStoredDraft(storage)).toMatchObject({rejected:false,saved:null,error:expect.stringContaining('unavailable')});
     expect(clearUnreadableDraft(storage)).toEqual({ok:false,message:'Could not clear the saved draft. Your open diagram is unchanged.'});
     storage.setItem.mockImplementation(() => { throw Error('private-storage-key'); });
-    expect(saveStoredDraft(storage, sampleGraph).ok).toBe(false);
+    expect(saveStoredDraft(storage, sampleGraph, {kind:'unavailable'}).ok).toBe(false);
   });
 });
 
@@ -340,5 +340,83 @@ describe('bounded keyboard/button diagram editing', () => {
     graph.edges.push({id:'chain',source:'normalize',target:'slug'});
     expect(prepareManualConnection(graph,'slug','normalize',null).message).toMatch(/cycle/);
     expect(graph.edges).toHaveLength(2);
+  });
+});
+
+describe('optimistic protection for an open saved diagram', () => {
+  it('refuses to overwrite a newer valid diagram after loading a valid draft', () => {
+    const storage = stored(serializeDraft(sampleGraph));
+    const opened = loadStoredDraft(storage);
+    const localEdit = structuredClone(opened.graph);
+    localEdit.nodes[1].type = 'CreateSlug';
+    const newer = structuredClone(sampleGraph);
+    newer.nodes[1].type = 'NormalizeWhitespace';
+    const latest = serializeDraft(newer);
+    storage.setItem(WORKFLOW_DRAFT_KEY, latest);
+    storage.setItem.mockClear();
+    expect(saveStoredDraft(storage, localEdit, opened.observation)).toMatchObject({ok:false,conflict:true});
+    expect(storage.getItem(WORKFLOW_DRAFT_KEY)).toBe(latest);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(localEdit.nodes[1].type).toBe('CreateSlug');
+    expect(storage.getItem('unrelated-session')).toBe('keep');
+  });
+
+  it('compares canonical diagrams, not pretty JSON or omitted legacy fields', () => {
+    const storage = stored(serializeDraft(sampleGraph));
+    const opened = loadStoredDraft(storage);
+    const raw = valid();
+    raw.edges[0].animated = true;
+    delete raw.edges[0].sourceHandle; delete raw.edges[0].targetHandle;
+    storage.setItem(WORKFLOW_DRAFT_KEY, JSON.stringify(raw,null,2));
+    const equivalent = loadStoredDraft(storage);
+    expect(sameDraftObservation(opened.observation,equivalent.observation)).toBe(true);
+    const edit = structuredClone(opened.graph);
+    edit.nodes[1].type = 'CreateSlug';
+    expect(saveStoredDraft(storage,edit,opened.observation).ok).toBe(true);
+    expect(loadStoredDraft(storage).graph.nodes[1].type).toBe('CreateSlug');
+  });
+
+  it('never silently recreates a cleared draft or overwrites unreadable data encountered after a valid restore', () => {
+    const storage = stored(serializeDraft(sampleGraph));
+    const opened = loadStoredDraft(storage);
+    for (const newer of [null,'{unreadable replacement}']) {
+      if (newer===null) storage.removeItem(WORKFLOW_DRAFT_KEY);
+      else storage.setItem(WORKFLOW_DRAFT_KEY,newer);
+      storage.setItem.mockClear();
+      expect(saveStoredDraft(storage,sampleGraph,opened.observation)).toMatchObject({ok:false,conflict:true});
+      expect(storage.getItem(WORKFLOW_DRAFT_KEY)).toBe(newer);
+      expect(storage.setItem).not.toHaveBeenCalled();
+    }
+  });
+
+  it('empty or unavailable observations cannot overwrite a newly appeared stored value', () => {
+    for (const current of [serializeDraft(sampleGraph),'{invalid new data}']) {
+      const storage = stored(current);
+      for (const kind of ['empty','unavailable'] as const) {
+        expect(saveStoredDraft(storage,sampleGraph,{kind})).toMatchObject({ok:false,conflict:true});
+      }
+      expect(storage.setItem).not.toHaveBeenCalled();
+      expect(storage.getItem(WORKFLOW_DRAFT_KEY)).toBe(current);
+    }
+    const empty = stored(null);
+    expect(saveStoredDraft(empty,sampleGraph,{kind:'unavailable'}).ok).toBe(true);
+    expect(loadStoredDraft(empty).observation.kind).toBe('valid');
+  });
+
+  it('reload/reset discards history only for the explicitly selected bounded replacement', () => {
+    const initial = createHistory(sampleGraph);
+    const modified = workflowReducer(initial,{type:'add',node:{
+      id:'unsaved',type:'CreateSlug',position:{x:100,y:300},data:{label:'Slug'},
+    }});
+    expect(modified.past).toHaveLength(1);
+    const latest = structuredClone(sampleGraph);
+    latest.nodes[1].type = 'NormalizeWhitespace';
+    const reset = workflowReducer(modified,{type:'reset',graph:latest});
+    expect(reset.present.nodes.map(n=>n.type)).toEqual(['UserMessage','NormalizeWhitespace']);
+    expect(reset.past).toEqual([]);
+    expect(reset.future).toEqual([]);
+    latest.nodes[1].type = 'Loop';
+    expect(reset.present.nodes[1].type).toBe('NormalizeWhitespace');
+    expect(workflowReducer(reset,{type:'undo'})).toBe(reset);
   });
 });

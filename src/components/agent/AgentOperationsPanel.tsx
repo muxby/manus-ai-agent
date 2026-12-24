@@ -18,6 +18,7 @@ import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptE
 import { downloadError, DOWNLOAD_REQUESTED, saveTranscript } from '../../lib/saveTranscript';
 import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
 import { useCostStore } from '../../store/useCostStore';
+import { apiFeeLabel, API_FEE_EXPLANATION, recordTokenBasis, scopedUsageRecords, summarizeUsage, TOKEN_USAGE_EXPLANATION } from '../../lib/recordedUsage';
 import { read_file } from '../../lib/tauri';
 
 type OperationsTab = 'search' | 'cost' | 'index' | 'export';
@@ -170,12 +171,8 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
     [documents, knownSessions, indexQuery, searchWorkspaceIndex]
   );
 
-  const activeSessionCostRecords = activeSessionId
-    ? records.filter((record) => record.sessionId === activeSessionId)
-    : records;
-  const totalCost = activeSessionCostRecords.reduce((total, record) => total + record.estimatedCostUsd, 0);
-  const totalPromptTokens = activeSessionCostRecords.reduce((total, record) => total + record.promptTokens, 0);
-  const totalCompletionTokens = activeSessionCostRecords.reduce((total, record) => total + record.completionTokens, 0);
+  const activeSessionCostRecords = scopedUsageRecords(records, sessions.map(session => session.id), activeSessionId);
+  const usage = summarizeUsage(activeSessionCostRecords);
 
   const selected = sessions.find(session => session.id === activeSessionId);
   const chatSnapshot = () => selected ? snapshotTranscript(selected, messagesBySession[selected.id] || []) : null;
@@ -345,17 +342,24 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
             <div className="space-y-3">
               <div className="grid gap-2 sm:grid-cols-3">
                 <div className="rounded-lg border border-border-subtle bg-bg-secondary/50 p-3">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-tertiary">Estimated Cost</div>
-                  <div className="mt-1 font-mono text-xl text-text-primary">${totalCost.toFixed(4)}</div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-tertiary">API fee estimate</div>
+                  <div className="mt-1 font-mono text-xl text-text-primary">{apiFeeLabel(usage)}</div>
                 </div>
                 <div className="rounded-lg border border-border-subtle bg-bg-secondary/50 p-3">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-tertiary">Prompt Tokens</div>
-                  <div className="mt-1 font-mono text-xl text-text-primary">{totalPromptTokens}</div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-tertiary">Saved Prompt Tokens</div>
+                  <div className="mt-1 font-mono text-xl text-text-primary">{usage.promptTokens ?? 'Not recorded'}</div>
                 </div>
                 <div className="rounded-lg border border-border-subtle bg-bg-secondary/50 p-3">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-tertiary">Completion Tokens</div>
-                  <div className="mt-1 font-mono text-xl text-text-primary">{totalCompletionTokens}</div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-tertiary">Saved Completion Tokens</div>
+                  <div className="mt-1 font-mono text-xl text-text-primary">{usage.completionTokens ?? 'Not recorded'}</div>
                 </div>
+              </div>
+
+              <div className="rounded-lg border border-border-subtle bg-bg-secondary/40 p-3 space-y-1 text-xs leading-5 text-text-tertiary">
+                <p>{usage.localRecords} verified loopback local record{usage.localRecords === 1 ? '' : 's'} · {usage.unpricedRecords} unpriced</p>
+                <p>{API_FEE_EXPLANATION}</p>
+                <p>{TOKEN_USAGE_EXPLANATION}</p>
+                {usage.missingTokenFields > 0 && <p>{usage.missingTokenFields} token fields were unavailable; totals include known counts only.</p>}
               </div>
 
               <div className="flex items-center justify-end gap-2">
@@ -379,20 +383,26 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
 
               <div className="rounded-lg border border-border-subtle bg-bg-secondary/40">
                 {activeSessionCostRecords.length === 0 ? (
-                  <p className="p-3 text-xs text-text-tertiary">No cost records yet. Completed runs are estimated automatically.</p>
+                  <p className="p-3 text-xs text-text-tertiary">No saved usage records for this selection.</p>
                 ) : (
-                  activeSessionCostRecords.slice(0, 8).map((record) => (
+                  activeSessionCostRecords.slice(0, 8).map(record => {
+                    const rowUsage = summarizeUsage([record]);
+                    return (
                     <div key={record.id} className="flex items-center justify-between gap-3 border-b border-border-subtle p-3 last:border-b-0">
                       <div>
                         <div className="text-xs font-semibold text-text-secondary">{record.provider}/{record.model}</div>
                         <div className="mt-1 text-[11px] text-text-tertiary">{new Date(record.createdAt).toLocaleString()}</div>
                       </div>
                       <div className="text-right font-mono text-xs text-text-primary">
-                        ${record.estimatedCostUsd.toFixed(4)}
-                        <div className="mt-1 text-[10px] text-text-tertiary">{record.promptTokens + record.completionTokens} tokens</div>
+                        {apiFeeLabel(rowUsage)}
+                        <div className="mt-1 text-[10px] text-text-tertiary">
+                          {rowUsage.tokens === null ? 'No saved tokens' : `${rowUsage.tokens} tokens`}
+                          {' · '}{recordTokenBasis(record)}
+                        </div>
                       </div>
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
