@@ -542,7 +542,7 @@ try:
     elif suite == "note-lookup":
         from linux_qwen_note_lookup import run_lookup_smoke
         run_lookup_smoke(note_tap, r, save, driver, btn, visible, wait, submit, transcript, chat_count)
-        wait(lambda:chat_count()==note_tap.count()==3,20)
+        wait(lambda:chat_count()==note_tap.count() and note_tap.count() in {3,4},20)
         evidence=note_tap.summary()
         if (note_tap.violation or evidence["rejected_chats"] or evidence["post_approval_requests"]!=0
             or not evidence["no_note_data_on_wire"] or not evidence["no_note_replay"]):

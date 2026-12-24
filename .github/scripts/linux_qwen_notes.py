@@ -56,6 +56,7 @@ class NoteTap:
         messages = body["messages"]
         strings = [m["content"] for m in messages if isinstance(m.get("content"), str)]
         text = "\n".join(strings)
+        wire = json.dumps(body,ensure_ascii=False)
         refs = REFERENCE.findall(text)
         exact_obs = False
         if strings and strings[-1].startswith("Observation: "):
@@ -67,16 +68,19 @@ class NoteTap:
             stage, approved = self.stage, self.approved
             row = {"stage":stage, "after_allow_click":approved,
                    "note_tool_schema_present":any(m.get("role")=="system" and "Memory.readNote" in m.get("content","") for m in messages),
-                   "title_present":self.title in text, "code_present":self.code in text,
-                   "stored_id_present":bool(self.stored_id and self.stored_id in text),
+                   "title_present":self.title in wire, "code_present":self.code in wire,
+                   "stored_id_present":bool(self.stored_id and self.stored_id in wire),
                    "has_task_reference":bool(refs), "exact_result":exact_obs,
-                   "previous_reference_present":any(x in text for k,x in self.references.items() if k != stage)}
+                   "previous_reference_present":any(x in wire for k,x in self.references.items() if k != stage),
+                   "note_tool_marker_present":"memory.readnote" in wire.casefold(),
+                   "prior_note_objective_present":"what is the exact locker code?" in wire.casefold(),
+                   "observation_present":any(isinstance(m.get("content"),str) and m["content"].startswith("Observation:") for m in messages)}
             # Exact post-approval reporting uses the actual original observation
             # as its only private source. Grammar constrains shape, never value.
             row["generic_report_shape"] = (
                 exact_obs and len(messages)==2 and messages[0].get("role")=="system"
                 and messages[1].get("role")=="user"
-                and body.get("format")=={"anyOf":[{"type":"string","pattern":"^[0-9]{1,32}$"},{"type":"null"}]}
+                and body.get("format")=={"type":"string","pattern":"^[0-9]{1,32}$"}
                 and self.code not in json.dumps([messages[0],{k:v for k,v in body.items() if k!="messages"}])
                 and self.title not in json.dumps([messages[0],{k:v for k,v in body.items() if k!="messages"}]))
             self.records.append(row)
@@ -84,13 +88,21 @@ class NoteTap:
             if stage=="allow" and approved and not row["generic_report_shape"]:
                 self.violation=True
                 raise ValueError("Selected-note report lacked exact observation or generic response schema")
+            if stage == "after":
+                reasons=[key for key in ("title_present","code_present","stored_id_present","previous_reference_present",
+                    "has_task_reference","note_tool_schema_present","note_tool_marker_present","prior_note_objective_present",
+                    "observation_present") if row[key]]
+                after_count=sum(x["stage"]=="after" for x in self.records)
+                if after_count>2:reasons.append("ordinary-followup-budget")
+                row["request_classification"]="rejected" if reasons else ("clean-followup" if after_count==1 else "clean-followup-repair")
+                row["violation_reasons"]=reasons
+                if reasons:
+                    self.violation = True
+                    raise ValueError("Note-derived state or extra requests persisted after task completion")
             if stage == "idle" or row["stored_id_present"] or row["previous_reference_present"] or (
                     stage != "allow" or not approved) and private_present:
                 self.violation = True
                 raise ValueError("Synthetic private note crossed its consent boundary")
-            if stage == "after" and (refs or row["note_tool_schema_present"]):
-                self.violation = True
-                raise ValueError("Note tool or task reference persisted after task completion")
             if stage in {"deny","allow"} and not approved:
                 # A selected-note task must actually be bound before this model
                 # receives a prompt. Missing/wrong scope is failure, not an
@@ -133,7 +145,12 @@ class NoteTap:
                 "generic_report_requests":sum(x.get("generic_report_shape") is True for x in rows),
                 "report_reply_categories":[x.get("report_reply_category","not-completed") for x in rows if x.get("generic_report_shape") is True],
                 "no_preapproval_private_note":all(not(x["code_present"] or x["title_present"]) for x in rows if not x["after_allow_click"]),
-                "no_note_replay":any(x["stage"]=="after" for x in rows) and all(not(x["code_present"] or x["title_present"] or x["has_task_reference"] or x["previous_reference_present"] or x["note_tool_schema_present"]) for x in rows if x["stage"]=="after")}
+                "no_note_replay":sum(x["stage"]=="after" for x in rows) in {1,2} and all(
+                    not any(x[k] for k in ("code_present","title_present","stored_id_present","has_task_reference",
+                        "previous_reference_present","note_tool_schema_present","note_tool_marker_present",
+                        "prior_note_objective_present","observation_present")) for x in rows if x["stage"]=="after"),
+                "followup_request_classifications":[{"kind":x.get("request_classification","rejected"),
+                    "violation_reasons":x.get("violation_reasons",[])} for x in rows if x["stage"]=="after"]}
 
     def start(self):
         tap=self
@@ -385,6 +402,8 @@ def run_note_smoke(tap, report, save, driver, btn, visible, wait, submit, transc
             save()
             if answer!=expected:
                 raise RuntimeError("Actual model answer did not match the synthetic expected value")
+            if assistant[0].get("source")!="agent" or (assistant[0].get("privateNoteTask") is True)!=(tap.stage=="allow"):
+                raise RuntimeError("Actual note model answer or ordinary follow-up had incorrect provenance")
             return rendered==expected
         wait(observed,timeout)
 

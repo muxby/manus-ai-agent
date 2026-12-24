@@ -157,7 +157,7 @@ describe('explicit memory-note capability',()=>{
     const approved={title:'Invoice',text:'Date: 2027.\nInvoice reference: 001234.'};
     const report=noteDigitsReport(objective,approved)!;
     expect(report.expected).toBe('001234');
-    expect(noteDigitsSchema()).toEqual({anyOf:[{type:'string',pattern:'^[0-9]{1,32}$'},{type:'null'}]});
+    expect(noteDigitsSchema()).toEqual({type:'string',pattern:'^[0-9]{1,32}$'});
     expect(JSON.stringify(noteDigitsSchema())).not.toContain(report.expected);
     const messages=noteDigitsMessages(report);
     expect(messages[0].content).not.toContain('001234');

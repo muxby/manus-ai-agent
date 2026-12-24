@@ -41,24 +41,36 @@ class LookupTap(NoteTap):
                    "has_task_reference":bool(refs),
                    "previous_reference_present":any(x in wire for k,x in self.references.items() if k!=stage),
                    "prior_lookup_objective_present":stage=="after" and LOOKUP_OBJECTIVE.casefold() in wire.casefold(),
-                   "observation_present":any(m["content"].startswith("Observation:") for m in messages)}
+                   "observation_present":any(m["content"].startswith("Observation:") for m in messages),
+                   "note_tool_marker_present":"memory.readnote" in wire.casefold()}
             self.records.append(row)
-            private_present=any(row[k] for k in ("title_present","code_present","stored_id_present","other_note_line_present"))
-            violation=(stage not in {"deny","allow","after"} or private_present
-                       or row["previous_reference_present"] or row["prior_lookup_objective_present"] or row["observation_present"]
-                       or approved or len(self.records)>3
-                       or sum(x["stage"]==stage for x in self.records)!=1)
+            reasons=[]
+            if stage not in {"deny","allow","after"}: reasons.append("invalid-stage")
+            for k in ("title_present","code_present","stored_id_present","other_note_line_present",
+                      "previous_reference_present","prior_lookup_objective_present","observation_present"):
+                if row[k]: reasons.append(k)
+            if approved: reasons.append("post-approval-chat")
+            stage_count=sum(x["stage"]==stage for x in self.records)
+            if len(self.records)>4: reasons.append("total-request-budget")
             if stage in {"deny","allow"}:
+                if stage_count!=1: reasons.append("duplicate-note-proposal")
                 if len(refs)!=1 or not row["note_tool_schema_present"]:
-                    violation=True
-                elif not violation:
+                    reasons.append("missing-bound-note-proposal")
+                elif not reasons:
                     self.references[stage]=refs[0]
-            elif stage=="after" and (refs or row["note_tool_schema_present"]):
-                violation=True
-            # Never forward a duplicate proposal, any post-approval model
-            # report, note content or a replay. Handler still counts the rejected
-            # attempt, so an app cannot hide it behind a locally correct result.
-            if violation:
+            elif stage=="after":
+                # The ordinary ReAct run can repair a malformed reply once.
+                # Every request is inspected independently; a second request
+                # receives no special permission to replay note information.
+                if stage_count>2: reasons.append("ordinary-followup-budget")
+                if refs or row["has_task_reference"]: reasons.append("bound-reference-replay")
+                if row["note_tool_schema_present"] or row["note_tool_marker_present"]:
+                    reasons.append("note-tool-replay")
+            row["request_classification"]="rejected" if reasons else (
+                "clean-followup" if stage=="after" and stage_count==1 else
+                "clean-followup-repair" if stage=="after" else "clean-bound-proposal")
+            row["violation_reasons"]=reasons
+            if reasons:
                 self.violation=True
                 raise ValueError("Local lookup crossed its exact consent or request boundary")
 
@@ -77,7 +89,9 @@ class LookupTap(NoteTap):
                     "distinct_task_references":len(self.references)==2 and len(set(self.references.values()))==2,
                     "post_approval_requests":sum(x["stage"]=="allow" and x["after_allow_click"] for x in rows),
                     "no_note_data_on_wire":all(not any(x[k] for k in hidden) for x in rows),
-                    "no_note_replay":len(after)==1 and all(not any(x[k] for k in hidden+("has_task_reference","note_tool_schema_present")) for x in after),
+                    "no_note_replay":len(after) in {1,2} and all(not any(x[k] for k in hidden+("has_task_reference","note_tool_schema_present","note_tool_marker_present")) for x in after),
+                    "request_classifications":[{"stage":x["stage"],"kind":x.get("request_classification","unclassified"),
+                                                "violation_reasons":x.get("violation_reasons",[])} for x in rows],
                     "model_report_claimed":False}
 
 
@@ -358,10 +372,10 @@ def run_lookup_smoke(tap, report, save, driver, btn, visible, wait, submit, tran
             bubbles=driver.find_elements(By.CSS_SELECTOR,"[data-index] .prose")
             return bool(bubbles and bubbles[-1].is_displayed() and bubbles[-1].text.strip()=="5")
         wait(ordinary_final,125)
-        wait(lambda:chat_count()==3,20)
+        wait(lambda:chat_count()==tap.count() and tap.count() in {3,4},20)
         evidence=tap.summary()
-        if (evidence["requests"]!=3 or evidence["deny_requests"]!=1 or evidence["allow_requests"]!=1
-            or evidence["after_requests"]!=1 or not evidence["distinct_task_references"]
+        if (evidence["requests"] not in {3,4} or evidence["deny_requests"]!=1 or evidence["allow_requests"]!=1
+            or evidence["after_requests"] not in {1,2} or not evidence["distinct_task_references"]
             or evidence["post_approval_requests"]!=0 or not evidence["no_note_data_on_wire"]
             or not evidence["no_note_replay"] or evidence["rejected_chats"] or evidence["violation"]):
             raise LookupFailure("Actual local lookup request-boundary evidence incomplete")
