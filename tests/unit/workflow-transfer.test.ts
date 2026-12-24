@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createHistory, sampleGraph, serializeDraft, workflowReducer, type WorkflowGraph,
   MAX_DRAFT_BYTES, MAX_DRAFT_EDGES, MAX_DRAFT_NODES, WORKFLOW_DRAFT_KEY,
-  decodeDraft, parseDraft, loadStoredDraft, saveStoredDraft, clearUnreadableDraft } from '../../src/components/workflows/workflowDraft';
+  decodeDraft, parseDraft, loadStoredDraft, saveStoredDraft, clearUnreadableDraft,
+  nextWorkflowNodePosition, prepareManualConnection, MAX_DRAFT_POSITION, validDraftPosition } from '../../src/components/workflows/workflowDraft';
 import { MAX_TRANSFER_BYTES, readWorkflowTransfer, writeWorkflowTransfer } from '../../src/components/workflows/workflowTransfer';
 import { validateTextWorkflow } from '../../src/components/workflows/textWorkflow';
 
@@ -269,5 +270,75 @@ describe('bounded local workflow draft restore', () => {
     expect(clearUnreadableDraft(storage)).toEqual({ok:false,message:'Could not clear the saved draft. Your open diagram is unchanged.'});
     storage.setItem.mockImplementation(() => { throw Error('private-storage-key'); });
     expect(saveStoredDraft(storage, sampleGraph).ok).toBe(false);
+  });
+});
+
+describe('bounded keyboard/button diagram editing', () => {
+  const graphWithJoin = (): WorkflowGraph => {
+    const graph = structuredClone(sampleGraph);
+    graph.nodes.push(
+      { id:'normalize', type:'NormalizeWhitespace', data:{label:'Normalize whitespace'}, position:{x:250,y:300} },
+      { id:'slug', type:'CreateSlug', data:{label:'Create slug'}, position:{x:550,y:300} },
+      { id:'join', type:'JoinText', data:{label:'Join text'}, position:{x:400,y:450} },
+    );
+    return graph;
+  };
+
+  it('places the next ordinary step in a distinct bounded slot, not on another node', () => {
+    const graph = graphWithJoin();
+    const pos = nextWorkflowNodePosition(graph)!;
+    expect(validDraftPosition(pos)).toBe(true);
+    expect(graph.nodes.every(node => Math.abs(node.position.x - pos.x) >= 220 ||
+      Math.abs(node.position.y - pos.y) >= 110)).toBe(true);
+    expect(nextWorkflowNodePosition(graph)).toEqual(pos);
+    expect(nextWorkflowNodePosition({nodes:[],edges:[]})).toEqual({x:100,y:50});
+    graph.nodes[0].position = {x:MAX_DRAFT_POSITION,y:MAX_DRAFT_POSITION};
+    expect(validDraftPosition(nextWorkflowNodePosition(graph))).toBe(true);
+    const full = { nodes:Array.from({length:MAX_DRAFT_NODES},(_,i)=>({...graph.nodes[0],id:'n'+i})), edges:[] };
+    expect(nextWorkflowNodePosition(full)).toBeNull();
+  });
+
+  it('rejects missing or stale selections, self loops, wrong handles, duplicate edges and ordinary occupied inputs', () => {
+    const graph = graphWithJoin();
+    for (const [source,target,port] of [
+      ['missing','normalize',null],['1','deleted',null],['normalize','normalize',null],
+      ['2','normalize',null],['normalize','1',null],
+      ['1','normalize','first'],['1','join',null],['1','join','third'],
+      ['1','2',null],['normalize','2',null],
+    ] as Array<[string,string,string|null]>) {
+      expect(prepareManualConnection(graph,source,target,port).connection).toBeUndefined();
+    }
+    const full = { ...graph, edges:Array.from({length:MAX_DRAFT_EDGES},(_,i)=>({id:'e'+i,source:'1',target:'2'})) };
+    expect(prepareManualConnection(full,'1','normalize',null).connection).toBeUndefined();
+  });
+
+  it('requires separate parents on the explicit Join ports and preserves exact handles through Undo and Save', () => {
+    let state = createHistory(graphWithJoin());
+    const connect = (source: string, target: string, port: string|null) => {
+      const choice = prepareManualConnection(state.present,source,target,port);
+      if (!choice.connection) throw Error(choice.message);
+      state = workflowReducer(state,{type:'connect',connection:choice.connection});
+    };
+    connect('1','normalize',null);
+    connect('1','slug',null);
+    connect('normalize','join','first');
+    expect(prepareManualConnection(state.present,'slug','join','first').connection).toBeUndefined();
+    expect(prepareManualConnection(state.present,'normalize','join','second').connection).toBeUndefined();
+    connect('slug','join','second');
+    const reopened = parseDraft(serializeDraft(state.present))!;
+    expect(reopened.edges.filter(e=>e.target==='join').map(e=>[e.source,e.targetHandle]))
+      .toEqual([['normalize','first'],['slug','second']]);
+    expect(validateTextWorkflow(reopened)).toBeNull();
+    state = workflowReducer(state,{type:'undo'});
+    expect(state.present.edges.filter(e=>e.target==='join')).toHaveLength(1);
+    state = workflowReducer(state,{type:'redo'});
+    expect(state.present.edges.filter(e=>e.target==='join')).toHaveLength(2);
+  });
+
+  it('rejects cycles even in a disconnected graph before adding a manual connection', () => {
+    const graph = graphWithJoin();
+    graph.edges.push({id:'chain',source:'normalize',target:'slug'});
+    expect(prepareManualConnection(graph,'slug','normalize',null).message).toMatch(/cycle/);
+    expect(graph.edges).toHaveLength(2);
   });
 });

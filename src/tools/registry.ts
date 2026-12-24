@@ -346,8 +346,8 @@ export class ToolRegistry {
       const result = lineRead
         ? await readApprovedWorkspaceLines(lineRead,context)
         : note && noteRecipient
-        ? readApprovedMemoryNote(note, input, context, noteRecipient)
-        : outputFolder && proposal
+          ? readApprovedMemoryNote(note, input, context, noteRecipient)
+          : outputFolder && proposal
           ? await commitNewText(outputFolder, proposal, context)
           : await tool.execute(input, context);
       const duration_ms = Date.now() - startTime;

@@ -71,8 +71,19 @@ class NoteTap:
                    "stored_id_present":bool(self.stored_id and self.stored_id in text),
                    "has_task_reference":bool(refs), "exact_result":exact_obs,
                    "previous_reference_present":any(x in text for k,x in self.references.items() if k != stage)}
+            # Exact post-approval reporting uses the actual original observation
+            # as its only private source. Grammar constrains shape, never value.
+            row["generic_report_shape"] = (
+                exact_obs and len(messages)==2 and messages[0].get("role")=="system"
+                and messages[1].get("role")=="user"
+                and body.get("format")=={"anyOf":[{"type":"string","pattern":"^[0-9]{1,32}$"},{"type":"null"}]}
+                and self.code not in json.dumps([messages[0],{k:v for k,v in body.items() if k!="messages"}])
+                and self.title not in json.dumps([messages[0],{k:v for k,v in body.items() if k!="messages"}]))
             self.records.append(row)
             private_present = row["title_present"] or row["code_present"]
+            if stage=="allow" and approved and not row["generic_report_shape"]:
+                self.violation=True
+                raise ValueError("Selected-note report lacked exact observation or generic response schema")
             if stage == "idle" or row["stored_id_present"] or row["previous_reference_present"] or (
                     stage != "allow" or not approved) and private_present:
                 self.violation = True
@@ -93,6 +104,14 @@ class NoteTap:
                     raise ValueError("Reference changed within a task")
             if len(self.records)>14:
                 raise ValueError("Native note acceptance exceeds request budget")
+            return row if stage=="allow" and approved and exact_obs else None
+
+    def record_report_reply(self, row, wire, status, overflow, complete):
+        # Keep only fixed categories; synthetic raw response bytes are bounded
+        # and deliberately never persisted or added to exception/log output.
+        category=classify_report_reply(wire,self.code,status,overflow,complete)
+        with self.lock:
+            row["report_reply_category"]=category
 
     def snapshot(self):
         with self.lock:
@@ -111,8 +130,10 @@ class NoteTap:
                 "allow_has_bound_reference": any(x["stage"]=="allow" and not x["after_allow_click"] and x["has_task_reference"] and x["note_tool_schema_present"] for x in rows),
                 "distinct_task_references": len(self.references)==2 and len(set(self.references.values()))==2,
                 "approved_exact_note_observation":any(x["stage"]=="allow" and x["after_allow_click"] and x["exact_result"] for x in rows),
+                "generic_report_requests":sum(x.get("generic_report_shape") is True for x in rows),
+                "report_reply_categories":[x.get("report_reply_category","not-completed") for x in rows if x.get("generic_report_shape") is True],
                 "no_preapproval_private_note":all(not(x["code_present"] or x["title_present"]) for x in rows if not x["after_allow_click"]),
-                "no_note_replay":all(not(x["code_present"] or x["title_present"] or x["has_task_reference"] or x["previous_reference_present"] or x["note_tool_schema_present"]) for x in rows if x["stage"]=="after")}
+                "no_note_replay":any(x["stage"]=="after" for x in rows) and all(not(x["code_present"] or x["title_present"] or x["has_task_reference"] or x["previous_reference_present"] or x["note_tool_schema_present"]) for x in rows if x["stage"]=="after")}
 
     def start(self):
         tap=self
@@ -133,13 +154,18 @@ class NoteTap:
                     self.send_error(403); return
                 upstream=None
                 response_started=False
+                report_row=None
+                report_wire=bytearray()
+                report_overflow=False
+                report_complete=False
+                report_status=None
                 try:
                     if self.command=="POST":
                         size=int(self.headers.get("Content-Length", "0"))
                         if not 0<size<=128*1024:
                             raise ValueError("Invalid synthetic request length")
                         body=self.rfile.read(size)
-                        tap.observe(json.loads(body))
+                        report_row=tap.observe(json.loads(body))
                     headers={key:self.headers[key] for key in (
                         "Origin","Content-Type","Access-Control-Request-Method","Access-Control-Request-Headers")
                         if key in self.headers}
@@ -147,6 +173,7 @@ class NoteTap:
                     upstream=http.client.HTTPConnection("127.0.0.1", tap.upstream, timeout=160)
                     upstream.request(self.command,self.path,body=body,headers=headers)
                     answer=upstream.getresponse()
+                    report_status=answer.status
                     self.send_response(answer.status)
                     for key,value in answer.getheaders():
                         if key.lower() in {"content-type","access-control-allow-origin","access-control-allow-methods",
@@ -160,7 +187,15 @@ class NoteTap:
                     response_started=True
                     while True:
                         chunk=answer.read1(4096)
-                        if not chunk: break
+                        if not chunk:
+                            report_complete=True
+                            break
+                        if report_row is not None and not report_overflow:
+                            if len(report_wire)+len(chunk)>32768:
+                                report_wire.clear()
+                                report_overflow=True
+                            else:
+                                report_wire.extend(chunk)
                         self.wfile.write(chunk)
                         self.wfile.flush()
                 except (OSError,ValueError,TypeError,KeyError,AttributeError,http.client.HTTPException):
@@ -168,6 +203,9 @@ class NoteTap:
                         if self.command=="POST": tap.reject_chat()
                         self.send_error(400, "Synthetic note tap rejected request")
                 finally:
+                    if report_row is not None:
+                        tap.record_report_reply(report_row,report_wire,report_status,report_overflow,report_complete)
+                        report_wire.clear()
                     if upstream: upstream.close()
             do_GET=forward
             do_OPTIONS=forward
@@ -187,6 +225,38 @@ class NoteTap:
             self.server.shutdown()
             self.server.server_close()
             self.thread.join(4)
+
+
+def classify_report_reply(wire, expected, status, overflow, complete):
+    """Bounded synthetic response diagnosis only; no model data returned."""
+    if status!=200:
+        return "http-error"
+    if overflow:
+        return "over-budget"
+    if not complete:
+        return "incomplete-transport"
+    try:
+        records=[json.loads(line) for line in wire.decode("utf-8").splitlines() if line.strip()]
+        if not records or any(not isinstance(r,dict) for r in records):
+            return "malformed-stream"
+        if any("error" in r for r in records):
+            return "provider-error"
+        if records[-1].get("done") is not True:
+            return "incomplete-stream"
+        parts=[r.get("message",{}).get("content","") for r in records]
+        if any(not isinstance(part,str) for part in parts):
+            return "malformed-stream"
+        answer="".join(parts).strip()
+        if not answer:
+            return "empty"
+        if answer=="null":
+            return "null"
+        value=json.loads(answer) if answer.startswith('"') else answer
+        if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,32}",value):
+            return "invalid-format"
+        return "exact-model-digits" if value==expected else "different-model-digits"
+    except (ValueError,TypeError,AttributeError,UnicodeError):
+        return "malformed-format"
 
 
 def numeric_reply_evidence(answer, expected, rendered=None):

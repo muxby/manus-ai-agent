@@ -15,22 +15,29 @@ jq -n --arg sha "$sha" '{source_commit:$sha,status:"incomplete",stage:"prepare",
 team=${MANUS_NATIVE_QWEN_TEAM:-false}
 [[ "$team" == true || "$team" == false ]]
 if [[ "$team" == true ]]; then
-  [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]
-  jq -e '(.action == "opened" or (.action == "synchronize" and (.pull_request.head.ref == "manus-sprint-native-note-qwen-20261223" or .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224"))) and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223" or .pull_request.head.ref == "manus-sprint-native-validated-20261223" or .pull_request.head.ref == "manus-sprint-native-grounded-20261223" or .pull_request.head.ref == "manus-sprint-native-release-20261223" or .pull_request.head.ref == "manus-sprint-next-features-20261223" or .pull_request.head.ref == "manus-sprint-independent-features-20261223" or (.pull_request.head.ref == "manus-sprint-native-note-qwen-20261223" or .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224"))' "$GITHUB_EVENT_PATH" >/dev/null
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"event-guard",checks:[],cases:[]}' > "$team_report"
+  if [[ "${GITHUB_EVENT_NAME:-}" != pull_request ]] || ! jq -e --arg sha "$sha" '(.action == "opened" or (.action == "synchronize" and ((.repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 28 and .pull_request.head.ref == "manus-sprint-independent-ui-20261224") or (.repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 27 and .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224")))) and .pull_request.draft == true and .pull_request.base.ref == "main" and (.repository.id | type == "number" and . > 0) and .pull_request.head.repo.id == .repository.id and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$")) and (.pull_request.head.ref == "manus-sprint-native-team-20261223" or .pull_request.head.ref == "manus-sprint-native-repeatable-20261223" or .pull_request.head.ref == "manus-sprint-native-lifecycle-20261223" or .pull_request.head.ref == "manus-sprint-native-observation-20261223" or .pull_request.head.ref == "manus-sprint-native-validated-20261223" or .pull_request.head.ref == "manus-sprint-native-grounded-20261223" or .pull_request.head.ref == "manus-sprint-native-release-20261223" or .pull_request.head.ref == "manus-sprint-next-features-20261223" or .pull_request.head.ref == "manus-sprint-independent-features-20261223" or .pull_request.head.ref == "manus-sprint-independent-ui-20261224" or .pull_request.head.ref == "manus-sprint-scoped-workflow-export-20261224" or (.repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 27 and .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224"))' "$GITHUB_EVENT_PATH" >/dev/null; then
+    echo 'Native Qwen team test refused: expected an approved same-repository draft PR event and exact checked-out head.' >&2
+    exit 1
+  fi
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[],cases:[]}' > "$team_report"
 fi
 notes=${MANUS_NATIVE_QWEN_NOTES:-false}
-[[ "$notes" == true || "$notes" == false ]]
-if [[ "$notes" == true ]]; then
-  [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]
-  jq -e '(.action == "opened" or (.action == "synchronize" and (.pull_request.head.ref == "manus-sprint-native-note-qwen-20261223" or .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224"))) and .pull_request.draft == true and .pull_request.base.ref == "main" and .pull_request.head.repo.id == .repository.id and (.pull_request.head.ref == "manus-sprint-native-note-qwen-20261223" or .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224")' "$GITHUB_EVENT_PATH" >/dev/null
-  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[]}' > "$note_report"
-fi
 lookup=${MANUS_NATIVE_QWEN_LOOKUP:-false}
+[[ "$notes" == true || "$notes" == false ]]
 [[ "$lookup" == true || "$lookup" == false ]]
-if [[ "$lookup" == true ]]; then
-  [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]
-  jq -e --arg sha "$sha" '(.action == "opened" or .action == "synchronize") and .repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 27 and .pull_request.draft == true and .pull_request.base.ref == "main" and (.repository.id | type == "number" and . > 0) and .pull_request.head.repo.id == .repository.id and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$")) and .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224"' "$GITHUB_EVENT_PATH" >/dev/null
+note_event=false
+if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e --arg sha "$sha" '(.action == "opened" or .action == "synchronize") and .repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 27 and .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224" and .pull_request.draft == true and .pull_request.base.ref == "main" and (.repository.id | type == "number" and . > 0) and .pull_request.head.repo.id == .repository.id and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH" >/dev/null; then
+  note_event=true
+fi
+if [[ "$notes" == true || "$lookup" == true || "$note_event" == true ]]; then
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"event-guard",checks:[]}' > "$note_report"
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"event-guard",checks:[],result_kind:"app-verified-local-lookup-not-model-report"}' > "$lookup_report"
+  if [[ "$notes" != true || "$lookup" != true || "$team" != true || "$note_event" != true ]]; then
+    echo 'Native note tests refused: both separate note gates and the team gate require the exact approved same-repository draft PR27 head.' >&2
+    exit 1
+  fi
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[]}' > "$note_report"
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[],result_kind:"app-verified-local-lookup-not-model-report"}' > "$lookup_report"
 fi
 stage() { jq --arg s "$1" '.stage=$s' "$report" > "$w/report" && mv "$w/report" "$report"; }

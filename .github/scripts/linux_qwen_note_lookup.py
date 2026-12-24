@@ -89,6 +89,7 @@ def run_lookup_smoke(tap, report, save, driver, btn, visible, wait, submit, tran
     # Only scoped WebDriver DOM interaction within the already verified owned
     # package window. No OS input, arbitrary process/window or note-store read.
     from selenium.webdriver.common.by import By
+    from selenium.webdriver.common.keys import Keys
     from selenium.webdriver.support.select import Select
 
     def stage(value):
@@ -181,7 +182,13 @@ def run_lookup_smoke(tap, report, save, driver, btn, visible, wait, submit, tran
             or "note text will not be sent back to the model for this lookup" not in dialog.text):
             raise LookupFailure("Exact local lookup note/recipient/non-reporting consent wording missing")
         preview=dialog.find_elements(By.CSS_SELECTOR,"pre[aria-label='Exact memory note text']")
-        if len(preview)!=1 or not preview[0].is_displayed() or preview[0].get_property("textContent")!=tap.text:
+        unique=len(preview)==1
+        shown=unique and preview[0].is_displayed()
+        exact=shown and preview[0].get_property("textContent")==tap.text
+        flag(tap.stage+"_preview_unique",unique)
+        flag(tap.stage+"_preview_visible",shown)
+        flag(tap.stage+"_preview_exact_text",exact)
+        if not exact:
             raise LookupFailure("Exact synthetic note text not visibly previewed")
         if dialog.find_elements(By.XPATH,".//button/span[normalize-space(.)='Allow always' or normalize-space(.)='Allow this session']"):
             raise LookupFailure("Local lookup exposed persistent consent")
@@ -245,8 +252,20 @@ def run_lookup_smoke(tap, report, save, driver, btn, visible, wait, submit, tran
         btn("Application settings").click()
         btn("Memory & Storage").click()
         manager=visible("//*[@role='group' and @aria-label='Manage manual memory notes']")
-        manager.find_element(By.XPATH,".//label[normalize-space(text())='Memory title']//input").send_keys(tap.title)
-        manager.find_element(By.XPATH,".//label[normalize-space(text())='Memory text']//textarea").send_keys(tap.text)
+        title=manager.find_element(By.XPATH,".//label[normalize-space(text())='Memory title']//input")
+        note=manager.find_element(By.XPATH,".//label[normalize-space(text())='Memory text']//textarea")
+        title.send_keys(tap.title)
+        # Native WebKit may treat a literal newline inside a send_keys string
+        # differently from an Enter key. Type the multiline fixture using an
+        # explicit key and verify the visible form values before Add.
+        first,second=tap.text.split("\n")
+        note.send_keys(first,Keys.ENTER,second)
+        typed_title=title.get_property("value")==tap.title
+        typed_note=note.get_property("value")==tap.text
+        flag("typed_title_exact",typed_title)
+        flag("typed_multiline_note_exact",typed_note)
+        if not typed_title or not typed_note:
+            raise LookupFailure("Exact synthetic note was not entered in the visible form")
         btn("Add memory note").click()
         btn("Back to workspace").click()
         objective=LOOKUP_OBJECTIVE

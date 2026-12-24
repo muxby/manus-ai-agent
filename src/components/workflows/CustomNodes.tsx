@@ -3,7 +3,7 @@
 
 import React from 'react';
 import { Handle, Position } from '@xyflow/react';
-import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, AlignLeft, Link2 } from 'lucide-react';
+import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, AlignLeft, Link2, ListFilter, ListChecks } from 'lucide-react';
 
 const BaseNode: React.FC<{
   title: string;
@@ -60,6 +60,14 @@ export const NormalizeWhitespaceNode = () => (
   <BaseNode title="Normalize whitespace" icon={AlignLeft} colorClass="border-l-accent-teal" />
 );
 
+export const TrimNonblankLinesNode = () => (
+  <BaseNode title="Trim nonblank lines" icon={ListFilter} colorClass="border-l-accent-teal" />
+);
+
+export const DeduplicateLinesNode = () => (
+  <BaseNode title="Remove duplicate lines" icon={ListChecks} colorClass="border-l-pink-500" />
+);
+
 export const CreateSlugNode = () => (
   <BaseNode title="Create slug" icon={Link2} colorClass="border-l-pink-500" />
 );
@@ -99,6 +107,8 @@ export const nodeTypes = {
   UserMessage: UserMessageNode,
   ToolCall: ToolCallNode,
   NormalizeWhitespace: NormalizeWhitespaceNode,
+  TrimNonblankLines: TrimNonblankLinesNode,
+  DeduplicateLines: DeduplicateLinesNode,
   CreateSlug: CreateSlugNode,
   JoinText: JoinTextNode,
   Condition: ConditionNode,

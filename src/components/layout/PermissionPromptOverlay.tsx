@@ -137,7 +137,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
         {currentRequest.req.preview?.kind === 'note' && <div className="mb-5 min-w-0 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact selected note text</p>
            <pre tabIndex={0} aria-label="Exact memory note text" className="my-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-xs text-text-primary">{currentRequest.req.preview.content}</pre>
-           <p className="text-xs text-text-tertiary">The local model may use this text only in this task. Text already shared cannot be recalled.</p>
+           <p className="text-xs text-text-tertiary">The read is scoped to this task. Review the action above to see whether text will be sent to the local model. Text already shared cannot be recalled.</p>
         </div>}
         {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact destination</p>

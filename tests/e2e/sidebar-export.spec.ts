@@ -2,9 +2,9 @@ import { test, expect, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
 const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
-test.beforeEach(async ({ page }) => {
+test.beforeEach(async ({ page }, info) => {
   await page.route('**/*', r => new URL(r.request().url()).origin === new URL(url).origin ? r.continue() : r.abort());
-  await page.addInitScript(() => {
+  await page.addInitScript(({includeProvenance}) => {
     const t = 1746460800000;
     const save = (key: string, state: object) => localStorage.setItem(key, JSON.stringify({ version: 0, state }));
     save('ai-agent-settings', { onboarding_complete: true, shownTips: [] });
@@ -20,12 +20,32 @@ test.beforeEach(async ({ page }) => {
     summariesBySession: {chosen:'RAW_SUMMARY_ONLY'} });
     save('manus-workspace-index', { documents:[{id:'memory:fixture',source:'memory',title:'fixture',content:'NON_SESSION_INDEX_ONLY',updatedAt:t}] });
     const copied: string[] = [];
+    const states = JSON.parse(localStorage.getItem('manus-agent-store')!);
+    states.state.sessions.push(
+      {id:'large', title:'Large notes', timestamp:t+3, status:'idle'},
+      {id:'pages', title:'Many pages', timestamp:t+4, status:'idle'},
+      {id:'cancel', title:'Cancel PDF', timestamp:t+5, status:'idle'},
+    );
+    if(includeProvenance) states.state.sessions.push({id:'provenance', title:'Note provenance fixture', timestamp:t+6, status:'idle'});
+    localStorage.setItem('manus-agent-store', JSON.stringify(states));
+    const messages = JSON.parse(localStorage.getItem('manus-transcript-store')!);
+    messages.state.messagesBySession.large = [m('large-1', 'user', '🌳'.repeat(35_000), 1)];
+    messages.state.messagesBySession.pages = [m('pages-1', 'user', 'Line of notes\n'.repeat(2000), 1)];
+    messages.state.messagesBySession.cancel = [m('cancel-1', 'user', 'Line of notes\n'.repeat(1000), 1)];
+    if(includeProvenance) messages.state.messagesBySession.provenance = [
+      {...m('note-user','user','Look up literal digits.',1),source:'composer',privateNoteTask:true},
+      {...m('note-result','assistant','001234',2),source:'verified-note-lookup',privateNoteTask:true,
+        noteTitle:'HIDDEN_NOTE_TITLE',noteId:'HIDDEN_NOTE_ID',noteText:'HIDDEN_NOTE_BODY',taskId:'HIDDEN_TASK_ID'},
+      {...m('malformed-result','assistant','9876\n',3),source:'verified-note-lookup',privateNoteTask:true},
+      {...m('ordinary-result','assistant','5678',4),source:'agent',privateNoteTask:true},
+    ];
+    localStorage.setItem('manus-transcript-store', JSON.stringify(messages));
     Object.defineProperty(window, 'manusExportCopies', { value:copied });
     Object.defineProperty(navigator, 'clipboard', {
       configurable:true,
       value:{writeText:async (text: string) => { copied.push(text); }},
     });
-  });
+  }, {includeProvenance: info.title.includes('verified local note provenance')});
   await page.goto(url);
 });
 
@@ -44,9 +64,12 @@ async function download(page: Page, format: string, title = 'Selected <Notes>') 
   await dialog.getByLabel('Format', { exact: true }).selectOption(format);
   const preview = await dialog.locator('pre').innerText();
   const result = page.waitForEvent('download');
-  await dialog.getByRole('button', { name: /save to disk/i }).click();
+  await dialog.getByRole('button', { name: 'Request download', exact: true }).click();
   const file = await result;
   expect(await file.failure()).toBeNull();
+  await expect(dialog.getByRole('status')).toContainText('Download requested.');
+  await expect(dialog.getByRole('status')).toContainText('cannot confirm the file was saved');
+  await dialog.getByRole('button', {name:'Done', exact:true}).click();
   await expect(dialog).toBeHidden();
   return { data: await readFile((await file.path())!), filename: file.suggestedFilename(), preview };
 }
@@ -117,4 +140,74 @@ test('workspace, command palette and operations export the same selected redacte
   verifyChat(data);
   expect(Object.keys(JSON.parse(data))).toEqual(['format','session','messages']);
   expect(result.suggestedFilename()).toBe('Manus-Selected _Notes_.json');
+});
+
+test('large PDF is blocked, complete text-format download remains available', async ({page}) => {
+  const dialog = await openExport(page, 'Large notes');
+  await dialog.getByLabel('Format', {exact:true}).selectOption('pdf');
+  await expect(dialog.getByRole('alert')).toContainText('PDF text exceeds 128 KiB');
+  await expect(dialog.getByRole('button', {name:'Request download'})).toBeDisabled();
+  await dialog.getByLabel('Format', {exact:true}).selectOption('json');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(dialog.getByText(/Showing only the first 32,768/)).toBeVisible();
+  expect((await dialog.locator('pre').innerText()).length).toBeLessThanOrEqual(32_768);
+  const result = page.waitForEvent('download');
+  await dialog.getByRole('button',{name:'Request download'}).click();
+  const file = await result;
+  const transcript = JSON.parse(await readFile((await file.path())!, 'utf8'));
+  expect(transcript.messages[0].content).toBe('🌳'.repeat(35_000));
+  await expect(dialog.getByRole('status')).toContainText('Download requested.');
+});
+
+test('oversized PDF page count fails without downloading a partial file', async ({page}) => {
+  test.setTimeout(60_000);
+  const dialog = await openExport(page, 'Many pages');
+  await dialog.getByLabel('Format', {exact:true}).selectOption('pdf');
+  let downloads = 0; page.on('download',()=> downloads++);
+  await dialog.getByRole('button',{name:'Request download'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('PDF would exceed 32 pages', {timeout:40_000});
+  expect(downloads).toBe(0);
+  await expect(dialog.getByRole('button',{name:'Request download'})).toBeEnabled();
+  await dialog.getByLabel('Format',{exact:true}).selectOption('csv');
+  const requested = page.waitForEvent('download');
+  await dialog.getByRole('button',{name:'Request download'}).click();
+  const file = await requested;
+  expect(await file.failure()).toBeNull();
+  expect(downloads).toBe(1);
+});
+
+test('cancel closes active PDF preparation without issuing a download', async ({page}) => {
+  const dialog = await openExport(page, 'Cancel PDF');
+  await dialog.getByLabel('Format', {exact:true}).selectOption('pdf');
+  let downloads = 0; page.on('download',()=> downloads++);
+  await dialog.getByRole('button',{name:'Request download'}).click();
+  await dialog.getByRole('button',{name:'Cancel preparation'}).click();
+  await expect(dialog).toBeHidden();
+  await page.waitForTimeout(250);
+  expect(downloads).toBe(0);
+  // The underlying session controls can be used again immediately.
+  await expect(await openExport(page, 'Selected <Notes>')).toBeVisible();
+});
+
+test('verified local note provenance appears only for the valid visible result, with no hidden note inputs', async ({page}) => {
+  const label='Verified local note lookup (not model-generated)';
+  const hidden=/HIDDEN_NOTE_TITLE|HIDDEN_NOTE_ID|HIDDEN_NOTE_BODY|HIDDEN_TASK_ID|privateNoteTask|OTHER_SESSION_ONLY/;
+  const dialog=await openExport(page,'Note provenance fixture');
+  await expect(dialog.getByText(/no hidden note fields are added/)).toBeVisible();
+  const markdown=await dialog.locator('pre[aria-label="Export preview"]').innerText();
+  expect(markdown.split(label)).toHaveLength(2);
+  expect(markdown).not.toMatch(hidden);
+  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();
+  const json=await download(page,'json','Note provenance fixture');
+  expect(json.data.toString()).not.toMatch(hidden);
+  const messages=JSON.parse(json.data.toString()).messages;
+  expect(messages.filter((m:{source?:string})=>!!m.source)).toEqual([
+    {role:'assistant',timestamp:'2025-05-05T16:00:00.002Z',content:'001234',source:'verified-note-lookup'},
+  ]);
+  const csv=await download(page,'csv','Note provenance fixture');
+  const output=csv.data.toString();
+  expect(output).not.toMatch(hidden);
+  expect(output.split(label)).toHaveLength(2);
+  expect(output).toContain('"session_id","session_title","role","timestamp","message","source"');
+  expect(output).toContain('"assistant","2025-05-05T16:00:00.002Z","001234","'+label+'"');
 });
