@@ -312,7 +312,7 @@ try {
   Press (Button $window 'Manage Endpoints')
   [void](Element $window 'Ollama Local API access point' ([Windows.Automation.ControlType]::Edit) 'editable local endpoint')
   Press (Button $window 'Save Ollama Local access point')
-  [void](Element $window 'Saved access point.' ([Windows.Automation.ControlType]::Text) 'local access point saved without credential')
+  [void](Element $window 'Saved access point: http://localhost:11434' ([Windows.Automation.ControlType]::Text) 'local access point saved without credential')
   Passed 'Manage Endpoints opens working editor and saves local access point without key'
   if ($env:MANUS_NATIVE_WINDOWS_WORKSPACE -eq 'true') {
     # Only an explicitly selected owned draft gate runs this experimental suite.

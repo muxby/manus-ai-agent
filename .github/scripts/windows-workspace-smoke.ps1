@@ -227,7 +227,7 @@ try {
   Edit 'Ollama Local API access point' 'http://127.0.0.1:11434'
   Phase 'keyless-loopback-endpoint-save'
   Push 'Save Ollama Local access point'
-  See 'Saved access point.'
+  See 'Saved access point: http://127.0.0.1:11434'
   Phase 'keyless-loopback-ai-models'
   Push 'AI Models'
   Phase 'keyless-loopback-rendered-endpoint'
@@ -324,6 +324,10 @@ try {
   try {
     $report.discovery_ui=[ordered]@{
       expected_endpoint=@(Find-Visible 'Access point: http://127.0.0.1:11434' $ct::Text).Count -gt 0;
+      expected_endpoint_in_tree=@($window.FindAll($scope::Descendants,[Windows.Automation.PropertyCondition]::new($ae::NameProperty,'Access point: http://127.0.0.1:11434'))).Count -gt 0;
+      default_endpoint_visible=@(Find-Visible 'Access point: http://localhost:11434' $ct::Text).Count -gt 0;
+      local_discovery_visible=@(Find-Visible 'Find Ollama models' $ct::Button).Count -gt 0;
+      saved_expected_endpoint=@(Find-Visible 'Saved access point: http://127.0.0.1:11434' $ct::Text).Count -gt 0;
       service_unreachable=@(Find-Visible 'Could not reach Ollama at http://127.0.0.1:11434.' $ct::Text $true).Count -gt 0;
       model_found=@(Find-Visible 'Found 1 local model(s).' $ct::Text).Count -gt 0
     }

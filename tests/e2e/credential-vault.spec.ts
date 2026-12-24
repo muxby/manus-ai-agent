@@ -14,5 +14,5 @@ test('ordinary browser never solicits a key or pretends to use the OS keychain; 
   await expect(page.getByText('Key saved',{exact:true})).toHaveCount(0);
   await page.getByRole('textbox',{name:'Ollama Local API access point'}).fill('http://127.0.0.1:12345/');
   await page.getByRole('button',{name:'Save Ollama Local access point'}).click();
-  await expect(page.getByRole('status').filter({hasText:'Saved access point.'})).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'Saved access point: http://127.0.0.1:12345'})).toBeVisible();
 });

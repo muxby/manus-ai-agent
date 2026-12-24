@@ -71,13 +71,22 @@ test('local setup surfaces connection errors and Manage Endpoints preserves a cu
   await expect(page.getByText('API Keys & Access Points', {exact: true})).toBeVisible();
   const local = page.getByRole('textbox', {name: 'Ollama Local API access point'});
   const save = page.getByRole('button', {name: 'Save Ollama Local access point'});
+  await save.click();
+  await expect(page.getByRole('status').filter({hasText:'Saved access point: http://localhost:11434'})).toBeVisible();
   await local.fill('https://other-service.invalid');
+  await expect(page.getByRole('status').filter({hasText:'Saved access point:'})).toHaveCount(0);
   await save.click();
   await expect(page.getByRole('status').filter({hasText: /Ollama requires a loopback URL/})).toBeVisible();
   await local.fill('http://127.0.0.1:12011/');
   await save.click();
-  await expect(page.getByRole('status').filter({hasText: 'Saved access point.'})).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText: 'Saved access point: http://127.0.0.1:12011'})).toBeVisible();
+  // The editor's last row is far down the settings viewport. Returning to
+  // AI Models must reveal the actual configured endpoint before any scan.
+  await expect.poll(() => page.locator('#settings-content-area').evaluate(el => el.scrollTop)).toBeGreaterThan(0);
   await page.getByRole('button', {name: 'AI Models', exact: true}).click();
+  await expect(page.getByText('Access point: http://127.0.0.1:12011', {exact:true})).toBeInViewport();
+  await expect(scan).toBeInViewport();
+  await expect.poll(() => page.locator('#settings-content-area').evaluate(el => el.scrollTop)).toBe(0);
   await scan.click();
   await page.getByRole('combobox', {name: 'Choose a local Ollama model'}).selectOption('qwen2.5:1.5b');
   await expect(page.getByText('Primary model: qwen2.5:1.5b (local, no API key)')).toBeVisible();

@@ -1,7 +1,7 @@
 
 
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Settings as SettingsIcon, Cpu, Key, Shield, Database, Keyboard,
   Info, ArrowLeft, Search, Server, Activity, Rocket, CheckCircle2,
@@ -151,6 +151,14 @@ function getInitialCategory(): SettingsCategory {
 export const SettingsView: React.FC = () => {
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>(getInitialCategory);
   const [searchQuery, setSearchQuery] = useState('');
+  const contentRef = useRef<HTMLDivElement>(null);
+  const hasSearch = searchQuery.length > 0;
+  // Each category is a separate page. Do not carry the scroll position of a
+  // deep endpoint or preferences row into the next category. Reset after the
+  // new content commits, before painting or accessibility navigation.
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [activeCategory, hasSearch]);
   const { setView } = useAgentStore();
 
   const categories = [
@@ -227,7 +235,7 @@ export const SettingsView: React.FC = () => {
         </div>
 
         {/* Content Area */}
-        <div className="flex-1 overflow-y-auto bg-bg-primary relative" id="settings-content-area">
+        <div className="flex-1 overflow-y-auto bg-bg-primary relative" id="settings-content-area" ref={contentRef}>
           <div className="max-w-4xl mx-auto py-8 px-8 flex flex-col gap-12 pb-32">
             {/* If querying, we show all sections but filter inside them or dim non-matches. If not, just one. */}
             {(!searchQuery || searchQuery.length > 0) && (

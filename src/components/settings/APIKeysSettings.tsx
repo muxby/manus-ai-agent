@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import {
   KeyRound,
@@ -115,6 +115,7 @@ const APIKeyRow: React.FC<{
   const [accessPointVal, setAccessPointVal] = useState(
     providerAccessPoints[config.provider] || config.defaultAccessPoint
   );
+  const endpointRef = useRef<HTMLInputElement>(null);
   const [show, setShow] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -124,16 +125,25 @@ const APIKeyRow: React.FC<{
     setAccessPointVal(providerAccessPoints[config.provider] || config.defaultAccessPoint);
   }, [config.defaultAccessPoint, config.provider, providerAccessPoints]);
 
+  const editEndpoint = (event: React.FormEvent<HTMLInputElement>) => {
+    setAccessPointVal(event.currentTarget.value);
+    setStatusMsg(null);
+  };
+
   const handleSave = async () => {
-    if (!inputVal.trim() && !accessPointVal.trim()) return;
+    // Save the actual editable field; assistive native text entry can dispatch
+    // input before React's change handling. Never reuse a stale saved value.
+    const draft = endpointRef.current?.value ?? accessPointVal;
+    if (!inputVal.trim() && !draft.trim()) return;
     setSaving(true);
     setStatusMsg(null);
     try {
-      const accessPoint = providerAccessPoint(accessPointVal, config.provider);
+      const accessPoint = providerAccessPoint(draft, config.provider);
       const key = config.noKey ? '' : inputVal.trim();
       if (key) await setApiKey(config.provider, key);
       setProviderAccessPoint(config.provider, accessPoint);
-      setStatusMsg(key ? 'Saved key and access point.' : 'Saved access point.');
+      setAccessPointVal(accessPoint || config.defaultAccessPoint);
+      setStatusMsg(config.noKey ? `Saved access point: ${accessPoint}` : key ? 'Saved key and access point.' : 'Saved access point.');
       setInputVal('');
       setShow(false);
     } catch (error: any) {
@@ -191,8 +201,10 @@ const APIKeyRow: React.FC<{
             autoComplete="off"
             spellCheck={false}
             placeholder={config.defaultAccessPoint}
+            ref={endpointRef}
             value={accessPointVal}
-            onChange={(event) => setAccessPointVal(event.target.value)}
+            onInput={editEndpoint}
+            onChange={editEndpoint}
             className="w-full bg-bg-tertiary border border-border-subtle focus:border-accent-purple/40 outline-none rounded-lg py-1.5 px-3 text-sm text-text-primary transition-all font-mono placeholder:text-text-tertiary"
           />
         </div>
