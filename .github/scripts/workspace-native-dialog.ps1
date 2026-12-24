@@ -40,6 +40,12 @@ $diag = [ordered]@{action=$Action; status='running'; phase='initialize'; main_ve
     field_selected_filename_name=$false; field_selected_filename_relation=$false; field_selected_filename_host=$false;
     item_candidates=0; item_pattern_available=$false; item_identity_exact=$false; item_selected=$false;
     item_container_observable=$false; item_container_single_selection=$false; item_parent_fixture_exact=$false;
+    folder_commit_dialog_exact=$false; folder_commit_idok_present=$false; folder_commit_unique_direct_idok=$false;
+    folder_commit_same_pid=$false; folder_commit_direct_child=$false; folder_commit_id_exact=$false;
+    folder_commit_button_class=$false; folder_commit_push_style=$false; folder_commit_visible_enabled=$false;
+    folder_commit_native_select_folder=$false; folder_commit_native_open=$false;
+    folder_commit_uia_exact=$false; folder_commit_uia_label_matches=$false; folder_commit_invoke_available=$false;
+    folder_commit_identity_exact=$false; folder_commit_label_stable=$false;
     button_candidates=0; button_actionable=$false; button_invoked=$false; dialog_dismissed=$false;
     confirmation_text_exact=$false; file_boundary_exact=$false; transient_unavailable=0}
 function Save-Probe { if ($EvidencePath) { $diag | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8 } }
@@ -404,6 +410,74 @@ try {
         $diag.item_selected=$true
         $true
     }
+    function Find-OwnedFolderCommit($Dialog) {
+        # A Common Item Dialog can expose Open rather than Select Folder in
+        # accessibility. Do not search another label or click an arbitrary
+        # visible control; bind UIA directly to standard IDOK in this exact
+        # foreground owned HWND, and require matching native/UIA semantics.
+        foreach ($flag in @('folder_commit_uia_exact','folder_commit_uia_label_matches','folder_commit_invoke_available','button_actionable')) {
+            $diag[$flag]=$false
+        }
+        $probe=[ManusOwnedDialogProbe]::ProbeFolderCommit($mainHwnd,[uint32]$OwnerPid,[IntPtr]$Dialog.Current.NativeWindowHandle)
+        $diag.folder_commit_dialog_exact=[bool]$probe.DialogExact
+        $diag.folder_commit_idok_present=[bool]$probe.IdokPresent
+        $diag.folder_commit_unique_direct_idok=[bool]$probe.UniqueDirectIdok
+        $diag.folder_commit_same_pid=[bool]$probe.SameOwnerProcess
+        $diag.folder_commit_direct_child=[bool]$probe.DirectChild
+        $diag.folder_commit_id_exact=[bool]$probe.ExactControlId
+        $diag.folder_commit_button_class=[bool]$probe.StandardButtonClass
+        $diag.folder_commit_push_style=[bool]$probe.PushButtonStyle
+        $diag.folder_commit_visible_enabled=[bool]$probe.VisibleEnabled
+        $diag.folder_commit_native_select_folder=$probe.LabelKind -eq 1
+        $diag.folder_commit_native_open=$probe.LabelKind -eq 2
+        $diag.button_candidates=[int]$probe.DirectIdokCount
+        if (!$probe.Verified -or $probe.Match -eq [IntPtr]::Zero) { return }
+        $button=[Windows.Automation.AutomationElement]::FromHandle($probe.Match)
+        $info=$button.Current
+        $diag.folder_commit_uia_exact=$info.ProcessId -eq $OwnerPid -and
+            [IntPtr]$info.NativeWindowHandle -eq $probe.Match -and $info.ControlType -eq $ct::Button -and
+            !$info.IsOffscreen -and $info.IsEnabled
+        if (!$diag.folder_commit_uia_exact) { return }
+        $label=[ManusOwnedDialogProbe]::FolderCommitLabel($info.Name)
+        $diag.folder_commit_uia_label_matches=$label -ne 0 -and $label -eq $probe.LabelKind
+        if (!$diag.folder_commit_uia_label_matches) { return }
+        $invoke=$null
+        if ($button.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
+            $diag.folder_commit_invoke_available=$true
+            $diag.button_actionable=$true
+            $button
+        }
+    }
+    function Invoke-OwnedFolderCommit($Dialog) {
+        Stage 'wait-exact-folder-commit'
+        $button=Wait-Control { Assert-Dialog $Dialog $pick; Find-OwnedFolderCommit $Dialog }
+        $key=Runtime-Key $button
+        $handle=[IntPtr]$button.Current.NativeWindowHandle
+        $initialSelectFolder=$diag.folder_commit_native_select_folder
+        $initialOpen=$diag.folder_commit_native_open
+        Stage 'invoke-exact-folder-commit'
+        Assert-Dialog $Dialog $pick
+        Assert-SyntheticBrowseParent
+        if (!(Test-ExactSelectedItem $Dialog)) { throw 'Exact selected folder item changed before confirmation.' }
+        # Rebind the actual native IDOK after verifying selected child and
+        # sole observable container selection. A different HWND, UIA identity,
+        # label, owner or disabled/unavailable control is never invoked.
+        Assert-Dialog $Dialog $pick
+        $current=Find-OwnedFolderCommit $Dialog
+        $diag.folder_commit_identity_exact=$current -and
+            [IntPtr]$current.Current.NativeWindowHandle -eq $handle -and (Runtime-Key $current) -ceq $key
+        $diag.folder_commit_label_stable=$diag.folder_commit_native_select_folder -eq $initialSelectFolder -and
+            $diag.folder_commit_native_open -eq $initialOpen
+        if (!$diag.folder_commit_identity_exact -or !$diag.folder_commit_label_stable) { throw 'Exact IDOK folder commit changed before action.' }
+        $current.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $diag.button_invoked=$true
+        Stage 'wait-native-dismissal'
+        [void](Wait-Control {
+            $native=Inspect-Native $pick
+            if ($native.ExactVisibleMatches -eq 0 -and $native.OwnedVisibleDialog -eq 0) { $true }
+        })
+        $diag.dialog_dismissed=$true
+    }
     function Test-ConfirmationText($Dialog) {
         $textNodes = $Dialog.FindAll($scope::Descendants, (Condition $ae::ControlTypeProperty $ct::Text))
         foreach ($node in $textNodes) {
@@ -438,6 +512,7 @@ try {
         $diag.file_boundary_exact = $true
     }
     function Invoke-OwnedButton($Dialog,[string]$Title,[string]$Name) {
+        if ($Action -eq 'pick-from-start') { throw 'Output folder commit requires the verified native IDOK route.' }
         Stage 'wait-exact-button'
         $condition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
             (Condition $ae::NameProperty $Name), (Condition $ae::ControlTypeProperty $ct::Button),
@@ -459,10 +534,7 @@ try {
         # Recheck the actual field or the complete native consent content and
         # physical file state at the action boundary; no prior UI snapshot is
         # sufficient to authorize a different action.
-        if ($Action -eq 'pick-from-start') {
-            Assert-SyntheticBrowseParent
-            if (!(Test-ExactSelectedItem $Dialog)) { throw 'Exact selected folder item changed before confirmation.' }
-        } elseif ($Action -in @('pick','pick-read')) {
+        if ($Action -in @('pick','pick-read')) {
             $current = Find-PathEdit $Dialog
             $diag.field_value_exact = $current -and [string]::Equals($current.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value,$Target,$cmp)
             if (!$diag.field_value_exact) { throw 'Exact folder field changed before selection.' }
@@ -514,7 +586,7 @@ try {
         $current.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Stage 'verify-exact-folder-item'
         [void](Wait-Control { Assert-Dialog $dialog $pick; if (Test-ExactSelectedItem $dialog) { $true } })
-        Invoke-OwnedButton $dialog $pick 'Select Folder'
+        Invoke-OwnedFolderCommit $dialog
         $diag.status='passed'; Stage 'complete'; exit 0
     }
     if ($Action -in @('pick','pick-read')) {

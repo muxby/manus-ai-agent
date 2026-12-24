@@ -105,6 +105,8 @@ jobs:
             if ($issues) { throw "PowerShell syntax error in $file" }
           }
           Add-Type -Path (Resolve-Path -LiteralPath '.github/scripts/windows-owned-dialog.cs').Path
+          [ManusOwnedDialogProbe]::AssertFolderCommitPolicy()
+          Write-Host 'Exact standard folder commit policy checks passed.'
       - name: Restore locked JS dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Compile and package without release signing credentials

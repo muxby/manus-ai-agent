@@ -208,7 +208,7 @@ function Read-DialogProbe {
     if ($raw.action -cne $script:dialogAction -or $raw.status -cnotin @('running','passed','not-verified') -or
         $raw.phase -cnotin @('initialize','load-native-probe','verify-original-main','validate-synthetic-target','wait-native-dialog',
           'wait-exact-path-field','set-exact-path-field','verify-exact-path-field','wait-exact-button','invoke-exact-button',
-          'wait-exact-folder-item','select-exact-folder-item','verify-exact-folder-item',
+          'wait-exact-folder-item','select-exact-folder-item','verify-exact-folder-item','wait-exact-folder-commit','invoke-exact-folder-commit',
           'wait-native-dismissal','verify-exact-confirmation-text','verify-file-at-native-boundary','assert-no-owned-dialog','complete')) { return }
     $safe=[ordered]@{action=$script:dialogAction; status=[string]$raw.status; phase=[string]$raw.phase}
     foreach ($flag in @('main_verified','native_dialog_verified','native_foreground_exact','uia_root_exact','uia_title_exact',
@@ -216,7 +216,10 @@ function Read-DialogProbe {
         'field_selected_folder_relation','field_selected_combo_value','field_selected_filename_name',
         'field_selected_filename_relation','field_selected_filename_host','button_actionable','button_invoked','dialog_dismissed',
         'item_pattern_available','item_identity_exact','item_selected','item_container_observable','item_container_single_selection','item_parent_fixture_exact',
-        'confirmation_text_exact','file_boundary_exact')) { $safe[$flag]=$raw.$flag -is [bool] -and $raw.$flag }
+        'folder_commit_dialog_exact','folder_commit_idok_present','folder_commit_unique_direct_idok','folder_commit_same_pid',
+        'folder_commit_direct_child','folder_commit_id_exact','folder_commit_button_class','folder_commit_push_style','folder_commit_visible_enabled',
+        'folder_commit_native_select_folder','folder_commit_native_open','folder_commit_uia_exact','folder_commit_uia_label_matches',
+        'folder_commit_invoke_available','folder_commit_identity_exact','folder_commit_label_stable','confirmation_text_exact','file_boundary_exact')) { $safe[$flag]=$raw.$flag -is [bool] -and $raw.$flag }
     foreach ($count in @('field_anchors','field_candidates','field_owned_edit_controls','field_owned_combo_controls',
         'field_folder_text_labels','field_filename_text_labels','field_named_folder_anchors','field_related_folder_anchors',
         'field_named_filename_anchors','field_related_filename_anchors','field_exact_host_anchors','field_host_child_edits',
@@ -249,6 +252,14 @@ function Finish-OwnedDialog {
           !$probe.item_identity_exact -or !$probe.item_selected -or
           ($probe.item_container_observable -and !$probe.item_container_single_selection)) {
         throw 'Exact native selected child folder evidence incomplete.'
+      }
+      if ($probe.button_candidates -ne 1 -or !$probe.folder_commit_dialog_exact -or !$probe.folder_commit_idok_present -or
+          !$probe.folder_commit_unique_direct_idok -or !$probe.folder_commit_same_pid -or !$probe.folder_commit_direct_child -or
+          !$probe.folder_commit_id_exact -or !$probe.folder_commit_button_class -or !$probe.folder_commit_push_style -or
+          !$probe.folder_commit_visible_enabled -or ($probe.folder_commit_native_select_folder -eq $probe.folder_commit_native_open) -or
+          !$probe.folder_commit_uia_exact -or !$probe.folder_commit_uia_label_matches -or !$probe.folder_commit_invoke_available -or
+          !$probe.folder_commit_identity_exact -or !$probe.folder_commit_label_stable) {
+        throw 'Exact standard owned folder commit evidence incomplete.'
       }
     } elseif ($script:dialogAction -in @('pick','pick-read')) {
       if (!$probe.field_actionable -or !$probe.field_value_exact -or $probe.field_candidates -ne 1 -or
