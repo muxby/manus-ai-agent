@@ -19,7 +19,7 @@ import { WebSearchTool, FetchDocumentTool, KnowledgeSearchTool } from './knowled
 import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool, TextHashTool, TextDiffTool, WordCountTool, SlugifyTool, TextTruncateTool, DetectLanguageTool, HtmlToTextTool, NumberBaseConvertTool, CronNextFireTool, ColorConvertTool, UrlParseTool, UrlShortenTool, FileHashTool, ReadFileLinesTool, JsonSchemaValidateTool, GenerateRandomIntTool, GenerateRandomFloatTool } from './utilities';
 import { getWorkspace, workspaceTools, ReadWorkspaceLinesTool, prepareWorkspaceLines, workspaceLinesCurrent, readApprovedWorkspaceLines } from './workspace';
 import { commitNewText, CreateWorkspaceTextTool, getOutputFolder, newTextProposal, outputTarget } from './workspace/output';
-import { attachmentRecipient, attachmentUnavailable, findAttachment, readApprovedAttachment, ReadAttachmentTool } from './attachments';
+import { attachmentRecipient, attachmentUnavailable, findAttachment, isHtmlAttachment, readApprovedAttachment, ReadAttachmentTool } from './attachments';
 import { LOOPBACK_READ_DISCLOSURE } from './loopbackReadDisclosure';
 import { findMemoryNote, memoryNoteRecipient, memoryNoteUnavailable, readApprovedMemoryNote, ReadMemoryNoteTool } from './memoryNotes';
 import { toolDiscovery } from './ToolDiscoveryService';
@@ -298,8 +298,11 @@ export class ToolRegistry {
           context.signal, true, {kind:'note',content:note.text});
       } else if (attachment && attachmentDestination) {
         if (attachment !== findAttachment(input, context) || attachmentDestination !== attachmentRecipient(context)) throw Error(attachmentUnavailable);
-        isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
-          `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE}`,
+        const html=isHtmlAttachment(attachment);
+        isGranted = await permissionManager.checkPermission(tool.name, html?'attachment:html-extract':'attachment:read',
+          html
+            ? `read and extract plain text from “${attachment.name}” inside Manus. No markup or extracted text is sent by this approval. The extracted text requires a separate preview and transfer approval.`
+            : `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE}`,
           context.signal, true);
       } else if (outputFolder && proposal && workspaceDestination) {
         const producer = `${workspaceDestination.provider}/${workspaceDestination.model} (${workspaceDestination.endpoint})`;
@@ -356,7 +359,12 @@ export class ToolRegistry {
         : note && noteRecipient
           ? readApprovedMemoryNote(note, input, context, noteRecipient)
         : attachment && attachmentDestination
-          ? await readApprovedAttachment(attachment,input,context,attachmentDestination)
+          ? await readApprovedAttachment(attachment,input,context,attachmentDestination,
+              isHtmlAttachment(attachment) ? text => permissionManager.checkPermission(
+                tool.name,'attachment:html-transfer',
+                `send only the extracted text shown below from “${attachment.name}” to ${attachmentDestination}. This is a lexical extraction, not browser rendering; the text may include content hidden by styling. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE} Allow once only.`,
+                context.signal,true,{kind:'attachment',content:text},
+              ) : undefined)
           : outputFolder && proposal
             ? await commitNewText(outputFolder, proposal, context)
             : await tool.execute(input, context);

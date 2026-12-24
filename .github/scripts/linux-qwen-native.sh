@@ -8,13 +8,14 @@ report="$repo/native-smoke-evidence/linux-qwen.json"
 team_report="$repo/native-smoke-evidence/linux-qwen-team.json"
 note_report="$repo/native-smoke-evidence/linux-qwen-notes.json"
 lookup_report="$repo/native-smoke-evidence/linux-qwen-note-lookup.json"
+html_report="$repo/native-smoke-evidence/linux-qwen-html.json"
 mkdir -p "$(dirname "$report")" "$w/home" "$w/model" "$w/runtime" "$w/xdg"
 chmod 700 "$w/home" "$w/xdg"
 sha="$(git rev-parse HEAD)"
 # Separate artifact-free strict public opened-only independent source lane.
 public_open=false
 if [[ -n "${MANUS_PUBLIC_OPEN_VERIFIED_SHA:-}" || -n "${MANUS_PUBLIC_OPEN_VERIFIED_PR:-}" ]] ||
-   { [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e '.pull_request.head.ref == "manus-sprint-native-nonhtml-20261224-artifact-free"' "$GITHUB_EVENT_PATH" >/dev/null; }; then
+   { [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e '.pull_request.head.ref == "manus-sprint-native-html-20261224-diagnostic"' "$GITHUB_EVENT_PATH" >/dev/null; }; then
   python3 -B .github/scripts/public_native_open_scope.py --verify
   public_open=true
 fi
@@ -33,8 +34,13 @@ notes=${MANUS_NATIVE_QWEN_NOTES:-false}
 lookup=${MANUS_NATIVE_QWEN_LOOKUP:-false}
 [[ "$notes" == true || "$notes" == false ]]
 [[ "$lookup" == true || "$lookup" == false ]]
-if [[ "$public_open" == true && ( "$team" != true || "$notes" != true || "$lookup" != true ) ]]; then
-  echo 'Artifact-free independent native acceptance requires every genuine available model suite.' >&2; exit 1
+html=${MANUS_NATIVE_QWEN_HTML:-false}
+[[ "$html" == true || "$html" == false ]]
+if [[ "$public_open" == true && ( "$team" != true || "$notes" != true || "$lookup" != true || "$html" != true ) ]]; then
+  echo 'Artifact-free diagnostic native acceptance requires every genuine model suite.' >&2; exit 1
+fi
+if [[ "$html" == true && "$public_open" != true ]]; then
+  echo 'Native HTML acceptance refused: only the exact new public opened receipt is permitted.' >&2; exit 1
 fi
 note_event=false
 if [[ "$public_open" == true ]] || { [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && jq -e --arg sha "$sha" '(((.action == "opened" or .action == "synchronize") and .repository.full_name == "muxby/manus-ai-agent" and .pull_request.number == 27 and .pull_request.head.ref == "manus-sprint-native-note-qwen-v2-20261224" and .pull_request.draft == true and .pull_request.base.ref == "main" and (.repository.id | type == "number" and . > 0) and .pull_request.head.repo.id == .repository.id and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))) or (.action == "opened" and .repository.full_name == "muxby/manus-ai-agent" and (.repository.id | if type == "number" then (. > 0 and . == floor) else false end) and (.pull_request.number | if type == "number" then (. > 0 and . == floor) else false end) and .pull_request.draft == true and .pull_request.base.ref == "main" and (.pull_request.head.ref == "manus-sprint-next-cycle-20261224-01" or .pull_request.head.ref == "manus-sprint-next-cycle-20261224-02") and .pull_request.head.repo.id == .repository.id and .pull_request.base.repo.id == .repository.id and .pull_request.head.repo.full_name == .repository.full_name and .pull_request.base.repo.full_name == .repository.full_name and .pull_request.head.sha == $sha and ($sha | test("^[0-9a-f]{40}$"))))' "$GITHUB_EVENT_PATH" >/dev/null; }; then
@@ -49,6 +55,9 @@ if [[ "$notes" == true || "$lookup" == true || "$note_event" == true ]]; then
   fi
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[]}' > "$note_report"
   jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[],result_kind:"app-verified-local-lookup-not-model-report"}' > "$lookup_report"
+fi
+if [[ "$html" == true ]]; then
+  jq -n --arg sha "$sha" '{source_commit:$sha,status:"not-run",stage:"waiting-for-pinned-native-preflight",checks:[],selection_method:"standard WebDriver native WebView file input; not OS-picker proof"}' > "$html_report"
 fi
 stage() { jq --arg s "$1" '.stage=$s' "$report" > "$w/report" && mv "$w/report" "$report"; }
 stop_stage_server() { if [[ -n "${server_pid:-}" ]]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" || true; server_pid=; fi; }
@@ -72,6 +81,7 @@ stamp_package "$report"
 if [[ "$team" == true ]]; then stamp_package "$team_report"; fi
 if [[ "$notes" == true ]]; then stamp_package "$note_report"; fi
 if [[ "$lookup" == true ]]; then stamp_package "$lookup_report"; fi
+if [[ "$html" == true ]]; then stamp_package "$html_report"; fi
 
 stage provider-download
 # Official version-qualified CPU-capable binary; no install script or GPU libraries needed.
@@ -127,4 +137,8 @@ notes_rc=0
 if [[ "$notes" == true ]]; then
   run_suite notes "$note_report" || notes_rc=$?
 fi
-if ((core_rc != 0 || team_rc != 0 || notes_rc != 0 || lookup_rc != 0)); then exit 1; fi
+html_rc=0
+if [[ "$html" == true ]]; then
+  run_suite html-attachment "$html_report" || html_rc=$?
+fi
+if ((core_rc != 0 || team_rc != 0 || notes_rc != 0 || lookup_rc != 0 || html_rc != 0)); then exit 1; fi

@@ -6,7 +6,7 @@ import re
 import subprocess
 import unittest
 import tempfile
-from public_native_open_scope import REPO, REPO_ID, BRANCH, exact_public_open, verify_environment, exact_reviewed_source, REVIEWED_SOURCE_OBJECTS, FORBIDDEN_SOURCE_PATHS, exact_reviewed_root, pristine_scripts
+from public_native_open_scope import REPO, REPO_ID, BRANCH, exact_public_open, verify_environment, exact_reviewed_source, exact_reviewed_root, REVIEWED_SOURCE_OBJECTS, pristine_scripts
 from test_pr32_native_guards import actions, folded
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -83,10 +83,11 @@ class PublicOpenScope(unittest.TestCase):
     def test_all_legacy_artifact_jobs_exclude_new_head_and_dispatch_ref(self):
         for file,job in [('native-packages.yml','package'),('windows-native-vault.yml','windows-vault'),('windows-native-window-preview.yml','native-preview'),('windows-native-check.yml','build'),('offline-regression.yml','regressions'),('offline-regression.yml','browser-smoke')]:
             source=(ROOT/'.github/workflows'/file).read_text();expr=folded(source,'  '+job+':')
-            for branch in (BRANCH,'manus-sprint-native-html-20261224-artifact-free'):
+            for branch in (BRANCH,'manus-sprint-native-html-20261224-artifact-free','manus-sprint-native-nonhtml-20261224-artifact-free'):
                 for action in ('opened','synchronize','reopened','ready_for_review'):
                     e=changed(event(),'action',action);e['pull_request']['head']['ref']=branch;e['repository']['private']=True
-                    self.assertFalse(actions(expr,e,'Windows'))
+                    for result in ('success','skipped'):
+                        self.assertFalse(actions(expr,e,'Windows',needs_result=result,verified_sha=SHA))
                 for method in ('workflow_dispatch','push'):
                     e=changed(event(),'repository.private',True)
                     self.assertFalse(actions(expr,e,'Windows',event_name=method,github_ref='refs/heads/'+branch))
@@ -113,30 +114,44 @@ class PublicOpenScope(unittest.TestCase):
             helper.unlink();self.assertFalse(pristine_scripts(repo));helper.write_text('synthetic baseline\n')
             self.assertTrue(pristine_scripts(repo))
 
-    def test_exact_reviewed_nonhtml_product_and_native_harness_objects_only(self):
+    def test_exact_reviewed_full_html_source_and_five_suite_gate(self):
         manifest=dict(REVIEWED_SOURCE_OBJECTS)
         self.assertTrue(exact_reviewed_source(manifest.get))
-        for path in (".github/scripts/windows-vault-slot.cs",".github/scripts/workspace_native_cases.py",
-                     ".github/scripts/workspace_native_dialog.py",".github/scripts/test_macos_package_check.py",
-                     ".github/scripts/test_workflow_native_cases.py"):
-            self.assertIn(path,manifest)
         root={".github"}|{path for path in manifest if "/" not in path}
         self.assertTrue(exact_reviewed_root(root));self.assertFalse(exact_reviewed_root(root|{"new-build-script"}))
         for path in root:self.assertFalse(exact_reviewed_root(root-{path}))
         for path in manifest:
             mutated=dict(manifest);mutated[path]='f'*40;self.assertFalse(exact_reviewed_source(mutated.get),path)
             del mutated[path];self.assertFalse(exact_reviewed_source(mutated.get),path)
-        for path in FORBIDDEN_SOURCE_PATHS:
-            mutated=dict(manifest);mutated[path]='a'*40;self.assertFalse(exact_reviewed_source(mutated.get),path)
+        for path in ("src/agent-core/htmlVerbatimReport.ts",".github/scripts/linux_qwen_html.py",".github/scripts/test_linux_qwen_html.py"):
+            self.assertIn(path,manifest)
         workflow=(ROOT/'.github/workflows/native-public-synthetic-open.yml').read_text()
         qwen=(ROOT/'.github/scripts/linux-qwen-native.sh').read_text()
-        for source in (workflow,qwen):
-            self.assertNotIn('MANUS_NATIVE_QWEN_HTML',source)
-            self.assertNotIn('linux_qwen_html.py',source)
-            self.assertNotIn('test_linux_qwen_html.py',source)
         self.assertIn('public_native_open_scope.py --verify --pristine',workflow)
-        self.assertIn('MANUS_NATIVE_QWEN_TEAM=true MANUS_NATIVE_QWEN_NOTES=true MANUS_NATIVE_QWEN_LOOKUP=true',workflow)
-        self.assertFalse(exact_public_open(changed(event(),'pull_request.head.ref','manus-sprint-native-html-20261224-artifact-free'),SHA,97))
+        self.assertIn('MANUS_NATIVE_QWEN_TEAM=true MANUS_NATIVE_QWEN_NOTES=true MANUS_NATIVE_QWEN_LOOKUP=true MANUS_NATIVE_QWEN_HTML=true',workflow)
+        self.assertIn('MANUS_NATIVE_QWEN_HTML',qwen)
+        self.assertIn('test_linux_qwen_html.py',workflow)
+        for branch in ('manus-sprint-native-html-20261224-artifact-free','manus-sprint-native-nonhtml-20261224-artifact-free'):
+            self.assertFalse(exact_public_open(changed(event(),'pull_request.head.ref',branch),SHA,97))
+
+    def test_no_obsolete_private_branch03_or_pr35_extra_acceptance(self):
+        # Existing old main scope still admits its ordinary eligible private
+        # package builds; no new special branch03/PR35 model/vault/workflow
+        # gate or dedicated current-head precheck is allowed.
+        for path in ('.github/workflows/native-packages.yml','.github/workflows/windows-native-vault.yml',
+                     '.github/scripts/linux-qwen-native.sh','.github/scripts/linux-workflow-native.sh','.github/scripts/windows-vault-smoke.ps1'):
+            body=(ROOT/path).read_text()
+            self.assertNotIn('manus-sprint-next-cycle-20261224-03',body,path)
+            self.assertNotIn('MANUS_PR35_SYNC_VERIFIED_SHA',body,path)
+            self.assertNotIn('pr35_sync_current:',body,path)
+        old_package=(ROOT/'.github/workflows/native-packages.yml').read_text()
+        self.assertNotIn('MANUS_NATIVE_QWEN_HTML',old_package)
+        qwen=(ROOT/'.github/scripts/linux-qwen-native.sh').read_text()
+        self.assertIn('if [[ "$html" == true && "$public_open" != true ]]; then',qwen)
+        self.assertIn('"$team" != true || "$notes" != true || "$lookup" != true || "$html" != true',qwen)
+        workflow=(ROOT/'.github/scripts/linux-workflow-native.sh').read_text()
+        self.assertIn('python3 -B .github/scripts/public_native_open_scope.py --verify',workflow)
+        self.assertNotIn('workflow_dispatch',workflow)
 
     def test_all_legacy_native_jobs_refuse_public_or_missing_private_flag(self):
         cases=[('native-packages.yml','package','manus-sprint-next-cycle-20261224-02',34),

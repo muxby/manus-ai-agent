@@ -263,3 +263,127 @@ test('incompatible attachments cannot create a new task from Enter or preview; e
   expect(await composerRecords(page)).toEqual(before);
   expect(requests).toHaveLength(0);expect(blockedCloud).toEqual([]);
 });
+
+for(const allowTransfer of [true,false])test('HTML fragment attachment requires local extraction and exact plain-text transfer approval: '+allowTransfer,async({page})=>{
+  const endpoint='http://127.0.0.1:11989',name='fragment.html';
+  const html='<main><p>Visible &amp; text</p><img src="https://fixture.invalid/RAW_URL" alt="RAW_ATTRIBUTE"><script>RAW_SCRIPT</script><div hidden>REVIEW_HIDDEN_TEXT</div></main>';
+  const expected='Visible & text REVIEW_HIDDEN_TEXT';
+  const wire:Message[][]=[],resourceRequests:string[]=[];
+  await page.addInitScript(endpoint=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+    onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+    modelConfig:{provider:'ollama',model:'html-attachment-fixture',baseUrl:endpoint,maxTokens:256,temperature:0},
+    providerAccessPoints:{ollama:endpoint},
+  }})),endpoint);
+  await page.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===origin)return route.continue();
+    if(u.origin!==endpoint){if(u.hostname==='fixture.invalid')resourceRequests.push(u.pathname);return route.abort();}
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(req.method()==='GET'&&u.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'html-attachment-fixture'}]}});
+    if(req.method()!=='POST'||u.pathname!=='/api/chat')return route.abort();
+    const messages=req.postDataJSON().messages as Message[];
+    wire.push(messages);
+    const response=wire.length===1?'Action: Attachments.readText\nAction Input: '+JSON.stringify({name}):'Final Answer: '+expected;
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+      JSON.stringify({done:false,message:{content:response}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  await page.goto(app);
+  const picker=page.getByLabel('Attach text files',{exact:true});
+  await picker.setInputFiles({name:'unsupported.pdf',mimeType:'application/pdf',buffer:Buffer.from('synthetic-not-a-real-PDF')});
+  await expect(page.getByText(/PDF, Word, spreadsheets, images.*not supported/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'unsupported.pdf',exact:true})).toHaveCount(0);
+  await picker.setInputFiles({name,mimeType:'text/html',buffer:Buffer.from(html)});
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await editor.fill('Use Attachments.readText to read the attached HTML fragment.');
+  await editor.press('Enter');
+  const dialog=page.getByRole('dialog',{name:'Permission Required'});
+  await expect(dialog.getByText(/No markup or extracted text is sent by this approval/)).toBeVisible();
+  await expect(dialog.getByLabel('Exact extracted attachment text')).toHaveCount(0);
+  expect(wire).toHaveLength(1);
+  expect(JSON.stringify(wire[0])).not.toMatch(/RAW_URL|RAW_ATTRIBUTE|RAW_SCRIPT|REVIEW_HIDDEN_TEXT/);
+  await dialog.getByRole('button',{name:/^Allow once/}).click();
+  await expect(dialog.getByLabel('Exact extracted attachment text')).toHaveText(expected);
+  await expect(dialog.getByText(/hidden by styling/)).toBeVisible();
+  expect(wire).toHaveLength(1);expect(resourceRequests).toEqual([]);
+  if(allowTransfer){
+    await dialog.getByRole('button',{name:/^Allow once/}).click();
+    await expect(page.getByText(expected,{exact:true}).first()).toBeVisible();
+    expect(wire).toHaveLength(2);expect(wire[1].at(-1)?.content).toContain(expected);
+  }else{
+    await dialog.getByRole('button',{name:/^Deny/}).click();
+    await expect(page.getByText('Permission not granted for Attachments.readText. Local extraction completed inside Manus, but no extracted text was sent by this tool, and the task was stopped.',{exact:true}).first()).toBeVisible();
+    expect(wire).toHaveLength(1);
+  }
+  expect(JSON.stringify(wire)).not.toMatch(/RAW_URL|RAW_ATTRIBUTE|RAW_SCRIPT/);
+  expect(resourceRequests).toEqual([]);
+});
+
+for(const succeeds of [true,false])test('explicit HTML verbatim report uses genuine checked string result and one bounded repair: '+succeeds,async({page})=>{
+  const endpoint='http://127.0.0.1:11989',name='verbatim.html',link='https://fixture.invalid/LITERAL_LINK',fence='\x60\x60\x60fence\x60\x60\x60';
+  const expected='*literal* [link]('+link+') '+fence+' & "quote" e\u0301 🪐 <angle>',wrong='SYNTHETIC_WRONG_REPORT_84196',raw='SYNTHETIC_RAW_MARKUP_76412';
+  const html='<main><p>*literal* [link]('+link+') '+fence+' &amp; "quote" e\u0301 🪐 &lt;angle&gt;</p>'+
+    '<img src="https://fixture.invalid/'+raw+'"><script>'+raw+'</script></main>';
+  const requests:Array<{messages:Message[];format?:unknown}>=[],external:string[]=[];
+  await page.addInitScript(endpoint=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+    onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+    modelConfig:{provider:'ollama',model:'html-verbatim-fixture',baseUrl:endpoint,maxTokens:256,temperature:0},
+    providerAccessPoints:{ollama:endpoint},
+  }})),endpoint);
+  await page.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===origin)return route.continue();
+    if(u.origin!==endpoint){external.push(u.origin);return route.abort();}
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(req.method()==='GET'&&u.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'html-verbatim-fixture'}]}});
+    if(req.method()!=='POST'||u.pathname!=='/api/chat')return route.abort();
+    requests.push(req.postDataJSON());
+    const text=requests.length===1?'Action: Attachments.readText\nAction Input: '+JSON.stringify({name}):
+      requests.length===2||!succeeds?JSON.stringify(wrong):JSON.stringify(expected);
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+      JSON.stringify({done:false,message:{content:text}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  await page.goto(app);
+  await page.getByLabel('Attach text files',{exact:true}).setInputFiles({name,mimeType:'text/html',buffer:Buffer.from(html)});
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await editor.fill('Use Attachments.readText on the selected file '+name+'. Reply with only the exact extracted plain text.');
+  await editor.press('Enter');
+  const dialog=page.getByRole('dialog',{name:'Permission Required'});
+  await expect(dialog.getByText(/No markup or extracted text is sent by this approval/)).toBeVisible();
+  expect(requests).toHaveLength(1);
+  expect(JSON.stringify(requests[0])).not.toContain(expected);
+  await dialog.getByRole('button',{name:/^Allow once/}).click();
+  await expect(dialog.getByLabel('Exact extracted attachment text')).toHaveText(expected);
+  expect(await dialog.getByLabel('Exact extracted attachment text').textContent()).toBe(expected);
+  expect(requests).toHaveLength(1);
+  await dialog.getByRole('button',{name:/^Allow once/}).click();
+  if(succeeds){
+    const exact=page.getByLabel('Exact extracted-text report',{exact:true});
+    await expect(exact).toBeVisible();expect(await exact.textContent()).toBe(expected);
+    await expect(exact.locator('a,em,strong,code,pre')).toHaveCount(0);
+    await expect.poll(()=>page.evaluate(marker=>{
+      const state=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+      const rows=Object.values(state?.messagesBySession||{}).flat() as Array<{role:string;content:string;source?:string;privateFileTask?:boolean;htmlVerbatimReport?:boolean}>;
+      return rows.some(r=>r.role==='assistant'&&r.content===marker&&r.source==='agent'&&r.privateFileTask===true&&r.htmlVerbatimReport===true);
+    },expected)).toBe(true);
+  }else{
+    await expect.poll(()=>page.evaluate(()=>{
+      const t=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+      const rows=Object.values(t?.messagesBySession||{}).flat() as Array<{role:string}>;
+      const events=Object.values(t?.eventsBySession||{}).flat() as Array<{type:string;detail:string}>;
+      return {assistant:rows.some(r=>r.role==='assistant'),refused:events.some(e=>e.type==='error'&&e.detail==='The model did not produce an exact verbatim report of the approved extracted HTML text. No exact answer was produced.')};
+    })).toEqual({assistant:false,refused:true});
+    await expect(page.getByLabel('Exact extracted-text report',{exact:true})).toHaveCount(0);
+  }
+  expect(requests).toHaveLength(3);
+  for(const report of requests.slice(1)){
+    expect(report.format).toEqual({type:'string'});
+    expect(report.messages).toHaveLength(2);expect(report.messages[0].role).toBe('system');
+    expect(report.messages[0].content).not.toContain(expected);
+    expect(report.messages[1]).toEqual({role:'user',content:'Observation: '+JSON.stringify({name,text:expected})});
+  }
+  expect(JSON.stringify(requests)).not.toContain(raw);expect(JSON.stringify(requests)).not.toContain(wrong);
+  await expect.poll(()=>page.evaluate(()=>JSON.stringify(JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state?.eventsBySession))).not.toContain(wrong);
+  expect(external).toEqual([]);
+});

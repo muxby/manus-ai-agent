@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 import re
 import subprocess
-from public_native_evidence import (MODEL, QWEN, WINDOWS_CHECKS, VAULT_CHECKS, WORKFLOW, WORKFLOW_CHECKS,
-    projected_model, valid_single, valid_core, valid_team, valid_notes, valid_lookup, integer, NOTE_UI, LOOKUP_UI)
+from public_native_evidence import (MODEL, HTML_CASES, WINDOWS_CHECKS, VAULT_CHECKS, WORKFLOW, WORKFLOW_CHECKS,
+    projected_model, valid_single, valid_html, valid_notes, valid_lookup, integer, NOTE_UI, LOOKUP_UI, HTML_UI, project_html_diagnostics)
 
 SOURCE='a'*40
 PACKAGE='b'*64
@@ -18,23 +18,53 @@ def base():
         "completed_local_chat_requests":5,"checks":["closing the isolated session terminated the native application"]}
 
 
+def html():
+    r=base();r['selection_method']='standard WebDriver file input; not an OS file chooser'
+    def row(proposals,reports,finals,categories):
+        return {"requests":len(categories),"proposal_requests":proposals,"genuine_exact_proposals":1 if proposals else 0,
+                "approved_exact_observations":reports,"generic_json_string_reports":reports,
+                "genuine_exact_model_finals":finals,"reply_categories":categories,"violation_categories":[]}
+    r['html_attachment_request_evidence']={"requests":5,"violation":False,"rejected_chats":0,"cases":{
+        "deny-extract":row(1,0,0,["exact-proposal"]),"deny-transfer":row(1,0,0,["exact-proposal"]),
+        "allow":row(1,1,1,["exact-proposal","exact-model-final"]),"after":row(0,0,1,["exact-model-final"])}}
+    r['html_ui_evidence']={stage:{flag:True for flag in fields} for stage,fields in HTML_UI.items()}
+    return r
+
 class PublicEvidence(unittest.TestCase):
-    def test_exact_four_model_suite_set_and_core_team_gates(self):
-        self.assertEqual(tuple(QWEN),('core','team','notes','lookup'))
-        r=base();r['checks'] += ['real local inference produced visible correct answer 42',
-            'one-time approval, exactly one real tool result 7, and visible model report of 7']
-        r['deny_evidence']={k:True for k in ('input_fidelity','visible_input_matches_live_proposal','deny_click_completed','truthful_terminal_denial')}
-        r['deny_evidence'].update(successful_tool_results=0,completed_local_chats_after_denial=0,chat_http_records_after_denial=0)
-        self.assertTrue(valid_core(r));self.assertTrue(projected_model('core',r,SOURCE,PACKAGE,EXE)['passed'])
-        for key,value in [('successful_tool_results',False),('truthful_terminal_denial',1),('completed_local_chats_after_denial',1)]:
-            v=copy.deepcopy(r);v['deny_evidence'][key]=value;self.assertFalse(valid_core(v))
-        t=base();t['cases']=[dict(case=case,status='passed',observed_chats=chats,observed_helper_completions=helpers,
-             **{k:True for k in ('correct_input','text_only','no_tools_or_errors','expected_review_order','correct_answer','assistant_bubble_displayed','answer_visible')})
-             for case,chats,helpers in [('solo',1,0),('review',3,1),('panel',4,2)]]
-        self.assertTrue(valid_team(t));self.assertTrue(projected_model('team',t,SOURCE,PACKAGE,EXE)['passed'])
-        for key,value in [('observed_helper_completions',True),('observed_chats',3),('correct_answer',False)]:
-            v=copy.deepcopy(t);v['cases'][2][key]=value;self.assertFalse(valid_team(v))
-        self.assertFalse(integer(True));self.assertFalse(integer(4.0))
+    def test_html_exact_success_and_required_actual_final(self):
+        r=html();self.assertTrue(valid_html(r));self.assertTrue(projected_model('html',r,SOURCE,PACKAGE,EXE)['passed'])
+        for mutation in ('wrong-final','missing-provenance','leak','wrong-schema','after-replay','deny-transfer','source','binary','failure'):
+            v=copy.deepcopy(r);e=v['html_attachment_request_evidence'];a=e['cases']['allow']
+            if mutation=='wrong-final':a['genuine_exact_model_finals']=0
+            if mutation=='missing-provenance':v['html_ui_evidence']['allow']['exact_final_transcript']=False
+            if mutation=='leak':e['violation']=True
+            if mutation=='wrong-schema':a['generic_json_string_reports']=0
+            if mutation=='after-replay':e['cases']['after']['approved_exact_observations']=1
+            if mutation=='deny-transfer':e['cases']['deny-transfer']['approved_exact_observations']=1
+            if mutation=='source':v['source_commit']='e'*40
+            if mutation=='binary':v['installed_exe_sha256']='d'*64
+            if mutation=='failure':v['status']='failed'
+            with self.subTest(mutation=mutation):self.assertFalse(projected_model('html',v,SOURCE,PACKAGE,EXE)['passed'])
+
+    def test_exact_keys_and_no_numeric_coercion_or_fabricated_totals(self):
+        r=html()
+        for case,field,value in [('allow','generic_json_string_reports',True),('allow','generic_json_string_reports',1.0),
+                                 ('allow','requests',True),('deny-extract','approved_exact_observations',False),
+                                 ('after','violation_categories',['unexpected']),('after','reply_categories',['pending']),
+                                 ('allow','proposal_requests',2),('allow','genuine_exact_model_finals',True)]:
+            v=copy.deepcopy(r);v['html_attachment_request_evidence']['cases'][case][field]=value
+            self.assertFalse(valid_html(v),(case,field))
+        for case,flag in [('allow','scope_released'),('deny-extract','fixture_bytes_and_path_verified'),('after','queue_binding_verified')]:
+            v=copy.deepcopy(r);del v['html_ui_evidence'][case][flag];v['html_ui_evidence'][case]['made_up_flag']=True
+            self.assertFalse(valid_html(v))
+        v=copy.deepcopy(r);v['html_attachment_request_evidence']['cases']['allow']['unexpected']=True
+        self.assertFalse(valid_html(v))
+        v=copy.deepcopy(r);v['html_attachment_request_evidence']['requests']=4;v['completed_local_chat_requests']=4
+        self.assertFalse(valid_html(v))
+        # Legitimate bounded retry categories/counts continue to succeed.
+        v=copy.deepcopy(r);row=v['html_attachment_request_evidence']['cases']['allow'];row['requests']=3;row['approved_exact_observations']=2;row['generic_json_string_reports']=2
+        row['reply_categories']=['exact-proposal','different-model-final','exact-model-final'];v['completed_local_chat_requests']=6;v['html_attachment_request_evidence']['requests']=6
+        self.assertTrue(valid_html(v))
 
     def test_note_and_lookup_exact_named_ui_flags_and_typed_counts(self):
         common={"violation":False,"rejected_chats":0,"deny_has_bound_reference":True,"allow_has_bound_reference":True,
@@ -55,12 +85,36 @@ class PublicEvidence(unittest.TestCase):
                 if modification=='wrong-totals':m[evidence]['requests']+=1
                 self.assertFalse(check(m),modification)
 
+    def test_postfinal_diagnostic_stage_and_named_boolean_presence_only(self):
+        r=html();r['status']='failed';r['stage']='html-allow-tool-trace-redaction';r['failure_type']='RuntimeError'
+        r['html_postfinal_checkpoints']={'allow':{'agent-provenance-exact':True,'trace-order-exact':False,
+            'tool-trace-redaction-exact':1},'after':{}}
+        d=project_html_diagnostics(r)
+        self.assertEqual(d['stage'],'html-allow-tool-trace-redaction');self.assertEqual(d['status'],'failed')
+        self.assertEqual(d['failure_type'],'RuntimeError');self.assertIn('agent-provenance-exact',d['postfinal']['allow']['true'])
+        self.assertIn('trace-order-exact',d['postfinal']['allow']['false']);self.assertIn('tool-trace-redaction-exact',d['postfinal']['allow']['invalid'])
+        self.assertIn('audit-table-visible',d['postfinal']['allow']['missing']);self.assertIn('queue_binding_verified',d['ui']['allow']['true'])
+        # Diagnostics cannot promote a semantic failure, and absence of the
+        # optional diagnostic metadata cannot break an otherwise valid gate.
+        self.assertFalse(projected_model('html',r,SOURCE,PACKAGE,EXE)['passed'])
+        self.assertTrue(projected_model('html',html(),SOURCE,PACKAGE,EXE)['passed'])
+        marker='SYNTHETIC_PRIVATE_NOT_IN_PUBLIC_LOG';r['stage']=marker;r['failure_type']=marker;r['status']=marker
+        r['html_postfinal_checkpoints']['allow'][marker]=marker
+        r['html_postfinal_checkpoints']['allow']['trace-order-exact']=marker
+        r['html_ui_evidence']['allow'][marker]=True;r['html_ui_evidence'][marker]={marker:True}
+        d=project_html_diagnostics(r);output=json.dumps(d)
+        self.assertNotIn(marker,output);self.assertEqual(d['stage'],'unclassified');self.assertEqual(d['failure_type'],'unclassified')
+        self.assertTrue(d['unexpected_case']);self.assertTrue(d['postfinal']['allow']['unexpected_shape'])
+        self.assertIn('trace-order-exact',d['postfinal']['allow']['invalid']);self.assertTrue(d['ui']['allow']['unexpected_shape'])
+
     def test_projection_never_echoes_untrusted_receipt_values(self):
-        marker='SYNTHETIC_RAW_NEVER_PUBLIC';r=base();r['failure_path']=marker;r['checks'].append(marker)
-        r['completed_local_chat_requests']=marker;r['unexpected_model_payload']=marker
-        for suite in QWEN:
-            output=json.dumps(projected_model(suite,r,SOURCE,PACKAGE,EXE));self.assertNotIn(marker,output)
-            self.assertFalse(projected_model(suite,r,SOURCE,PACKAGE,EXE)['passed'])
+        marker='SYNTHETIC_RAW_NEVER_PUBLIC';r=html();r['failure_path']=marker;r['checks'].append(marker)
+        r['html_attachment_request_evidence']['cases']['allow']['reply_categories']=[marker]
+        r['html_attachment_request_evidence']['cases']['allow']['generic_json_string_reports']=marker
+        output=json.dumps(projected_model('html',r,SOURCE,PACKAGE,EXE))
+        self.assertNotIn(marker,output)
+        self.assertFalse(projected_model('html',r,SOURCE,PACKAGE,EXE)['passed'])
+        self.assertFalse(integer(True))
 
     def test_exact_windows_startup_and_vault_and_mac_not_launch(self):
         w={'source_commit':SOURCE,'status':'passed','installer_sha256':PACKAGE.upper(),'installer_exit_code':0,
