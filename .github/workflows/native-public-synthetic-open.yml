@@ -1,4 +1,4 @@
-name: Artifact-free public independent native acceptance
+name: Artifact-free public HTML diagnostic native acceptance
 
 # One explicit future draft opening, not a generic synchronize/manual lane.
 # The repo is public. No packages, receipt files, cache, screenshots or raw
@@ -18,7 +18,7 @@ concurrency:
 jobs:
   scope:
     if: >-
-      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-sprint-native-nonhtml-20261224-artifact-free' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.sha != ''
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-sprint-native-html-20261224-diagnostic' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.sha != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
@@ -45,7 +45,7 @@ jobs:
           fi
           if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
             def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false);
-            def exact: (.number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-sprint-native-nonhtml-20261224-artifact-free" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            def exact: (.number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-sprint-native-html-20261224-diagnostic" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
             ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
             ($event[0] | .action == "opened" and (.repository | repo) and (.pull_request | exact)) and
             .state == "open" and exact
@@ -103,6 +103,7 @@ jobs:
           if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-guard-policy.log" 2>&1 <<'LOCAL_ONLY'
           python3 -I -B .github/scripts/public_native_open_scope.py --verify
           python3 -B .github/scripts/test_pr32_native_guards.py
+          python3 -B .github/scripts/test_linux_qwen_html.py
           python3 -B .github/scripts/test_workflow_native_cases.py
 
           python3 -B .github/scripts/test_public_native_open_scope.py
@@ -228,13 +229,14 @@ jobs:
           LOCAL_ONLY
           then echo 'PASS: package-check.'
           else echo 'FAIL: package-check.' >&2; exit 1; fi
-      - name: Actual installed Linux core team note lookup Qwen acceptance
+      - name: Actual installed Linux core team note lookup and HTML Qwen acceptance
         if: runner.os == 'Linux'
         timeout-minutes: 39
         env:
           MANUS_NATIVE_QWEN_TEAM: 'true'
           MANUS_NATIVE_QWEN_NOTES: 'true'
           MANUS_NATIVE_QWEN_LOOKUP: 'true'
+          MANUS_NATIVE_QWEN_HTML: 'true'
         run: |
           set -euo pipefail
           rc=0
@@ -242,7 +244,7 @@ jobs:
             GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_OS="$RUNNER_OS" RUNNER_TEMP="$RUNNER_TEMP" \
             GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
             MANUS_PUBLIC_OPEN_VERIFIED_SHA="$MANUS_PUBLIC_OPEN_VERIFIED_SHA" MANUS_PUBLIC_OPEN_VERIFIED_PR="$MANUS_PUBLIC_OPEN_VERIFIED_PR" \
-            MANUS_NATIVE_QWEN_TEAM=true MANUS_NATIVE_QWEN_NOTES=true MANUS_NATIVE_QWEN_LOOKUP=true \
+            MANUS_NATIVE_QWEN_TEAM=true MANUS_NATIVE_QWEN_NOTES=true MANUS_NATIVE_QWEN_LOOKUP=true MANUS_NATIVE_QWEN_HTML=true \
             bash .github/scripts/linux-qwen-native.sh > "$RUNNER_TEMP/native-artifact-free-qwen.log" 2>&1 || rc=$?
           env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" MANUS_PUBLIC_OPEN_VERIFIED_SHA="$MANUS_PUBLIC_OPEN_VERIFIED_SHA" MANUS_PUBLIC_OPEN_VERIFIED_PR="$MANUS_PUBLIC_OPEN_VERIFIED_PR" \
             python3 -B .github/scripts/public_native_evidence.py qwen "$rc"

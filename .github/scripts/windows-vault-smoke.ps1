@@ -12,14 +12,14 @@ $pr = $event.pull_request
 # Separate artifact-free public draft opening, positively recheck exact current
 # precheck receipt and all event identity fields. This is not a PR35 sync route.
 $publicOpen = $false
-if ($env:MANUS_PUBLIC_OPEN_VERIFIED_SHA -or $env:MANUS_PUBLIC_OPEN_VERIFIED_PR -or $pr.head.ref -ceq 'manus-sprint-native-nonhtml-20261224-artifact-free') {
+if ($env:MANUS_PUBLIC_OPEN_VERIFIED_SHA -or $env:MANUS_PUBLIC_OPEN_VERIFIED_PR -or $pr.head.ref -ceq 'manus-sprint-native-html-20261224-diagnostic') {
   $publicOpen = $event.action -ceq 'opened' -and $event.repository.full_name -ceq 'muxby/manus-ai-agent' -and
       ($event.repository.id -is [int] -or $event.repository.id -is [long]) -and $event.repository.id -eq 1245806311 -and
       $event.repository.private -is [bool] -and $event.repository.private -eq $false -and
       ($pr.number -is [int] -or $pr.number -is [long]) -and $pr.number -gt 0 -and
       $env:MANUS_PUBLIC_OPEN_VERIFIED_PR -ceq [string]$pr.number -and $env:MANUS_PUBLIC_OPEN_VERIFIED_SHA -ceq $env:EXPECTED_SHA -and
       $pr.draft -is [bool] -and $pr.draft -eq $true -and $pr.base.ref -ceq 'main' -and
-      $pr.head.ref -ceq 'manus-sprint-native-nonhtml-20261224-artifact-free' -and $pr.head.sha -ceq $env:EXPECTED_SHA -and
+      $pr.head.ref -ceq 'manus-sprint-native-html-20261224-diagnostic' -and $pr.head.sha -ceq $env:EXPECTED_SHA -and
       ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and $pr.head.repo.id -eq 1245806311 -and
       ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and $pr.base.repo.id -eq 1245806311 -and
       $pr.head.repo.full_name -ceq 'muxby/manus-ai-agent' -and $pr.base.repo.full_name -ceq 'muxby/manus-ai-agent' -and

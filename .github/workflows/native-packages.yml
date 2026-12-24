@@ -29,7 +29,7 @@ concurrency:
 jobs:
   package:
     if: >-
-      github.event.repository.private == true && github.ref != 'refs/heads/manus-sprint-native-html-20261224-artifact-free' && github.ref != 'refs/heads/manus-sprint-native-nonhtml-20261224-artifact-free' && (github.event_name != 'pull_request' || (github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-artifact-free' && github.event.pull_request.head.ref != 'manus-sprint-native-nonhtml-20261224-artifact-free')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      github.event.repository.private == true && github.ref != 'refs/heads/manus-sprint-native-html-20261224-artifact-free' && github.ref != 'refs/heads/manus-sprint-native-nonhtml-20261224-artifact-free' && github.ref != 'refs/heads/manus-sprint-native-html-20261224-diagnostic' && (github.event_name != 'pull_request' || (github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-artifact-free' && github.event.pull_request.head.ref != 'manus-sprint-native-nonhtml-20261224-artifact-free' && github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-diagnostic')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: Package ${{ matrix.platform }}
     strategy:
       fail-fast: false

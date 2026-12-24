@@ -16,7 +16,7 @@ from public_native_open_scope import verify_environment, verified_source
 
 MODEL={"ollama":"0.11.10","model":"qwen2.5:1.5b","digest":"65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b"}
 QWEN={"core":"linux-qwen.json","team":"linux-qwen-team.json","notes":"linux-qwen-notes.json",
-      "lookup":"linux-qwen-note-lookup.json"}
+      "lookup":"linux-qwen-note-lookup.json","html":"linux-qwen-html.json"}
 SINGLE={"workflow":"linux-native-manual-workflow.json","windows-startup":"windows-startup.json","vault":"windows-vault.json","mac-package":"macos-package.json"}
 WINDOWS_CHECKS=("installed exact packaged release executable","fresh first-run screen in installed Manus WebView2",
     "all three OS caption targets visible on screen while first-run wizard is open",
@@ -44,6 +44,11 @@ WORKFLOW_CHECKS=(
     'closing WebDriver terminated the installed Manus process',
 )
 
+HTML_CASES=("deny-extract","deny-transfer","allow","after")
+HTML_REPLY_CATEGORIES={"exact-proposal","different-proposal","exact-model-final","different-model-final",
+                       "invalid-report-format","invalid-transport","invalid-stream","invalid-protocol","different-report","pending"}
+
+
 NOTE_UI={prefix+"_"+flag for prefix in ("deny","allow") for flag in (
     "message_private","note_modal","note_tool_proposed","queue_bound","scope_released","selection_ui_committed")}
 LOOKUP_UI=({prefix+"_"+flag for prefix in ("deny","allow") for flag in (
@@ -52,6 +57,69 @@ LOOKUP_UI=({prefix+"_"+flag for prefix in ("deny","allow") for flag in (
     {"exact_literal_and_local_provenance","no_post_approval_model_chat","ordinary_real_model_followup_without_note",
      "persisted_visible_provenance_after_reload","redacted_timeline_summary_index","typed_multiline_note_exact",
      "typed_title_exact","visible_local_provenance_and_literal"})
+HTML_ATTACHED_UI={"fixture_bytes_and_path_verified","exact_selected_chip_visible","queue_binding_verified",
+                  "real_proposal_and_first_exact_consent","scope_released"}
+HTML_UI={"deny-extract":HTML_ATTACHED_UI|{"truthful_terminal_denial"},
+    "deny-transfer":HTML_ATTACHED_UI|{"truthful_terminal_denial","exact_transfer_preview_and_recipient"},
+    "allow":HTML_ATTACHED_UI|{"exact_transfer_preview_and_recipient","transfer_click_completed","exact_final_transcript",
+        "exact_final_visible","timeline_summary_index_redacted","visible_audit_metadata_only","exact_three_starts_two_failed_one_successful_end"},
+    "after":{"queue_binding_verified","scope_released","exact_final_transcript","exact_final_visible"}}
+HTML_ROW_KEYS={"requests","proposal_requests","genuine_exact_proposals","approved_exact_observations",
+               "generic_json_string_reports","genuine_exact_model_finals","reply_categories","violation_categories"}
+
+# Failure evidence is a second, diagnostic-only projection. The allowlists
+# below are fixed by the exact native harness source; never print arbitrary
+# stage strings, exception messages, payloads or unrecognized keys/values.
+HTML_STAGE_ALLOWLIST={"prepare","event-guard","waiting-for-pinned-native-preflight","install","provider-download","model-download",
+    "isolated-native-runtime","starting-Ollama","starting-WebKitWebDriver","native-close",
+    "html-deny-extract-select","html-deny-extract-proposal","html-deny-transfer-select","html-deny-transfer-proposal",
+    "html-deny-transfer-exact-transfer-preview","html-allow-select","html-allow-proposal","html-allow-exact-transfer-preview",
+    "html-allow-exact-final","html-allow-terminal-scope","html-allow-wire-final-receipt","html-allow-tool-trace-redaction",
+    "html-allow-approved-observation-receipt","html-allow-timeline-summary-index-redaction","html-redacted-audit",
+    "html-redacted-audit-exact-rows","html-redacted-audit-back-to-workspace","html-ordinary-followup","html-after",
+    "html-ordinary-followup-exact-final","html-ordinary-followup-terminal-scope","html-ordinary-followup-wire-and-redaction"}
+HTML_STATUS_ALLOWLIST={"incomplete","not-run","running","passed","failed"}
+HTML_FAILURE_ALLOWLIST={"RuntimeError","TimeoutException","ValueError","TypeError","AssertionError","JSONDecodeError",
+    "NoSuchElementException","StaleElementReferenceException","WebDriverException","ElementClickInterceptedException",
+    "ElementNotInteractableException","InvalidSessionIdException","TimeoutError","OSError","SystemExit"}
+HTML_SETTLE_CHECKPOINTS={"queue-terminal-status","modal-and-draft-scope-released","visible-model-chat-count-matches","wire-boundary-intact"}
+HTML_FINAL_CHECKPOINTS=HTML_SETTLE_CHECKPOINTS|{"no-error-or-duplicate-final","persisted-reply-and-final-present",
+    "agent-provenance-exact","private-file-provenance-exact","literal-report-provenance-exact","real-model-final-receipt-exact"}
+HTML_POSTFINAL_CHECKPOINTS={"deny-extract":HTML_SETTLE_CHECKPOINTS,"deny-transfer":HTML_SETTLE_CHECKPOINTS,
+    "allow":HTML_FINAL_CHECKPOINTS|{"literal-present","literal-unique","literal-textcontent-exact","literal-visible-text-exact",
+        "literal-last-visible","literal-read-was-stale","trace-order-exact","tool-trace-redaction-exact","approved-observation-count-exact",
+        "timeline-private-data-absent","summary-index-private-data-absent","summary-index-marker-ready","settings-click-completed",
+        "audit-log-click-completed","audit-table-visible","audit-row-count-not-excessive","audit-row-count-exact","audit-row-structure-exact",
+        "audit-order-and-status-exact","audit-private-data-absent","back-to-workspace-click-completed"},
+    "after":HTML_FINAL_CHECKPOINTS|{"ordinary-visible-final-exact","ordinary-final-only-trace-exact","followup-private-data-absent"}}
+
+
+def finite_label(value, allowed):
+    return value if type(value) is str and value in allowed else "unclassified"
+
+
+def project_boolean_checkpoints(value, wanted):
+    # Missing, False, and invalid are distinct. Only keys from static sets may
+    # leave the runner; unknown names are collapsed to a boolean shape flag.
+    row=value if type(value) is dict else {}
+    result={"true":[],"false":[],"missing":[],"invalid":[]}
+    for key in sorted(wanted):
+        group=("missing" if key not in row else "true" if row[key] is True else "false" if row[key] is False else "invalid")
+        result[group].append(key)
+    result["unexpected_shape"]=type(value) is not dict or bool(set(row)-set(wanted))
+    return result
+
+
+def project_html_diagnostics(receipt):
+    ui=receipt.get("html_ui_evidence",{});diag=receipt.get("html_postfinal_checkpoints",{})
+    ui=ui if type(ui) is dict else {};diag=diag if type(diag) is dict else {}
+    return {"stage":finite_label(receipt.get("stage"),HTML_STAGE_ALLOWLIST),
+        "status":finite_label(receipt.get("status"),HTML_STATUS_ALLOWLIST),
+        "failure_type":finite_label(receipt.get("failure_type"),HTML_FAILURE_ALLOWLIST),
+        "ui":{stage:project_boolean_checkpoints(ui.get(stage,{}),HTML_UI[stage]|({"native_webdriver_file_selection_unavailable"} if stage!="after" else set()))
+               for stage in HTML_CASES},
+        "postfinal":{stage:project_boolean_checkpoints(diag.get(stage,{}),HTML_POSTFINAL_CHECKPOINTS[stage]) for stage in HTML_CASES},
+        "unexpected_case":bool(set(ui)-set(HTML_CASES) or set(diag)-set(HTML_CASES))}
 
 
 def exact_true(value, keys):
@@ -154,9 +222,40 @@ def valid_lookup(v):
             and all_true(e,("deny_has_bound_reference","allow_has_bound_reference","distinct_task_references","no_note_data_on_wire","no_note_replay")))
 
 
+def valid_html(v):
+    e=v.get("html_attachment_request_evidence",{});u=v.get("html_ui_evidence",{}); c=e.get("cases",{})
+    if type(c) is not dict or set(c)!=set(HTML_CASES) or type(u) is not dict or set(u)!=set(HTML_CASES):return False
+    if not all(exact_true(u[k],HTML_UI[k]) for k in HTML_CASES):return False
+    for k in HTML_CASES:
+        row=c[k]
+        if type(row) is not dict or set(row)!=HTML_ROW_KEYS:return False
+        if not all(integer(row.get(field)) for field in HTML_ROW_KEYS-{"reply_categories","violation_categories"}):return False
+        cats=row.get("reply_categories")
+        if (type(cats) is not list or len(cats)!=row["requests"] or len(cats)>13
+                or any(type(cat) is not str or cat not in HTML_REPLY_CATEGORIES-{"pending"} for cat in cats)
+                or not exact_typed_equal(row.get("violation_categories"),[])
+                or cats.count("exact-proposal")!=row["genuine_exact_proposals"]
+                or cats.count("exact-model-final")!=row["genuine_exact_model_finals"]):return False
+        proposal=k!="after"
+        if proposal:
+            if row["proposal_requests"] not in {1,2,3} or row["genuine_exact_proposals"]!=1:return False
+        elif row["proposal_requests"] or row["genuine_exact_proposals"]:return False
+        expected_reports=row["approved_exact_observations"]
+        if k=="allow":
+            if expected_reports not in {1,2} or row["generic_json_string_reports"]!=expected_reports or row["genuine_exact_model_finals"]!=1:return False
+            if row["requests"]!=row["proposal_requests"]+expected_reports:return False
+        elif k=="after":
+            if row["requests"] not in {1,2} or expected_reports or row["generic_json_string_reports"] or row["genuine_exact_model_finals"]!=1:return False
+        elif (expected_reports or row["generic_json_string_reports"] or row["genuine_exact_model_finals"] or
+              row["requests"]!=row["proposal_requests"]):return False
+    return (v.get("selection_method")=="standard WebDriver file input; not an OS file chooser"
+            and e.get("violation") is False and integer(e.get("rejected_chats"),{0})
+            and integer(e.get("requests")) and e["requests"]<=13
+            and e["requests"]==sum(row["requests"] for row in c.values())
+            and integer(v.get("completed_local_chat_requests"),{e["requests"]}))
 
 
-VALIDATORS={"core":valid_core,"team":valid_team,"notes":valid_notes,"lookup":valid_lookup}
+VALIDATORS={"core":valid_core,"team":valid_team,"notes":valid_notes,"lookup":valid_lookup,"html":valid_html}
 
 
 def projected_model(kind,v,source,package,exe):
@@ -166,6 +265,19 @@ def projected_model(kind,v,source,package,exe):
     try: projected["passed"]=exact_model_base(v,source,package,exe) and VALIDATORS[kind](v)
     except Exception: pass
     if integer(v.get("completed_local_chat_requests")):projected["completed_chats"]=v["completed_local_chat_requests"]
+    if kind=="html":
+        projected["diagnostics"]=project_html_diagnostics(v)
+        current=v.get("html_attachment_request_evidence",{});cases=current.get("cases",{}) if type(current) is dict else {}
+        if type(cases) is dict:
+            checked={}
+            for label in HTML_CASES:
+                row=cases.get(label)
+                if type(row) is not dict:continue
+                summary={k:row[k] for k in ("genuine_exact_proposals","approved_exact_observations","generic_json_string_reports","genuine_exact_model_finals") if integer(row.get(k))}
+                cats=row.get("reply_categories")
+                if type(cats) is list and len(cats)<=13 and all(type(c) is str and c in HTML_REPLY_CATEGORIES for c in cats):summary["reply_categories"]=cats
+                checked[label]=summary
+            projected["cases"]=checked
     return projected
 
 

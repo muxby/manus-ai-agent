@@ -10,6 +10,7 @@ export interface Message {
   timestamp: number;
   source?: import('../../store/useTranscriptStore').TranscriptMessage['source'];
   privateNoteTask?: true;
+  htmlVerbatimReport?: true;
 }
 
 interface MessageFeedProps {

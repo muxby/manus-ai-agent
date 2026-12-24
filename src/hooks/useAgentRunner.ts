@@ -11,7 +11,7 @@ import { composerAttachmentCount, planAgentTask } from '../agent-core/composerBr
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
-import { attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent, attachmentUnavailable,
+import { activeAttachmentFiles, attachmentLocalRequired, attachmentMarkupUnsupported, attachmentRecipient, attachmentScopeCurrent, attachmentUnavailable,
   bindAttachmentFiles, releaseAttachmentRun, requestsAttachmentRead } from '../tools/attachments';
 import { conflictingPrivateSelection, activeMemoryNote, bindMemoryNote, memoryNoteRecipient, memoryNoteNotRead, memoryNoteSelectionRequired, memoryNoteUnavailable, redactNoteTaskEvent, requestsMemoryNote } from '../tools/memoryNotes';
 import { noteDigitsMismatch, noteDigitsUnavailable, requestedLocalNoteDigitsField } from '../agent-core/noteDigitsReport';
@@ -19,6 +19,7 @@ import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-cor
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { fileActivityError, isPrivateFileTool } from '../agent-core/privateFileActivity';
 import { workspaceObservationUnavailable } from '../tools/workspace';
+import { htmlVerbatimMismatch, htmlVerbatimUnavailable } from '../agent-core/htmlVerbatimReport';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
 import { providerRegistry } from '../providers/ProviderRegistry';
 import { resolveCloudCredentialEndpoint } from '../providers/cloudCredentialEndpoint';
@@ -233,6 +234,16 @@ export function useAgentRunner() {
         if(attachmentTaskId && (textOnly || primaryConfig.provider!=='ollama'))throw Error(attachmentLocalRequired);
         if(attachmentTaskId && !bindAttachmentFiles(sessionId,attachmentTaskId,runId,expectedAttachments))throw Error(attachmentUnavailable);
         const fileScope={sessionId,runId,attachmentTaskId,signal:ac.signal};
+        // In-memory per-run identities only; never store the files or bytes in
+        // IPC or history. Even a same-named replacement cannot satisfy a
+        // deferred report/final check for the selected original objects.
+        const originalAttachmentFiles=attachmentTaskId?activeAttachmentFiles(fileScope):[];
+        const exactAttachmentSelection=()=>{
+          if(!attachmentTaskId)return true;
+          const files=activeAttachmentFiles(fileScope);
+          return attachmentScopeCurrent(fileScope)&&originalAttachmentFiles.length===expectedAttachments&&
+            files.length===originalAttachmentFiles.length&&files.every((file,index)=>file===originalAttachmentFiles[index]);
+        };
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
@@ -257,7 +268,7 @@ export function useAgentRunner() {
         ).filter((config): config is ModelConfig => Boolean(config));
 
         if (!isCurrent()) return;
-        if(attachmentTaskId && !attachmentScopeCurrent(fileScope))throw Error(attachmentUnavailable);
+        if(!exactAttachmentSelection())throw Error(attachmentUnavailable);
         if (candidateConfigs.length === 0) {
           await emitIfCurrent({
             type: 'error',
@@ -299,7 +310,7 @@ export function useAgentRunner() {
         const expectedRecipient=attachmentTaskId ? attachmentRecipient(liveAttachmentContext) : undefined;
         if(attachmentTaskId && !expectedRecipient)throw Error(attachmentLocalRequired);
         const assertAttachmentCurrent=()=>{
-          if(attachmentTaskId && (!attachmentScopeCurrent(fileScope)
+          if(attachmentTaskId && (!exactAttachmentSelection()
             || attachmentRecipient(liveAttachmentContext)!==expectedRecipient))throw Error(attachmentUnavailable);
         };
         const notePublishScope = {
@@ -448,7 +459,7 @@ export function useAgentRunner() {
             ? [memoryNoteUnavailable, memoryNoteNotRead, noteDigitsMismatch, noteDigitsUnavailable, conflictingPrivateSelection, workspaceObservationUnavailable].includes(err?.message) ? err.message
               : 'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.'
             : fileScopedRun
-              ? [attachmentUnavailable, attachmentLocalRequired, workspaceObservationUnavailable].includes(err?.message) ? err.message : fileActivityError
+              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable, htmlVerbatimMismatch, htmlVerbatimUnavailable].includes(err?.message) ? err.message : fileActivityError
               : err?.message || String(err),
           timestamp: Date.now(),
         });

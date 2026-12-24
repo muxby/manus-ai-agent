@@ -41,7 +41,7 @@ import { WindowPreview } from '../screen/WindowPreview';
 import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
-import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
+import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, isHtmlAttachment, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
 import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
@@ -75,6 +75,7 @@ import { captureCurrentTranscript, copyScopedText, ownsWorkspaceCopy } from '../
 import { encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
 import { composerTextOnly } from '../../agent-core/textOnly';
 import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
+import { showHtmlVerbatimPlainText } from '../../agent-core/htmlVerbatimReport';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
 import { visibleSessionTitle } from '../../lib/sessionPresentation';
@@ -308,7 +309,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const current = previous.owner === currentSessionId ? previous.files : [];
       const { files, refused } = mergeAttachmentSelection(current, selection);
       return { owner: currentSessionId, files, notice: refused
-        ? `${refused} file${refused === 1 ? ' was' : 's were'} not attached. Choose up to four supported text files (4 KiB each). Hidden, credential, and unsupported files are excluded.` : '' };
+        ? `${refused} file${refused === 1 ? ' was' : 's were'} not attached. Choose up to four supported UTF-8 text files or balanced HTML fragments (4 KiB each; HTML requires text/html). PDF, Word, spreadsheets, images, hidden and credential files are not supported.` : '' };
     });
   }, [currentSessionId]);
   useEffect(() => {
@@ -515,6 +516,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                 conversationScope: event.conversationScope,
                 privateNoteTask: event.privateNoteTask,
                 privateFileTask: event.privateFileTask,
+                htmlVerbatimReport: showHtmlVerbatimPlainText('assistant',
+                  event.answerSource==='verified-note-lookup'?'verified-note-lookup':'agent',
+                  event.privateFileTask,event.htmlVerbatimReport,event.content)?true:undefined,
               }
             );
           } else if (event.type === 'error' && event.code === 'permission_denied') {
@@ -854,6 +858,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       outputFolder ? 'A desktop output folder is selected. For a requested new .txt file only, propose Workspace.createText with its simple name and text. It requires explicit approvals and cannot overwrite an existing file.' : '',
       attachedFiles.length > 0 ? 'Attached references:' : '',
       ...fileLines,
+      attachedFiles.some(isHtmlAttachment) ? 'HTML fragment attachments return only locally extracted plain text after a local-read approval and a second exact-text transfer approval. No raw markup or external resources are loaded.' : '',
       attachedFiles.length > 0 ? ATTACHMENT_COMPOSER_NOTICE : '',
     ].filter(Boolean).join('\n');
     const reviewMode = selectedMode.id === 'review' ? 'Review' : selectedMode.id === 'research' ? 'Research' : undefined;
@@ -952,6 +957,7 @@ ${objective}` +
     timestamp: m.created_at,
     source: undefined,
     privateNoteTask: undefined,
+    htmlVerbatimReport: undefined,
   }));
   const mappedMessages = Array.from(
     new Map(
@@ -965,6 +971,7 @@ ${objective}` +
         source: m.source === 'verified-note-lookup'
           && !hasVerifiedLocalNoteLookupSource(m.role,m.source,m.privateNoteTask,m.content) ? undefined : m.source,
         privateNoteTask: m.privateNoteTask,
+        htmlVerbatimReport: showHtmlVerbatimPlainText(m.role,m.source,m.privateFileTask,m.htmlVerbatimReport,m.content)?true as const:undefined,
       }))].map((message) => [message.id, message])
     ).values()
   ).sort((a, b) => a.timestamp - b.timestamp);
@@ -1372,7 +1379,9 @@ ${objective}` +
             {attachedFiles.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-xs text-text-tertiary" role={attachmentProblem ? 'status' : undefined}>
-                  {attachmentProblem || (textOnlyTask ? 'Text-only mode does not read attachments.' : 'Each read requires approval for the configured loopback Ollama recipient. ' + LOOPBACK_READ_DISCLOSURE)}
+                  {attachmentProblem || (textOnlyTask ? 'Text-only mode does not read attachments.' :
+                    (attachedFiles.some(isHtmlAttachment) ? 'HTML fragments require local extraction and a separate exact-text transfer approval. ' : '') +
+                    'Each read requires approval for the configured loopback Ollama recipient. ' + LOOPBACK_READ_DISCLOSURE)}
                 </span>
                 {attachedFiles.map((file, index) => (
                   <button
@@ -1416,7 +1425,7 @@ ${objective}` +
                  if(input&&acceptsAttachmentPickerResult(input,fileInputRef.current,currentSessionId,useAgentStore.getState().currentSessionId))input.click();
                }}
                className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-hover-overlay rounded-xl"
-               title="Attach file" aria-label="Attach text file"
+               title="Attach supported UTF-8 text or balanced HTML fragments (4 KiB each). PDF, Word, spreadsheets and images are not supported." aria-label="Attach text file"
                type="button"
              >
                 <Paperclip size={18} />
