@@ -15,7 +15,7 @@ import {
 import { useAgentStore } from '../../store/useAgentStore';
 import { useTranscriptStore } from '../../store/useTranscriptStore';
 import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
-import { saveTranscript } from '../../lib/saveTranscript';
+import { downloadError, DOWNLOAD_REQUESTED, saveTranscript } from '../../lib/saveTranscript';
 import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
 import { useCostStore } from '../../store/useCostStore';
 import { read_file } from '../../lib/tauri';
@@ -44,8 +44,9 @@ async function writeClipboard(text: string) {
     textarea.style.opacity = '0';
     document.body.appendChild(textarea);
     textarea.select();
-    document.execCommand('copy');
-    document.body.removeChild(textarea);
+    try {
+      if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+    } finally { textarea.remove(); }
   }
 }
 
@@ -71,6 +72,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
   const [isIndexingFile, setIsIndexingFile] = useState(false);
   const [copied, setCopied] = useState(false);
   const [exportError, setExportError] = useState('');
+  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
   const { sessions, setCurrentSession } = useAgentStore();
   const {
     messagesBySession,
@@ -182,8 +184,11 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
     const data = chatSnapshot();
     if (!data) return;
     setExportError('');
-    try { await saveTranscript(data, 'json', {size:'a4', orientation:'portrait'}); }
-    catch { setExportError('Could not prepare the chat download.'); }
+    setDownloadNotice(null);
+    try {
+      await saveTranscript(data, 'json', {size:'a4', orientation:'portrait'});
+      setDownloadNotice(selected!.id);
+    } catch (error) { setExportError(downloadError(error)); }
   };
 
   const copyMarkdownExport = async () => {
@@ -520,6 +525,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
               </div>
 
               {!selected && <p className="text-xs text-text-tertiary">Open a session to export its chat.</p>}
+              {selected && downloadNotice === selected.id && <p role="status" className="text-xs text-text-secondary">{DOWNLOAD_REQUESTED}</p>}
               {exportError && <p role="alert" className="text-xs text-red-400">{exportError}</p>}
             </div>
           )}

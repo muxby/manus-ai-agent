@@ -7,6 +7,8 @@ export const MAX_WORKFLOW_STEPS = 6;
 
 const toolNames = {
   NormalizeWhitespace: 'Workflow.normalizeWhitespace',
+  TrimNonblankLines: 'Workflow.trimNonblankLines',
+  DeduplicateLines: 'Workflow.deduplicateLines',
   CreateSlug: 'Utility.slugify',
   ToolCall: 'Utility.wordCount',
   JoinText: 'Workflow.joinText',
@@ -28,7 +30,7 @@ function compileTextWorkflow(graph: WorkflowGraph): Plan {
     return { problem: 'Use at most ' + MAX_WORKFLOW_STEPS + ' steps after Text input.' };
   }
   if (graph.nodes.some(node => node.type !== 'UserMessage' && !isTransform(node.type))) {
-    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Create slug, Join text, and Word count can run.' };
+    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Create slug, Join text, and Word count can run.' };
   }
   const starts = graph.nodes.filter(node => node.type === 'UserMessage');
   if (starts.length !== 1 || graph.nodes.length < 2) return { problem: 'Use exactly one Text input and at least one text step.' };

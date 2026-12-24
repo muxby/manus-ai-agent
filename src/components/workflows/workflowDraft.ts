@@ -10,7 +10,7 @@ export const MAX_DRAFT_POSITION = 1_000_000;
 const schemaError = 'Invalid workflow diagram. Use version 1 JSON with supported node types, valid IDs, positions, and connections only.';
 const sizeError = 'Workflow JSON must be at most 256 KiB.';
 const shapeError = 'Workflow diagrams support up to 64 nodes and 128 connections, with labels of at most 256 characters.';
-const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
+const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
 type WorkflowNode = Node<{ label: string }, WorkflowNodeKind>;
 export type WorkflowGraph = { nodes: WorkflowNode[]; edges: Edge[] };
@@ -153,6 +153,65 @@ export function clearUnreadableDraft(storage: Pick<Storage, 'getItem' | 'removeI
     }
     return { ok: true };
   } catch { return failure('Could not clear the saved draft. Your open diagram is unchanged.'); }
+}
+
+/** Find a bounded deterministic slot for keyboard/button insertion.
+ * Pointer drops keep their exact canvas positions. The grid merely avoids
+ * placing another ordinary node directly on existing nodes.
+ */
+export function nextWorkflowNodePosition(graph: WorkflowGraph): { x: number; y: number } | null {
+  if (graph.nodes.length >= MAX_DRAFT_NODES || graph.nodes.some(node => !validDraftPosition(node.position))) return null;
+  const anchor = graph.nodes[0]?.position ?? { x: 100, y: 50 };
+  if (!validDraftPosition(anchor)) return null;
+  const size = 17, stepX = 260, stepY = 140, margin = 300;
+  const clamp = (value: number, step: number) => Math.max(-MAX_DRAFT_POSITION + margin,
+    Math.min(MAX_DRAFT_POSITION - margin - step * (size - 1), value));
+  const startX = clamp(anchor.x, stepX), startY = clamp(anchor.y, stepY);
+  // At most 64 ordinary nodes can block at most four slots each.
+  // Vertical slots are tried first so a simple chain grows downward.
+  for (let col = 0; col < size; col++) {
+    for (let row = 0; row < size; row++) {
+      const position = { x: startX + col * stepX, y: startY + row * stepY };
+      if (!graph.nodes.some(node => Math.abs(node.position.x - position.x) < 220 &&
+          Math.abs(node.position.y - position.y) < 110)) return position;
+    }
+  }
+  return null;
+}
+
+type ManualConnection = { connection: Connection; message?: never } | { message: string; connection?: never };
+
+/** The form edits the same bounded diagram as pointer connections.
+ * It never authorizes or starts a workflow. Reject impossible handle pairs,
+ * occupied inputs, duplicated parents and cycles up front.
+ */
+export function prepareManualConnection(graph: WorkflowGraph, source: string, target: string, port: string | null): ManualConnection {
+  if (graph.edges.length >= MAX_DRAFT_EDGES || graph.nodes.length > MAX_DRAFT_NODES) return { message: 'Diagram limit: remove a step or connection before adding another.' };
+  if (!validId(source) || !validId(target)) return { message: 'Choose an existing source and destination step.' };
+  const from = graph.nodes.find(node => node.id === source);
+  const to = graph.nodes.find(node => node.id === target);
+  if (!from || !to) return { message: 'Choose an existing source and destination step.' };
+  if (source === target) return { message: 'A step cannot connect to itself.' };
+  if (from.type === 'ToolCall' || to.type === 'UserMessage') return { message: 'Choose a source with an output and a destination with an input.' };
+  if (to.type === 'JoinText') {
+    if (port !== 'first' && port !== 'second') return { message: 'Choose the First or Second Join text input.' };
+  } else if (port !== null) return { message: 'Only Join text has named inputs.' };
+
+  const incoming = graph.edges.filter(edge => edge.target === target);
+  if (incoming.some(edge => edge.source === source)) return { message: 'This source is already connected to that step.' };
+  if (incoming.some(edge => (edge.targetHandle ?? null) === port) || (to.type !== 'JoinText' && incoming.length)) {
+    return { message: 'That input already has a connection. Remove it before adding another.' };
+  }
+  const visited = new Set<string>();
+  const pending = [target];
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (id === source) return { message: 'That connection would create a cycle.' };
+    if (visited.has(id)) continue;
+    visited.add(id);
+    for (const edge of graph.edges) if (edge.source === id && !visited.has(edge.target)) pending.push(edge.target);
+  }
+  return { connection: { source, target, sourceHandle: null, targetHandle: port } };
 }
 
 export type WorkflowHistory = {

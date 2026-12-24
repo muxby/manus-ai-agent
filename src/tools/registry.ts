@@ -17,7 +17,7 @@ import {
 import { ExecutePythonTool, ExecuteNodeTool, ExecuteBashTool } from './code';
 import { WebSearchTool, FetchDocumentTool, KnowledgeSearchTool } from './knowledge';
 import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool, TextHashTool, TextDiffTool, WordCountTool, SlugifyTool, TextTruncateTool, DetectLanguageTool, HtmlToTextTool, NumberBaseConvertTool, CronNextFireTool, ColorConvertTool, UrlParseTool, UrlShortenTool, FileHashTool, ReadFileLinesTool, JsonSchemaValidateTool, GenerateRandomIntTool, GenerateRandomFloatTool } from './utilities';
-import { getWorkspace, workspaceTools } from './workspace';
+import { getWorkspace, workspaceTools, ReadWorkspaceLinesTool, prepareWorkspaceLines, workspaceLinesCurrent, readApprovedWorkspaceLines } from './workspace';
 import { commitNewText, CreateWorkspaceTextTool, getOutputFolder, newTextProposal, outputTarget } from './workspace/output';
 import { findAttachment, ReadAttachmentTool } from './attachments';
 import { toolDiscovery } from './ToolDiscoveryService';
@@ -246,6 +246,11 @@ export class ToolRegistry {
       (typeof (input as { path?: unknown } | null)?.path !== 'string' || !workspace.files.has((input as { path: string }).path))) {
       return { success: false, output: null, error: 'File is not in this selected workspace.', duration_ms: 0 };
     }
+    const lineRead = tool === ReadWorkspaceLinesTool ? prepareWorkspaceLines(input,context) : undefined;
+    if(tool === ReadWorkspaceLinesTool && !lineRead) {
+      return {success:false,output:null,error:'Choose local Ollama and an exact selected workspace file with a valid 1–100 line range.',duration_ms:0};
+    }
+    if(lineRead)input=lineRead.input;
     const workspaceDestination = workspace || outputFolder ? context.workspaceDestination?.() : undefined;
     const approvedDestination = destinationKey(workspaceDestination);
     if ((workspace || outputFolder) && !approvedDestination) {
@@ -256,7 +261,8 @@ export class ToolRegistry {
     const permissionScope = workspace && JSON.stringify([workspace.id,
       tool.name === 'Workspace.readText' ? (input as {path: string}).path : null, approvedDestination]);
     const workspaceChanged = () => workspace &&
-      (workspace !== getWorkspace(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
+      (workspace !== getWorkspace(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()) ||
+       (lineRead !== undefined && !workspaceLinesCurrent(lineRead,context)));
     const outputChanged = () => outputFolder &&
       (outputFolder !== getOutputFolder(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
     await auditService.writeLog({
@@ -268,7 +274,12 @@ export class ToolRegistry {
 
     try {
       let isGranted: boolean;
-      if (attachment) {
+      if(lineRead){
+        if(!workspaceLinesCurrent(lineRead,context))throw Error('Workspace line selection or local recipient changed. Request access again.');
+        isGranted=await permissionManager.checkPermission(tool.name,'workspace:read-lines',
+          `Read lines ${lineRead.input.startLine}–${lineRead.input.endLine} of “${lineRead.input.path}” and send the text to ${lineRead.recipient}. It may appear in this session’s transcript. Allow once only.`,
+          context.signal,true,{kind:'utility',content:lineRead.jsonPreview});
+      } else if (attachment) {
         isGranted = await permissionManager.checkPermission(tool.name, 'attachment:read',
           `read “${attachment.name}” and send the text to ${attachmentDestination}. It may appear in this session’s transcript`,
           context.signal, true);
@@ -315,9 +326,11 @@ export class ToolRegistry {
 
     const startTime = Date.now();
     try {
-      const result = outputFolder && proposal
-        ? await commitNewText(outputFolder, proposal, context)
-        : await tool.execute(input, context);
+      const result = lineRead
+        ? await readApprovedWorkspaceLines(lineRead,context)
+        : outputFolder && proposal
+          ? await commitNewText(outputFolder, proposal, context)
+          : await tool.execute(input, context);
       const duration_ms = Date.now() - startTime;
 
       await auditService.writeLog({
