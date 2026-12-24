@@ -21,8 +21,8 @@ jobs:
        github.event.pull_request.draft == true &&
        github.event.pull_request.head.repo.id == github.event.repository.id &&
        (github.event.pull_request.head.ref == 'manus-sprint-native-capture-v3-20261223' ||
-        (github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.pull_request.base.ref == 'main' && (github.event.pull_request.head.ref == 'manus-sprint-attachment-workflow-usage-20261224' || github.event.pull_request.head.ref == 'manus-sprint-local-experience-20261224' || github.event.pull_request.head.ref == 'manus-sprint-native-ipc-tauri-security-20261224')) ||
-        (github.event.action == 'synchronize' && github.repository == 'muxby/manus-ai-agent' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.number == 31 && github.event.pull_request.head.ref == 'manus-sprint-local-experience-20261224')))
+        (github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.pull_request.base.ref == 'main' && (github.event.pull_request.head.ref == 'manus-sprint-attachment-workflow-usage-20261224' || github.event.pull_request.head.ref == 'manus-sprint-local-experience-20261224' || (github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.pull_request.number == 32 && github.event.pull_request.head.ref == 'manus-sprint-native-ipc-tauri-security-20261224' && github.event.repository.id > 0 && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.base.repo.id == github.event.repository.id && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.sha != ''))) ||
+        (github.event.action == 'synchronize' && github.repository == 'muxby/manus-ai-agent' && github.event.pull_request.base.ref == 'main' && ((github.event.pull_request.number == 31 && github.event.pull_request.head.ref == 'manus-sprint-local-experience-20261224') || (github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.pull_request.number == 32 && github.event.pull_request.head.ref == 'manus-sprint-native-ipc-tauri-security-20261224' && github.event.repository.id > 0 && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.base.repo.id == github.event.repository.id && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.sha != '')))))
     runs-on: windows-2025
     timeout-minutes: 75
     env:
@@ -41,15 +41,26 @@ jobs:
           } else {
             $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
             $pr = $event.pull_request
+            $repoId = $event.repository.id
+            $exact32 = $event.repository.full_name -ceq 'muxby/manus-ai-agent' -and
+                ($repoId -is [int] -or $repoId -is [long]) -and $repoId -gt 0 -and
+                ($pr.number -is [int] -or $pr.number -is [long]) -and $pr.number -eq 32 -and
+                $pr.draft -is [bool] -and $pr.draft -eq $true -and $pr.head.ref -ceq 'manus-sprint-native-ipc-tauri-security-20261224' -and
+                $pr.base.ref -ceq 'main' -and
+                ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and
+                ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and
+                $pr.head.repo.id -eq $repoId -and $pr.base.repo.id -eq $repoId -and
+                $pr.head.repo.full_name -ceq $event.repository.full_name -and $pr.base.repo.full_name -ceq $event.repository.full_name
+            $legacyOpened = $event.action -ceq 'opened' -and $event.repository.full_name -ceq 'muxby/manus-ai-agent' -and
+                $pr.base.ref -ceq 'main' -and $pr.head.ref -cin @('manus-sprint-attachment-workflow-usage-20261224','manus-sprint-local-experience-20261224')
+            $legacySynchronize = $event.action -ceq 'synchronize' -and $event.repository.full_name -ceq 'muxby/manus-ai-agent' -and
+                $pr.base.ref -ceq 'main' -and $pr.number -eq 31 -and $pr.head.ref -ceq 'manus-sprint-local-experience-20261224'
+            $branchApproved = $pr.head.ref -ceq 'manus-sprint-native-capture-v3-20261223' -or
+                $legacyOpened -or $legacySynchronize -or $exact32
             if ($env:GITHUB_EVENT_NAME -cne 'pull_request' -or
                 ($event.action -cne 'opened' -and $event.action -cne 'synchronize') -or
                 $pr.draft -ne $true -or $null -eq $pr.head.repo.id -or
-                $pr.head.repo.id -ne $event.repository.id -or
-                ($pr.head.ref -cne 'manus-sprint-native-capture-v3-20261223' -and
-                 ($event.action -cne 'opened' -or $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
-                  $pr.base.ref -cne 'main' -or ($pr.head.ref -cne 'manus-sprint-attachment-workflow-usage-20261224' -and $pr.head.ref -cne 'manus-sprint-local-experience-20261224' -and $pr.head.ref -cne 'manus-sprint-native-ipc-tauri-security-20261224')) -and
-                 ($event.action -cne 'synchronize' -or $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
-                  $pr.base.ref -cne 'main' -or $pr.number -ne 31 -or $pr.head.ref -cne 'manus-sprint-local-experience-20261224'))) {
+                $pr.head.repo.id -ne $event.repository.id -or -not $branchApproved) {
               throw 'This event is not the exact same-repository draft native-preview PR.'
             }
             $sha = $pr.head.sha

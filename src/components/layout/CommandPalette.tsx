@@ -13,7 +13,6 @@ import {
   Zap,
   Globe,
   Code2,
-  ClipboardList,
   Wrench,
 } from 'lucide-react';
 import { actionForKey, shortcutLabel, useShortcutBindings, type ShortcutId } from '../../lib/appShortcuts';
@@ -23,7 +22,6 @@ import { useAgentStore } from '../../store/useAgentStore';
 import { useThemeStore } from '../../store/useThemeStore';
 import { useTranscriptStore } from '../../store/useTranscriptStore';
 import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
-import { ClipboardMonitor } from '../../agent-core/os/ClipboardMonitor';
 
 interface CommandGroup {
   group: string;
@@ -74,7 +72,6 @@ export const CommandPalette: React.FC = () => {
   const { mode, setMode } = useThemeStore();
   const messagesBySession = useTranscriptStore(state => state.messagesBySession);
   const [search, setSearch] = useState('');
-  const [clipboardHistory, setClipboardHistory] = useState<string[]>([]);
 
   const close = () => {
     setCommandPaletteOpen(false);
@@ -157,7 +154,6 @@ export const CommandPalette: React.FC = () => {
 
   useEffect(() => {
     if (commandPaletteOpen) {
-       setClipboardHistory(ClipboardMonitor.getHistory());
        setTimeout(() => {
           const input = document.getElementById('cmd-palette-input');
           if (input) input.focus();
@@ -187,8 +183,6 @@ export const CommandPalette: React.FC = () => {
      ...g,
      items: g.items.filter(i => i.label.toLowerCase().includes(search.toLowerCase()) || i.description?.toLowerCase().includes(search.toLowerCase()))
   })).filter(g => g.items.length > 0);
-
-  const filteredClipboard = clipboardHistory.filter(c => c.toLowerCase().includes(search.toLowerCase())).slice(0, 5);
 
   return (
     <AnimatePresence>
@@ -253,32 +247,6 @@ export const CommandPalette: React.FC = () => {
                     </div>
                  </div>
                ))}
-
-               {filteredClipboard.length > 0 && (
-                 <div className="mb-2">
-                    <h3 className="px-3 py-2 text-[10px] font-bold text-text-tertiary uppercase tracking-widest">Clipboard History (Press to paste)</h3>
-                    <div className="space-y-1">
-                       {filteredClipboard.map((text, idx) => (
-                         <button
-                           key={idx}
-                           onClick={() => {
-                             navigator.clipboard.writeText(text);
-                             setCommandPaletteOpen(false);
-                           }}
-                           className="w-full flex items-center gap-3 px-3 py-3 rounded-xl hover:bg-hover-overlay transition-all text-left group focus:bg-white/5"
-                         >
-                           <div className="w-9 h-9 bg-bg-tertiary rounded-lg flex items-center justify-center text-text-tertiary group-hover:text-accent-teal transition-colors">
-                              <ClipboardList size={18} />
-                           </div>
-                           <div className="flex-1 min-w-0">
-                              <div className="text-sm font-medium text-text-primary line-clamp-1">{text}</div>
-                              <p className="text-[11px] text-text-tertiary truncate">Click to copy back to clipboard</p>
-                           </div>
-                         </button>
-                       ))}
-                    </div>
-                 </div>
-               )}
             </div>
 
             <div className="p-3 border-t border-border-subtle bg-white/[0.02] flex items-center justify-between">

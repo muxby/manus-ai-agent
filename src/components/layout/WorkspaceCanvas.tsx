@@ -6,7 +6,6 @@ import {
   Send,
   Paperclip,
   Globe,
-  ClipboardPaste,
   BarChart3,
   BookOpen,
   LayoutTemplate,
@@ -73,7 +72,6 @@ import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
 import { visibleSessionTitle } from '../../lib/sessionPresentation';
 import { VoiceInputButton } from '../voice/VoiceInputButton';
-import { ClipboardMonitor } from '../../agent-core/os/ClipboardMonitor';
 import { NotificationService } from '../../agent-core/os/NotificationService';
 import { AnimatePresence, motion } from 'motion/react';
 
@@ -320,7 +318,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       return [];
     }
   });
-  const [clipboardToast, setClipboardToast] = useState<{text: string, visible: boolean} | null>(null);
   const [activeRunSessionId, setActiveRunSessionId] = useState<string | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   // Starts empty: this used to be seeded with a hardcoded sample pin, which
@@ -582,19 +579,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      const onUrl = (e: any) => {
         setInputValue(prev => prev + `\nAnalyze this page: ${e.detail.url}`);
      };
-     const onClipboard = (e: any) => {
-        setClipboardToast({ text: e.detail.text, visible: true });
-        setTimeout(() => setClipboardToast(prev => prev ? { ...prev, visible: false } : null), 4000);
-     };
 
      window.addEventListener('files-dropped', onFiles);
      window.addEventListener('url-dropped', onUrl);
-     window.addEventListener('clipboard-captured', onClipboard);
 
      return () => {
         window.removeEventListener('files-dropped', onFiles);
         window.removeEventListener('url-dropped', onUrl);
-        window.removeEventListener('clipboard-captured', onClipboard);
      };
   }, [updateAttachmentSelection]);
 
@@ -625,17 +616,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, [composerDraft?.id, composerDraft?.text]);
 
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    let val = e.target.value;
-
-    // Parse @paste
-    if (val.includes('@paste')) {
-       const hist = ClipboardMonitor.getHistory();
-       if (hist.length > 0) {
-          val = val.replace('@paste', `\n\`\`\`\n${hist[0]}\n\`\`\`\n`);
-       }
-    }
-
-    setInputValue(val);
+    // Preserve ordinary typing and explicit system Paste literally.
+    setInputValue(e.target.value);
     e.target.style.height = 'auto';
     e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
   };
@@ -1100,21 +1082,6 @@ ${objective}` +
 
       {/* Task Input Area */}
       <div className="flex max-h-[45%] shrink-0 flex-col overflow-hidden p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">
-         <AnimatePresence>
-            {clipboardToast?.visible && (
-               <motion.div
-                  initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                  className="absolute -top-12 left-1/2 -translate-x-1/2 bg-bg-secondary border border-border-subtle rounded-full px-4 py-2 shadow-lg flex items-center gap-2 pointer-events-none"
-               >
-                  <ClipboardPaste size={14} className="text-accent-purple" />
-                  <span className="text-xs font-medium text-text-secondary whitespace-nowrap">
-                     Clipboard captured - use <span className="text-accent-teal font-mono">@paste</span> to include
-                  </span>
-               </motion.div>
-            )}
-         </AnimatePresence>
         <div className="glass flex min-h-0 flex-col rounded-2xl p-4 shadow-2xl relative overflow-hidden group/input border-border-subtle focus-within:border-accent-purple/40 transition-all duration-300"
           onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
           onDrop={event => {

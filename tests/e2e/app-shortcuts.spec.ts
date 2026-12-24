@@ -32,3 +32,55 @@ test('remap, re-use and restore the real command without conflicts after reload'
   await page.keyboard.press('Control+,'); await page.getByRole('button',{name:'Keyboard Shortcuts'}).click(); await expect(binding).toHaveValue('3');
   await binding.selectOption('default'); await page.keyboard.press('Control+k'); await expect(palette).toBeVisible();
 });
+
+test('clipboard privacy: startup and palette never collect clipboard text, literal paste marker remains input, explicit copy still works',async({page})=>{
+  // Stub both operations before any app module evaluates. The private-looking
+  // canary is inert fixture text, not any actual clipboard or secret.
+  const canary='UNSOLICITED_CLIPBOARD_FIXTURE_ONLY';
+  await page.route('**/*',r=>new URL(r.request().url()).origin===new URL(url).origin?r.continue():r.abort());
+  await page.addInitScript(canary=>{
+    const state={reads:0,writes:[] as string[]};
+    const fake={readText:async()=>{state.reads++;return canary;},writeText:async(text:string)=>{state.writes.push(text);}};
+    Object.defineProperty(navigator,'clipboard',{value:fake,configurable:true});
+    (window as any).__clipboardPrivacyFixture={state,fake};
+  },canary);
+  await page.goto(url);
+  await expect(page.getByText('Welcome to AI Agent')).toBeVisible();
+  expect(await page.evaluate(()=>navigator.clipboard===(window as any).__clipboardPrivacyFixture.fake)).toBe(true);
+  // The old singleton performed a read every second on module load.
+  await page.waitForTimeout(1200);
+  expect(await page.evaluate(()=>(window as any).__clipboardPrivacyFixture.state)).toEqual({reads:0,writes:[]});
+  await page.getByRole('button',{name:'Skip Setup',exact:true}).click();
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  await composer.fill('Keep literal @paste inside this draft.');
+  await expect(composer).toHaveValue('Keep literal @paste inside this draft.');
+  // No old global capture event can expose or insert clipboard data.
+  await page.evaluate(canary=>window.dispatchEvent(new CustomEvent('clipboard-captured',{detail:{text:canary}})),canary);
+  await expect(page.getByText(/Clipboard captured/)).toHaveCount(0);
+  await expect(composer).toHaveValue('Keep literal @paste inside this draft.');
+  expect(await page.evaluate(canary=>Object.values(localStorage).some(value=>value.includes(canary)),canary)).toBe(false);
+  // A user-issued normal paste event is not intercepted. No OS clipboard is
+  // accessed by this synthetic event, so default insertion is not asserted.
+  const allowed=await composer.evaluate(node=>{
+    const data=new DataTransfer();data.setData('text/plain','explicit fixture paste');
+    return node.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
+  });
+  expect(allowed).toBe(true);
+  await page.keyboard.press('Control+n');
+  await page.keyboard.press('Control+k');
+  const palette=page.getByPlaceholder('What do you want to do?');
+  await expect(palette).toBeVisible();
+  await expect(page.getByText(/Clipboard History/)).toHaveCount(0);
+  await expect(page.getByText(canary,{exact:true})).toHaveCount(0);
+  await page.waitForTimeout(1100);
+  expect(await page.evaluate(()=>(window as any).__clipboardPrivacyFixture.state)).toEqual({reads:0,writes:[]});
+  await page.getByRole('button',{name:/^Copy current session/}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__clipboardPrivacyFixture.state.writes.length)).toBe(1);
+  const result=await page.evaluate(()=>(window as any).__clipboardPrivacyFixture.state);
+  expect(result.reads).toBe(0);
+  expect(result.writes[0]).toContain('# Session transcript');
+  expect(result.writes[0]).toContain('New Session');
+  expect(result.writes[0]).not.toContain(canary);
+  expect(result.writes[0]).not.toContain('Keep literal @paste');
+  expect(await page.evaluate(canary=>Object.values(localStorage).some(value=>value.includes(canary)),canary)).toBe(false);
+});
