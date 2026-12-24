@@ -30,10 +30,12 @@ if ($LASTEXITCODE -ne 0 -or $head -notmatch '^[0-9a-f]{40}$') { throw 'Exact che
 if ($env:GITHUB_EVENT_NAME -cne 'pull_request' -or $env:MANUS_NATIVE_WINDOWS_WORKSPACE -cne 'true' -or
     -not (Test-Path -LiteralPath $env:GITHUB_EVENT_PATH -PathType Leaf)) { throw 'Workspace acceptance requires the explicit owned draft event.' }
 $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+$repoId=$event.repository.id
 if ($event.action -cnotin @('opened','synchronize') -or $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
     $event.pull_request.number -ne 26 -or $event.pull_request.draft -ne $true -or $event.pull_request.base.ref -cne 'main' -or
-    [long]($event.repository.id) -le 0 -or $event.pull_request.head.repo.id -ne $event.repository.id -or
-    $event.pull_request.head.repo.full_name -cne $event.repository.full_name -or
+    ($repoId -isnot [int] -and $repoId -isnot [long]) -or $repoId -le 0 -or
+      $event.pull_request.head.repo.id -ne $repoId -or $event.pull_request.base.repo.id -ne $repoId -or
+    $event.pull_request.head.repo.full_name -cne $event.repository.full_name -or $event.pull_request.base.repo.full_name -cne $event.repository.full_name -or
     $event.pull_request.head.ref -cne 'manus-sprint-native-windows-workspace-v2-20261224' -or
     $event.pull_request.head.sha -cne $head) { throw 'Unexpected workspace draft scope or source revision.' }
 $report=[ordered]@{source_commit=$head;installed_executable_sha256=(Get-FileHash -LiteralPath $InstalledExe -Algorithm SHA256).Hash;
@@ -208,9 +210,12 @@ function Read-DialogProbe {
           'wait-native-dismissal','verify-exact-confirmation-text','verify-file-at-native-boundary','assert-no-owned-dialog','complete')) { return }
     $safe=[ordered]@{action=$script:dialogAction; status=[string]$raw.status; phase=[string]$raw.phase}
     foreach ($flag in @('main_verified','native_dialog_verified','native_foreground_exact','uia_root_exact','uia_title_exact',
-        'field_nested_edit','field_actionable','field_value_exact','button_actionable','button_invoked','dialog_dismissed',
+        'field_nested_edit','field_actionable','field_value_exact','field_selected_id','field_selected_folder_name',
+        'field_selected_folder_relation','field_selected_combo_value','button_actionable','button_invoked','dialog_dismissed',
         'confirmation_text_exact','file_boundary_exact')) { $safe[$flag]=$raw.$flag -is [bool] -and $raw.$flag }
-    foreach ($count in @('field_anchors','field_candidates','button_candidates','transient_unavailable')) { $safe[$count]=[Math]::Max(0,[int]($raw.$count)) }
+    foreach ($count in @('field_anchors','field_candidates','field_owned_edit_controls','field_owned_combo_controls',
+        'field_folder_text_labels','field_named_folder_anchors','field_related_folder_anchors','field_label_conflicts',
+        'button_candidates','transient_unavailable')) { $safe[$count]=[Math]::Max(0,[int]($raw.$count)) }
     if ($raw.native) {
       $safe.native=[ordered]@{main_enabled=$raw.native.main_enabled -is [bool] -and $raw.native.main_enabled; foreground_exact=$raw.native.foreground_exact -is [bool] -and $raw.native.foreground_exact}
       foreach ($count in @('title_in_process','direct_owned','owned_dialog_class','owned_visible_dialog','owned_exact_title','exact_visible_matches')) {
@@ -233,7 +238,10 @@ function Finish-OwnedDialog {
     if (!$probe.native_dialog_verified -or !$probe.native_foreground_exact -or !$probe.uia_root_exact -or
         !$probe.button_actionable -or !$probe.button_invoked -or !$probe.dialog_dismissed) { throw 'Owned native selection/confirmation evidence incomplete.' }
     if ($script:dialogAction -in @('pick','pick-read')) {
-      if (!$probe.field_actionable -or !$probe.field_value_exact) { throw 'Exact native folder-field evidence incomplete.' }
+      if (!$probe.field_actionable -or !$probe.field_value_exact -or $probe.field_candidates -ne 1 -or
+          !($probe.field_selected_id -or $probe.field_selected_folder_name -or $probe.field_selected_folder_relation)) {
+        throw 'Exact native folder-field evidence incomplete.'
+      }
     } elseif (!$probe.confirmation_text_exact -or !$probe.file_boundary_exact) { throw 'Exact native confirmation evidence incomplete.' }
   }
   $script:dialogProcess=$null

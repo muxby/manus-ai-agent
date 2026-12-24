@@ -1,5 +1,7 @@
 # Requires Windows PowerShell 5.1 (UIAutomationClient) on an ephemeral GitHub-hosted Windows runner.
 # All UIA searches and invocations are rooted at the one installed Manus process, never the desktop.
+param([switch]$CaptureWindowPreview)
+
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:RUNNER_OS -ne 'Windows') { throw 'Only run this installer check on a disposable hosted Windows VM.' }
@@ -153,10 +155,12 @@ function Assert-OwnedWorkspaceDraft {
     throw 'Workspace direct-network test requires an owned draft event.'
   }
   $event=Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
+  $repoId=$event.repository.id
   if ($event.action -cnotin @('opened','synchronize') -or $event.repository.full_name -cne 'muxby/manus-ai-agent' -or
       $event.pull_request.number -ne 26 -or $event.pull_request.draft -ne $true -or $event.pull_request.base.ref -cne 'main' -or
-      [long]($event.repository.id) -le 0 -or $event.pull_request.head.repo.id -ne $event.repository.id -or
-      $event.pull_request.head.repo.full_name -cne $event.repository.full_name -or
+      ($repoId -isnot [int] -and $repoId -isnot [long]) -or $repoId -le 0 -or
+      $event.pull_request.head.repo.id -ne $repoId -or $event.pull_request.base.repo.id -ne $repoId -or
+      $event.pull_request.head.repo.full_name -cne $event.repository.full_name -or $event.pull_request.base.repo.full_name -cne $event.repository.full_name -or
       $event.pull_request.head.ref -cne 'manus-sprint-native-windows-workspace-v2-20261224' -or
       $event.pull_request.head.sha -cne $head) { throw 'Unexpected workspace draft scope or source revision.' }
 }
@@ -231,7 +235,11 @@ function Remove-WorkspaceNetwork {
   $report.workspace_egress_cleanup='removed-all-verified'
 }
 $app=$null
+$previewFixtures=$null
 try {
+  if ($CaptureWindowPreview -and $env:MANUS_NATIVE_WINDOWS_WORKSPACE -eq 'true') {
+    throw 'Native capture preview and direct-loopback workspace acceptance must use separate disposable runs.'
+  }
   foreach ($assembly in @('UIAutomationClient', 'UIAutomationTypes')) { Add-Type -AssemblyName $assembly }
   if (-not [Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
     throw 'No interactive Windows desktop; packaging is not startup evidence.'
@@ -271,6 +279,9 @@ try {
     # No proxy only for this isolated WebView2 environment. No browser
     # security feature is disabled and no global proxy settings are changed.
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--force-renderer-accessibility --disable-background-networking --disable-sync --no-proxy-server'
+  } elseif ($CaptureWindowPreview) {
+    . (Join-Path $PSScriptRoot 'windows-window-preview.ps1')
+    $previewFixtures = Start-ManusPreviewFixtures
   }
   $app=Start-Process -FilePath $installedExecutable -WorkingDirectory $tmp -PassThru
   $readiness=Wait-InstalledMainWindow $app
@@ -301,6 +312,11 @@ try {
   Command 0xF120; WindowState 'Normal'
   Passed 'native minimize, maximize and restore system commands changed the installed window state before Skip Setup'
   Press (Button $window 'Skip Setup')
+  if ($CaptureWindowPreview) {
+    Test-ManusNativeWindowPreview -app $app -owner $hwnd -root $window -fixtures $previewFixtures
+    Stop-ManusPreviewFixtures $previewFixtures
+    $previewFixtures=$null
+  }
   Press (Button $window 'Application settings')
   Press (Button $window 'AI Models')
   $find=Button $window 'Find Ollama models'
@@ -331,14 +347,22 @@ try {
   throw
 } finally {
   try {
-    if ($null -ne $app -and -not $app.HasExited) {
-      $app.Kill()
-      if (-not $app.WaitForExit(8000)) { throw 'Installed test app did not stop.' }
-    }
-    Remove-WorkspaceNetwork
+    if ($null -ne $previewFixtures) { Stop-ManusPreviewFixtures $previewFixtures }
   } catch {
     $report.status='failed'
-    $report.workspace_egress_cleanup='not-verified'
-    throw 'Disposable native process or egress isolation cleanup not verified.'
-  } finally { Save-Report }
+    $report.preview_fixture_cleanup='not-verified'
+    throw 'Disposable window preview fixture cleanup not verified.'
+  } finally {
+    try {
+      if ($null -ne $app -and -not $app.HasExited) {
+        $app.Kill()
+        if (-not $app.WaitForExit(8000)) { throw 'Installed test app did not stop.' }
+      }
+      Remove-WorkspaceNetwork
+    } catch {
+      $report.status='failed'
+      if ($env:MANUS_NATIVE_WINDOWS_WORKSPACE -eq 'true') { $report.workspace_egress_cleanup='not-verified' }
+      throw 'Disposable native process or egress isolation cleanup not verified.'
+    } finally { Save-Report }
+  }
 }

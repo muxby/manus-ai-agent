@@ -111,12 +111,16 @@ test('real local WASM recognizes visible English only when requested; output is 
   const text = 'MANUS TEST 4271';
   const preview = await open(page, { surface: 'window', ocrText: text });
   const external: string[] = [], uploads: string[] = [], ocrAssets: string[] = [];
+  const vendorRequests: Array<{ path: string; type: string }> = [];
   const origin = new URL(page.url()).origin;
   page.context().on('request', request => {
     const url = new URL(request.url());
     if (url.protocol.startsWith('http') && url.origin !== origin) external.push(url.hostname);
     if (!['GET', 'HEAD'].includes(request.method())) uploads.push(request.method());
     if (/worker\.min|windowOcrWorker|traineddata|tesseract-core/.test(url.pathname)) ocrAssets.push(url.pathname);
+    if (/worker\.min|traineddata|tesseract-core/.test(url.pathname)) {
+      vendorRequests.push({ path: url.pathname, type: request.resourceType() });
+    }
   });
   await preview.getByRole('button', { name: 'Choose a window' }).click();
   await expect(preview.getByRole('img')).toBeVisible();
@@ -127,13 +131,21 @@ test('real local WASM recognizes visible English only when requested; output is 
   page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
   await preview.getByRole('button', { name: 'Read English text locally' }).click();
   try {
-    await expect(recognized).toHaveText(text, { timeout: 18_000 });
+    await expect(recognized).toHaveValue(text, { timeout: 18_000 });
+    await expect(recognized).toHaveJSProperty('readOnly', true);
+    await expect(recognized).not.toBeEditable();
   } catch (error) {
     const status = await preview.getByRole('status').allTextContents();
     throw new Error(`Local OCR fixture failed: ${JSON.stringify({navigations, status, ocrAssets})}`, {cause:error});
   }
   expect(navigations, 'first OCR use must not reload the workspace').toBe(0);
   expect(ocrAssets.some(asset => asset.includes('traineddata'))).toBe(true);
+  // All pinned resources load once as document fetches on demand. The
+  // Tesseract nested worker uses verified local object URLs, not vendor
+  // script requests or app-protocol fetches.
+  for (const marker of ['worker.min', 'tesseract-core', 'traineddata']) {
+    expect(vendorRequests.filter(request => request.path.includes(marker)).map(request => request.type)).toEqual(['fetch']);
+  }
   expect(external).toEqual([]);
   expect(uploads).toEqual([]);
   await preview.getByRole('button', { name: 'Close preview' }).click();
@@ -144,8 +156,20 @@ test('real local WASM recognizes visible English only when requested; output is 
 test('closing during OCR terminates the worker and clears the snapshot', async ({ page }) => {
   await page.addInitScript(() => {
     const NativeWorker = window.Worker;
-    const trace = { started: 0, terminated: 0 };
+    const trace = { started: 0, terminated: 0, created: [] as string[], revoked: [] as string[] };
     (window as any).__ocrTest = trace;
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (object: Blob | MediaSource) => {
+      const url = create(object);
+      if (object instanceof Blob && ['text/javascript', 'application/octet-stream'].includes(object.type)) {
+        trace.created.push(url);
+      }
+      return url;
+    };
+    URL.revokeObjectURL = (url: string) => {
+      if (trace.created.includes(url)) trace.revoked.push(url);
+      revoke(url);
+    };
     window.Worker = class extends NativeWorker {
       private isOcr = false;
       constructor(url: string | URL, options?: WorkerOptions) {
@@ -172,6 +196,11 @@ test('closing during OCR terminates the worker and clears the snapshot', async (
   await expect.poll(() => page.evaluate(() => (window as any).__ocrTest.started)).toBe(1);
   await preview.getByRole('button', { name: 'Close preview' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__ocrTest.terminated)).toBe(1);
+  await expect.poll(() => page.evaluate(() => {
+    const trace = (window as any).__ocrTest;
+    return { created: trace.created.length,
+      allRevoked: trace.revoked.length === trace.created.length && trace.created.every((url: string) => trace.revoked.includes(url)) };
+  })).toEqual({ created: 3, allRevoked: true });
   await page.getByRole('button', { name: 'Window preview' }).click();
   await expect(preview.getByRole('img')).toHaveCount(0);
   await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
