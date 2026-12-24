@@ -5,6 +5,19 @@
 
 import { configManager } from '../config/ConfigManager';
 
+// Keep in sync with the actual Rust invoke_handler allowlist. The native list,
+// not this renderer-side diagnostic, prevents direct invocation of legacy IPC.
+export const nativeAppCommands = Object.freeze([
+  'capture_native_window_preview', 'native_window_preview_state',
+  'get_system_memory', 'get_app_version', 'open_external_url',
+  'workspace_pick_output', 'workspace_revoke_output', 'workspace_create_new_text',
+  'agent_start', 'agent_abort', 'is_agent_running', 'emit_agent_event',
+  'vault_set', 'vault_has', 'vault_get', 'vault_delete',
+] as const);
+const permittedNativeCommands: ReadonlySet<string> = new Set(nativeAppCommands);
+const unavailableNativeCommand = 'This legacy desktop operation is not available. Use an explicitly supported scoped tool.';
+
+
 export interface BackendAdapter {
   readFile(path: string): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
@@ -31,6 +44,9 @@ class TauriBackendAdapter implements BackendAdapter {
   }
 
   async invoke<T = any>(command: string, args?: Record<string, unknown>): Promise<T> {
+    if (!permittedNativeCommands.has(command)) {
+      throw new Error(unavailableNativeCommand);
+    }
     const desktop = typeof window !== 'undefined'
       ? (window as Window & { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__
       : undefined;

@@ -7,7 +7,7 @@ An experimental, Manus-inspired desktop agent built with Tauri, Rust and React. 
 
 The workspace includes chat, task history, settings and a visual workflow editor. More advanced panels, including plugins, vector memory, and browser/computer use, are at different stages of implementation. A visible control is not proof of a working native integration.
 
-**Safety and limits:** run unfamiliar workflows only in a disposable workspace without sensitive data. Native commands run with the current OS user's permissions. The UI approval dialog is not an OS sandbox. The tool audit log is in memory, not an immutable record. Cursor wrappers exist, but screenshot-based detection and automatic clicking are unavailable. Automatic application updates are not configured.
+**Safety and limits:** run unfamiliar workflows only in a disposable workspace without sensitive data. Native commands run with the current OS user's permissions. The UI approval dialog is not an OS sandbox. The tool audit log is in memory, not an immutable record. Manual selected-window snapshots and on-device English OCR are available on supported Windows 11 24H2+ installations (this is the native capture requirement, not the installer minimum). See [Window Preview](docs/window-preview.md). Agent vision, automatic/global clicking and whole-display fallback are unavailable; the retained Enigo code is not an exposed native command. Automatic application updates are not configured.
 
 For independent text checks, see [Task-sized review teams](docs/review-teams.md): direct tasks use no helper, review tasks use one, and comparisons can use two.
 
