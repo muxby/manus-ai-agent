@@ -75,13 +75,11 @@ export const CommandPalette: React.FC = () => {
 
   const close = () => {
     setCommandPaletteOpen(false);
-    window.setTimeout(() => setCommandPaletteOpen(false), 0);
   };
 
   const insertComposerText = (text: string) => {
     window.dispatchEvent(new CustomEvent('manus:insert-composer-text', { detail: { text } }));
     setView('workspace');
-    close();
   };
 
   const createNewSession = () => {
@@ -94,7 +92,6 @@ export const CommandPalette: React.FC = () => {
     });
     setCurrentSession(id);
     setView('workspace');
-    close();
   };
 
   const exportCurrentSession = async () => {
@@ -103,7 +100,6 @@ export const CommandPalette: React.FC = () => {
     if (!session) return;
     const markdown = transcriptText(snapshotTranscript(session, messagesBySession[session.id] || []), 'markdown');
     await writeTextToClipboard(markdown);
-    close();
   };
 
   const runCommand = (id: string) => {
@@ -115,15 +111,12 @@ export const CommandPalette: React.FC = () => {
         break;
       case 'settings':
         setView('settings');
-        close();
         break;
       case 'history':
         setView('history');
-        close();
         break;
       case 'toggle-theme':
         setMode(mode === 'dark' ? 'light' : 'dark');
-        close();
         break;
       case 'export':
         void exportCurrentSession();
@@ -145,10 +138,8 @@ export const CommandPalette: React.FC = () => {
           // ignore
         }
         window.dispatchEvent(new CustomEvent('manus:open-settings-category', { detail: { category: 'health' } }));
-        close();
         break;
       default:
-        close();
     }
   };
 
@@ -166,12 +157,12 @@ export const CommandPalette: React.FC = () => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.repeat || document.querySelector('[aria-modal="true"]')) return;
-      if (e.key === 'Escape' && commandPaletteOpen) { e.preventDefault(); close(); return; }
+      if (e.key === 'Escape' && useUIStore.getState().commandPaletteOpen) { e.preventDefault(); close(); return; }
       if (!useSettingsStore.getState().onboarding_complete) return;
       const action = actionForKey(e, bindings);
       if (!action) return;
       e.preventDefault();
-      if (action === 'command-palette') setCommandPaletteOpen(!commandPaletteOpen);
+      if (action === 'command-palette') setCommandPaletteOpen(!useUIStore.getState().commandPaletteOpen);
       else runCommand(action);
     };
 

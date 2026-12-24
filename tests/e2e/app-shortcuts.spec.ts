@@ -66,7 +66,21 @@ test('clipboard privacy: startup and palette never collect clipboard text, liter
     return node.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
   });
   expect(allowed).toBe(true);
+  const initialSessions=await count(page);
   await page.keyboard.press('Control+n');
+  // Verify the actual new session is selected in the sidebar; copying must
+  // target a real saved session rather than an unselected workspace draft.
+  await expect.poll(()=>count(page)).toBe(initialSessions+1);
+  const getSelected=()=>page.evaluate(()=>{
+    const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+    const selected=state?.sessions?.find((row:{id:string})=>row.id===state?.currentSessionId);
+    return selected ? {id:selected.id,title:selected.title}:null;
+  });
+  await expect.poll(getSelected).toMatchObject({title:'New Session'});
+  const selected=(await getSelected())!;
+  const selectedRow=page.locator('[data-session-id="'+selected.id+'"]');
+  await expect(selectedRow).toBeVisible();
+  await expect(selectedRow).toHaveClass(/border-accent-purple/);
   await page.keyboard.press('Control+k');
   const palette=page.getByPlaceholder('What do you want to do?');
   await expect(palette).toBeVisible();
@@ -83,4 +97,53 @@ test('clipboard privacy: startup and palette never collect clipboard text, liter
   expect(result.writes[0]).not.toContain(canary);
   expect(result.writes[0]).not.toContain('Keep literal @paste');
   expect(await page.evaluate(canary=>Object.values(localStorage).some(value=>value.includes(canary)),canary)).toBe(false);
+});
+
+test('rapid palette reopen: close from New Session cannot asynchronously close the next palette',async({page})=>{
+  await launch(page);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  await composer.focus();
+  const initial=await count(page);
+  // Dispatch both shortcut keydowns into the actual app handler in one JS
+  // turn, the worst-case timing for two queued keyboard actions. No store
+  // mutation and no clipboard or inference.
+  await page.evaluate(()=>{
+    const target=document.activeElement;
+    if(!(target instanceof HTMLElement))throw Error('No active keyboard target.');
+    for(const key of ['n','k']){
+      target.dispatchEvent(new KeyboardEvent('keydown',{
+        key,code:'Key'+key.toUpperCase(),ctrlKey:true,bubbles:true,cancelable:true,
+      }));
+    }
+  });
+  await expect.poll(()=>count(page)).toBe(initial+1);
+  const selected=await page.evaluate(()=>{
+    const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+    return state?.sessions?.find((row:{id:string})=>row.id===state?.currentSessionId)?.id;
+  });
+  expect(selected).toBeTruthy();
+  await expect(page.locator('[data-session-id="'+selected+'"]')).toHaveClass(/border-accent-purple/);
+  // Let the already-queued macrotasks run. This is an observation boundary,
+  // not a timing workaround: the app must still own the open palette.
+  const opened=()=>page.evaluate(async()=>{
+    await new Promise<void>(resolve=>window.setTimeout(resolve,0));
+    const moduleUrl='/src/store/useUIStore.ts';
+    const {useUIStore}=await import(moduleUrl);
+    return useUIStore.getState().commandPaletteOpen;
+  });
+  await expect.poll(opened).toBe(true);
+  await expect(page.getByPlaceholder('What do you want to do?')).toBeVisible();
+  await expect(page.getByRole('button',{name:/^Copy current session/})).toBeVisible();
+  // The same pair works even if the previous palette is still open: a
+  // shortcut reads current UI state, not the prior render's stale boolean.
+  await page.evaluate(()=>{
+    for(const key of ['n','k'])window.dispatchEvent(new KeyboardEvent('keydown',{
+      key,code:'Key'+key.toUpperCase(),ctrlKey:true,bubbles:true,cancelable:true,
+    }));
+  });
+  await expect.poll(()=>count(page)).toBe(initial+2);
+  await expect.poll(opened).toBe(true);
+  await expect(page.getByRole('button',{name:/^Copy current session/})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByPlaceholder('What do you want to do?')).toHaveCount(0);
 });
