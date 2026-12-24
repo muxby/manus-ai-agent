@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Mic, X } from 'lucide-react';
-import { MAX_SECONDS, VOICE_ORIGIN, VoiceRecorder, checkSpeechService, transcribeLocally, voiceCaptureAvailability, SpeechServiceError } from '../../agent-core/voice/stt';
+import { MAX_SECONDS, MICROPHONE_ENDED, VOICE_ORIGIN, VoiceRecorder, checkSpeechService, transcribeLocally, voiceCaptureAvailability, SpeechServiceError } from '../../agent-core/voice/stt';
 
 import { useAgentStore } from '../../store/useAgentStore';
+import { VoiceRequestOwner } from '../../agent-core/voice/requestOwner';
 
 function recordingProblem(error:unknown):string {
   if (error instanceof DOMException) {
@@ -10,7 +11,7 @@ function recordingProblem(error:unknown):string {
     if (error.name==='NotFoundError' || error.name==='OverconstrainedError') return 'No compatible microphone is available. Check your input device.';
     if (error.name==='NotReadableError' || error.name==='AbortError') return 'Could not start the microphone. Check whether it is in use, then try again.';
   }
-  const safeMessages=['Microphone setup took too long. Try recording again.','This device cannot capture the required 16 kHz audio.', 'The recording was too short. Try again.','No audible input was recorded. Check your microphone.'];
+  const safeMessages=[MICROPHONE_ENDED,'Microphone setup took too long. Try recording again.','This device cannot capture the required 16 kHz audio.', 'The recording was too short. Try again.','No audible input was recorded. Check your microphone.'];
   if (error instanceof Error && safeMessages.includes(error.message)) return error.message;
   return 'Microphone capture could not finish. Your draft is unchanged.';
 }
@@ -20,17 +21,17 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
   const [open, setOpen] = useState(false), [state, set] = useState<State>('setup'), [error, setError] = useState('');
   const [availability,setAvailability] = useState(voiceCaptureAvailability);
   const owner = useRef<{sessionId:string|null;view:string} | null>(null);
-  const generation = useRef(0), request = useRef<AbortController | null>(null);
+  const requests = useRef(new VoiceRequestOwner());
   const recorder = useRef<VoiceRecorder | null>(null), audio = useRef<Blob | null>(null);
   const trigger = useRef<HTMLButtonElement>(null), group = useRef<HTMLDivElement>(null);
   const discard = useCallback(() => {
-    generation.current++; owner.current=null; request.current?.abort(); request.current = null;
+    requests.current.invalidate(); owner.current=null;
     recorder.current?.cancel(); recorder.current = null; audio.current = null;
   }, []);
   const close = useCallback(() => { discard(); setOpen(false); set('setup'); setError(''); }, [discard]);
-  const stillCurrent = useCallback((seq:number=generation.current)=>{
+  const stillCurrent = useCallback((seq:number=requests.current.generation)=>{
     const selected=owner.current, current=useAgentStore.getState();
-    return seq===generation.current && !!selected &&
+    return seq===requests.current.generation && !!selected &&
       selected.sessionId===current.currentSessionId && selected.view===current.view && current.view==='workspace';
   },[]);
   const openPanel = useCallback(()=>{
@@ -86,44 +87,77 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
   }, [openPanel]);
 
   async function run(kind: 'check' | 'transcribe') {
-    if (!stillCurrent() || request.current || (kind === 'transcribe' && !audio.current)) return;
+    if (!stillCurrent() || requests.current.pending || recorder.current ||
+        (kind === 'transcribe' ? !audio.current : !!audio.current)) return;
     if (kind==='check') {
       const supported=voiceCaptureAvailability();setAvailability(supported);
       if (!supported.available) return;
     }
-    const seq = generation.current, ctrl = new AbortController(); request.current = ctrl;
+    const ticket = requests.current.begin();
+    if (!ticket) return;
+    const { generation: seq, controller: ctrl } = ticket;
+    const ownsRequest = () => stillCurrent(seq) && requests.current.owns(ticket);
     const timeout = window.setTimeout(() => ctrl.abort(), kind === 'check' ? 5000 : 90000);
     setError(''); set(kind === 'check' ? 'checking' : 'transcribing');
     try {
       if (kind === 'check') {
         await checkSpeechService(ctrl.signal);
-        if (stillCurrent(seq)) set('ready');
+        ctrl.signal.throwIfAborted();
+        if (ownsRequest()) set('ready');
       } else {
         const text = await transcribeLocally(audio.current!, ctrl.signal);
-        if (stillCurrent(seq)) { onTranscription(text); close(); trigger.current?.focus(); }
+        ctrl.signal.throwIfAborted();
+        if (ownsRequest()) { onTranscription(text); close(); trigger.current?.focus(); }
       }
     } catch (e) {
-      if (stillCurrent(seq)) {
+      if (ownsRequest()) {
         const reason = e instanceof SpeechServiceError && !ctrl.signal.aborted ? e.message : 'Connection failed or timed out.';
         setError(kind === 'check'
           ? (e instanceof SpeechServiceError && e.code==='loading' ? reason : 'Local Whisper unavailable. ' + reason)
           : 'Transcription did not finish. Your draft is unchanged. ' + reason);
         set(kind === 'check' ? 'setup' : 'review');
       }
-    } finally { window.clearTimeout(timeout); if (request.current === ctrl) request.current = null; }
+    } finally { window.clearTimeout(timeout); requests.current.finish(ticket); }
   }
 
   async function record() {
-    if (!stillCurrent() || recorder.current || state !== 'ready') return;
+    if (!stillCurrent() || requests.current.pending || recorder.current || audio.current || state !== 'ready') return;
     const supported=voiceCaptureAvailability(); setAvailability(supported);
     if (!supported.available) return;
-    const seq = generation.current, rec = new VoiceRecorder(); recorder.current = rec;
+    const seq = requests.current.generation, rec = new VoiceRecorder(); recorder.current = rec;
     setError(''); set('starting');
-    try { await rec.start(finish); if (stillCurrent(seq) && recorder.current === rec) set('recording'); }
-    catch (e) {
-      if (stillCurrent(seq)) { recorder.current = null; set('ready');setError(recordingProblem(e)); }
-    }
+    const failed = (e: unknown) => {
+      if (!stillCurrent(seq) || recorder.current !== rec) return;
+      recorder.current = null;
+      audio.current = null;
+      rec.cancel();
+      set('ready'); setError(recordingProblem(e));
+    };
+    try {
+      await rec.start(finish, failed);
+      if (stillCurrent(seq) && recorder.current === rec) set('recording');
+    } catch (e) { failed(e); }
   }
+  function cancelRequest(kind: 'check' | 'transcribe') {
+    if (!stillCurrent() || !requests.current.pending) return;
+    requests.current.invalidate();
+    set(kind === 'check' ? 'setup' : 'review');
+    setError(kind === 'check' ? 'Model check cancelled. No microphone was accessed.' :
+      'Transcription cancelled in Manus. The local service may finish a request it already received. Your draft is unchanged; retry or discard the recording.');
+  }
+  function discardCapture() {
+    if (!stillCurrent()) return;
+    requests.current.invalidate();
+    const active = recorder.current;
+    recorder.current = null;
+    audio.current = null;
+    active?.cancel();
+    set('ready');
+    setError(state === 'starting' ?
+      'Microphone request cancelled. Dismiss any open system prompt; a late granted track will be stopped.' :
+      'Recording discarded. Your draft is unchanged.');
+  }
+  const secondary = 'rounded-lg border border-border-subtle px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover-overlay disabled:opacity-60';
   const button = 'rounded-lg bg-accent-purple/15 px-3 py-1.5 text-sm font-medium text-accent-purple disabled:opacity-60';
   return <div className="relative flex items-center" ref={group}>
     <button type="button" ref={trigger} aria-label="Voice dictation" title="Voice dictation (Ctrl+Space)" aria-expanded={open}
@@ -141,10 +175,22 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
       </div>
       {availability.available===false && <p role="alert" className="mb-2 text-xs text-amber-400">{availability.reason} This check does not access your microphone.</p>}
       {error && <p role="alert" className="mb-2 text-xs text-amber-400">{error}</p>}
-      {(state === 'setup' || state === 'checking') && <button type="button" className={button} disabled={state === 'checking' || !availability.available} onClick={() => run('check')}>Check local model</button>}
-      {state === 'ready' && <button type="button" className={button} disabled={!availability.available} onClick={record}>Record microphone</button>}
-      {state === 'recording' && <button type="button" className={button} onClick={finish}>Stop recording</button>}
-      {(state === 'review' || state === 'transcribing') && <button type="button" className={button} disabled={state === 'transcribing'} onClick={() => run('transcribe')}>Transcribe to draft</button>}
+      <div className="flex flex-wrap gap-2">
+        {(state === 'setup' || state === 'checking') && <button type="button" className={button} disabled={state === 'checking' || !availability.available} onClick={() => run('check')}>Check local model</button>}
+        {state === 'checking' && <button type="button" className={secondary} onClick={() => cancelRequest('check')}>Cancel model check</button>}
+        {state === 'ready' && <>
+          <button type="button" className={button} disabled={!availability.available} onClick={record}>Record microphone</button>
+          <button type="button" className={secondary} onClick={() => run('check')}>Check local model again</button>
+        </>}
+        {state === 'starting' && <button type="button" className={secondary} onClick={discardCapture}>Cancel microphone request</button>}
+        {state === 'recording' && <>
+          <button type="button" className={button} onClick={finish}>Stop recording</button>
+          <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>
+        </>}
+        {(state === 'review' || state === 'transcribing') && <button type="button" className={button} disabled={state === 'transcribing'} onClick={() => run('transcribe')}>Transcribe to draft</button>}
+        {state === 'review' && <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>}
+        {state === 'transcribing' && <button type="button" className={secondary} onClick={() => cancelRequest('transcribe')}>Cancel transcription</button>}
+      </div>
     </section>}
   </div>;
 }

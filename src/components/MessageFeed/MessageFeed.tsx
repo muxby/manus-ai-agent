@@ -8,6 +8,8 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   timestamp: number;
+  source?: import('../../store/useTranscriptStore').TranscriptMessage['source'];
+  privateNoteTask?: true;
 }
 
 interface MessageFeedProps {

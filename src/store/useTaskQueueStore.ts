@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { attachmentUnavailable, revokeAttachmentFiles } from '../tools/attachments';
 import { composerAttachmentCount } from '../agent-core/composerBrief';
+import { memoryNoteUnavailable, revokeTaskMemoryNote } from '../tools/memoryNotes';
 
 export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -18,6 +19,7 @@ export interface TaskQueueItem {
   error?: string;
   profileId?: string;
   attachmentCount?: number;
+  requiresLocalNote?: boolean; // No note ID, title or text is stored in this queue.
   attempts: number;
 }
 
@@ -28,6 +30,7 @@ interface EnqueueTaskInput {
   payload: string;
   profileId?: string;
   attachmentCount?: number;
+  requiresLocalNote?: boolean;
 }
 
 interface TaskQueueState {
@@ -58,10 +61,17 @@ export function taskRequiresAttachmentSelection(task: TaskQueueItem): boolean {
 function attachmentExpired(task: TaskQueueItem): TaskQueueItem {
   return {...task,status:'failed',error:attachmentUnavailable,updatedAt:Date.now(),completedAt:Date.now()};
 }
+function noteExpired(task: TaskQueueItem): TaskQueueItem {
+  return {...task,status:'failed',error:memoryNoteUnavailable,updatedAt:Date.now(),completedAt:Date.now()};
+}
 function resumeOrRetry(tasks:TaskQueueItem[],id:string,updates:Partial<TaskQueueItem>):TaskQueueItem[] {
   const task=tasks.find(item=>item.id===id);
   // Pausing, cancelling or failing a task releases its File objects. Retrying
   // the original queue payload cannot reauthorize a lost selection.
+  if(task?.requiresLocalNote) {
+    revokeTaskMemoryNote(task.sessionId,id);
+    return tasks.map(item=>item.id===id?noteExpired(item):item);
+  }
   if(task&&taskRequiresAttachmentSelection(task)) {
     revokeAttachmentFiles(task.sessionId,id);
     return tasks.map(item=>item.id===id?attachmentExpired(item):item);
@@ -72,6 +82,10 @@ function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQue
   if (updates.status && ['completed', 'cancelled', 'failed', 'paused'].includes(updates.status)) {
     const task = tasks.find(item => item.id === id);
     if (task) revokeAttachmentFiles(task.sessionId, id);
+  }
+  if (updates.status && updates.status !== 'running') {
+    const task = tasks.find(item => item.id === id);
+    if (task) revokeTaskMemoryNote(task.sessionId, id);
   }
   return tasks.map((task) =>
     task.id === id
@@ -98,17 +112,17 @@ export const useTaskQueueStore = create<TaskQueueState>()(
           payload: input.payload,
           profileId: input.profileId,
           attachmentCount: input.attachmentCount,
+          requiresLocalNote: input.requiresLocalNote === true ? true : undefined,
           status: 'queued',
           createdAt: Date.now(),
           updatedAt: Date.now(),
           attempts: 0,
         };
-        set((state) => ({
-          tasks: [
-            task,
-            ...state.tasks.filter((task) => task.id !== id),
-          ].slice(0, 100),
-        }));
+        set((state) => {
+          const replaced = state.tasks.find(item => item.id === id);
+          if (replaced) revokeTaskMemoryNote(replaced.sessionId, id);
+          return { tasks: [task, ...state.tasks.filter(item => item.id !== id)].slice(0, 100) };
+        });
         return id;
       },
       startTask: (id) =>
@@ -179,9 +193,11 @@ export const useTaskQueueStore = create<TaskQueueState>()(
           ...current,
           runnerEnabled: typeof previous?.runnerEnabled === 'boolean' ? previous.runnerEnabled : current.runnerEnabled,
           tasks: tasks.map(task =>
-            ['running','queued','paused'].includes(task.status) && taskRequiresAttachmentSelection(task)
-              ? attachmentExpired(task)
-              : task.status === 'running'
+            ['running','queued','paused'].includes(task.status) && task.requiresLocalNote === true
+              ? noteExpired(task)
+              : ['running','queued','paused'].includes(task.status) && taskRequiresAttachmentSelection(task)
+                ? attachmentExpired(task)
+                : task.status === 'running'
                 ? { ...task, status: 'failed', error: 'Task interrupted before this app session started. Rerun manually.',
                     updatedAt: Date.now(), completedAt: Date.now() }
                 : task),

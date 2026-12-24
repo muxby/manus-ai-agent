@@ -21,11 +21,12 @@ import {
   createHistory, isWorkflowNodeKind, sampleGraph, loadStoredDraft, saveStoredDraft, clearUnreadableDraft, newWorkflowNodeData,
   sameDraftObservation, WORKFLOW_DRAFT_KEY,
   serializeDraft, workflowReducer, MAX_DRAFT_NODES, MAX_DRAFT_EDGES, MAX_DRAFT_POSITION, validDraftPosition,
-  nextWorkflowNodePosition, prepareManualConnection,
+  nextWorkflowNodePosition, prepareManualConnection, prepareManualRemoval,
 } from './workflowDraft';
-import type { LoadedWorkflowDraft, WorkflowGraph } from './workflowDraft';
+import type { LoadedWorkflowDraft, WorkflowGraph, ManualRemovalItem } from './workflowDraft';
 import { MAX_WORKFLOW_INPUT, MAX_WORKFLOW_STEPS, startTextWorkflow, validateTextWorkflow } from './textWorkflow';
 import { MAX_WORKFLOW_LITERAL, validWorkflowLiteral } from '../../lib/workflowLiteral';
+import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies } from '../../lib/workflowRepeat';
 
 type WorkflowRun = ReturnType<typeof startTextWorkflow>;
 type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
@@ -53,8 +54,8 @@ const Sidebar = ({ disabled, full, onAdd }: {
     { type: 'CreateSlug', label: 'Create slug', icon: Link2, color: 'text-pink-500' },
     { type: 'JoinText', label: 'Join text', icon: Link2, color: 'text-accent-teal' },
     { type: 'ToolCall', label: 'Word count', icon: Terminal, color: 'text-purple-500' },
-    { type: 'Condition', label: 'Condition', icon: GitBranch, color: 'text-amber-500', diagramOnly: true },
-    { type: 'Loop', label: 'Loop', icon: Repeat, color: 'text-accent-teal', diagramOnly: true },
+    { type: 'Condition', label: 'If text contains', icon: GitBranch, color: 'text-amber-500' },
+    { type: 'Loop', label: 'Repeat text (fixed count)', icon: Repeat, color: 'text-accent-teal' },
     { type: 'Parallel', label: 'Parallel Form', icon: SplitSquareHorizontal, color: 'text-pink-500', diagramOnly: true },
     { type: 'SubWorkflow', label: 'Sub-Workflow', icon: Workflow, color: 'text-slate-500', diagramOnly: true },
   ];
@@ -62,7 +63,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
   return (
     <aside aria-label="Step Library" className="w-64 shrink-0 overflow-y-auto bg-bg-secondary border-r border-border-subtle p-4 flex flex-col gap-4">
        <div className="font-bold text-sm tracking-tight border-b border-border-subtle pb-2">Step Library</div>
-       <p className="text-[10px] text-text-tertiary">Drag a step, or use its Add button. Connect steps is available without dragging.</p>
+       <p className="text-[10px] text-text-tertiary">Drag a step, or use its Add button. Connect or remove steps without dragging in the Manual workflow panel.</p>
        <div className="flex flex-col gap-2">
          {steps.map(s => (
            <div
@@ -90,27 +91,34 @@ const Sidebar = ({ disabled, full, onAdd }: {
 const nodeLabels: Record<string, string> = {
   UserMessage: 'Text input', ToolCall: 'Word count', NormalizeWhitespace: 'Normalize whitespace',
   CreateSlug: 'Create slug', JoinText: 'Join text', TrimNonblankLines: 'Trim nonblank lines',
-  DeduplicateLines: 'Remove duplicate lines', FilterLines: 'Keep matching lines', Condition: 'Condition', Loop: 'Loop',
+  DeduplicateLines: 'Remove duplicate lines', FilterLines: 'Keep matching lines', Condition: 'If text contains', Loop: 'Repeat text (fixed count)',
   Parallel: 'Parallel Form', SubWorkflow: 'Sub-Workflow',
 };
+
+function labelledSteps(graph: WorkflowGraph) {
+  return graph.nodes.map((node, index) => ({
+    id: node.id, type: node.type,
+    label: `${index + 1}. ${nodeLabels[node.type] ?? node.type} (x ${Math.round(node.position.x)}, y ${Math.round(node.position.y)})`,
+  }));
+}
 
 function ConnectionDialog({ graph, onConnect, onClose, returnFocus }: {
   graph: WorkflowGraph; onConnect: (connection: Connection) => string | null;
   onClose: () => void; returnFocus: () => void;
 }) {
   const sourceId = useId();
+  const sourcePortId = useId();
   const targetId = useId();
   const portId = useId();
   const [source, setSource] = useState('');
+  const [sourcePort, setSourcePort] = useState('');
   const [target, setTarget] = useState('');
   const [port, setPort] = useState('');
   const [error, setError] = useState('');
   const joining = graph.nodes.find(node => node.id === target)?.type === 'JoinText';
-  const choice = prepareManualConnection(graph, source, target, joining ? port || null : null);
-  const choices = graph.nodes.map((node, index) => ({
-    id: node.id, type: node.type,
-    label: `${index + 1}. ${nodeLabels[node.type] ?? node.type} (x ${Math.round(node.position.x)}, y ${Math.round(node.position.y)})`,
-  }));
+  const branching = graph.nodes.find(node => node.id === source)?.type === 'Condition';
+  const choice = prepareManualConnection(graph, source, target, joining ? port || null : null, branching ? sourcePort || null : null);
+  const choices = labelledSteps(graph);
   const field = 'w-full rounded-lg border border-border-subtle bg-bg-primary p-2 text-sm text-text-primary';
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
     <DialogContent className="max-h-[90vh] w-full max-w-md overflow-auto border-border-subtle bg-bg-secondary text-text-primary"
@@ -125,12 +133,20 @@ function ConnectionDialog({ graph, onConnect, onClose, returnFocus }: {
       }}>
         <div className="flex flex-col gap-1">
           <label htmlFor={sourceId} className="text-xs font-semibold">From step</label>
-          <select id={sourceId} className={field} value={source} onChange={event => { setSource(event.target.value); setError(''); }}>
+          <select id={sourceId} className={field} value={source} onChange={event => { setSource(event.target.value); setSourcePort(''); setError(''); }}>
             <option value="">Choose output</option>
             {choices.filter(node => node.type !== 'ToolCall').map(node =>
               <option key={node.id} value={node.id}>{node.label}</option>)}
           </select>
         </div>
+        {branching && <div className="flex flex-col gap-1">
+          <label htmlFor={sourcePortId} className="text-xs font-semibold">Condition output</label>
+          <select id={sourcePortId} className={field} value={sourcePort} onChange={event => { setSourcePort(event.target.value); setError(''); }}>
+            <option value="">Choose output port</option>
+            <option value="match">Match</option>
+            <option value="otherwise">Otherwise</option>
+          </select>
+        </div>}
         <div className="flex flex-col gap-1">
           <label htmlFor={targetId} className="text-xs font-semibold">To step</label>
           <select id={targetId} className={field} value={target} onChange={event => { setTarget(event.target.value); setPort(''); setError(''); }}>
@@ -155,6 +171,72 @@ function ConnectionDialog({ graph, onConnect, onClose, returnFocus }: {
   </Dialog>;
 }
 
+function RemovalControl({ graph, diagram, disabled, onRemove }: {
+  graph: WorkflowGraph; diagram: string; disabled: boolean;
+  onRemove: (item: ManualRemovalItem, observedDiagram: string) => string | null;
+}) {
+  const selectId = useId();
+  const descriptionId = useId();
+  const summary = useRef<HTMLElement>(null);
+  const [selection, setSelection] = useState<{ key: string; diagram: string } | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    // Never reuse a selection after importing, reloading, editing or undoing
+    // the graph, or after a run/modal has owned the editor.
+    setSelection(previous => !disabled && previous?.diagram === diagram ? previous : null);
+    setError('');
+  }, [diagram, disabled]);
+
+  const steps = labelledSteps(graph);
+  const stepLabel = new Map(steps.map(step => [step.id, step.label]));
+  const sourcePort = (handle?: string | null) => handle === 'match' ? ' (Match output)'
+    : handle === 'otherwise' ? ' (Otherwise output)' : handle ? ` (output ${handle})` : '';
+  const targetPort = (handle?: string | null) => handle === 'first' ? ' (First input)'
+    : handle === 'second' ? ' (Second input)' : handle ? ` (input ${handle})` : '';
+  const nodeChoices = steps.map(step => ({
+    key: 'node:' + step.id, label: step.label, item: { kind: 'node', id: step.id } as const,
+  }));
+  const edgeChoices = graph.edges.map((edge, index) => ({
+    key: 'edge:' + edge.id, item: { kind: 'edge', id: edge.id } as const,
+    label: `${index + 1}. ${stepLabel.get(edge.source) ?? 'Unknown step'}${sourcePort(edge.sourceHandle)} → ${stepLabel.get(edge.target) ?? 'Unknown step'}${targetPort(edge.targetHandle)}`,
+  }));
+  const key = !disabled && selection?.diagram === diagram ? selection.key : '';
+  const selected = [...nodeChoices, ...edgeChoices].find(choice => choice.key === key);
+  const preview = selected && prepareManualRemoval(graph, selected.item);
+  const notice = selected && preview?.action
+    ? selected.item.kind === 'node'
+      ? `Remove this step and ${preview.incidentEdges} connected arrow${preview.incidentEdges === 1 ? '' : 's'}. You can undo this edit.`
+      : 'Remove only this connection. You can undo this edit.'
+    : preview?.message || 'Choose a step or connection. Removing edits only the open diagram; Save and Run are separate.';
+  return <details className="rounded border border-border-subtle p-2 text-[10px]">
+    <summary ref={summary} className="cursor-pointer font-semibold text-text-primary">Remove steps or connections</summary>
+    <label htmlFor={selectId} className="mt-2 block font-semibold">Item to remove</label>
+    <select id={selectId} aria-describedby={descriptionId} value={key}
+      className="nodrag nowheel mt-1 w-full rounded border border-border-subtle bg-bg-primary p-1 text-xs"
+      disabled={disabled || (!nodeChoices.length && !edgeChoices.length)}
+      onChange={event => { setSelection({ key: event.target.value, diagram }); setError(''); }}>
+      <option value="">Choose an item</option>
+      <optgroup label="Steps">
+        {nodeChoices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+      </optgroup>
+      <optgroup label="Connections">
+        {edgeChoices.map(choice => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+      </optgroup>
+    </select>
+    <p id={descriptionId} role="status" className="mt-1 break-words text-text-secondary">{error || notice}</p>
+    <button type="button" disabled={disabled || !preview?.action || !selected}
+      className="mt-2 w-full rounded border border-border-subtle bg-bg-primary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50"
+      onClick={() => {
+        if (disabled || !selected || !preview?.action || !selection || selection.diagram !== diagram) return;
+        const problem = onRemove(selected.item, selection.diagram);
+        if (problem) { setError(problem); return; }
+        setSelection(null);
+        setError('');
+        summary.current?.focus({preventScroll:true});
+      }}>Remove selected item</button>
+  </details>;
+}
+
 const Editor = () => {
   const [loaded] = useState(loadDraft);
   const [{ present, past, future }, dispatch] = useReducer(workflowReducer, loaded.graph, createHistory);
@@ -163,14 +245,16 @@ const Editor = () => {
   const [draftConflict, setDraftConflict] = useState(false);
   const saved = observedDraft.kind === 'valid' ? observedDraft.canonical : null;
   const rejectedDraft = observedDraft.kind === 'unreadable';
+  const incompatibleDraft = observedDraft.kind === 'incompatible';
   const [textInput, setTextInput] = useState('');
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [removalGeneration, setRemovalGeneration] = useState(0);
   const connectButton = useRef<HTMLButtonElement>(null);
   const [fitAfterLayoutChange, setFitAfterLayoutChange] = useState(false);
-  const [progress, setProgress] = useState<{ step: number; total: number; label: string } | null>(null);
+  const [progress, setProgress] = useState<{ step: number; total: number; label: string; conditional?: boolean; expanded?: boolean } | null>(null);
   const [lastRun, setLastRun] = useState<{
     diagram: string;
     submittedText: string;
@@ -211,6 +295,8 @@ const Editor = () => {
     setLastRun(previous => previous && previous.diagram !== serialized ? null : previous);
   }, [serialized]);
   const filterNodes = present.nodes.filter(node => node.type === 'FilterLines');
+  const conditionNodes = present.nodes.filter(node => node.type === 'Condition');
+  const repeatNodes = present.nodes.filter(node => node.type === 'Loop');
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
   const canRun = !running && !transferOpen && !connectOpen && !graphProblem && Boolean(textInput.trim());
@@ -252,7 +338,7 @@ const Editor = () => {
 
   const addManualConnection = (connection: Connection): string | null => {
     if (activeRun.current || !connectOpen) return 'Wait for the current run or editor action to finish.';
-    const checked = prepareManualConnection(present, connection.source, connection.target, connection.targetHandle);
+    const checked = prepareManualConnection(present, connection.source, connection.target, connection.targetHandle, connection.sourceHandle);
     if (!checked.connection) return checked.message;
     setError('');
     dispatch({ type: 'connect', connection: checked.connection });
@@ -260,14 +346,33 @@ const Editor = () => {
     return null;
   };
 
-  const setFilterLiteral = (nodeId: string, literal: string) => {
+  const removeManualItem = (item: ManualRemovalItem, expectedDiagram: string): string | null => {
+    if (activeRun.current || transferOpen || connectOpen || expectedDiagram !== serializeDraft(present)) {
+      return 'The editor changed or is busy. Choose the item again.';
+    }
+    const checked = prepareManualRemoval(present, item);
+    if (!checked.action) return checked.message;
+    setError('');
+    dispatch(checked.action);
+    return null;
+  };
+
+  const setNodeLiteral = (type: 'filter-literal' | 'condition-literal', nodeId: string, literal: string) => {
     if (activeRun.current || transferOpen || connectOpen) return;
     if (!validWorkflowLiteral(literal, true)) {
-      setError('Use a single-line filter literal without control characters.');
+      setError('Use a single-line literal without control characters.');
       return;
     }
     setError('');
-    dispatch({ type: 'filter-literal', nodeId, literal });
+    dispatch({ type, nodeId, literal });
+  };
+
+  const setRepeatCount = (nodeId: string, selected: string) => {
+    if (activeRun.current || transferOpen || connectOpen) return;
+    const count = selected === '' ? undefined : Number(selected);
+    if (count !== undefined && !validWorkflowCopies(count)) { setError('Choose a supported total copy count.'); return; }
+    setError('');
+    dispatch({ type: 'repeat-count', nodeId, count });
   };
 
   const editWhileIdle = (action: Parameters<typeof workflowReducer>[1]) => {
@@ -280,6 +385,7 @@ const Editor = () => {
       const result = saveStoredDraft(window.localStorage, present, observedDraft);
       if ('message' in result) {
         setError(result.message);
+        if (result.incompatibleVersion) setObservedDraft({ kind: 'incompatible' });
         if (result.conflict) setDraftConflict(true);
         return;
       }
@@ -298,6 +404,7 @@ const Editor = () => {
       const result = clearUnreadableDraft(window.localStorage);
       if ('message' in result) {
         setError(result.message);
+        if (result.incompatibleVersion) setObservedDraft({ kind: 'incompatible' });
         if (result.conflict) setDraftConflict(true);
         return;
       }
@@ -317,6 +424,14 @@ const Editor = () => {
       setError('Could not read the saved draft on this device. Your open diagram is unchanged.');
       return;
     }
+    if (latest.observation.kind === 'incompatible') {
+      // Never replace the open diagram with fallback data or turn a
+      // recognizable different version into something Clear can erase.
+      setObservedDraft(latest.observation);
+      setDraftConflict(false);
+      setError(latest.error);
+      return;
+    }
     if (latest.observation.kind === 'unreadable') {
       // Do not replace good unsaved work with the fallback sample merely
       // because another window stored an invalid value. Enable explicit
@@ -327,6 +442,7 @@ const Editor = () => {
       return;
     }
     dispatch({ type: 'reset', graph: latest.graph });
+    setRemovalGeneration(value => value + 1);
     setObservedDraft(latest.observation);
     setDraftConflict(false);
     setError('');
@@ -367,6 +483,7 @@ const Editor = () => {
   const importDiagram = (graph: WorkflowGraph) => {
     if (activeRun.current) return;
     dispatch({ type: 'replace', graph });
+    setRemovalGeneration(value => value + 1);
     setTextInput('');
     setLastRun(null);
     setProgress(null);
@@ -402,7 +519,7 @@ const Editor = () => {
              <div className="w-px h-6 bg-border-subtle mx-1" />
              <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary text-xs font-semibold disabled:opacity-50"
                disabled={running} onClick={() => { if (!activeRun.current) setTransferOpen(true); }}>Transfer diagram</button>
-             <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm disabled:opacity-50" disabled={running} onClick={save}>
+             <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm disabled:opacity-50" disabled={running || incompatibleDraft} title={incompatibleDraft ? 'Reload a compatible saved version before saving' : undefined} onClick={save}>
                 <Save size={14}/> Save
              </button>
              <button className="flex items-center gap-2 bg-accent-teal hover:bg-accent-teal/90 text-white font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-lg shadow-accent-teal/20 disabled:opacity-50" disabled={!canRun} onClick={run} aria-describedby="workflow-run-requirements">
@@ -420,9 +537,11 @@ const Editor = () => {
           </div>
        </div>
 
-       {draftConflict && (
+       {(draftConflict || incompatibleDraft) && (
          <div role="alert" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-bg-secondary px-4 py-2 text-xs text-text-secondary">
-           <span>The stored diagram changed while this editor was open. Your open edits are untouched. Export them with Transfer diagram, or reload the latest saved version.</span>
+           <span>{incompatibleDraft
+             ? 'The stored diagram uses a different version and cannot be overwritten here. Your open edits are untouched. Export them with Transfer diagram, or reload after a compatible version is saved.'
+             : 'The stored diagram changed while this editor was open. Your open edits are untouched. Export them with Transfer diagram, or reload the latest saved version.'}</span>
            <button type="button" className="rounded border border-border-subtle px-3 py-1 font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50"
              disabled={running || transferOpen || connectOpen} onClick={reloadSavedDiagram}>Reload saved diagram</button>
          </div>
@@ -473,15 +592,16 @@ const Editor = () => {
                  maskColor="rgba(0,0,0,0.5)"
                />
 
-               <Panel position="top-right" className="bg-bg-secondary border border-border-subtle p-2 rounded-lg shadow-xl shadow-black/50 text-xs font-mono text-text-secondary flex flex-col gap-1 w-64">
+               <Panel position="top-right" className="bg-bg-secondary border border-border-subtle p-2 rounded-lg shadow-xl shadow-black/50 text-xs font-mono text-text-secondary flex flex-col gap-1 w-64 max-h-[calc(100%_-_1rem)] overflow-y-auto nowheel">
                    <div className="font-bold border-b border-border-subtle/50 pb-1 mb-1 flex items-center gap-2">
                      <Settings2 size={14}/> Manual workflow
                    </div>
                    <button ref={connectButton} type="button" disabled={running || transferOpen || connectOpen || present.nodes.length < 2 || present.edges.length >= MAX_DRAFT_EDGES}
                      onClick={() => { if (!activeRun.current) setConnectOpen(true); }}
                      className="mb-1 rounded border border-border-subtle bg-bg-primary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50">Connect steps</button>
+                   <RemovalControl key={removalGeneration} graph={present} diagram={serialized} disabled={running || transferOpen || connectOpen} onRemove={removeManualItem} />
                    <p id="workflow-run-requirements" className="text-[10px]">
-                     {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} local steps. Fork text into branches; only Join text may receive two parents, one at First and one at Second. A join inserts one line break. Word count ends its branch. Steps run one-by-one with approval; no AI model is used.`}
+                     {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} planned local operations (count every repeat append and both conditional alternatives). Fork text into branches; only Join text may receive two parents, one at First and one at Second. A join inserts one line break. One If text contains may choose Match or Otherwise; conditional workflows cannot use Join text. Repeat text makes a fixed number of copies, not a programmable loop. Word count ends its branch. Operations run one-by-one with approval; no AI model is used.`}
                    </p>
                    <details className="text-[10px] text-text-tertiary">
                      <summary className="cursor-pointer">Line cleanup steps</summary>
@@ -500,7 +620,44 @@ const Editor = () => {
                              className="nodrag nowheel w-full rounded border border-border-subtle bg-bg-primary p-1 text-xs"
                              maxLength={MAX_WORKFLOW_LITERAL} autoComplete="off" spellCheck={false}
                              disabled={running || transferOpen || connectOpen} placeholder="e.g. error"
-                             onChange={event => setFilterLiteral(node.id, event.target.value)} />
+                             onChange={event => setNodeLiteral('filter-literal',node.id, event.target.value)} />
+                           <span className="text-[9px] text-text-tertiary">Canvas x {Math.round(node.position.x)}, y {Math.round(node.position.y)}</span>
+                         </div>
+                       ))}
+                     </fieldset>
+                   )}
+                   {conditionNodes.length > 0 && (
+                     <fieldset className="nowheel max-h-36 overflow-y-auto rounded border border-border-subtle p-2">
+                       <legend className="px-1 text-[10px] font-bold">Condition</legend>
+                       <p className="mb-2 text-[10px] text-text-tertiary">One condition only. The entire current text is checked for this exact literal; only Match or Otherwise runs. No Join text in conditional workflows. Literals are saved/exported with the diagram; do not enter secrets.</p>
+                       {conditionNodes.map((node, index) => (
+                         <div key={node.id} className="mb-2 last:mb-0 flex flex-col gap-1">
+                           <label htmlFor={`workflow-condition-${node.id}`} className="text-[10px] font-bold">Condition literal {index + 1}</label>
+                           <input id={`workflow-condition-${node.id}`} type="text" value={node.data.conditionLiteral ?? ''}
+                             className="nodrag nowheel w-full rounded border border-border-subtle bg-bg-primary p-1 text-xs"
+                             maxLength={MAX_WORKFLOW_LITERAL} autoComplete="off" spellCheck={false}
+                             disabled={running || transferOpen || connectOpen} placeholder="e.g. urgent"
+                             onChange={event => setNodeLiteral('condition-literal',node.id,event.target.value)} />
+                           <span className="text-[9px] text-text-tertiary">Canvas x {Math.round(node.position.x)}, y {Math.round(node.position.y)}</span>
+                         </div>
+                       ))}
+                     </fieldset>
+                   )}
+                   {repeatNodes.length > 0 && (
+                     <fieldset className="nowheel max-h-36 overflow-y-auto rounded border border-border-subtle p-2">
+                       <legend className="px-1 text-[10px] font-bold">Fixed text copies</legend>
+                       <p className="mb-2 text-[10px] text-text-tertiary">Keep the entire current text exactly, adding one LF between copies. The original is copy 1; every additional copy needs its own approval. No arbitrary loop body.</p>
+                       {repeatNodes.map((node, index) => (
+                         <div key={node.id} className="mb-2 last:mb-0 flex flex-col gap-1">
+                           <label htmlFor={`workflow-repeat-${node.id}`} className="text-[10px] font-bold">Total copies {index + 1}</label>
+                           <select id={`workflow-repeat-${node.id}`} value={node.data.repeatCount ?? ''}
+                             className="nodrag nowheel w-full rounded border border-border-subtle bg-bg-primary p-1 text-xs"
+                             disabled={running || transferOpen || connectOpen}
+                             onChange={event => setRepeatCount(node.id,event.target.value)}>
+                             <option value="">Choose copy count</option>
+                             {Array.from({ length: MAX_WORKFLOW_COPIES - MIN_WORKFLOW_COPIES + 1 }, (_, i) => MIN_WORKFLOW_COPIES + i)
+                               .map(count => <option key={count} value={count}>{count} total copies ({count - 1} approvals)</option>)}
+                           </select>
                            <span className="text-[9px] text-text-tertiary">Canvas x {Math.round(node.position.x)}, y {Math.round(node.position.y)}</span>
                          </div>
                        ))}
@@ -517,13 +674,18 @@ const Editor = () => {
                      disabled={running}
                    />
                    <p role="status" className="break-words text-[10px]">
-                     {stopping ? 'Stopping workflow…' : running ? (progress ? `Step ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.` : 'Preparing workflow…') :
+                     {stopping ? 'Stopping workflow…' : running ? (progress ? `${progress.expanded ? (progress.conditional ? 'Planned operation' : 'Operation') : progress.conditional ? 'Graph step' : 'Step'} ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.${progress.conditional ? ' Unselected branch steps are skipped.' : ''}` : 'Preparing workflow…') :
                        result?.status === 'done' ? `Word count: ${result.words}` :
-                       result?.status === 'cancelled' ? 'Workflow cancelled. No result was produced.' :
+                       result?.status === 'cancelled' ? 'Workflow cancelled. No final result was returned.' :
                        result?.status === 'failed' ? result.message :
                        result?.status === 'branches' ? `Workflow completed with ${result.outputs.length} branch outputs.` :
                        result?.status === 'text' ? 'Workflow completed.' : ''}
                    </p>
+                   {result && 'condition' in result && result.condition && (
+                     <p role="status" className="text-[10px] text-text-secondary" aria-label="Condition path">
+                       Condition chose {result.condition.selected === 'match' ? 'Match' : 'Otherwise'}; skipped {result.condition.skippedSteps} graph step{result.condition.skippedSteps === 1 ? '' : 's'}.
+                     </p>
+                   )}
                    {result?.status === 'text' && (
                      <pre aria-label="Final text" className="nowheel max-h-28 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-bg-primary p-2">
                        {result.output || '(empty text)'}
@@ -533,7 +695,7 @@ const Editor = () => {
                      <div aria-label="Final branch results" className="nowheel max-h-44 overflow-y-auto space-y-2">
                        {result.outputs.map(output => (
                          <section key={output.step} className="rounded border border-border-subtle bg-bg-primary p-2">
-                           <p className="text-[10px] font-bold">Step {output.step}: {output.label}</p>
+                           <p className="text-[10px] font-bold">{repeatNodes.length ? 'Graph step' : 'Step'} {output.step}: {output.label}</p>
                            {output.status === 'done' ? (
                              <p className="mt-1">Word count: {output.words}</p>
                            ) : (

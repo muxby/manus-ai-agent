@@ -1,117 +1,83 @@
-
-import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Activity, AlertTriangle, Zap } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useMemo } from 'react';
+import { Activity, ChevronDown } from 'lucide-react';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { useAgentStore } from '../../store/useAgentStore';
+import { useCostStore } from '../../store/useCostStore';
+import { apiFeeLabel, API_FEE_EXPLANATION, savedTokenLabel, selectedSessionUsage, TOKEN_USAGE_EXPLANATION } from '../../lib/recordedUsage';
 
 interface TokenUsageDashboardProps {
-  tokensUsed: { prompt: number, completion: number };
-  maxContextTokens?: number;
+  sessionId: string | null;
 }
 
-const MODEL_PRICE_PER_1M = {
-  prompt: 0.15,
-  completion: 0.60
-};
-
-export function TokenUsageDashboard({ tokensUsed, maxContextTokens = 128000 }: TokenUsageDashboardProps) {
-  const [expanded, setExpanded] = useState(false);
-
-  const totalTokens = tokensUsed.prompt + tokensUsed.completion;
-  const percentage = Math.min(100, Math.max(0, (totalTokens / maxContextTokens) * 100));
-
-  const cost = ((tokensUsed.prompt / 1_000_000) * MODEL_PRICE_PER_1M.prompt) +
-               ((tokensUsed.completion / 1_000_000) * MODEL_PRICE_PER_1M.completion);
-
-  let progressColor = 'bg-accent-teal';
-  let statusIcon = <Activity size={14} className="text-accent-teal" />;
-  if (percentage > 80) {
-    progressColor = 'bg-red-500';
-    statusIcon = <AlertTriangle size={14} className="text-red-500" />;
-  } else if (percentage > 50) {
-    progressColor = 'bg-amber-500';
-    statusIcon = <Activity size={14} className="text-amber-500" />;
-  }
+/** Saved usage is cumulative per selected session, not current context
+ * occupancy, an invoice, or an arbitrary tariff for the selected model. */
+export function TokenUsageDashboard({ sessionId }: TokenUsageDashboardProps) {
+  const sessions=useAgentStore(state=>state.sessions);
+  const records=useCostStore(state=>state.records);
+  const usage=useMemo(()=>selectedSessionUsage(records,sessions.map(session=>session.id),sessionId),
+    [records,sessions,sessionId]);
+  const knownFields=usage.knownPromptFields+usage.knownCompletionFields;
+  const total=savedTokenLabel(usage.tokens,knownFields);
+  const fee=apiFeeLabel(usage);
+  const partial=knownFields>0 && usage.missingTokenFields>0;
 
   return (
-    <div className="border border-border-subtle rounded-lg bg-bg-secondary/80 backdrop-blur shadow-sm text-sm">
-      <div
-        className="flex items-center justify-between p-2.5 cursor-pointer hover:bg-bg-tertiary/50 transition-colors"
-        onClick={() => setExpanded(!expanded)}
-      >
-        <div className="flex items-center gap-2">
-          {statusIcon}
-          <span className="font-medium text-text-secondary text-xs">Context</span>
-          <span className="text-text-tertiary font-mono text-[10px]">{totalTokens.toLocaleString()} / {maxContextTokens.toLocaleString()}</span>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="text-text-tertiary font-mono text-[10px]">${cost.toFixed(4)}</span>
-          {expanded ? <ChevronDown size={14} className="text-text-tertiary" /> : <ChevronRight size={14} className="text-text-tertiary" />}
-        </div>
-      </div>
+    <div role="region" aria-label="Workspace saved usage" className="border border-border-subtle rounded-lg bg-bg-secondary/80 backdrop-blur shadow-sm">
+      <Popover modal={false}>
+        <PopoverTrigger asChild>
+          <button type="button" aria-label="Saved session usage details"
+            className="w-full flex items-center gap-2 px-2.5 py-2 text-left rounded-lg hover:bg-bg-tertiary/50 transition-colors focus-visible:ring-1 focus-visible:ring-accent-purple">
+            <Activity size={14} className="text-accent-teal shrink-0" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[10px] text-text-tertiary">Saved tokens{partial?' (partial)':''}</span>
+              <span className="block text-xs font-mono text-text-primary truncate" title={total}>{total}</span>
+            </span>
+            <span className="shrink-0 text-right">
+              <span className="block text-[10px] text-text-tertiary">API fee estimate</span>
+              <span className="block text-[10px] font-mono text-text-secondary">{fee}</span>
+            </span>
+            <ChevronDown size={13} className="text-text-tertiary shrink-0" aria-hidden="true" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="end" sideOffset={8} collisionPadding={8} aria-label="Saved session usage details"
+          className="z-40 w-80 max-w-[calc(100vw-16px)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border-border-subtle bg-bg-secondary p-3 text-text-primary shadow-2xl">
+          <h3 className="font-semibold text-sm">Saved session usage</h3>
+          <p className="text-xs text-text-tertiary mt-1">
+            {!usage.hasSelection ? 'No session selected.' : usage.count===0
+              ? 'No saved usage records for this session.'
+              : usage.count+' saved usage record'+(usage.count===1?'':'s')+' for the selected session.'}
+          </p>
 
-      {/* Progress Bar */}
-      <div className="h-1 w-full bg-bg-tertiary overflow-hidden">
-        <motion.div
-          className={`h-full ${progressColor}`}
-          initial={{ width: 0 }}
-          animate={{ width: `${percentage}%` }}
-          transition={{ duration: 0.5, ease: "easeOut" }}
-        />
-      </div>
-
-      <AnimatePresence>
-        {expanded && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            className="overflow-hidden border-t border-border-subtle"
-          >
-            <div className="p-3">
-              <div className="grid grid-cols-2 gap-3 mb-3">
-                <div className="bg-bg-tertiary p-2.5 rounded-lg border border-border-subtle">
-                  <div className="text-[10px] text-text-tertiary mb-1 uppercase tracking-wider font-medium">Prompt Tokens</div>
-                  <div className="font-mono text-sm text-text-primary">{tokensUsed.prompt.toLocaleString()}</div>
-                </div>
-                <div className="bg-bg-tertiary p-2.5 rounded-lg border border-border-subtle">
-                  <div className="text-[10px] text-text-tertiary mb-1 uppercase tracking-wider font-medium">Completion Tokens</div>
-                  <div className="font-mono text-sm text-text-primary">{tokensUsed.completion.toLocaleString()}</div>
-                </div>
+          <dl className="mt-3 grid grid-cols-2 gap-2">
+            {([
+              ['Prompt tokens',savedTokenLabel(usage.promptTokens,usage.knownPromptFields)],
+              ['Completion tokens',savedTokenLabel(usage.completionTokens,usage.knownCompletionFields)],
+              ['Total saved tokens',total],
+              ['API fee estimate',fee],
+            ] as const).map(([label,value])=>(
+              <div key={label} className="bg-bg-tertiary p-2.5 rounded-lg border border-border-subtle">
+                <dt className="text-[10px] text-text-tertiary uppercase tracking-wider font-medium">{label}</dt>
+                <dd className="mt-1 text-xs font-mono text-text-primary break-words">{value}</dd>
               </div>
+            ))}
+          </dl>
 
-              <div className="bg-bg-tertiary p-2.5 rounded-lg border border-border-subtle mb-3">
-                <div className="flex justify-between items-center text-[10px]">
-                  <span className="text-text-tertiary uppercase tracking-wider font-medium">Estimated Cost</span>
-                  <span className="font-mono text-accent-teal">${cost.toFixed(4)}</span>
-                </div>
-              </div>
-
-              {percentage > 80 && (
-                <div className="flex items-start gap-2 bg-red-500/10 p-3 rounded-lg border border-red-500/20 text-red-400 text-xs">
-                  <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                  <div>
-                    <p className="font-semibold mb-1">Context window nearing limit</p>
-                    <p className="opacity-80 mb-2">The agent may forget older instructions. Consider starting a new session.</p>
-                    <button className="bg-red-500/20 hover:bg-red-500/30 px-3 py-1.5 rounded-md transition-colors font-medium text-[10px] uppercase tracking-wider">
-                      Summarize Context
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {percentage <= 80 && percentage > 50 && (
-                <div className="flex items-start gap-2 bg-amber-500/10 p-3 rounded-lg border border-amber-500/20 text-amber-400 text-xs">
-                  <Zap size={14} className="mt-0.5 shrink-0" />
-                  <div>
-                    <p className="font-semibold mb-1">Context usage is moderate</p>
-                    <p className="opacity-80">Session is running efficiently. Monitor for long conversations.</p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          {!!usage.count && <>
+            <p className="mt-3 text-xs text-text-secondary">
+              Count basis (records): {usage.reportedRecords} provider-reported · {usage.estimatedRecords} task/answer text estimate · {usage.unknownBasisRecords} legacy/unknown.
+            </p>
+            <p className="mt-1 text-xs text-text-secondary">
+              {usage.localRecords} verified loopback local record{usage.localRecords===1?'':'s'} · {usage.unpricedRecords} unpriced.
+            </p>
+            {usage.missingTokenFields>0 && <p className="mt-1 text-xs text-amber-400">
+              {partial ? 'Partial saved counts: '+usage.missingTokenFields+' token field'+(usage.missingTokenFields===1?'':'s')+' not recorded.'
+                : 'No valid token fields recorded in these records.'}
+            </p>}
+          </>}
+          <p className="mt-3 text-xs leading-relaxed text-text-tertiary">{TOKEN_USAGE_EXPLANATION}</p>
+          <p className="mt-2 text-xs leading-relaxed text-text-tertiary">{API_FEE_EXPLANATION}</p>
+        </PopoverContent>
+      </Popover>
     </div>
   );
 }

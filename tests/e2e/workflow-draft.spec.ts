@@ -129,7 +129,7 @@ test('reject an oversized stored diagram, never run it, and clear only on confir
   expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft')!.length)).toBe(rejectedSize);
 
   // Clear never resets unsaved edits to the open diagram.
-  await page.getByRole('complementary', { name: 'Step Library' }).getByText('Loop', { exact: true })
+  await page.getByRole('complementary', { name: 'Step Library' }).getByText('Parallel Form', { exact: true })
     .dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 220, y: 100 } });
   await expect(page.locator('.react-flow__node')).toHaveCount(3);
   page.once('dialog', dialog => dialog.accept());
@@ -164,6 +164,64 @@ test('a rejected draft recovery never deletes or replaces another valid saved di
   await expect(page.getByRole('button', { name: 'Run Now', exact: true })).toBeDisabled();
 });
 
+
+test('preserve a different diagram version through stale Save and explicit Reload, then restore a compatible conditional draft inertly', async ({ page }) => {
+  const key='manus-workflow-draft';
+  const compatible=(literal:string)=>JSON.stringify({version:1,nodes:[
+    {id:'input',type:'UserMessage',position:{x:250,y:50},data:{label:'Input'}},
+    {id:'condition',type:'Condition',position:{x:250,y:180},data:{label:'Condition',conditionLiteral:literal}},
+    {id:'matched',type:'NormalizeWhitespace',position:{x:50,y:320},data:{label:'Match'}},
+    {id:'otherwise',type:'CreateSlug',position:{x:450,y:320},data:{label:'Otherwise'}},
+  ],edges:[
+    {id:'root',source:'input',target:'condition'},
+    {id:'m',source:'condition',sourceHandle:'match',target:'matched'},
+    {id:'o',source:'condition',sourceHandle:'otherwise',target:'otherwise'},
+  ]});
+  const original=compatible('urgent');
+  const future=JSON.stringify({version:2,opaque:{private:'future-version-private-canary'}});
+  await page.evaluate(({key,original})=>localStorage.setItem(key,original),{key,original});
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  const save=page.getByRole('button',{name:'Save',exact:true});
+  const reload=page.getByRole('button',{name:'Reload saved diagram',exact:true});
+  const clear=page.getByRole('button',{name:'Clear unreadable draft',exact:true});
+  const input=page.getByLabel('Input text',{exact:true});
+  const literal=page.getByLabel('Condition literal 1',{exact:true});
+  await expect(literal).toHaveValue('urgent');
+  await literal.fill('open edit');
+  await input.fill('open run text');
+  await page.evaluate(({key,future})=>localStorage.setItem(key,future),{key,future});
+  // Same-window change fires no storage event. Save must still recheck.
+  await save.click();
+  await expect(page.getByText(/saved workflow uses a different diagram version/)).toBeVisible();
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(future);
+  await expect(save).toBeDisabled();
+  await expect(clear).toHaveCount(0);
+
+  page.once('dialog',d=>d.accept());
+  await reload.click();
+  await expect(save).toBeDisabled();
+  await expect(clear).toHaveCount(0);
+  await expect(reload).toBeVisible();
+  await expect(literal).toHaveValue('open edit');
+  await expect(input).toHaveValue('open run text');
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(future);
+  await expect(page.getByText('future-version-private-canary',{exact:false})).toHaveCount(0);
+
+  // A new compatible version can be restored only after explicit Reload.
+  const replacement=compatible('new condition');
+  await page.evaluate(({key,replacement})=>localStorage.setItem(key,replacement),{key,replacement});
+  await expect(save).toBeDisabled();
+  page.once('dialog',d=>d.accept());
+  await reload.click();
+  await expect(literal).toHaveValue('new condition');
+  await expect(input).toHaveValue('');
+  await expect(save).toBeEnabled();
+  await expect(reload).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Run Now',exact:true})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Undo',exact:true})).toBeDisabled();
+  await expect(page.getByRole('dialog',{name:'Permission Required',exact:true})).toHaveCount(0);
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(replacement);
+});
 
 test('build and run a workflow using accessible Add and Connect controls without dragging', async ({ page }) => {
   const posts: string[] = [];
@@ -239,6 +297,95 @@ test('build and run a workflow using accessible Add and Connect controls without
   expect(posts).toEqual([]);
 });
 
+
+test('remove named conditional connections or whole steps by keyboard, then undo, redo and explicitly save', async ({ page }) => {
+  const key='manus-workflow-draft';
+  const raw=JSON.stringify({version:1,nodes:[
+    {id:'input',type:'UserMessage',position:{x:250,y:50},data:{label:'Input'}},
+    {id:'condition',type:'Condition',position:{x:250,y:170},data:{label:'Condition',conditionLiteral:'urgent'}},
+    {id:'matched',type:'NormalizeWhitespace',position:{x:50,y:310},data:{label:'Match'}},
+    {id:'other',type:'CreateSlug',position:{x:450,y:310},data:{label:'Otherwise'}},
+  ],edges:[
+    {id:'root',source:'input',target:'condition'},
+    {id:'match',source:'condition',sourceHandle:'match',target:'matched'},
+    {id:'otherwise',source:'condition',sourceHandle:'otherwise',target:'other'},
+  ]});
+  const posts:string[]=[];
+  page.on('request',request=>{if(request.method()==='POST')posts.push(request.url());});
+  await page.evaluate(({key,raw})=>localStorage.setItem(key,raw),{key,raw});
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  const summary=page.getByText('Remove steps or connections',{exact:true});
+  await summary.focus();
+  await summary.press('Enter');
+  const select=page.getByRole('combobox',{name:'Item to remove',exact:true});
+  await expect(select).toBeVisible();
+  await expect(select).toHaveAccessibleName('Item to remove');
+  await expect(page.getByLabel('Item to remove',{exact:true})).toHaveCount(1);
+  const remove=page.getByRole('button',{name:'Remove selected item',exact:true});
+  const undo=page.getByRole('button',{name:'Undo',exact:true});
+  const redo=page.getByRole('button',{name:'Redo',exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const nodes=page.locator('.react-flow__node'), edges=page.locator('.react-flow__edge');
+  await page.getByLabel('Input text',{exact:true}).fill('urgent note');
+  await expect(run).toBeEnabled();
+  await expect(remove).toBeDisabled();
+  await expect(select.getByRole('option',{name:/Match output/})).toHaveAttribute('value','edge:match');
+  await select.selectOption('edge:match');
+  await expect(page.getByText('Remove only this connection. You can undo this edit.',{exact:true})).toBeVisible();
+  await remove.focus();
+  await remove.press('Enter');
+  await expect(summary).toBeFocused();
+  await expect(nodes).toHaveCount(4);
+  await expect(edges).toHaveCount(2);
+  await expect(run).toBeDisabled();
+  await expect(select).toHaveValue('');
+  await expect(remove).toBeDisabled();
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(raw);
+
+  await undo.click();
+  await expect(edges).toHaveCount(3);
+  await expect(run).toBeEnabled();
+  await redo.click();
+  await expect(edges).toHaveCount(2);
+  await expect(run).toBeDisabled();
+  await undo.click();
+  await expect(edges).toHaveCount(3);
+
+  // A different diagram edit invalidates an old removal choice, even after Undo.
+  await select.selectOption('node:condition');
+  await page.getByRole('button',{name:'Add Word count',exact:true}).click();
+  await expect(nodes).toHaveCount(5);
+  await expect(select).toHaveValue('');
+  await expect(remove).toBeDisabled();
+  await undo.click();
+  await expect(nodes).toHaveCount(4);
+  await expect(select).toHaveValue('');
+  await select.selectOption('node:condition');
+  await expect(page.getByText('Remove this step and 3 connected arrows. You can undo this edit.',{exact:true})).toBeVisible();
+  await remove.focus();
+  await remove.press('Enter');
+  await expect(nodes).toHaveCount(3);
+  await expect(edges).toHaveCount(0);
+  await undo.click();
+  await expect(nodes).toHaveCount(4);
+  await expect(edges).toHaveCount(3);
+  await expect(page.getByLabel('Condition literal 1',{exact:true})).toHaveValue('urgent');
+  await expect(run).toBeEnabled();
+  await redo.click();
+  await expect(nodes).toHaveCount(3);
+  await expect(edges).toHaveCount(0);
+  expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(raw);
+
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await page.reload();
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(nodes).toHaveCount(3);
+  await expect(edges).toHaveCount(0);
+  await expect(page.getByLabel('Input text',{exact:true})).toHaveValue('');
+  await expect(run).toBeDisabled();
+  await expect(page.getByRole('dialog',{name:'Permission Required',exact:true})).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
 
 test('two open workflow editors preserve unsaved edits and reject overwriting a newer saved diagram', async ({ page }) => {
   const open = page.getByRole('button', {name:'Workflows',exact:true});

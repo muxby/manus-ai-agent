@@ -51,7 +51,7 @@ test('a manual local workflow counts real words only after its scoped approval',
   }
   await prompt.getByRole('button', { name: /^Stop workflow/ }).click();
   await expect(prompt).toBeHidden();
-  await expect(page.getByText('Workflow cancelled. No result was produced.')).toBeVisible();
+  await expect(page.getByText('Workflow cancelled. No final result was returned.')).toBeVisible();
   await expect(stop).toHaveCount(0);
   await expect(run).toBeEnabled();
   await expect(input).toHaveValue('These five words sound right');
@@ -64,7 +64,7 @@ test('a manual local workflow counts real words only after its scoped approval',
   await expect(prompt).toBeHidden();
 
   // A changed diagram hides the old result; undo restores the diagram only.
-  await page.getByRole('complementary', { name: 'Step Library' }).getByText('Loop', { exact: true })
+  await page.getByRole('complementary', { name: 'Step Library' }).getByText('Parallel Form', { exact: true })
     .dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 220, y: 100 } });
   await expect(page.getByText(/Remove unsupported steps/)).toBeVisible();
   await expect(page.getByText('Word count: 5')).toHaveCount(0);
@@ -97,7 +97,7 @@ test('an unsupported step is visible but prevents execution before permission is
   await page.getByLabel('Input text', { exact: true }).fill('test input');
   const run = page.getByRole('button', { name: 'Run Now', exact: true });
   await expect(run).toBeEnabled();
-  await page.getByText('Loop', { exact: true }).dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 220, y: 100 } });
+  await page.getByText('Parallel Form', { exact: true }).dragTo(page.locator('.react-flow__pane'), { targetPosition: { x: 220, y: 100 } });
   await expect(page.getByText(/Remove unsupported steps/)).toBeVisible();
   await expect(run).toBeDisabled();
   await expect(page.getByRole('dialog', { name: 'Permission Required', exact: true })).toHaveCount(0);
@@ -422,5 +422,177 @@ test('configure a literal line filter, deny and rerun, persist only its diagram 
   await expect(input).toHaveValue('');
   await expect(output).toHaveCount(0);
   await expect(run).toBeDisabled();
+  expect(posts).toEqual([]);
+});
+
+
+test('configure and connect exclusive condition paths, approve one branch only and save without run data', async ({ page }) => {
+  const posts:string[]=[];
+  page.on('request',req=>{if(req.method()==='POST')posts.push(req.url())});
+  await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
+  await page.addInitScript(()=>{
+    if(localStorage.getItem('manus-workflow-draft')!==null)return;
+    localStorage.setItem('manus-workflow-draft',JSON.stringify({version:1,nodes:[
+      {id:'input',type:'UserMessage',position:{x:100,y:50},data:{label:'Text input'}},
+      {id:'if',type:'Condition',position:{x:100,y:150},data:{label:'If text contains',conditionLiteral:''}},
+      {id:'matched',type:'NormalizeWhitespace',position:{x:10,y:300},data:{label:'Normalize whitespace'}},
+      {id:'other',type:'CreateSlug',position:{x:300,y:300},data:{label:'Create slug'}},
+    ],edges:[{id:'to-condition',source:'input',target:'if'}]}));
+  });
+  await page.goto(url);
+  await page.getByRole('button',{name:/skip setup/i}).click();
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(page.getByRole('complementary',{name:'Step Library'}).getByRole('button',{name:'Add If text contains',exact:true})).toBeVisible();
+  const condition=page.locator('.react-flow__node').filter({hasText:'If text contains'});
+  await expect(condition.getByText('Match',{exact:true})).toHaveCount(1);
+  await expect(condition.getByText('Otherwise',{exact:true})).toHaveCount(1);
+
+  const literal=page.getByRole('textbox',{name:'Condition literal 1',exact:true});
+  const input=page.getByLabel('Input text',{exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  await input.fill('  urgent  private-branch-canary ');
+  await expect(run).toBeDisabled();
+  await expect(page.getByText(/Configure If text contains/)).toBeVisible();
+  await literal.fill('urgent');
+  await expect(run).toBeDisabled();
+
+  const connect=page.getByRole('button',{name:'Connect steps',exact:true});
+  const dialog=page.getByRole('dialog',{name:'Connect steps',exact:true});
+  const from=dialog.getByRole('combobox',{name:'From step',exact:true});
+  const to=dialog.getByRole('combobox',{name:'To step',exact:true});
+  const port=dialog.getByRole('combobox',{name:'Condition output',exact:true});
+  const submit=dialog.getByRole('button',{name:'Add connection',exact:true});
+  await connect.press('Enter');
+  await from.selectOption('if');
+  await expect(port).toHaveAccessibleName('Condition output');
+  await to.selectOption('matched');
+  await expect(submit).toBeDisabled();
+  await port.selectOption('match');
+  await submit.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(run).toBeDisabled();
+  await connect.press('Enter');
+  await from.selectOption('if');
+  await to.selectOption('other');
+  await port.selectOption('match');
+  await expect(dialog.getByText(/condition output already has a connection/)).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await port.selectOption('otherwise');
+  await expect(submit).toBeEnabled();
+  await submit.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.react-flow__edge')).toHaveCount(3);
+  await expect(run).toBeEnabled();
+
+  const approval=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const output=page.getByLabel('Final text',{exact:true});
+  const path=page.getByLabel('Condition path',{exact:true});
+  await run.click();
+  await expect(approval.getByText('Workflow.containsLiteral',{exact:true})).toBeVisible();
+  await expect(approval.getByText(/Matching literal: "urgent"\./)).toBeVisible();
+  await expect(approval).not.toContainText('private-branch-canary');
+  await approval.getByRole('button',{name:/^Deny/}).click();
+  await expect(page.getByText('Permission denied. Nothing was run.')).toBeVisible();
+  await expect(output).toHaveCount(0);
+  await expect(path).toHaveCount(0);
+
+  for(const matched of [true,false]){
+    if(!matched)await input.fill('  URGENT  note ');
+    await run.click();
+    await expect(approval.getByText('Workflow.containsLiteral',{exact:true})).toBeVisible();
+    await expect(output).toHaveCount(0);
+    await approval.getByRole('button',{name:/^Allow once/}).click();
+    await expect(approval.getByText(matched?'Workflow.normalizeWhitespace':'Utility.slugify',{exact:true})).toBeVisible();
+    await approval.getByRole('button',{name:/^Allow once/}).click();
+    await expect(output).toHaveText(matched?'urgent private-branch-canary':'urgent-note');
+    await expect(path).toHaveText('Condition chose '+(matched?'Match':'Otherwise')+'; skipped 1 graph step.');
+    await expect(approval).toHaveCount(0);
+  }
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
+  expect(saved).toContain('"conditionLiteral":"urgent"');
+  expect(saved).toContain('"sourceHandle":"match"');
+  expect(saved).toContain('"sourceHandle":"otherwise"');
+  expect(saved).not.toContain('private-branch-canary');
+  await page.reload();
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(literal).toHaveValue('urgent');
+  await expect(input).toHaveValue('');
+  await expect(output).toHaveCount(0);
+  await expect(path).toHaveCount(0);
+  await expect(run).toBeDisabled();
+  expect(posts).toEqual([]);
+});
+
+test('fixed Repeat text requires separate approval for every additional copy, with deny, stop and fresh rerun', async ({page})=>{
+  const posts:string[]=[];
+  page.on('request',request=>{if(request.method()==='POST')posts.push(request.url());});
+  await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
+  await page.goto(url);
+  await page.getByRole('button',{name:/skip setup/i}).click();
+  const graph={version:1,nodes:[
+    {id:'input',type:'UserMessage',position:{x:250,y:50},data:{label:'Input'}},
+    {id:'repeat',type:'Loop',position:{x:250,y:180},data:{label:'Old Loop'}}, // No count in legacy draft.
+    {id:'count',type:'ToolCall',position:{x:250,y:310},data:{label:'Words'}},
+  ],edges:[
+    {id:'a',source:'input',target:'repeat'},
+    {id:'b',source:'repeat',target:'count'},
+  ]};
+  await page.evaluate(graph=>localStorage.setItem('manus-workflow-draft',JSON.stringify(graph)),graph);
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(page.locator('.react-flow__node').getByText('Repeat text (fixed count)',{exact:true})).toHaveCount(1);
+  const input=page.getByLabel('Input text',{exact:true});
+  const copies=page.getByRole('combobox',{name:'Total copies 1',exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const prompt=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  await input.fill('two private-repeat-canary');
+  await expect(copies).toHaveValue('');
+  await expect(run).toBeDisabled();
+  await expect(page.getByText(/Configure each Repeat text/)).toBeVisible();
+  await copies.selectOption('3');
+  await expect(run).toBeEnabled();
+  await page.getByRole('button',{name:'Undo',exact:true}).click();
+  await expect(copies).toHaveValue('');
+  await expect(run).toBeDisabled();
+  await page.getByRole('button',{name:'Redo',exact:true}).click();
+  await expect(copies).toHaveValue('3');
+
+  const firstTwo=async()=>{
+    await run.click();
+    await expect(prompt.getByText('Workflow.appendRepeatCopy',{exact:true})).toBeVisible();
+    await expect(prompt.getByText(/Copy 2 of 3\./)).toBeVisible();
+    await expect(prompt).not.toContainText('private-repeat-canary');
+    await expect(page.locator('#workflow-repeat-repeat')).toBeDisabled();
+    await expect(prompt.getByRole('button',{name:/^Allow always/})).toHaveCount(0);
+    await prompt.getByRole('button',{name:/^Allow once/}).click();
+    await expect(prompt.getByText(/Copy 3 of 3\./)).toBeVisible();
+    await expect(page.getByText('Word count: 6',{exact:true})).toHaveCount(0);
+    await expect(page.getByLabel('Final text',{exact:true})).toHaveCount(0);
+  };
+  await firstTwo();
+  await prompt.getByRole('button',{name:/^Deny/}).click();
+  await expect(page.getByText(/Operation 2 .*copy 3 of 3.* was denied/)).toBeVisible();
+  await expect(page.getByText('Word count: 6',{exact:true})).toHaveCount(0);
+  await firstTwo();
+  await prompt.getByRole('button',{name:/^Stop workflow/}).click();
+  await expect(page.getByText('Workflow cancelled. No final result was returned.')).toBeVisible();
+  await expect(page.getByText('Word count: 6',{exact:true})).toHaveCount(0);
+  await firstTwo();
+  await prompt.getByRole('button',{name:/^Allow once/}).click();
+  await expect(prompt.getByText('Utility.wordCount',{exact:true})).toBeVisible();
+  await prompt.getByRole('button',{name:/^Allow once/}).click();
+  await expect(page.getByText('Word count: 6',{exact:true})).toBeVisible();
+  await expect(prompt).toHaveCount(0);
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
+  expect(saved).toContain('"repeatCount":3');
+  expect(saved).not.toContain('private-repeat-canary');
+  await page.reload();
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(copies).toHaveValue('3');
+  await expect(input).toHaveValue('');
+  await expect(run).toBeDisabled();
+  await expect(page.getByText('Word count: 6',{exact:true})).toHaveCount(0);
+  await expect(prompt).toHaveCount(0);
   expect(posts).toEqual([]);
 });

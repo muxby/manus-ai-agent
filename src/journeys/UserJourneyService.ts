@@ -4,7 +4,7 @@
  */
 
 import { configManager } from '../config/ConfigManager';
-import { JourneyConfig, JourneyStepConfig, TipConfig, NotificationChannelConfig } from '../config/types';
+import { JourneyConfig, JourneyStepConfig, TipConfig } from '../config/types';
 
 export interface JourneyState {
   journeyId: string;
@@ -134,34 +134,9 @@ export class UserJourneyService {
     }
   }
 
-  // Notifications
-  getNotificationChannels(): NotificationChannelConfig[] {
-    return configManager.getSection('journeys').notifications.channels;
-  }
+  // Legacy configurable notification senders are not implemented. Real
+  // lifecycle notices are generic and in-app only via NotificationService.
 
-  async sendNotification(type: string, payload: { title: string; message: string }): Promise<void> {
-    const channels = this.getNotificationChannels().filter((c) => c.enabled);
-    for (const channel of channels) {
-      switch (channel.type) {
-        case 'in-app':
-          window.dispatchEvent(
-            new CustomEvent('in-app-notification', { detail: payload })
-          );
-          break;
-        case 'os':
-          if ('Notification' in window && Notification.permission === 'granted') {
-            new Notification(payload.title, { body: payload.message });
-          }
-          break;
-        case 'slack-webhook':
-          // TODO: Implement Slack webhook
-          break;
-        case 'email':
-          // TODO: Implement email
-          break;
-      }
-    }
-  }
 }
 
 export const userJourneyService = UserJourneyService.getInstance();

@@ -1,7 +1,7 @@
 
 
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react';
 import {
   Send,
   Paperclip,
@@ -42,10 +42,14 @@ import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/work
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice, OUTPUT_BROWSE_START_MAX_UTF16 } from '../../tools/workspace/output';
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentUnavailable, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
+import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
+import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
+import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
 import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import {
+  buildSessionIndexContent,
   createTranscriptMessage,
   normalizeAgentEvent,
   summarizeTranscript,
@@ -58,16 +62,19 @@ import { estimateTokens, useCostStore } from '../../store/useCostStore';
 import { recordedProviderAt, validTokenCount } from '../../lib/recordedUsage';
 import { useApprovalStore } from '../../store/useApprovalStore';
 import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
+import { conflictingPrivateSelection, eligibleMemoryNote, isCurrentMemoryNote, memoryNoteDraftMatchesSelection, memoryNoteUnavailable,
+  revokeTaskMemoryNote, stageMemoryNote, taskMemoryNote, type MemoryNoteDraft } from '../../tools/memoryNotes';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { MessageFeed, TokenUsageDashboard, MessageSearch, PinnedMessages } from '../MessageFeed';
-import { BreakpointModal } from '../AgentCoordination';
 import { RunTimeline } from '../agent/RunTimeline';
 import { TaskQueuePanel } from '../agent/TaskQueuePanel';
 import { AgentProfileSelector } from '../agent/AgentProfileSelector';
 import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
-import { snapshotTranscript, transcriptText } from '../../lib/sessionTranscriptExport';
+import { transcriptText } from '../../lib/sessionTranscriptExport';
+import { captureCurrentTranscript, copyScopedText, ownsWorkspaceCopy } from '../../lib/scopedTranscriptActions';
 import { encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
 import { composerTextOnly } from '../../agent-core/textOnly';
+import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
 import { useAgentStream } from '../../hooks/useAgentStream';
 import { useSession } from '../../hooks/useDatabase';
 import { visibleSessionTitle } from '../../lib/sessionPresentation';
@@ -76,7 +83,7 @@ import { NotificationService } from '../../agent-core/os/NotificationService';
 import { AnimatePresence, motion } from 'motion/react';
 
 interface WorkspaceCanvasProps {
-  composerDraft?: { id: number; text: string } | null;
+  composerFocus?: ComposerFocusRequest | null;
   onShowActivity?: () => void;
   onShowPromptLibrary?: () => void;
   onShowTemplates?: () => void;
@@ -202,7 +209,6 @@ const DECK_METRICS = [
   { label: 'Checks', value: '3', icon: CheckCircle2 },
 ];
 
-const COMPOSER_DRAFT_STORAGE_KEY = 'manus-composer-draft';
 const COMPOSER_OPTIONS_STORAGE_KEY = 'manus-composer-options-open';
 const RECENT_OBJECTIVES_STORAGE_KEY = 'manus-recent-objectives';
 
@@ -223,23 +229,9 @@ function createSessionTitle(text: string): string {
   return firstLine.length > 64 ? `${firstLine.slice(0, 61)}...` : firstLine;
 }
 
-async function writeTextToClipboard(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.select();
-    document.execCommand('copy');
-    document.body.removeChild(textarea);
-  }
-}
 
 export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
-  composerDraft,
+  composerFocus,
   onShowActivity,
   onShowPromptLibrary,
   onShowTemplates,
@@ -268,26 +260,51 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const { addRecord: addCostRecord } = useCostStore();
   const { addRequest: addApprovalRequest } = useApprovalStore();
   const upsertIndexDocument = useWorkspaceIndexStore((state) => state.upsertDocument);
+  const noteDocuments = useWorkspaceIndexStore(state => state.documents);
+  const availableNotes = noteDocuments.filter(eligibleMemoryNote);
   const { flags } = useFeatureFlags();
-  const [inputValue, setInputValue] = useState(() => {
-    try {
-      return window.localStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY) || '';
-    } catch {
-      return '';
-    }
-  });
+  const draftScope=useSyncExternalStore(composerDrafts.subscribe,composerDrafts.getScope,composerDrafts.getScope);
+  const scopedDraft=useSyncExternalStore(composerDrafts.subscribe,
+    ()=>composerDrafts.snapshot(draftScope),()=>EMPTY_COMPOSER_DRAFT);
+  // External store notifications can precede React's session render.
+  const inputValue=draftScope.owner===currentSessionId?scopedDraft.text:'';
+  const draftIssue=draftScope.owner===undefined?'Select a live session before editing its draft.':draftScope.owner===currentSessionId?scopedDraft.issue:'';
+  const setInputValue=useCallback((change:string|((previous:string)=>string))=>{
+    if(draftScope.owner!==currentSessionId||useAgentStore.getState().currentSessionId!==currentSessionId)return false;
+    return composerDrafts.update(draftScope,change);
+  },[draftScope,currentSessionId]);
   const [activeMode, setActiveMode] = useState<(typeof COMMAND_MODES)[number]['id']>('auto');
   const [enabledContext, setEnabledContext] = useState<string[]>(['workspace', 'code', 'visual']);
   const [attachmentDraft, setAttachmentDraft] = useState<{ owner: string | null; files: File[]; notice: string }>({
     owner: currentSessionId, files: [], notice: '',
   });
   const [, refreshAttachmentAccess] = useState(0);
+  const [noteDraft, setNoteDraft] = useState<MemoryNoteDraft>();
+  const noteDraftRef = useRef<MemoryNoteDraft | undefined>(undefined);
+  const noteSelectRef = useRef<HTMLSelectElement>(null);
+  const [notePickerRevision, setNotePickerRevision] = useState(0);
+  const setMemoryNoteDraft = useCallback((next: MemoryNoteDraft | undefined) => {
+    noteDraftRef.current = next;
+    setNoteDraft(next);
+  }, []);
+  const clearNoteDraft = useCallback(() => {
+    setMemoryNoteDraft(undefined);
+    // Replace the actual control on clear/submit. Native WebViews must not
+    // retain an old option selection when the same note is attached again.
+    setNotePickerRevision(previous => previous + 1);
+  }, [setMemoryNoteDraft]);
+  const selectedNote = noteDraft && noteDraft.owner === currentSessionId ? noteDraft.note : undefined;
+  const validNote = selectedNote && isCurrentMemoryNote(selectedNote);
+  const [noteNotice, setNoteNotice] = useState('');
   const attachedFiles = attachmentDraft.owner === currentSessionId ? attachmentDraft.files : [];
   const attachmentNotice = attachmentDraft.owner === currentSessionId ? attachmentDraft.notice : '';
   const updateAttachmentSelection = useCallback((selection: File[]) => {
-    if (!selection.length) return;
+    // A DOM event or a queued state update may outlive its rendered session.
+    // Reject before revoking a selected file or retaining its name/content.
+    if (!selection.length || useAgentStore.getState().currentSessionId !== currentSessionId) return;
     if (currentSessionId) revokeMatchingAttachments(currentSessionId, selection);
     setAttachmentDraft(previous => {
+      if (useAgentStore.getState().currentSessionId !== currentSessionId) return previous;
       const current = previous.owner === currentSessionId ? previous.files : [];
       const { files, refused } = mergeAttachmentSelection(current, selection);
       return { owner: currentSessionId, files, notice: refused
@@ -297,8 +314,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   useEffect(() => {
     setAttachmentDraft(previous => previous.owner === currentSessionId
       ? previous : { owner: currentSessionId, files: [], notice: '' });
-  }, [currentSessionId]);
-  const [showBriefPreview, setShowBriefPreview] = useState(false);
+    if (noteDraftRef.current && noteDraftRef.current.owner !== currentSessionId) clearNoteDraft();
+    setNoteNotice('');
+  }, [currentSessionId, clearNoteDraft]);
+  const updateNoteSelection = (control: HTMLSelectElement) => {
+    // Ignore detached controls and events delivered after a session switch.
+    if (control !== noteSelectRef.current || useAgentStore.getState().currentSessionId !== currentSessionId) return;
+    const note = useWorkspaceIndexStore.getState().documents.find(item => item.id === control.value && eligibleMemoryNote(item));
+    setMemoryNoteDraft(note ? {owner:currentSessionId,note} : undefined);
+    setNoteNotice('');
+  };
+  const [previewScope,setPreviewScope]=useState<ComposerDraftScope|null>(null);
+  const showBriefPreview=previewScope===draftScope;
+  const setShowBriefPreview=(visible:boolean)=>setPreviewScope(visible?draftScope:null);
   // Collapsed by default; remembered so users who live in the options keep them open.
   const [showComposerOptions, setShowComposerOptions] = useState(() => {
     try {
@@ -308,7 +336,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     }
   });
   const [showOperations, setShowOperations] = useState(false);
-  const [copiedBrief, setCopiedBrief] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState<{scope:ComposerDraftScope;kind:'brief'|'transcript';result:'copied'|'failed'}|null>(null);
+  const copyEpoch = useRef(0);
+  useEffect(()=>()=>{++copyEpoch.current;},[]);
+  const copiedBrief = copyFeedback?.scope===draftScope && copyFeedback.kind==='brief' && copyFeedback.result==='copied';
+  const briefCopyFailed = copyFeedback?.scope===draftScope && copyFeedback.kind==='brief' && copyFeedback.result==='failed';
+  const copiedTranscript = copyFeedback?.scope===draftScope && copyFeedback.kind==='transcript' && copyFeedback.result==='copied';
+  const transcriptCopyFailed = copyFeedback?.scope===draftScope && copyFeedback.kind==='transcript' && copyFeedback.result==='failed';
   const [recentObjectives, setRecentObjectives] = useState<RecentObjective[]>(() => {
     try {
       const stored = window.localStorage.getItem(RECENT_OBJECTIVES_STORAGE_KEY);
@@ -331,9 +365,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     pinnedBy: string;
   }>>([]);
   const { session, messages: persistedMessages } = useSession(currentSessionId || '');
-  const { events, tokensUsed, currentThought, status: agentStatus, isRunning, executeTask, abort } = useAgentStream();
+  const { events, currentThought, status: agentStatus, isRunning, executeTask, abort } = useAgentStream();
   // File references belong to the selected File objects, not to the persisted, editable draft.
-  const objective = inputValue.trim() || (attachedFiles.length ? 'Review the attached file references.' : '');
+  const objective = inputValue.trim() || (selectedNote ? 'Review the selected memory note.' : attachedFiles.length ? 'Review the attached file references.' : '');
   const wordCount = inputValue.trim() ? inputValue.trim().split(/\s+/).length : 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -418,6 +452,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const taskAttachments = tasks.filter(task => task.sessionId === currentSessionId
     && (task.status === 'running' || task.status === 'queued'))
     .flatMap(task => attachmentFiles(task.sessionId, task.id).map(file => ({ task, file })));
+  const taskNotes = tasks.filter(task => task.sessionId === currentSessionId
+    && (task.status === 'running' || task.status === 'queued') && task.requiresLocalNote === true)
+    .flatMap(task => { const note = taskMemoryNote(task.sessionId, task.id); return note ? [{task,note}] : []; });
   const transcriptMessages = activeSessionId ? messagesBySession[activeSessionId] || [] : [];
   const transcriptEvents = activeSessionId ? eventsBySession[activeSessionId] || [] : [];
   const currentSummary = activeSessionId ? summariesBySession[activeSessionId] : undefined;
@@ -428,23 +465,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   useEffect(() => {
     updateStatus(agentStatus);
   }, [agentStatus, updateStatus]);
-
-  useEffect(() => {
-     // Request notification permission initially
-     NotificationService.requestPermission();
-  }, []);
-
-  useEffect(() => {
-    try {
-      if (inputValue.trim()) {
-        window.localStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, inputValue);
-      } else {
-        window.localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
-      }
-    } catch {
-      // localStorage may be unavailable in restricted browser contexts.
-    }
-  }, [inputValue]);
 
   useEffect(() => {
     try {
@@ -493,9 +513,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             addMessage(
               eventSessionId,
               {
-                ...createTranscriptMessage('assistant', event.content, 'agent'),
+                ...createTranscriptMessage('assistant', event.content,
+                  hasVerifiedLocalNoteLookupSource('assistant',event.answerSource,event.privateNoteTask,event.content)
+                    ? 'verified-note-lookup' : 'agent'),
                 taskId: event.taskId,
                 conversationScope: event.conversationScope,
+                privateNoteTask: event.privateNoteTask,
+                privateFileTask: event.privateFileTask,
               }
             );
           } else if (event.type === 'error' && event.code === 'permission_denied') {
@@ -513,13 +537,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             addApprovalRequest({
               id: requestId,
               sessionId: eventSessionId,
-              actionDescription: event.actionDescription || 'Agent paused for approval.',
               breakpointType: event.breakpointType,
-              context: event.context,
             });
           }
         });
 
+        // Notices share the already-processed event guard above. No raw
+        // payload or run/session identifier is sent to the notice store.
         processedEventCountRef.current = events.length;
         if (lastEvent.type === 'final_answer') {
            updateSession(eventSessionId, { status: 'completed', timestamp: Date.now() });
@@ -535,7 +559,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
              });
            }
            if (activeTaskId) completeTask(activeTaskId);
-           NotificationService.agentTaskComplete(eventSessionId, 'Task execution finished');
+           NotificationService.publish('task-completed');
            activeTaskPayloadRef.current = '';
            setActiveRunSessionId(null);
            setActiveTaskId(null);
@@ -545,15 +569,16 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
            if (sessions.some(session => session.id === eventSessionId)) setSummary(eventSessionId, summarizeTranscript(updatedEvents));
            if (lastEvent.message === 'Agent was aborted by user.') {
              if (activeTaskId) cancelTask(activeTaskId);
+             NotificationService.publish('task-stopped');
            } else {
              if (activeTaskId) failTask(activeTaskId, lastEvent.message);
-             NotificationService.agentError(eventSessionId, lastEvent.message);
+             NotificationService.publish('task-failed');
            }
            activeTaskPayloadRef.current = '';
            setActiveRunSessionId(null);
            setActiveTaskId(null);
         } else if (lastEvent.type === 'breakpoint_hit') {
-           NotificationService.agentNeedsApproval(eventSessionId, lastEvent.actionDescription || 'Approval needed');
+           NotificationService.publish('legacy-breakpoint-recorded');
         } else if (lastEvent.type === 'status_change' && (lastEvent.status === 'thinking' || lastEvent.status === 'acting')) {
            updateSession(eventSessionId, { status: 'running', timestamp: Date.now() });
         }
@@ -575,54 +600,39 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     updateSession,
   ]);
 
-  useEffect(() => {
-     // Handle File Drops
-     const onFiles = (event: Event) => {
-        const files = (event as CustomEvent<{ files?: File[] }>).detail?.files;
-        if (files) updateAttachmentSelection(Array.from(files));
-     };
-     const onUrl = (e: any) => {
-        setInputValue(prev => prev + `\nAnalyze this page: ${e.detail.url}`);
-     };
-
-     window.addEventListener('files-dropped', onFiles);
-     window.addEventListener('url-dropped', onUrl);
-
-     return () => {
-        window.removeEventListener('files-dropped', onFiles);
-        window.removeEventListener('url-dropped', onUrl);
-     };
-  }, [updateAttachmentSelection]);
-
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const appliedComposerDraft = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (!composerDraft?.text) return;
-
-    // StrictMode may set up this effect twice when onboarding first mounts
-    // the workspace. Insert each draft once without losing the focus retry.
-    if (appliedComposerDraft.current !== composerDraft.id) {
-      appliedComposerDraft.current = composerDraft.id;
-      setInputValue((prev) => {
-        if (!prev.trim()) return composerDraft.text;
-        return `${prev.trimEnd()}\n\n${composerDraft.text}`;
-      });
-    }
-
-    const frame = requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.style.height = 'auto';
-      textarea.style.height = `${Math.min(textarea.scrollHeight, 200)}px`;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [composerDraft?.id, composerDraft?.text]);
+  const focusComposer=useCallback((scope:ComposerDraftScope)=>{
+    if(!composerDrafts.isCurrent(scope)||useAgentStore.getState().view!=='workspace')return;
+    const textarea=textareaRef.current;
+    if(!textarea?.isConnected)return;
+    textarea.focus();
+    textarea.style.height='auto';
+    textarea.style.height=`${Math.min(textarea.scrollHeight,200)}px`;
+  },[]);
+  useEffect(()=>{
+    const textarea=textareaRef.current;
+    if(!textarea?.isConnected||!composerDrafts.isCurrent(draftScope))return;
+    textarea.style.height='auto';
+    textarea.style.height=`${Math.min(textarea.scrollHeight,200)}px`;
+  },[draftScope,inputValue]);
+  useEffect(()=>{
+    if(!composerFocus)return;
+    const frame=requestAnimationFrame(()=>focusComposer(composerFocus.scope));
+    return ()=>cancelAnimationFrame(frame);
+  },[composerFocus,focusComposer]);
+  useEffect(()=>{
+    const onFocus=(event:Event)=>{
+      const scope=(event as CustomEvent<{scope?:ComposerDraftScope}>).detail?.scope;
+      if(scope)focusComposer(scope);
+    };
+    window.addEventListener('manus:focus-composer',onFocus);
+    return ()=>window.removeEventListener('manus:focus-composer',onFocus);
+  },[focusComposer]);
 
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    // Preserve ordinary typing and explicit system Paste literally.
-    setInputValue(e.target.value);
+    if(e.currentTarget!==textareaRef.current||!e.currentTarget.isConnected||!composerDrafts.isCurrent(draftScope))return;
+    // Preserve the exact live draft owner and explicit system Paste literally.
+    if(!setInputValue(e.currentTarget.value))return;
     e.target.style.height = 'auto';
     e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
   };
@@ -682,11 +692,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
       if (messages.length === 0 && timelineEvents.length === 0 && !summary) return;
 
-      const content = [
-        summary ? `Summary: ${summary}` : '',
-        ...messages.map((message) => `${message.role}: ${message.content}`),
-        ...timelineEvents.map((event) => `${event.label}: ${event.detail}`),
-      ].filter(Boolean).join('\n');
+      const content = buildSessionIndexContent(summary, messages, timelineEvents);
 
       upsertIndexDocument({
         id: `session:${sessionId}`,
@@ -699,10 +705,27 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   }, [eventsBySession, messagesBySession, sessions, summariesBySession, upsertIndexDocument]);
 
   const handleSend = () => {
-     if (!objective) return;
+     if(!objective||draftScope.owner!==currentSessionId||!composerDrafts.isCurrent(draftScope)||
+        useAgentStore.getState().currentSessionId!==currentSessionId||composerDrafts.snapshot(draftScope).text!==inputValue)return;
+     if (!memoryNoteDraftMatchesSelection(useAgentStore.getState().currentSessionId, currentSessionId,
+       noteDraftRef.current, selectedNote, noteSelectRef.current?.value ?? '')) {
+       setNoteNotice('The note selection is not ready. Select the note again or remove it before sending.');
+       return;
+     }
+     const noteForRun = !textOnlyTask ? selectedNote : undefined;
+     if(noteForRun && attachedFiles.length) {setNoteNotice(conflictingPrivateSelection);return;}
+     if (requestedLocalNoteDigitsField(objective) && !noteForRun) {
+       setNoteNotice('Select a memory note and enable tools for an exact local lookup.');
+       return;
+     }
+     if (noteForRun && (!isCurrentMemoryNote(noteForRun) || modelConfig.provider !== 'ollama')) {
+       setNoteNotice(modelConfig.provider !== 'ollama' ? 'Select a local Ollama model or remove the note.' : memoryNoteUnavailable);
+       return;
+     }
      const sessionId = currentSessionId || `session_${Date.now()}`;
      const taskPayload = textOnlyTask ?? encodeComposerBrief(buildTaskBrief());
-     const taskTitle = createSessionTitle(objective);
+     const attachmentCount = !textOnlyTask && attachedFiles.length ? attachedFiles.length : undefined;
+     const taskTitle = noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
      const shouldRunImmediately = runnerReady && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current;
 
      if (!currentSessionId) {
@@ -713,7 +736,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
          timestamp: Date.now(),
          tags: [selectedMode.label, activeProfile?.name || 'Auto Pilot'],
        });
-       setCurrentSession(sessionId);
+       // Keep the original new-session draft selected until staging succeeds.
      } else {
        updateSession(sessionId, {
          ...(shouldRunImmediately ? { status: 'running' as const } : {}),
@@ -721,22 +744,37 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        });
      }
 
-     const attachmentCount = !textOnlyTask && attachedFiles.length ? attachedFiles.length : undefined;
      const taskId = enqueueTask({
        sessionId,
        title: taskTitle,
        payload: taskPayload,
        profileId: activeProfile?.id,
        attachmentCount,
+       requiresLocalNote: !!noteForRun,
      });
+     if (noteForRun && !stageMemoryNote(sessionId, taskId, noteForRun)) {
+       failTask(taskId, memoryNoteUnavailable);
+       if (shouldRunImmediately) updateSession(sessionId, {status:'failed',timestamp:Date.now()});
+       setNoteNotice(memoryNoteUnavailable);
+       return;
+     }
      if (attachmentCount && !stageAttachmentFiles(sessionId, taskId, attachedFiles)) {
        failTask(taskId, attachmentUnavailable);
        if (shouldRunImmediately) updateSession(sessionId, {status:'failed',timestamp:Date.now()});
-       setAttachmentDraft(prev=>({...prev,notice:attachmentUnavailable}));
+       setAttachmentDraft(prev=>prev.owner===currentSessionId&&useAgentStore.getState().currentSessionId===currentSessionId?{...prev,notice:attachmentUnavailable}:prev);
        return;
      }
-     addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId });
-     rememberObjective(objective);
+     addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId,
+       privateNoteTask: noteForRun ? true : undefined, privateFileTask: attachmentCount ? true : undefined });
+     if (!noteForRun && !attachmentCount) rememberObjective(objective);
+     // This explicit successful submission consumes only its exact original
+     // draft, before selecting the newly created session or starting a task.
+     setInputValue('');
+     setAttachmentDraft({owner:sessionId,files:[],notice:''});
+     clearNoteDraft();
+     setNoteNotice('');
+     setShowBriefPreview(false);
+     if(!currentSessionId)setCurrentSession(sessionId);
 
      if (shouldRunImmediately) {
        runQueuedTask({
@@ -756,26 +794,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
          timestamp: Date.now(),
        });
      }
-
-     setInputValue('');
-     setAttachmentDraft({ owner: sessionId, files: [], notice: '' });
-     setShowBriefPreview(false);
   };
 
-  const insertComposerText = useCallback((text: string) => {
-    setInputValue(prev => prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text);
-    requestAnimationFrame(() => textareaRef.current?.focus());
-  }, []);
-
-  useEffect(() => {
-    const onComposerInsert = (event: Event) => {
-      const text = (event as CustomEvent<{ text?: string }>).detail?.text;
-      if (text) insertComposerText(text);
-    };
-
-    window.addEventListener('manus:insert-composer-text', onComposerInsert);
-    return () => window.removeEventListener('manus:insert-composer-text', onComposerInsert);
-  }, [insertComposerText]);
+  const insertComposerText=useCallback((text:string)=>{
+    if(setInputValue(previous=>appendDraftText(previous,text)))requestAnimationFrame(()=>focusComposer(draftScope));
+  },[draftScope,setInputValue,focusComposer]);
 
   const selectedMode = COMMAND_MODES.find(mode => mode.id === activeMode) || COMMAND_MODES[0];
   const selectedContext = CONTEXT_OPTIONS.filter(option => enabledContext.includes(option.id));
@@ -803,9 +826,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
+    const input=e.currentTarget;
+    // Do not read even file metadata from a chooser launched by an old
+    // session. Clearing the stale input does not affect a new session.
+    if(!acceptsAttachmentPickerResult(input,fileInputRef.current,currentSessionId,useAgentStore.getState().currentSessionId)){
+      input.value='';return;
+    }
+    const files=Array.from(input.files||[]);
+    input.value='';
     updateAttachmentSelection(files);
-    e.target.value = '';
   };
 
   const buildTaskBrief = (): ComposerBrief => {
@@ -822,22 +851,22 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       modeLine,
       'Enabled context:',
       ...contextLines,
-      folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files.' : '',
+      folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files. With the configured loopback Ollama recipient, Workspace.readLines can read an exact line range after one-time approval.' : '',
       outputFolder ? 'A desktop output folder is selected. For a requested new .txt file only, propose Workspace.createText with its simple name and text. It requires explicit approvals and cannot overwrite an existing file.' : '',
       attachedFiles.length > 0 ? 'Attached references:' : '',
       ...fileLines,
-      attachedFiles.length > 0 ? 'Use Attachments.readText with the exact listed name if the task needs the contents. Only the local Ollama model can read them, and the user must approve each read.' : '',
+      attachedFiles.length > 0 ? ATTACHMENT_COMPOSER_NOTICE : '',
     ].filter(Boolean).join('\n');
     const reviewMode = selectedMode.id === 'review' ? 'Review' : selectedMode.id === 'research' ? 'Research' : undefined;
     return { objective, context, reviewMode, attachmentCount: attachedFiles.length || undefined };
   };
 
-  const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0);
+  const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
   const currentBrief = !objective ? '' : textOnlyTask
     ? `Text-only request (tools disabled)
 User objective:
 ${objective}` +
-      (attachedFiles.length ? '\n\nAttachment contents will not be available in this request.' : '')
+      (attachedFiles.length || selectedNote ? '\n\nAttachment contents will not be available in this request.' : '')
     : renderComposerBrief(buildTaskBrief());
 
   const rememberObjective = (text: string) => {
@@ -853,11 +882,24 @@ ${objective}` +
     ].slice(0, 6));
   };
 
-  const copyBrief = async () => {
+  const copyOwnedText = async (text:string, kind:'brief'|'transcript', button:HTMLButtonElement, stillCurrent=()=>true) => {
+    const scope=draftScope;
+    if(!button.isConnected||!ownsWorkspaceCopy(scope)||!stillCurrent())return;
+    const epoch=++copyEpoch.current;
+    const owns=()=>copyEpoch.current===epoch && button.isConnected && ownsWorkspaceCopy(scope) && stillCurrent();
+    if(!owns())return;
+    setCopyFeedback(null);
+    const result=await copyScopedText(text,owns);
+    if(result==='stale'||!owns())return;
+    setCopyFeedback({scope,kind,result});
+    if(result==='copied')setTimeout(()=>{
+      if(copyEpoch.current===epoch)setCopyFeedback(null);
+    },1600);
+  };
+
+  const copyBrief = (event:React.MouseEvent<HTMLButtonElement>) => {
     if (!currentBrief) return;
-    await writeTextToClipboard(currentBrief);
-    setCopiedBrief(true);
-    setTimeout(() => setCopiedBrief(false), 1600);
+    void copyOwnedText(currentBrief,'brief',event.currentTarget);
   };
 
   const refineObjective = () => {
@@ -875,13 +917,14 @@ ${objective}` +
       `Execution mode: ${selectedMode.label}`,
       `Use context: ${contextSummary}`,
     ].join('\n');
-    setInputValue(refined);
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    if(setInputValue(refined))requestAnimationFrame(()=>focusComposer(draftScope));
   };
 
   const clearComposer = () => {
-    setInputValue('');
+    if(!setInputValue(''))return;
     setAttachmentDraft({ owner: currentSessionId, files: [], notice: '' });
+    clearNoteDraft();
+    setNoteNotice('');
     setShowBriefPreview(false);
   };
 
@@ -895,14 +938,11 @@ ${objective}` +
     if (activeRunSessionId && !sessions.some(session => session.id === activeRunSessionId)) void abort();
   }, [activeRunSessionId, sessions, abort]);
 
-  const exportCurrentTranscript = async () => {
-    if (!activeSessionId) return;
-    const selected = sessions.find(item => item.id === activeSessionId);
+  const exportCurrentTranscript = (event:React.MouseEvent<HTMLButtonElement>) => {
+    const selected = captureCurrentTranscript(draftScope, activeSessionId);
     if (!selected) return;
-    const markdown = transcriptText(snapshotTranscript(selected, transcriptMessages), 'markdown');
-    await writeTextToClipboard(markdown);
-    setCopiedBrief(true);
-    setTimeout(() => setCopiedBrief(false), 1600);
+    const markdown = transcriptText(selected.data, 'markdown');
+    void copyOwnedText(markdown,'transcript',event.currentTarget,selected.isCurrent);
   };
 
   const persistedMappedMessages = persistedMessages.map((m, i) => ({
@@ -910,6 +950,8 @@ ${objective}` +
     role: (m.role === 'system' || m.role === 'tool' ? 'assistant' : m.role) as 'user' | 'assistant',
     content: m.content,
     timestamp: m.created_at,
+    source: undefined,
+    privateNoteTask: undefined,
   }));
   const mappedMessages = Array.from(
     new Map(
@@ -918,6 +960,11 @@ ${objective}` +
         role: (m.role === 'system' ? 'assistant' : m.role) as 'user' | 'assistant',
         content: m.content,
         timestamp: m.timestamp,
+        // A system message is rendered as assistant for layout only; it
+        // cannot acquire provenance from the mapped presentation role.
+        source: m.source === 'verified-note-lookup'
+          && !hasVerifiedLocalNoteLookupSource(m.role,m.source,m.privateNoteTask,m.content) ? undefined : m.source,
+        privateNoteTask: m.privateNoteTask,
       }))].map((message) => [message.id, message])
     ).values()
   ).sort((a, b) => a.timestamp - b.timestamp);
@@ -965,7 +1012,7 @@ ${objective}` +
 
         <div className="flex items-center gap-3">
           <div className="w-64">
-            <TokenUsageDashboard tokensUsed={tokensUsed} maxContextTokens={128000} />
+            <TokenUsageDashboard sessionId={currentSessionId} />
           </div>
           <button
             onClick={() => setShowOperations((value) => !value)}
@@ -984,11 +1031,11 @@ ${objective}` +
             onClick={exportCurrentTranscript}
             disabled={!activeSessionId || !transcriptMessages.some(message => message.role === 'user' || message.role === 'assistant')}
             className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-accent-purple/30 hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
-            title="Copy saved chat as Markdown"
+            title="Copy saved chat as Markdown, including visible file or note answers"
             type="button"
           >
             <FileDown size={13} />
-            {copiedBrief ? 'Copied' : 'Export'}
+            {copiedTranscript ? 'Copied' : transcriptCopyFailed ? 'Copy failed' : 'Export'}
           </button>
           <div className={`flex items-center gap-2 px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest border transition-all ${
             status === 'thinking' ? 'bg-accent-purple/10 border-accent-purple/30 text-accent-purple animate-pulse' :
@@ -1083,7 +1130,6 @@ ${objective}` +
         </>
       )}
 
-      <BreakpointModal events={viewingOwnRun ? events : []} />
 
       {/* Task Input Area */}
       <div className="flex max-h-[45%] shrink-0 flex-col overflow-hidden p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">
@@ -1093,11 +1139,13 @@ ${objective}` +
             if (!event.dataTransfer.files.length) return;
             event.preventDefault();
             event.stopPropagation();
+            if(!event.currentTarget.isConnected||useAgentStore.getState().currentSessionId!==currentSessionId)return;
             updateAttachmentSelection(Array.from(event.dataTransfer.files));
           }}>
           <div aria-hidden="true" className="pointer-events-none absolute inset-0 bg-[linear-gradient(135deg,rgba(124,58,237,0.14),rgba(13,148,136,0.09),rgba(245,158,11,0.08))] opacity-0 group-focus-within/input:opacity-100 transition-opacity" />
 
           <input
+            key={attachmentPickerKey(currentSessionId)}
             ref={fileInputRef}
             type="file"
             multiple
@@ -1230,7 +1278,7 @@ ${objective}` +
                           type="button"
                         >
                           {copiedBrief ? <Check size={13} className="text-accent-teal" /> : <Copy size={13} className="text-amber-300" />}
-                          {copiedBrief ? 'Copied' : 'Copy Brief'}
+                          {copiedBrief ? 'Copied' : briefCopyFailed ? 'Copy failed' : 'Copy Brief'}
                         </button>
                         {QUICK_ACTIONS.slice(0, 3).map((action) => (
                           <button
@@ -1247,7 +1295,7 @@ ${objective}` +
                       </div>
                       <button
                         onClick={clearComposer}
-                        disabled={!inputValue.trim() && attachedFiles.length === 0}
+                        disabled={!inputValue.trim() && attachedFiles.length === 0 && !selectedNote}
                         className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-secondary/60 px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary transition-colors hover:border-red-400/30 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
                         type="button"
                       >
@@ -1298,18 +1346,52 @@ ${objective}` +
               </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
               {outputNotice && <span role="status">{outputNotice}</span>}
             </div>
+            {(availableNotes.length > 0 || selectedNote) && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+              <label className="flex min-w-0 items-center gap-2">Attach a memory note
+                <select key={`${currentSessionId ?? 'draft'}:${notePickerRevision}`} ref={noteSelectRef}
+                  aria-label="Attach a memory note" disabled={modelConfig.provider !== 'ollama'}
+                  className="max-w-[15rem] min-w-0 rounded border border-border-subtle bg-bg-primary px-2 py-1"
+                  value={validNote ? selectedNote?.id ?? '' : ''}
+                  onInput={event => updateNoteSelection(event.currentTarget)}
+                  onChange={event => updateNoteSelection(event.currentTarget)}>
+                  <option value="">No note selected</option>
+                  {availableNotes.map(note => <option key={note.id} value={note.id}>{note.title}</option>)}
+                </select>
+              </label>
+              {selectedNote && <button type="button" className="underline" onClick={() => {clearNoteDraft();setNoteNotice('');}}>Remove selected note</button>}
+              <span>{textOnlyTask ? 'Text-only mode does not read notes.' : modelConfig.provider !== 'ollama'
+                ? 'Configured loopback Ollama is required.'
+                : requestedLocalNoteDigitsField(objective)
+                  ? 'The loopback service proposes the read. For this explicit local lookup, the verified note text is not sent back to the model.'
+                  : 'Model reports require approval for the configured loopback Ollama recipient. ' + LOOPBACK_READ_DISCLOSURE}</span>
+              {selectedNote && validNote && !textOnlyTask && modelConfig.provider === 'ollama' &&
+                <span>For an app-verified exact digit field, try: “Look up the exact invoice number locally without model reporting. Reply with only the digits.”</span>}
+              {selectedNote && !validNote && <span role="status">The selected note changed. Select it again or remove it.</span>}
+            </div>}
+            {noteNotice && <p role="status" className="text-xs text-text-tertiary">{noteNotice}</p>}
+            {taskNotes.length > 0 && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+              <span>Memory notes selected for queued or running tasks:</span>
+              {taskNotes.map(({task,note}) => <button key={task.id} type="button" className="underline hover:text-red-300"
+                title="Revoke this task's note selection; text already shared cannot be recalled"
+                onClick={() => {revokeTaskMemoryNote(task.sessionId,task.id,note.reference);refreshAttachmentAccess(n => n + 1);}}>
+                Revoke note: {note.title}
+              </button>)}
+            </div>}
+            {draftIssue && <p role="status" className="text-xs text-amber-300">{draftIssue}</p>}
             {attachmentNotice && <p role="status" className="text-xs text-text-tertiary">{attachmentNotice}</p>}
             {attachedFiles.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-xs text-text-tertiary">
-                  {textOnlyTask ? 'Text-only mode does not read attachments.' : 'Text is shared only with local Ollama and only after approval.'}
+                  {textOnlyTask ? 'Text-only mode does not read attachments.' : 'Each read requires approval for the configured loopback Ollama recipient. ' + LOOPBACK_READ_DISCLOSURE}
                 </span>
                 {attachedFiles.map((file, index) => (
                   <button
                     key={`${file.name}-${index}`}
-                    onClick={() => setAttachmentDraft(prev => ({
-                      ...prev, files: prev.files.filter((_, fileIndex) => fileIndex !== index),
-                    }))}
+                    onClick={() => setAttachmentDraft(prev =>
+                      prev.owner===currentSessionId&&useAgentStore.getState().currentSessionId===currentSessionId
+                        ? {...prev,files:prev.files.filter(selected=>selected!==file)}
+                        : prev
+                    )}
                     className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-primary/70 px-2.5 py-1 text-[11px] text-text-tertiary transition-colors hover:text-red-300"
                     title="Remove attachment"
                     type="button"
@@ -1327,6 +1409,7 @@ ${objective}` +
                   <button key={`${task.id}/${file.name}`} type="button" className="underline hover:text-red-300"
                     title="Invalidate this task’s original attachment selection; text already sent cannot be recalled"
                     onClick={() => {
+                      if(useAgentStore.getState().currentSessionId!==task.sessionId)return;
                       revokeAttachmentFiles(task.sessionId, task.id, file.name);
                       refreshAttachmentAccess(n => n + 1);
                     }}>Revoke {file.name}</button>
@@ -1338,7 +1421,10 @@ ${objective}` +
           <div className="flex min-h-[44px] shrink-0 items-end gap-3">
              <button
                id="tip-drag-files"
-               onClick={() => fileInputRef.current?.click()}
+               onClick={() => {
+                 const input=fileInputRef.current;
+                 if(input&&acceptsAttachmentPickerResult(input,fileInputRef.current,currentSessionId,useAgentStore.getState().currentSessionId))input.click();
+               }}
                className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-hover-overlay rounded-xl"
                title="Attach file" aria-label="Attach text file"
                type="button"
@@ -1346,6 +1432,7 @@ ${objective}` +
                 <Paperclip size={18} />
              </button>
              <textarea
+                key={`composer-draft:${draftScope.generation}`}
                 id="tip-cmd-k"
                 ref={textareaRef}
                 value={inputValue}
@@ -1421,7 +1508,7 @@ ${objective}` +
                     type="button"
                   >
                     {copiedBrief ? <Check size={14} className="text-accent-teal" /> : <Copy size={14} />}
-                    {copiedBrief ? 'Copied' : 'Copy'}
+                    {copiedBrief ? 'Copied' : briefCopyFailed ? 'Copy failed' : 'Copy'}
                   </button>
                   <button
                     onClick={() => setShowBriefPreview(false)}

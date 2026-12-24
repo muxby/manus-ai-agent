@@ -52,6 +52,31 @@ $utf8=[Text.UTF8Encoding]::new($false)
 $body="Manus fixture write 100%.`n"
 $readText="Manus fixture read. Violet crane.`n"
 function Save-WorkspaceEvidence { $report | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 $evidencePath }
+# Fixed-stage case diagnostics. All cases, tools and labels below are the
+# owned synthetic fixture literals; never include paths, prompt or UI text.
+$script:currentCase=$null; $script:currentTool=$null; $script:currentProposal=$null
+function Begin-WorkspaceCase([string]$case,[string]$tool,[string]$proposal,[string]$choice) {
+  if ($case -cnotin @('WINDOWS_WORKSPACE_DENY','WINDOWS_WORKSPACE_NO','WINDOWS_WORKSPACE_YES','WINDOWS_WORKSPACE_COLLISION',
+      'WINDOWS_WORKSPACE_READ_DENY','WINDOWS_WORKSPACE_READ_ALLOW') -or
+      $tool -cnotin @('Workspace.createText','Workspace.readText') -or $choice -cnotin @('deny','no','yes','allow')) {
+    throw 'Unexpected fixed synthetic case identity.'
+  }
+  $script:currentCase=$case; $script:currentTool=$tool; $script:currentProposal=$proposal
+  $report.task_case=[ordered]@{case=$case; tool=$tool; choice=$choice; step='begin'; denial_baseline=$null}
+  Save-WorkspaceEvidence
+}
+function Case-Step([string]$step) {
+  if (!$report.task_case -or $step -cnotin @('begin','objective-edit','send-objective','wait-fixture-request',
+      'wait-permission-required','assert-no-preapproval-observation','verify-tool-label','verify-destination-label',
+      'verify-destination-value','verify-preview-label','verify-preview-content','verify-no-persistent-approval',
+      'verify-files-before-consent','invoke-deny','start-native-helper','invoke-allow-once','finish-native-helper',
+      'wait-terminal-denial','verify-denial-no-observation','wait-approved-observation','wait-visible-final',
+      'assert-no-native-dialog','verify-files-after-consent','verify-read-target-label','verify-no-premature-read',
+      'verify-read-result','disconnect-read-folder','complete')) { throw 'Unexpected fixed synthetic case step.' }
+  $report.task_case.step=$step
+  Save-WorkspaceEvidence
+}
+
 function Phase([string]$name) { $report.phase=$name; Save-WorkspaceEvidence }
 function Mark([string]$value) { $report.passed+=$value; Save-WorkspaceEvidence; Write-Host ('PASS: '+$value) }
 function Await-Workspace([scriptblock]$probe,[int]$seconds=30) {
@@ -321,6 +346,7 @@ function DenialCount([string]$tool) {
     Where-Object { $_.Current.Name -ceq $label }).Count
 }
 function Confirm-Denial([string]$tool,[string]$case,[int]$previous) {
+  Case-Step 'wait-terminal-denial'
   # A previous run already displayed the same error. Require newly present
   # terminal evidence and disappearance of the current consent prompt.
   Await-Workspace {
@@ -328,17 +354,25 @@ function Confirm-Denial([string]$tool,[string]$case,[int]$previous) {
       @(Find-Visible 'Permission Required' $ct::Text).Count -eq 0 -and
       @(Find-Visible 'Allow once' $ct::Button $true).Count -eq 0
   } | Out-Null
+  Case-Step 'verify-denial-no-observation'
   if ((Count-Case (Read-State) 'observations' $case) -ne 0) { throw 'A denied action supplied a model observation.' }
 }
 function Submit([string]$case,[string]$tool) {
+  Case-Step 'objective-edit'
   Edit 'Describe your next objective...' "Use $tool for $case in the selected folder."
+  Case-Step 'send-objective'
   Push 'Send objective'
+  Case-Step 'wait-fixture-request'
   Await-Workspace { (Count-Case (Read-State) 'requests' $case) -eq 1 } | Out-Null
+  Case-Step 'wait-permission-required'
   See 'Permission Required'
+  Case-Step 'assert-no-preapproval-observation'
   if ((Count-Case (Read-State) 'observations' $case) -ne 0) { throw 'Observation reached fixture before explicit consent.' }
 }
 function Wait-Observed([string]$case) {
+  Case-Step 'wait-approved-observation'
   Await-Workspace { (Count-Case (Read-State) 'observations' $case) -eq 1 } | Out-Null
+  Case-Step 'wait-visible-final'
   See "Fixture observation received for $case."
 }
 function NoPersistent-Approval {
@@ -347,29 +381,175 @@ function NoPersistent-Approval {
   }
 }
 function Write-Case([string]$case,[string]$proposal,[string]$choice,[bool]$alreadyCreated,[bool]$expectCreated) {
+  Begin-WorkspaceCase $case 'Workspace.createText' $proposal $choice
   $denials=DenialCount 'Workspace.createText'
+  $report.task_case.denial_baseline=$denials
   Submit $case 'Workspace.createText'
-  See 'Workspace.createText'; See 'Exact destination'; See ($displayWriteFolder+'\fixture-created.txt'); See 'Full text preview'
+  Case-Step 'verify-tool-label'
+  See 'Workspace.createText'
+  Case-Step 'verify-destination-label'
+  See 'Exact destination'
+  Case-Step 'verify-destination-value'
+  See ($displayWriteFolder+'\fixture-created.txt')
+  Case-Step 'verify-preview-label'
+  See 'Full text preview'
   # UIA may normalize trailing whitespace; the OS confirmation helper checks
   # actual target and visible content, and disk bytes are compared independently.
+  Case-Step 'verify-preview-content'
   See ($proposal.TrimEnd())
+  Case-Step 'verify-no-persistent-approval'
   NoPersistent-Approval
+  Case-Step 'verify-files-before-consent'
   Expect-File $alreadyCreated
   if ($choice -eq 'deny') {
+    Case-Step 'invoke-deny'
     Push 'Deny' $true
     Confirm-Denial 'Workspace.createText' $case $denials
   } else {
     $expected=if ($alreadyCreated) {'baseline'} else {'absent'}
     $baseline=if ($alreadyCreated) {[Convert]::ToBase64String($utf8.GetBytes($body))} else {''}
+    Case-Step 'start-native-helper'
     Start-OwnedDialog $choice $file $proposal $expected $baseline
+    Case-Step 'invoke-allow-once'
     Push 'Allow once' $true
+    Case-Step 'finish-native-helper'
     Finish-OwnedDialog
     if ($choice -eq 'no') {
       Confirm-Denial 'Workspace.createText' $case $denials
     } else { Wait-Observed $case }
   }
+  Case-Step 'assert-no-native-dialog'
   Assert-NoOwnedDialog
+  Case-Step 'verify-files-after-consent'
   Expect-File $expectCreated
+  Case-Step 'complete'
+}
+function Fixed-NameProbe($container,[string]$expected) {
+  $condition=[Windows.Automation.PropertyCondition]::new($ae::NameProperty,$expected)
+  $nodes=@($container.FindAll($scope::Descendants,$condition))
+  $probe=[ordered]@{available=$true; overflow=$nodes.Count -gt 32; exact=0; visible=0;
+      visible_text=0; visible_window=0; visible_group=0; visible_pane=0}
+  if ($probe.overflow) { return $probe }
+  foreach ($node in $nodes) {
+    $current=$node.Current
+    if ($current.Name -cne $expected) { continue }
+    $probe.exact++
+    if ($current.IsOffscreen) { continue }
+    $probe.visible++
+    if ($current.ControlType -eq $ct::Text) { $probe.visible_text++ }
+    elseif ($current.ControlType -eq $ct::Window) { $probe.visible_window++ }
+    elseif ($current.ControlType -eq $ct::Group) { $probe.visible_group++ }
+    elseif ($current.ControlType -eq $ct::Pane) { $probe.visible_pane++ }
+  }
+  $probe
+}
+function Exact-FilePreviewEvidence {
+  $probe=[ordered]@{available=$false; unique_label=$false; visible=$false;
+      text_pattern=$false; value_pattern=$false; bounded_text_read=$false;
+      exact_body=$false; normalized_line_endings_exact=$false; trimmed_body_exact=$false;
+      exact_body_text_descendant=$false}
+  $nodes=@($window.FindAll($scope::Descendants,
+    [Windows.Automation.PropertyCondition]::new($ae::NameProperty,'Exact file text preview')) |
+    Where-Object { $_.Current.Name -ceq 'Exact file text preview' })
+  $probe.available=$true
+  $probe.unique_label=$nodes.Count -eq 1
+  if (!$probe.unique_label) { return $probe }
+  $node=$nodes[0]
+  $probe.visible=!$node.Current.IsOffscreen
+  if (!$probe.visible) { return $probe }
+  $textPattern=$null
+  $valuePattern=$null
+  $probe.text_pattern=$node.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$textPattern)
+  $probe.value_pattern=$node.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$valuePattern)
+  if ($probe.text_pattern) {
+    # Bounded read of this exact synthetic preview only; compare and discard.
+    # Never save the actual UI text, pattern value, or a generic screen dump.
+    $observed=$textPattern.DocumentRange.GetText(4097)
+    if ($observed -is [string] -and $observed.Length -le 4096) {
+      $probe.bounded_text_read=$true
+      $probe.exact_body=$observed -ceq $script:currentProposal
+      $probe.normalized_line_endings_exact=($observed -replace "`r`n","`n") -ceq ($script:currentProposal -replace "`r`n","`n")
+      $probe.trimmed_body_exact=$observed.TrimEnd() -ceq $script:currentProposal.TrimEnd()
+    }
+  }
+  $body=Fixed-NameProbe $node ($script:currentProposal.TrimEnd())
+  $probe.exact_body_text_descendant=$body.visible_text -gt 0
+  $probe
+}
+function Read-ConsentFailureEvidence {
+  if (!$script:currentCase -or !$script:currentTool -or $report.task_case.step -ceq 'complete') { return }
+  $probe=[ordered]@{scope_verified=$false; probe_completed=$false}
+  try {
+    $process.Refresh()
+    if ($process.HasExited -or $process.MainWindowHandle -ne $hwnd -or $window.Current.ProcessId -ne $OwnerPid -or
+        [IntPtr]$window.Current.NativeWindowHandle -ne $hwnd -or $window.Current.IsOffscreen) { return $probe }
+    $probe.scope_verified=$true
+    $probe.permission_required=Fixed-NameProbe $window 'Permission Required'
+    $probe.expected_tool=Fixed-NameProbe $window $script:currentTool
+    $probe.exact_deny_terminal=Fixed-NameProbe $window ("Permission not granted for "+$script:currentTool+". The tool did not run, and the task was stopped.")
+    # Only fixed known application terminal/error messages from source.
+    $probe.rejected_step=Fixed-NameProbe $window 'The model could not produce a valid step. No action or answer from the rejected step was used.'
+    $probe.no_selected_output=Fixed-NameProbe $window 'Create new text files only in the desktop app with a selected output folder.'
+    $probe.no_active_run=Fixed-NameProbe $window 'No active run for this output folder.'
+    $probe.invalid_text_proposal=Fixed-NameProbe $window 'Use a simple .txt name and no more than 4 KiB of plain UTF-8 text.'
+    $probe.unverified_model_destination=Fixed-NameProbe $window 'The selected model destination could not be verified for workspace access.'
+    $probe.deny_button_visible=@(Find-Visible 'Deny' $ct::Button $true).Count -gt 0
+    $probe.allow_once_visible=@(Find-Visible 'Allow once' $ct::Button $true).Count -gt 0
+    $probe.allow_always_visible=@(Find-Visible 'Allow always' $ct::Button $true).Count -gt 0
+    $probe.allow_session_visible=@(Find-Visible 'Allow this session' $ct::Button $true).Count -gt 0
+    if ($script:currentTool -ceq 'Workspace.createText') {
+      $probe.destination_label=Fixed-NameProbe $window 'Exact destination'
+      $probe.destination_value=Fixed-NameProbe $window ($displayWriteFolder+'\fixture-created.txt')
+      $probe.full_preview_label=Fixed-NameProbe $window 'Full text preview'
+      $probe.expected_body_text=Fixed-NameProbe $window ($script:currentProposal.TrimEnd())
+      $probe.aria_preview_label=Fixed-NameProbe $window 'Exact file text preview'
+      try { $probe.named_preview=Exact-FilePreviewEvidence } catch { $probe.named_preview=[ordered]@{available=$false} }
+    } else {
+      $probe.read_target_visible=@(Find-Visible 'Execute tool Workspace.readText on fixture-readable.txt.' $ct::Text $true).Count -gt 0
+    }
+    $probe.probe_completed=$true
+  } catch { }
+  $probe
+}
+function Read-SyntheticOutputFailureEvidence {
+  if (!$script:currentCase -or $script:currentTool -cne 'Workspace.createText' -or
+      $report.task_case.step -ceq 'complete') { return }
+  $probe=[ordered]@{scope_verified=$false; entry_count=0; expected_file_present=$false; expected_bytes_exact=$false}
+  try {
+    if (-not [string]::Equals([IO.Path]::GetDirectoryName($browseParent),$tempRoot,[StringComparison]::OrdinalIgnoreCase) -or
+        (Split-Path -Leaf $browseParent) -cnotmatch '^manus-workspace-output-parent-[a-f0-9]{32}$' -or
+        -not [string]::Equals([IO.Path]::GetDirectoryName($writeFolder),$browseParent,[StringComparison]::OrdinalIgnoreCase) -or
+        (Split-Path -Leaf $writeFolder) -cnotmatch '^manus-workspace-output-[a-f0-9]{32}$' -or
+        -not (Test-Path -LiteralPath $browseParent -PathType Container) -or
+        -not (Test-Path -LiteralPath $writeFolder -PathType Container) -or
+        ((Get-Item -LiteralPath $browseParent).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ((Get-Item -LiteralPath $writeFolder).Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $probe }
+    $probe.scope_verified=$true
+    $items=@(Get-ChildItem -LiteralPath $writeFolder -Force)
+    $probe.entry_count=$items.Count
+    $exact=@($items | Where-Object { $_.Name -ceq 'fixture-created.txt' -and !$_.PSIsContainer -and
+      !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.Length -le 4096 })
+    $probe.expected_file_present=$exact.Count -eq 1
+    if ($probe.expected_file_present) {
+      $probe.expected_bytes_exact=[Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -ceq [Convert]::ToBase64String($utf8.GetBytes($body))
+    }
+  } catch { $probe.scope_verified=$false }
+  $probe
+}
+function Read-CaseFixtureEvidence($state) {
+  if (!$script:currentCase -or $report.task_case.step -ceq 'complete') { return }
+  # Only fixed current-case counts and booleans; not model messages or inputs.
+  $offered=$state.tool_offered.PSObject.Properties[$script:currentCase]
+  $proposal=$state.proposal_response_written.PSObject.Properties[$script:currentCase]
+  $observation=$state.observation_response_written.PSObject.Properties[$script:currentCase]
+  [ordered]@{requests=(Count-Case $state 'requests' $script:currentCase);
+    observations=(Count-Case $state 'observations' $script:currentCase);
+    tool_offer_recorded=$null -ne $offered -and $offered.Value -is [bool];
+    requested_tool_offered=$null -ne $offered -and $offered.Value -is [bool] -and $offered.Value;
+    proposal_response_written=$null -ne $proposal -and $proposal.Value -is [bool] -and $proposal.Value;
+    observation_response_written=$null -ne $observation -and $observation.Value -is [bool] -and $observation.Value;
+    read_verified=[bool]$state.read_verified; premature_read_content=[bool]$state.premature_read_content;
+    browse_path_leaked=[bool]$state.browse_path_leaked; fixture_failed=[bool]$state.failed}
 }
 try {
   Save-WorkspaceEvidence
@@ -414,7 +594,7 @@ try {
   Push 'Find Ollama models'
   Await-Workspace { (Read-State).tags_accepted -ge 1 } | Out-Null
   Phase 'keyless-loopback-discovery-visible'
-  See 'Found 1 local model(s).'
+  See 'Found 1 model tag(s) at the selected Ollama endpoint. On-device inference was not verified.'
   Phase 'keyless-loopback-select-combobox'
   $combo=One 'Choose a local Ollama model' $ct::ComboBox
   if (-not $combo.Current.IsEnabled -or $combo.Current.IsOffscreen) { throw 'Expected enabled visible local model list.' }
@@ -442,7 +622,9 @@ try {
   if ($option.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) { $selection.Select() }
   else { Press-Workspace $option }
   Phase 'keyless-loopback-selected-label'
-  See 'Primary model: workspace-acceptance:latest (local, no API key)'
+  See 'Primary model: workspace-acceptance:latest (loopback, no Manus API key)'
+  Phase 'keyless-loopback-selected-availability'
+  See 'Ollama is reachable and lists model tag workspace-acceptance:latest. No inference was run; on-device execution was not verified.'
   Phase 'keyless-loopback-return-to-workspace'
   Push 'Back to workspace'
   Mark 'configured selected keyless scripted loopback model in actual installed UI'
@@ -529,21 +711,37 @@ try {
   [void](Reveal-ComposerControl ((Split-Path -Leaf $readFolder)+' '+[char]0x00b7+' 1 eligible text file '+[char]0x00b7+' read only') $ct::Text)
   Mark 'verified app-owned read-only directory picker'
   Phase 'read-denial'
+  Begin-WorkspaceCase 'WINDOWS_WORKSPACE_READ_DENY' 'Workspace.readText' '' 'deny'
   $denials=DenialCount 'Workspace.readText'
+  $report.task_case.denial_baseline=$denials
   Submit 'WINDOWS_WORKSPACE_READ_DENY' 'Workspace.readText'
-  See 'Workspace.readText'; See 'Execute tool Workspace.readText on fixture-readable.txt.' $true
+  Case-Step 'verify-tool-label'
+  See 'Workspace.readText'
+  Case-Step 'verify-read-target-label'
+  See 'Execute tool Workspace.readText on fixture-readable.txt.' $true
+  Case-Step 'invoke-deny'
   Push 'Deny' $true
   Confirm-Denial 'Workspace.readText' 'WINDOWS_WORKSPACE_READ_DENY' $denials
+  Case-Step 'complete'
   Mark 'denied read sent no selected-file observation'
   Phase 'read-approval'
+  Begin-WorkspaceCase 'WINDOWS_WORKSPACE_READ_ALLOW' 'Workspace.readText' '' 'allow'
   Submit 'WINDOWS_WORKSPACE_READ_ALLOW' 'Workspace.readText'
-  See 'Workspace.readText'; See 'Execute tool Workspace.readText on fixture-readable.txt.' $true
+  Case-Step 'verify-tool-label'
+  See 'Workspace.readText'
+  Case-Step 'verify-read-target-label'
+  See 'Execute tool Workspace.readText on fixture-readable.txt.' $true
+  Case-Step 'verify-no-premature-read'
   if ((Read-State).read_verified) { throw 'Selected read arrived before approval.' }
+  Case-Step 'invoke-allow-once'
   Push 'Allow once' $true
   Wait-Observed 'WINDOWS_WORKSPACE_READ_ALLOW'
+  Case-Step 'verify-read-result'
   if (-not (Read-State).read_verified) { throw 'Exact selected bytes not observed.' }
+  Case-Step 'disconnect-read-folder'
   Press-Workspace (Reveal-ComposerControl 'Disconnect folder' $ct::Button)
   [void](Reveal-ComposerControl 'Choose workspace folder' $ct::Button)
+  Case-Step 'complete'
   Mark 'approved read sent exact selected synthetic text and selection disconnected'
   Expect-File $true
   $finalState=Read-State
@@ -557,6 +755,9 @@ try {
   # Raw exception messages may contain control values. Only fixed category,
   # exception type names and script line numbers are evidence here.
   $report.status='not-verified'
+  # A failed UIA query is diagnostic only; keep the original failing gate red.
+  try { $report.consent_failure_probe=Read-ConsentFailureEvidence } catch { $report.consent_failure_probe='not-readable' }
+  try { $report.synthetic_output_failure_probe=Read-SyntheticOutputFailureEvidence } catch { $report.synthetic_output_failure_probe='not-readable' }
   # Only fixed expected status labels; do not record arbitrary renderer text.
   try {
     $report.discovery_ui=[ordered]@{
@@ -566,7 +767,7 @@ try {
       local_discovery_visible=@(Find-Visible 'Find Ollama models' $ct::Button).Count -gt 0;
       saved_expected_endpoint=@(Find-Visible 'Saved access point: http://127.0.0.1:11434' $ct::Text).Count -gt 0;
       service_unreachable=@(Find-Visible 'Could not reach Ollama at http://127.0.0.1:11434.' $ct::Text $true).Count -gt 0;
-      model_found=@(Find-Visible 'Found 1 local model(s).' $ct::Text).Count -gt 0
+      model_found=@(Find-Visible 'Found 1 model tag(s) at the selected Ollama endpoint. On-device inference was not verified.' $ct::Text).Count -gt 0
     }
     $report.output_picker_ui=[ordered]@{
       focus_required=@(Find-Visible 'Bring the Manus window to the front before opening a workspace file dialog.' $ct::Text).Count -gt 0;
@@ -588,6 +789,7 @@ try {
   if (Test-Path -LiteralPath $fixtureState -PathType Leaf) {
     try {
       $safe=Get-Content -Raw -LiteralPath $fixtureState -Encoding UTF8 | ConvertFrom-Json
+      $report.task_fixture_failure=Read-CaseFixtureEvidence $safe
       $report.fixture_discovery=[ordered]@{tags_accepted=[int]$safe.tags_accepted;tags_rejected=[int]$safe.tags_rejected;
         options_accepted=[int]$safe.options_accepted;options_rejected=[int]$safe.options_rejected;fixture_failed=[bool]$safe.failed;
         browse_path_leaked=[bool]$safe.browse_path_leaked;task_requests_checked=[int]($safe.requests.PSObject.Properties | Measure-Object).Count}

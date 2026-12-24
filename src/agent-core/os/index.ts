@@ -10,8 +10,9 @@ import { cloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint
 import { localOllamaEndpoint } from '../../providers/localOllama';
 import { localInferenceOptions } from '../../providers/localInferenceOptions';
 import { scalarSchema, type ScalarType } from '../scalarAnswer';
+import { noteDigitsSchema } from '../noteDigitsReport';
 
-export interface ChatOptions { stop?: string[]; signal?: AbortSignal; scalar?: ScalarType; strictScalar?: true }
+export interface ChatOptions { stop?: string[]; signal?: AbortSignal; scalar?: ScalarType; strictScalar?: true; noteDigits?: true }
 
 export interface ModelProvider {
   chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk>;
@@ -108,7 +109,7 @@ export class OllamaProvider implements ModelProvider {
         model: this.model,
         messages: messages.map(m => ({ role: m.role, content: m.content })),
         stream: true,
-        format: scalarSchema(options?.scalar,options?.strictScalar===true),
+        format: options?.noteDigits === true ? noteDigitsSchema() : scalarSchema(options?.scalar,options?.strictScalar===true),
         options: { ...this.generation, stop: options?.stop }
       })
     });

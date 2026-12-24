@@ -3,12 +3,12 @@ import { Server, Plus, Trash2 } from 'lucide-react';
 import { SettingsSection, useSettingsFilter } from './SharedUI';
 import { ManualMCPCall } from './ManualMCPCall';
 import type {ManualManifest} from '../../agent-core/mcp/ManualToolContract';
-import { discoverLocalMCP, localMCPEndpoint, type MCPDiscovery, type MCPSchemaPreview } from '../../agent-core/mcp';
-
-const storageKey = 'manus-local-mcp-v1';
-const maxSaved = 8;
+import { discoverLocalMCP, type MCPDiscovery, type MCPSchemaPreview } from '../../agent-core/mcp';
+import {
+  LOCAL_MCP_STORAGE_KEY as storageKey, MAX_LOCAL_MCP_ENDPOINTS as maxSaved, loadLocalMcpInventory,
+  saveLocalMcpInventory, validateLocalMcpMetadata, type SavedServer, type LocalMcpInventory,
+} from '../../lib/localMcpInventory';
 const filterItems = [{id:'mcp', text:'MCP Servers local endpoints Model Context Protocol tools configuration connect test discovery'}];
-type SavedServer = { name: string; endpoint: string };
 type Outcome = { endpoint: string; result?: MCPDiscovery; error?: string };
 const inputClass = 'rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-purple/40';
 const actionClass = 'inline-flex items-center justify-center rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-1.5 text-xs font-semibold text-text-secondary hover:text-text-primary disabled:opacity-40';
@@ -24,31 +24,20 @@ function SchemaPreview({ title, schema }: { title:string; schema?:MCPSchemaPrevi
   </div>;
 }
 
-function config(name: unknown, endpoint: unknown): SavedServer {
-  if (typeof name !== 'string' || !name.trim() || name.trim().length > 60 || /[\x00-\x1f\x7f]/.test(name)) {
-    throw Error('Enter a server label of 1–60 characters.');
-  }
-  if (typeof endpoint !== 'string') throw Error('Enter a local MCP endpoint.');
-  return {name:name.trim(), endpoint:localMCPEndpoint(endpoint)};
-}
+type InventoryView = { inventory: LocalMcpInventory; storageError: '' }
+  | { inventory: null; storageError: string };
 
-function readSaved(): SavedServer[] {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(storageKey) || '[]');
-    if (!Array.isArray(value)) return [];
-    const saved = new Map<string, SavedServer>();
-    for (const row of value.slice(0,maxSaved)) {
-      try {
-        const normalized = config(row?.name, row?.endpoint);
-        saved.set(normalized.endpoint, normalized);
-      } catch { /* Ignore stale/unsupported settings. Never contact them. */ }
-    }
-    return [...saved.values()];
-  } catch { return []; }
+function readSaved(): InventoryView {
+  try { return { inventory: loadLocalMcpInventory(localStorage), storageError: '' }; }
+  catch (error) {
+    return { inventory: null, storageError: error instanceof Error && !(error instanceof DOMException) ? error.message : 'Local MCP settings storage is unavailable.' };
+  }
 }
 
 export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQuery }) => {
-  const [saved, setSaved] = useState(readSaved);
+  const [inventoryView, setInventoryView] = useState(readSaved);
+  const saved = inventoryView.inventory?.entries ?? [];
+  const storageError = inventoryView.storageError;
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
   const [endpoint, setEndpoint] = useState('');
@@ -70,10 +59,8 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
     // endpoint. Never let previously approved UI state outlive that change.
     const invalidate = (event: StorageEvent) => {
       if(event.key !== storageKey && event.key !== null)return;
-      pending.current?.abort();pending.current=null;
-      manualLease.current?.abort();manualLease.current=null;
-      setManual(undefined);setRunning(undefined);setResults(new Map());
-      setSaved(readSaved());
+      resetDiscoveryForStorageChange();
+      setInventoryView(readSaved());
     };
     window.addEventListener('storage',invalidate);
     return () => {
@@ -83,6 +70,12 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
     };
   }, [visible]);
 
+  function resetDiscoveryForStorageChange() {
+    pending.current?.abort();pending.current=null;
+    manualLease.current?.abort();manualLease.current=null;
+    setManual(undefined);setRunning(undefined);setResults(new Map());
+  }
+
   function selectManual(manifest?:ManualManifest) {
     // Revoke synchronously before changing the visible selection; an in-flight
     // recheck must never reach tools/call after this selection is replaced.
@@ -91,20 +84,26 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
     const lease=new AbortController();manualLease.current=lease;
     setManual({manifest,signal:lease.signal});
   }
-  function persist(next: SavedServer[]) {
+  function persist(next: readonly SavedServer[]) {
+    const observed = inventoryView.inventory;
+    if (!observed) return false;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(next));
-      setSaved(next);
+      const inventory = saveLocalMcpInventory(localStorage, observed, next);
+      resetDiscoveryForStorageChange();
+      setInventoryView({inventory,storageError:''});
       return true;
-    } catch {
-      setFormError('Could not save MCP settings in local storage.');
+    } catch (error) {
+      const latest = readSaved();
+      if (!latest.inventory || latest.inventory.raw !== observed.raw) resetDiscoveryForStorageChange();
+      setInventoryView(latest);
+      setFormError(error instanceof Error && !(error instanceof DOMException) ? error.message : 'Could not save MCP settings.');
       return false;
     }
   }
   function add(event: React.FormEvent) {
     event.preventDefault();
     try {
-      const row = config(name, endpoint);
+      const row = validateLocalMcpMetadata(name, endpoint);
       if (saved.length >= maxSaved) throw Error(`Save at most ${maxSaved} MCP endpoints.`);
       if (saved.some(item => item.endpoint === row.endpoint)) throw Error('This endpoint is already saved.');
       setFormError('');
@@ -115,9 +114,8 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
     }
   }
   function remove(address: string) {
-    if (!persist(saved.filter(server => server.endpoint !== address))) return;
-    if(manual?.manifest.endpoint===address)selectManual();
-    setResults(old => { const next=new Map(old); next.delete(address);return next; });
+    setFormError('');
+    persist(saved.filter(server => server.endpoint !== address));
   }
   async function discover(address: string) {
     if (pending.current) return;
@@ -157,7 +155,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
         Discovery does not run tools or make them available to the agent. Qualifying contracts can be prepared for a separate, explicitly approved manual call. Remote servers, authentication and command-line servers are not supported here.
       </div>
       <div className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
-        {saved.length === 0 && <p className="px-4 py-6 text-sm text-text-tertiary">No MCP servers configured.</p>}
+        {saved.length === 0 && !storageError && <p className="px-4 py-6 text-sm text-text-tertiary">No MCP servers configured.</p>}
         <ul className="divide-y divide-border-subtle">
           {saved.map(server => {
             const outcome = results.get(server.endpoint);
@@ -214,13 +212,16 @@ export const MCPServersSettings: React.FC<{ searchQuery: string }> = ({ searchQu
             <input className={inputClass} id="local-mcp-endpoint" value={endpoint} maxLength={512} onChange={event => setEndpoint(event.target.value)}
               placeholder="http://127.0.0.1:8765/mcp" autoComplete="off" spellCheck={false} />
             <div className="flex gap-2">
-              <button type="submit" className={actionClass}>Save MCP endpoint</button>
+              <button type="submit" disabled={Boolean(storageError)} className={actionClass}>Save MCP endpoint</button>
               <button type="button" className={actionClass} onClick={() => {setEditing(false);setFormError('');}}>Cancel</button>
             </div>
-          </form> : <button type="button" className={actionClass + ' gap-2'} onClick={() => setEditing(true)} disabled={saved.length >= maxSaved}>
+          </form> : <button type="button" className={actionClass + ' gap-2'} onClick={() => setEditing(true)} disabled={Boolean(storageError) || saved.length >= maxSaved}>
             <Plus size={16} /> Add MCP endpoint
           </button>}
-          {formError && <p role="alert" className="mt-2 text-xs text-red-400">{formError}</p>}
+          {(storageError || formError) && <p role="alert" className="mt-2 text-xs text-red-400">{storageError || formError}</p>}
+          {storageError && <button type="button" className={actionClass+' mt-2'} onClick={()=>{
+            resetDiscoveryForStorageChange();setInventoryView(readSaved());setFormError('');
+          }}>Reload saved endpoints</button>}
         </div>
       </div>
     </SettingsSection>

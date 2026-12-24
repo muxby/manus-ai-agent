@@ -2,6 +2,7 @@
 Only visible UI is driven. Read-only transcript inspection cross-checks actual tool results.
 """
 import json
+import os
 import pathlib
 import re
 import socket
@@ -21,9 +22,10 @@ w, binary, report_path = map(pathlib.Path, sys.argv[1:4])
 digest = sys.argv[4]
 suite = sys.argv[5]
 private = pathlib.Path(sys.argv[6])
-if suite not in ("core", "team") or private.resolve() != (w/suite).resolve():
+if suite not in ("core", "team", "notes", "note-lookup") or private.resolve() != (w/suite).resolve():
     raise RuntimeError("Wrong private native Qwen acceptance suite")
 team_ok = True
+note_tap = None
 r = json.loads(report_path.read_text())
 r.update(status="running", method="packaged Tauri + WebKitGTK; real local Ollama; private Xvfb/DBus and loopback-only network")
 processes, logs, driver = [], [], None
@@ -37,10 +39,10 @@ def check(label):
     save()
     print("PASS:", label, flush=True)
 
-def server(args, logfile):
+def server(args, logfile, env=None):
     handle = (private / logfile).open("wb")
     logs.append(handle)
-    p = subprocess.Popen(args, stdout=handle, stderr=subprocess.STDOUT)
+    p = subprocess.Popen(args, stdout=handle, stderr=subprocess.STDOUT, env=env)
     processes.append(p)
     return p
 
@@ -434,8 +436,22 @@ def failure_state():
 try:
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("Runtime must have only loopback networking")
-    ollama=server([str(w/"runtime/bin/ollama"), "serve"], "ollama.log")
-    ready("Ollama", ollama, "/api/version", 11434)
+    # Leave the established core/team provider path unchanged. The independent
+    # note suite needs metadata-only observation of actual synthetic requests,
+    # so its app connects to a bounded loopback forwarding tap, not a mock model.
+    tapped_note_suite=suite in {"notes","note-lookup"}
+    backend=11436 if tapped_note_suite else 11434
+    ollama=server([str(w/"runtime/bin/ollama"), "serve"], "ollama.log",
+                  env={**os.environ, "OLLAMA_HOST":f"127.0.0.1:{backend}"} if tapped_note_suite else None)
+    ready("Ollama", ollama, "/api/version", backend)
+    if suite=="notes":
+        from linux_qwen_notes import NoteTap
+        note_tap=NoteTap(upstream=backend)
+        note_tap.start()
+    elif suite=="note-lookup":
+        from linux_qwen_note_lookup import LookupTap
+        note_tap=LookupTap(upstream=backend)
+        note_tap.start()
     origin="tauri://localhost"
     preflight=urllib.request.Request("http://127.0.0.1:11434/api/chat", method="OPTIONS",
         headers={"Origin":origin,"Access-Control-Request-Method":"POST","Access-Control-Request-Headers":"content-type"})
@@ -475,7 +491,7 @@ try:
     style.select_by_value("0")
     wait(lambda: style.first_selected_option.get_attribute("value")=="0")
     r["selected_local_response_style"]="Repeatable (temperature 0)"
-    visible("//*[normalize-space(text())='qwen2.5:1.5b is installed and Ollama is reachable. No inference was run.']")
+    visible("//*[normalize-space(text())='Ollama is reachable and lists model tag qwen2.5:1.5b. No inference was run; on-device execution was not verified.']")
     if chat_count()!=0: raise RuntimeError("Discovery triggered generation")
     check("keyless model discovery, selection, availability and explicit Repeatable style checked through native UI")
     btn("Back to workspace").click()
@@ -515,6 +531,22 @@ try:
         }
         check("fresh exact-input prompt; denial prevented the result and stopped the task" if fidelity
               else "unexpected input rejected using Deny; no execution or final answer (input fidelity not verified)")
+    elif suite == "notes":
+        from linux_qwen_notes import run_note_smoke
+        run_note_smoke(note_tap, r, save, driver, btn, visible, wait, submit, transcript, chat_count)
+        # Actual Ollama completed requests must match all app requests observed
+        # at the tap, including successful post-consent inference.
+        wait(lambda: chat_count()==note_tap.count(), 20)
+        if note_tap.violation or not note_tap.summary()["approved_exact_note_observation"]:
+            raise RuntimeError("Selected-note real-model observation gate failed")
+    elif suite == "note-lookup":
+        from linux_qwen_note_lookup import run_lookup_smoke
+        run_lookup_smoke(note_tap, r, save, driver, btn, visible, wait, submit, transcript, chat_count)
+        wait(lambda:chat_count()==note_tap.count() and note_tap.count() in {3,4},20)
+        evidence=note_tap.summary()
+        if (note_tap.violation or evidence["rejected_chats"] or evidence["post_approval_requests"]!=0
+            or not evidence["no_note_data_on_wire"] or not evidence["no_note_replay"]):
+            raise RuntimeError("Separate verified local note lookup acceptance gate failed")
     else:
         from linux_qwen_team import run_team_smoke
         cases_path = private / "team-cases.json"
@@ -536,6 +568,8 @@ try:
         if after != 0 or records_after != 0:
             raise RuntimeError("Additional local model HTTP record after denial")
         check("no additional completed or failed local model HTTP request record after denial")
+    if note_tap is not None and (note_tap.violation or note_tap.count()!=chat_count()):
+        raise RuntimeError("Unexpected model request after note acceptance closed")
     r["status"]="passed" if team_ok else "failed"
 except BaseException as e:
     r["status"]="failed"
@@ -548,10 +582,15 @@ except BaseException as e:
     print("FAIL after:",r["failed_after"],type(e).__name__,flush=True)
     raise
 finally:
+    if note_tap is not None:
+        key="local_lookup_request_evidence" if suite=="note-lookup" else "note_request_evidence"
+        r[key]=note_tap.summary()
     save()
     if driver is not None:
         try: driver.quit()
         except Exception: pass
+    if note_tap is not None:
+        note_tap.close()
     for p in reversed(processes):
         if p.poll() is None:
             p.terminate()

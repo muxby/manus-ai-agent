@@ -6,16 +6,17 @@ import { AgentSidebar } from './AgentSidebar';
 import { WorkspaceCanvas } from './WorkspaceCanvas';
 import { ToolOutputPanel } from './ToolOutputPanel';
 import { useUIStore } from '../../store/useUIStore';
+import type { ComposerFocusRequest } from '../../lib/composerDrafts';
 
 interface WorkspaceLayoutProps {
-  composerDraft?: { id: number; text: string } | null;
+  composerFocus?: ComposerFocusRequest | null;
   onShowActivity?: () => void;
   onShowPromptLibrary?: () => void;
   onShowTemplates?: () => void;
 }
 
 export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
-  composerDraft,
+  composerFocus,
   onShowActivity,
   onShowPromptLibrary,
   onShowTemplates,
@@ -62,7 +63,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
         {/* Main Canvas */}
         <Panel minSize="38%">
           <WorkspaceCanvas
-            composerDraft={composerDraft}
+            composerFocus={composerFocus}
             onShowActivity={onShowActivity}
             onShowPromptLibrary={onShowPromptLibrary}
             onShowTemplates={onShowTemplates}

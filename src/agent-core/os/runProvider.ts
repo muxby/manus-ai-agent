@@ -14,19 +14,26 @@ export function createRunProvider(
   runSignal: AbortSignal,
   onAttempt: (index: number) => Promise<void>,
   onFailure: (index: number) => Promise<void>,
+  assertRequestScope: () => void = () => {},
 ): ModelProvider {
   let selected: ModelProvider | undefined;
   let selectedLabel: string | undefined;
 
   async function* read(provider: ModelProvider, messages: Message[], signal: AbortSignal, options?: ChatOptions) {
+    // Preparation and status delivery can await native IPC. Check the live
+    // data grant at dispatch, not only before those asynchronous operations.
+    signal.throwIfAborted();
+    assertRequestScope();
     let hasText = false;
     for await (const chunk of provider.chat(messages, { ...options, signal })) {
       signal.throwIfAborted();
+      assertRequestScope();
       if (chunk.type === 'error') throw new Error('Provider returned an error');
       if (chunk.type === 'text' && chunk.text) hasText = true;
       yield chunk;
     }
     signal.throwIfAborted();
+    assertRequestScope();
     if (!hasText) throw new Error('Provider returned no text');
   }
 
@@ -35,11 +42,13 @@ export function createRunProvider(
       const signal = options?.signal && options.signal !== runSignal
         ? AbortSignal.any([runSignal, options.signal]) : runSignal;
       signal.throwIfAborted();
+      assertRequestScope();
       if (selected) {
         try {
           yield* read(selected, messages, signal, options);
         } catch {
           signal.throwIfAborted();
+          assertRequestScope();
           throw new Error(`${selectedLabel} stopped responding. The task was not restarted.`);
         }
         return;
@@ -62,6 +71,9 @@ export function createRunProvider(
           return;
         } catch {
           signal.throwIfAborted();
+          // A revoked grant is terminal, not a provider outage eligible for
+          // a different recipient or a misleading fallback diagnostic.
+          assertRequestScope();
           await onFailure(index);
           if (selected) throw new Error(`${candidate.label} stopped responding. The task was not restarted.`);
         }

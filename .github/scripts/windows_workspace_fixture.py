@@ -33,6 +33,9 @@ def service(port, status, forbidden_browse_fragment):
     """State contains fixed case names and counts only. No raw prompt/output."""
     lock = threading.Lock()
     state = {"ready": True, "requests": {}, "observations": {}, "read_verified": False,
+             # Diagnostic fixed flags only; a written HTTP response is not
+             # proof that the renderer received or acted on it.
+             "tool_offered": {}, "proposal_response_written": {}, "observation_response_written": {},
              "premature_read_content": False, "browse_path_leaked": False, "failed": False,
              "tags_accepted": 0, "tags_rejected": 0, "options_accepted": 0, "options_rejected": 0}
     active = None
@@ -113,7 +116,8 @@ def service(port, status, forbidden_browse_fragment):
                     latest = messages[-1]["content"]
                     if body["model"] != MODEL or not isinstance(latest, str):
                         raise ValueError("fixture model mismatch")
-                    if latest.startswith("Observation: "):
+                    is_observation = latest.startswith("Observation: ")
+                    if is_observation:
                         if active is None or state["observations"].get(active):
                             raise ValueError("unexpected observation")
                         observation = latest[len("Observation: "):]
@@ -142,6 +146,16 @@ def service(port, status, forbidden_browse_fragment):
                             state["premature_read_content"] = True
                             raise ValueError("read content before permission")
                         state["requests"][active] = 1
+                        tool_name = "Workspace.createText" if active in WRITES else "Workspace.readText"
+                        first = messages[0]
+                        # Match the exact system tool heading used by the
+                        # agent and separately accepted Linux fixture. This
+                        # is diagnostic only: don't reject or grant anything
+                        # differently, and never retain system text.
+                        state["tool_offered"][active] = (
+                            isinstance(first, dict) and first.get("role") == "system" and isinstance(first.get("content"), str)
+                            and any(line.startswith("- **" + tool_name + "**:") for line in first["content"].splitlines())
+                        )
                         if active in WRITES:
                             output = "Action: Workspace.createText\nAction Input: " + json.dumps(
                                 {"name": TARGET, "text": WRITES[active]})
@@ -155,6 +169,8 @@ def service(port, status, forbidden_browse_fragment):
                     return
                 chunks = [{"done":False, "message":{"role":"assistant","content":output}}, {"done":True}]
                 self.send(200, ("\n".join(map(json.dumps,chunks))+"\n").encode(), "application/x-ndjson")
+                state["observation_response_written" if is_observation else "proposal_response_written"][active] = True
+                save()
 
     class Server(ThreadingHTTPServer):
         daemon_threads=True

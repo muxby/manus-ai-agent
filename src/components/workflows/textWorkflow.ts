@@ -2,6 +2,8 @@ import { globalRegistry } from '../../tools/registry';
 import { getWorkflowTextTool, MAX_WORKFLOW_INPUT } from '../../tools/workflowTextTools';
 import type { WorkflowGraph } from './workflowDraft';
 import { keepWorkflowMatchingLines, MAX_WORKFLOW_LITERAL, validWorkflowLiteral } from '../../lib/workflowLiteral';
+import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies, repeatedTextLength } from '../../lib/workflowRepeat';
+import type { ToolResult } from '../../tools/types';
 
 export { MAX_WORKFLOW_INPUT };
 export const MAX_WORKFLOW_STEPS = 6;
@@ -11,14 +13,17 @@ const toolNames = {
   TrimNonblankLines: 'Workflow.trimNonblankLines',
   DeduplicateLines: 'Workflow.deduplicateLines',
   FilterLines: 'Workflow.filterLines',
+  Condition: 'Workflow.containsLiteral',
   CreateSlug: 'Utility.slugify',
   ToolCall: 'Utility.wordCount',
   JoinText: 'Workflow.joinText',
+  Loop: 'Workflow.appendRepeatCopy',
 } as const;
 
 type TransformKind = keyof typeof toolNames;
-type Step = { id: string; parents: readonly string[]; name: (typeof toolNames)[TransformKind]; label: string; literal?: string };
-type Plan = { root: string; steps: readonly Step[]; leaves: readonly string[]; problem?: never }
+type ConditionPath = 'match' | 'otherwise';
+type Step = { id: string; parents: readonly string[]; name: (typeof toolNames)[TransformKind]; label: string; literal?: string; repeatCount?: number; when?: ConditionPath };
+type Plan = { root: string; steps: readonly Step[]; leaves: readonly string[]; conditional: boolean; operationCount: number; hasRepeat: boolean; problem?: never }
   | { steps?: never; problem: string };
 
 function isTransform(kind: unknown): kind is TransformKind {
@@ -26,19 +31,43 @@ function isTransform(kind: unknown): kind is TransformKind {
 }
 
 const wiringProblem = 'Connect every step from Text input: exactly one parent per ordinary step, one arrow per input, and no cycles. Join text needs distinct First and Second parents.';
+const conditionWiringProblem = 'If text contains needs one Match output and one Otherwise output, connected to distinct steps.';
 
 function compileTextWorkflow(graph: WorkflowGraph): Plan {
   if (graph.nodes.length > MAX_WORKFLOW_STEPS + 1) {
     return { problem: 'Use at most ' + MAX_WORKFLOW_STEPS + ' steps after Text input.' };
   }
   if (graph.nodes.some(node => node.type !== 'UserMessage' && !isTransform(node.type))) {
-    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Keep matching lines, Create slug, Join text, and Word count can run.' };
+    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Keep matching lines, If text contains, Repeat text (fixed count), Create slug, Join text, and Word count can run.' };
   }
   if (graph.nodes.some(node => node.type !== 'FilterLines' && node.data && Object.hasOwn(node.data, 'filterLiteral'))) {
     return { problem: 'A matching literal belongs only to a Keep matching lines step.' };
   }
   if (graph.nodes.some(node => node.type === 'FilterLines' && !validWorkflowLiteral(node.data?.filterLiteral))) {
     return { problem: `Configure each Keep matching lines step with a nonempty single-line literal of at most ${MAX_WORKFLOW_LITERAL} characters.` };
+  }
+  if (graph.nodes.some(node => node.type !== 'Condition' && node.data && Object.hasOwn(node.data, 'conditionLiteral'))) {
+    return { problem: 'A condition literal belongs only to an If text contains step.' };
+  }
+  const conditions = graph.nodes.filter(node => node.type === 'Condition');
+  if (conditions.length > 1) return { problem: 'Use at most one If text contains step in a workflow.' };
+  if (conditions.length && !validWorkflowLiteral(conditions[0].data?.conditionLiteral)) {
+    return { problem: `Configure If text contains with a nonempty single-line literal of at most ${MAX_WORKFLOW_LITERAL} characters.` };
+  }
+  const conditionId = conditions[0]?.id;
+  if (graph.nodes.some(node => node.type !== 'Loop' && node.data && Object.hasOwn(node.data, 'repeatCount'))) {
+    return { problem: 'A copy count belongs only to a Repeat text (fixed count) step.' };
+  }
+  const repeats = graph.nodes.filter(node => node.type === 'Loop');
+  if (repeats.some(node => !validWorkflowCopies(node.data?.repeatCount))) {
+    return { problem: `Configure each Repeat text (fixed count) step with ${MIN_WORKFLOW_COPIES}–${MAX_WORKFLOW_COPIES} total copies.` };
+  }
+  // Count each real append separately, including all conditional alternatives.
+  // This conservative bound does not depend on evaluating a predicate first.
+  const operationCount = graph.nodes.reduce((total, node) => total + (node.type === 'UserMessage' ? 0 :
+    node.type === 'Loop' ? node.data.repeatCount! - 1 : 1), 0);
+  if (operationCount > MAX_WORKFLOW_STEPS) {
+    return { problem: `Use at most ${MAX_WORKFLOW_STEPS} planned local operations, including every repeat append and both conditional alternatives.` };
   }
   const starts = graph.nodes.filter(node => node.type === 'UserMessage');
   if (starts.length !== 1 || graph.nodes.length < 2) return { problem: 'Use exactly one Text input and at least one text step.' };
@@ -48,14 +77,22 @@ function compileTextWorkflow(graph: WorkflowGraph): Plan {
   }
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
   const joinCount = graph.nodes.filter(node => node.type === 'JoinText').length;
+  if (conditionId && joinCount) return { problem: 'Conditional workflows cannot include Join text. Use exclusive branches or a separate Join-only workflow.' };
   if (byId.size !== graph.nodes.length || graph.edges.length !== graph.nodes.length - 1 + joinCount) return { problem: wiringProblem };
   const parents = new Map<string, Map<string, string>>();
   const children = new Map<string, string[]>();
   const edgeIds = new Set<string>();
+  const conditionOutputs = new Map<ConditionPath, string>();
   for (const edge of graph.edges) {
     if (typeof edge.id !== 'string' || !edge.id || edge.id.length > 128 || edgeIds.has(edge.id) ||
         !byId.has(edge.source) || !byId.has(edge.target) || edge.target === start.id ||
-        edge.source === edge.target || edge.sourceHandle != null) return { problem: wiringProblem };
+        edge.source === edge.target) return { problem: wiringProblem };
+    if (byId.get(edge.source)?.type === 'Condition') {
+      const branch = edge.sourceHandle;
+      if ((branch !== 'match' && branch !== 'otherwise') || conditionOutputs.has(branch) ||
+          [...conditionOutputs.values()].includes(edge.target)) return { problem: conditionWiringProblem };
+      conditionOutputs.set(branch, edge.target);
+    } else if (edge.sourceHandle != null) return { problem: wiringProblem };
     if (byId.get(edge.source)?.type === 'ToolCall') return { problem: 'Word count must be the last step of its branch.' };
     const joining = byId.get(edge.target)?.type === 'JoinText';
     if (joining ? edge.targetHandle !== 'first' && edge.targetHandle !== 'second' : edge.targetHandle != null) {
@@ -71,6 +108,8 @@ function compileTextWorkflow(graph: WorkflowGraph): Plan {
     list.push(edge.target);
     children.set(edge.source, list);
   }
+
+  if (conditionId && (!conditionOutputs.has('match') || !conditionOutputs.has('otherwise'))) return { problem: conditionWiringProblem };
 
   // Each port is required before any operation is offered for approval.
   // Explicit port order is data order, not drawing or execution order.
@@ -90,11 +129,13 @@ function compileTextWorkflow(graph: WorkflowGraph): Plan {
   const ready = [start.id];
   const steps: Step[] = [];
   const leaves: string[] = [];
+  const guards = new Map<string, ConditionPath>();
   while (ready.length) {
     const id = ready.shift()!;
     if (visited.has(id) || (id !== start.id && pending.get(id) !== 0)) return { problem: wiringProblem };
     visited.add(id);
     const next = children.get(id) ?? [];
+    const when = guards.get(id);
     if (id !== start.id) {
       const inputs = orderedParents.get(id)!;
       if (inputs.some(parent => !visited.has(parent))) return { problem: wiringProblem };
@@ -103,11 +144,23 @@ function compileTextWorkflow(graph: WorkflowGraph): Plan {
       const name = toolNames[kind];
       const tool = getWorkflowTextTool(name);
       if (!tool) return { problem: 'This build does not include one of the workflow tools.' };
-      const literal = kind === 'FilterLines' ? byId.get(id)!.data.filterLiteral : undefined;
-      steps.push({ id, parents: inputs, name, label: tool.label, ...(literal !== undefined ? { literal } : {}) });
+      const literal = kind === 'FilterLines' ? byId.get(id)!.data.filterLiteral
+        : kind === 'Condition' ? byId.get(id)!.data.conditionLiteral : undefined;
+      const repeatCount = kind === 'Loop' ? byId.get(id)!.data.repeatCount : undefined;
+      steps.push({ id, parents: inputs, name, label: tool.label, ...(literal !== undefined ? { literal } : {}),
+        ...(repeatCount !== undefined ? { repeatCount } : {}), ...(when !== undefined ? { when } : {}) });
       if (!next.length) leaves.push(id);
     }
     for (const child of next) {
+      // Each descendant of the exclusive condition inherits exactly one guard.
+      // Conditional plans prohibit joins, so no skipped value can feed a merge.
+      const childGuard = conditionId === id
+        ? conditionOutputs.get('match') === child ? 'match' : 'otherwise'
+        : when;
+      if (childGuard !== undefined) {
+        if (guards.has(child) && guards.get(child) !== childGuard) return { problem: conditionWiringProblem };
+        guards.set(child, childGuard);
+      }
       const remaining = pending.get(child);
       if (!remaining || visited.has(child)) return { problem: wiringProblem };
       pending.set(child, remaining - 1);
@@ -115,7 +168,9 @@ function compileTextWorkflow(graph: WorkflowGraph): Plan {
     }
     ready.sort();
   }
-  return visited.size === graph.nodes.length ? { root: start.id, steps, leaves } : { problem: wiringProblem };
+  return visited.size === graph.nodes.length
+    ? { root: start.id, steps, leaves, conditional: conditionId !== undefined, operationCount, hasRepeat: repeats.length > 0 }
+    : { problem: wiringProblem };
 }
 export function validateTextWorkflow(graph: WorkflowGraph): string | null {
   return compileTextWorkflow(graph).problem ?? null;
@@ -123,12 +178,14 @@ export function validateTextWorkflow(graph: WorkflowGraph): string | null {
 
 type Value = { status: 'done'; words: number } | { status: 'text'; output: string };
 type BranchOutput = { step: number; label: string } & Value;
+type ConditionSummary = { selected: ConditionPath; skippedSteps: number };
+type Completed = (Value | { status: 'branches'; outputs: readonly BranchOutput[] }) & { condition?: ConditionSummary };
 type Outcome =
-  | Value
-  | { status: 'branches'; outputs: readonly BranchOutput[] }
+  | Completed
   | { status: 'failed'; message: string }
   | { status: 'cancelled' };
-type StepProgress = { step: number; total: number; label: string };
+type StepProgress = { step: number; total: number; label: string; conditional?: boolean; expanded?: boolean };
+type OperationFailure = Extract<Outcome, { status: 'failed' | 'cancelled' }>;
 
 const activeRuns = new Map<AbortSignal, AbortController>();
 
@@ -161,72 +218,137 @@ export function startTextWorkflow(
   }
 
   const { signal } = controller;
-  const { root, steps, leaves } = plan;
+  const { root, steps, leaves, conditional, operationCount, hasRepeat } = plan;
   activeRuns.set(signal, controller);
   async function execute(): Promise<Outcome> {
     const values = new Map<string, Value>([[root, { status: 'text', output: text }]]);
     const outputs: BranchOutput[] = [];
+    let leafValue: Value | undefined;
+    let decision: boolean | undefined;
+    let skippedSteps = 0;
+    let operationOffset = 0;
+    const unit = hasRepeat ? 'Operation' : 'Step';
+    async function invoke(name: Step['name'], input: unknown, position: number, label: string): Promise<{ result: ToolResult } | { outcome: OperationFailure }> {
+      if (signal.aborted) return { outcome: { status: 'cancelled' } };
+      onStep({ step: position, total: operationCount, label, ...(conditional ? { conditional: true } : {}),
+        ...(hasRepeat ? { expanded: true } : {}) });
+      const result = await globalRegistry.execute(name, input, {
+        sessionId: 'local-text-workflow',
+        workingDirectory: '',
+        onProgress: () => {},
+        signal,
+      }, 'interactive-text-workflow');
+      if (signal.aborted) return { outcome: { status: 'cancelled' } };
+      if (result.errorCode === 'permission_denied') {
+        return { outcome: { status: 'failed', message: position === 1 ? 'Permission denied. Nothing was run.'
+          : `${unit} ${position} (${label}) was denied. The workflow stopped without a final result.` } };
+      }
+      if (!result.success) return { outcome: { status: 'failed', message: `${unit} ${position} (${label}) did not complete.` } };
+      return { result };
+    }
     try {
       for (const [index, step] of steps.entries()) {
         if (signal.aborted) return { status: 'cancelled' };
+        const operationStart = operationOffset + 1;
+        operationOffset += step.repeatCount === undefined ? 1 : step.repeatCount - 1;
+        if (step.when !== undefined) {
+          if (decision === undefined) return { status: 'failed', message: 'A branch condition has no approved decision.' };
+          if ((decision ? 'match' : 'otherwise') !== step.when) {
+            skippedSteps++;
+            continue;
+          }
+        }
         const first = values.get(step.parents[0]);
         if (!first || first.status !== 'text') return { status: 'failed', message: 'A branch dependency is missing text.' };
-        let input: { text: string } | { text: string; literal: string } | { first: string; second: string };
-        if (step.name === 'Workflow.joinText') {
-          const second = values.get(step.parents[1]);
-          if (step.parents.length !== 2 || !second || second.status !== 'text') {
-            return { status: 'failed', message: 'Join text needs both approved text dependencies.' };
-          }
-          if (first.output.length + 1 + second.output.length > MAX_WORKFLOW_INPUT) {
-            return { status: 'failed', message: 'Join text would exceed the workflow text limit.' };
-          }
-          input = { first: first.output, second: second.output };
-        } else {
-          if (step.parents.length !== 1) return { status: 'failed', message: 'A text step needs exactly one parent.' };
-          if (step.name === 'Workflow.filterLines') {
-            if (!validWorkflowLiteral(step.literal)) return { status: 'failed', message: 'The filter literal is invalid.' };
-            input = { text: first.output, literal: step.literal };
-          } else input = { text: first.output };
-        }
-        onStep({ step: index + 1, total: steps.length, label: step.label });
-        const result = await globalRegistry.execute(step.name, input, {
-          sessionId: 'local-text-workflow',
-          workingDirectory: '',
-          onProgress: () => {},
-          signal,
-        }, 'interactive-text-workflow');
-        if (signal.aborted) return { status: 'cancelled' };
-        if (result.errorCode === 'permission_denied') {
-          return { status: 'failed', message: index === 0 ? 'Permission denied. Nothing was run.'
-            : `Step ${index + 1} (${step.label}) was denied. The workflow stopped without a final result.` };
-        }
-        if (!result.success) return { status: 'failed', message: `Step ${index + 1} (${step.label}) did not complete.` };
         let value: Value;
-        if (step.name === 'Utility.wordCount') {
-          if (typeof result.output !== 'number' || !Number.isSafeInteger(result.output) ||
-              result.output < 0 || result.output > first.output.length) {
-            return { status: 'failed', message: 'Word count returned an invalid result.' };
+        if (step.name === 'Workflow.appendRepeatCopy') {
+          const totalCopies = step.repeatCount;
+          if (step.parents.length !== 1 || !validWorkflowCopies(totalCopies)) {
+            return { status: 'failed', message: 'The configured copy count is invalid.' };
           }
-          value = { status: 'done', words: result.output };
+          const original = first.output;
+          // Do not request even the first append if the full configured output
+          // could exceed the workflow cap. No partial repeat is ever published.
+          if (repeatedTextLength(original, totalCopies) > MAX_WORKFLOW_INPUT) {
+            return { status: 'failed', message: 'Repeat text would exceed the workflow text limit.' };
+          }
+          let accumulated = original;
+          for (let copy = MIN_WORKFLOW_COPIES; copy <= totalCopies; copy++) {
+            const label = `${step.label}: copy ${copy} of ${totalCopies}`;
+            const expected = accumulated + '\n' + original;
+            const executed = await invoke(step.name, { original, accumulated, copy, totalCopies },
+              operationStart + copy - MIN_WORKFLOW_COPIES, label);
+            if ('outcome' in executed) return executed.outcome;
+            if (executed.result.output !== expected) {
+              return { status: 'failed', message: 'Repeat text returned an unexpected copy.' };
+            }
+            accumulated = expected;
+          }
+          value = { status: 'text', output: accumulated };
         } else {
-          if (typeof result.output !== 'string' || result.output.length > MAX_WORKFLOW_INPUT) {
-            return { status: 'failed', message: 'Step ' + (index + 1) + ' (' + step.label + ') returned invalid or oversized text.' };
+          let input: { text: string } | { text: string; literal: string } | { first: string; second: string };
+          if (step.name === 'Workflow.joinText') {
+            const second = values.get(step.parents[1]);
+            if (step.parents.length !== 2 || !second || second.status !== 'text') {
+              return { status: 'failed', message: 'Join text needs both approved text dependencies.' };
+            }
+            if (first.output.length + 1 + second.output.length > MAX_WORKFLOW_INPUT) {
+              return { status: 'failed', message: 'Join text would exceed the workflow text limit.' };
+            }
+            input = { first: first.output, second: second.output };
+          } else {
+            if (step.parents.length !== 1) return { status: 'failed', message: 'A text step needs exactly one parent.' };
+            if (step.name === 'Workflow.filterLines' || step.name === 'Workflow.containsLiteral') {
+              if (!validWorkflowLiteral(step.literal)) return { status: 'failed', message: 'The configured literal is invalid.' };
+              input = { text: first.output, literal: step.literal };
+            } else input = { text: first.output };
           }
-          if ('first' in input && result.output !== input.first + '\n' + input.second) {
-            return { status: 'failed', message: 'Join text returned an unexpected ordered result.' };
+          const executed = await invoke(step.name, input, operationStart, step.label);
+          if ('outcome' in executed) return executed.outcome;
+          const { result } = executed;
+          if (step.name === 'Workflow.containsLiteral') {
+            if (!('literal' in input) || decision !== undefined || typeof result.output !== 'boolean' ||
+                result.output !== input.text.includes(input.literal)) {
+              return { status: 'failed', message: 'The condition returned an invalid decision.' };
+            }
+            decision = result.output;
+            // Only the selected path receives the original text, never the Boolean.
+            value = { status: 'text', output: first.output };
+          } else if (step.name === 'Utility.wordCount') {
+            if (typeof result.output !== 'number' || !Number.isSafeInteger(result.output) ||
+                result.output < 0 || result.output > first.output.length) {
+              return { status: 'failed', message: 'Word count returned an invalid result.' };
+            }
+            value = { status: 'done', words: result.output };
+          } else {
+            if (typeof result.output !== 'string' || result.output.length > MAX_WORKFLOW_INPUT) {
+              return { status: 'failed', message: `${unit} ${operationStart} (${step.label}) returned invalid or oversized text.` };
+            }
+            if ('first' in input && result.output !== input.first + '\n' + input.second) {
+              return { status: 'failed', message: 'Join text returned an unexpected ordered result.' };
+            }
+            if ('literal' in input && result.output !== keepWorkflowMatchingLines(input.text, input.literal)) {
+              return { status: 'failed', message: 'Keep matching lines returned an unexpected result.' };
+            }
+            value = { status: 'text', output: result.output };
           }
-          if ('literal' in input && result.output !== keepWorkflowMatchingLines(input.text, input.literal)) {
-            return { status: 'failed', message: 'Keep matching lines returned an unexpected result.' };
-          }
-          value = { status: 'text', output: result.output };
         }
         values.set(step.id, value);
-        if (leaves.includes(step.id)) outputs.push({ step: index + 1, label: step.label, ...value });
+        if (leaves.includes(step.id)) {
+          leafValue = value;
+          outputs.push({ step: index + 1, label: step.label, ...value });
+        }
       }
       if (signal.aborted) return { status: 'cancelled' };
-      // Retain the existing single-leaf API for old saved linear workflows.
-      if (outputs.length === 1) return values.get(leaves[0])!;
-      return { status: 'branches', outputs };
+      // A skipped branch may own the first graph leaf. Only executed leaf
+      // values can become final results, never an unchosen branch's placeholder.
+      if (!outputs.length || !leafValue || (conditional && decision === undefined)) {
+        return { status: 'failed', message: 'The workflow produced no approved final result.' };
+      }
+      const completed: Completed = outputs.length === 1 ? leafValue : { status: 'branches', outputs };
+      return conditional
+        ? { ...completed, condition: { selected: decision ? 'match' : 'otherwise', skippedSteps } }
+        : completed;
     } catch {
       return signal.aborted
         ? { status: 'cancelled' }

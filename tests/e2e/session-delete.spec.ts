@@ -69,7 +69,7 @@ test('confirmed deletion removes only that session’s app-local chat, index and
   expect((await localState(page)).tasks).toEqual(['task:chosen','task:other']);
 
   const cancel = await confirmDelete(page,'Delete only this chat');
-  await expect(cancel.getByText(/Remove this session and its chat/)).toBeVisible();
+  await expect(cancel.getByText('Remove this session, its unsent saved draft, chat, task records, and transcript search entry from this app. This does not delete exported files, model provider copies, or separate audit records. This cannot be undone.', {exact:true})).toBeVisible();
   await cancel.getByRole('button',{name:'Cancel',exact:true}).click();
   await expect(cancel).toBeHidden();
   expect((await localState(page)).messageSessions).toContain('chosen');

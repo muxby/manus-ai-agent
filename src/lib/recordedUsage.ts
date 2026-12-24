@@ -103,3 +103,24 @@ export function recordTokenBasis(record: CostRecord): string {
     : record.tokenCountBasis === 'task-answer-estimate' ? 'Task/answer text estimate'
     : 'Legacy count; basis unknown';
 }
+
+// Unlike the sidebar's all-sessions aggregate, the workspace header is
+// always scoped to one actual selected session. No selection (or a deleted
+// selection) must never disclose/attribute another session's saved counts.
+export function selectedSessionUsage(records: readonly CostRecord[], sessionIds: readonly string[], selected: string | null) {
+  const hasSelection = selected !== null && sessionIds.includes(selected);
+  const scoped = hasSelection ? scopedUsageRecords(records,sessionIds,selected) : [];
+  const usage = summarizeUsage(scoped);
+  const knownPromptFields=scoped.filter(row=>validTokenCount(row.promptTokens)!==null).length;
+  const knownCompletionFields=scoped.filter(row=>validTokenCount(row.completionTokens)!==null).length;
+  const reportedRecords=scoped.filter(row=>row.tokenCountBasis==='provider-reported').length;
+  const estimatedRecords=scoped.filter(row=>row.tokenCountBasis==='task-answer-estimate').length;
+  return {
+    ...usage, hasSelection, knownPromptFields, knownCompletionFields,
+    reportedRecords, estimatedRecords, unknownBasisRecords:scoped.length-reportedRecords-estimatedRecords,
+  };
+}
+
+export function savedTokenLabel(count:number|null, knownFields:number):string {
+  return count !== null ? count.toLocaleString() : knownFields > 0 ? 'Unavailable total' : 'Not recorded';
+}
