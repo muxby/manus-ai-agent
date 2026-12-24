@@ -670,6 +670,22 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
             $attempt.status = 'worker-timeout'
             throw 'The selected-window local OCR worker timed out.'
         }
+        if (Find-PreviewName $root 'Local OCR could not verify its bundled assets.') {
+            $attempt.status = 'asset-verification-failed'
+            throw 'The installed WebView2 could not load and verify its bundled local OCR dependencies.'
+        }
+        if (Find-PreviewName $root 'Local OCR isolated worker could not start.') {
+            $attempt.status = 'isolated-worker-start-failed'
+            throw 'The installed WebView2 could not start its isolated local OCR worker.'
+        }
+        if (Find-PreviewName $root 'Local OCR could not initialize its packaged engine.') {
+            $attempt.status = 'engine-init-failed'
+            throw 'The installed WebView2 local object-URL OCR engine could not initialize.'
+        }
+        if (Find-PreviewName $root 'Local OCR could not recognize text in this host.') {
+            $attempt.status = 'recognition-failed'
+            throw 'The installed WebView2 local OCR engine could not recognize the selected frame.'
+        }
         if (Find-PreviewName $root 'Local text extraction could not run in this host.') {
             $attempt.status = 'engine-error'
             throw 'Local OCR could not execute in the installed WebView2 host.'
