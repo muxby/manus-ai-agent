@@ -1,0 +1,244 @@
+"""Artifact-free lane: validate local native receipts, emit only fixed metadata.
+
+Never prints a receipt, a subprocess error, filename, path, model response,
+fixture value, credential, or other arbitrary field. No network or uploads.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+from public_native_open_scope import verify_environment, verified_source
+
+MODEL={"ollama":"0.11.10","model":"qwen2.5:1.5b","digest":"65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b"}
+QWEN={"core":"linux-qwen.json","team":"linux-qwen-team.json","notes":"linux-qwen-notes.json",
+      "lookup":"linux-qwen-note-lookup.json"}
+SINGLE={"workflow":"linux-native-manual-workflow.json","windows-startup":"windows-startup.json","vault":"windows-vault.json","mac-package":"macos-package.json"}
+WINDOWS_CHECKS=("installed exact packaged release executable","fresh first-run screen in installed Manus WebView2",
+    "all three OS caption targets visible on screen while first-run wizard is open",
+    "native minimize, maximize and restore system commands changed the installed window state before Skip Setup",
+    "keyless Skip Setup -> Settings -> AI Models -> visible Ollama discovery",
+    "real empty-host Ollama discovery failure reported without key",
+    "Manage Endpoints opens working editor and saves local access point without key","native Close exited installed process")
+VAULT_CHECKS=("credential-slot-was-empty","network-blocked-before-app-launch",
+    "settings-saved-exact-synthetic-value-in-windows-credential-manager","fresh-process-found-saved-key-but-did-not-reveal-it",
+    "settings-delete-removed-real-os-entry","fresh-process-and-os-both-confirmed-key-absent")
+WORKFLOW={"manual_workflow_runs":4,"verified_visible_approval_actions":{"allow_once":11,"deny":1,"stop":1},
+          "exact_word_counts_verified":[6,9],"denied_no_final":True,"stopped_no_final":True,
+          "inert_preset_and_saved_reload":True,"no_chat_transcript_activity":True,"model_or_provider_configured_for_suite":False}
+WORKFLOW_CHECKS=(
+    'private Xvfb/DBus accessibility and loopback-only network',
+    'exact installed executable owns the foreground native Manus view',
+    'opened installed manual local workflow without configuring a model',
+    'visible import and preset save preserved inert diagram only, never ran or changed draft',
+    'explicit preset insertion copied visible bounded steps without saving, running or carrying input',
+    'third operation denial after two approvals exposed no partial or final result',
+    'fresh rerun required consent; Stop did not grant the pending copy or publish output',
+    'fresh four independently approved operations returned exact six-word result',
+    'saved copied graph reopened after renderer reload without input, output, approval or autorun',
+    'different input produced exact nine-word result with four fresh approvals and no chat transcript activity',
+    'closing WebDriver terminated the installed Manus process',
+)
+
+NOTE_UI={prefix+"_"+flag for prefix in ("deny","allow") for flag in (
+    "message_private","note_modal","note_tool_proposed","queue_bound","scope_released","selection_ui_committed")}
+LOOKUP_UI=({prefix+"_"+flag for prefix in ("deny","allow") for flag in (
+    "actual_note_tool_proposed","exact_one_time_modal","message_private","preview_exact_text","preview_unique",
+    "preview_visible","queue_bound","scope_released","selection_ui_committed")} |
+    {"exact_literal_and_local_provenance","no_post_approval_model_chat","ordinary_real_model_followup_without_note",
+     "persisted_visible_provenance_after_reload","redacted_timeline_summary_index","typed_multiline_note_exact",
+     "typed_title_exact","visible_local_provenance_and_literal"})
+
+
+def exact_true(value, keys):
+    return type(value) is dict and set(value)==set(keys) and all(v is True for v in value.values())
+
+
+def exact_typed_equal(value, expected):
+    # Python treats True as 1 and 1.0 as 1. Native evidence must not.
+    if type(value) is not type(expected):return False
+    if type(expected) is dict:
+        return set(value)==set(expected) and all(exact_typed_equal(value[k],v) for k,v in expected.items())
+    if type(expected) is list:
+        return len(value)==len(expected) and all(exact_typed_equal(a,b) for a,b in zip(value,expected))
+    return value==expected
+
+
+def request_totals(value, receipt, deny, allow, after):
+    fields=("deny_requests","allow_requests","after_requests")
+    return (all(integer(value.get(field),limits) for field,limits in zip(fields,(deny,allow,after)))
+            and integer(value.get("requests")) and value["requests"]==sum(value[k] for k in fields)
+            and integer(receipt.get("completed_local_chat_requests"),{value["requests"]}))
+
+
+def integer(value, allowed=None):
+    return type(value) is int and 0<=value<=32 and (allowed is None or value in allowed)
+
+
+def all_true(value, keys):
+    return type(value) is dict and all(value.get(k) is True for k in keys)
+
+
+def sha_ok(value):
+    return type(value) is str and re.fullmatch(r"[0-9a-fA-F]{64}",value) is not None
+
+
+def checked_hash(path):
+    if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode) or path.stat().st_size>256*1024*1024:
+        raise ValueError("invalid package")
+    digest=hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda:stream.read(1024*1024),b""):digest.update(block)
+    return digest.hexdigest()
+
+
+def read_json(path, limit=131072):
+    if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode) or path.stat().st_size>limit:
+        raise ValueError("invalid receipt")
+    def unique_pairs(items):
+        result={}
+        for key,value in items:
+            if key in result:raise ValueError("duplicate field")
+            result[key]=value
+        return result
+    def reject_constant(_):raise ValueError("non-JSON constant")
+    value=json.loads(path.read_text(encoding="utf-8-sig"),object_pairs_hook=unique_pairs,parse_constant=reject_constant)
+    if type(value) is not dict:raise ValueError("invalid receipt")
+    return value
+
+
+def exact_model_base(value, source, package, executable):
+    return (value.get("source_commit")==source and value.get("status")=="passed" and value.get("stage")=="native-close"
+            and value.get("deb_sha256")==package and value.get("installed_exe_sha256")==executable
+            and value.get("provider")==MODEL and value.get("selected_local_response_style")=="Repeatable (temperature 0)"
+            and integer(value.get("completed_local_chat_requests")) and value["completed_local_chat_requests"]>0
+            and "closing the isolated session terminated the native application" in value.get("checks",[]))
+
+
+def valid_core(v):
+    deny=v.get("deny_evidence",{})
+    return (all_true(deny,("input_fidelity","visible_input_matches_live_proposal","deny_click_completed","truthful_terminal_denial"))
+            and all(integer(deny.get(k),{0}) for k in ("successful_tool_results","completed_local_chats_after_denial","chat_http_records_after_denial"))
+            and {"real local inference produced visible correct answer 42","one-time approval, exactly one real tool result 7, and visible model report of 7"}.issubset(v.get("checks",[])))
+
+
+def valid_team(v):
+    c=v.get("cases")
+    if type(c) is not list or len(c)!=3:return False
+    return all(type(row) is dict and row.get("case")==name and row.get("status")=="passed"
+        and integer(row.get("observed_chats"),{chats}) and integer(row.get("observed_helper_completions"),{helpers})
+        and all_true(row,("correct_input","text_only","no_tools_or_errors","expected_review_order","correct_answer","assistant_bubble_displayed","answer_visible"))
+        for row,name,chats,helpers in zip(c,("solo","review","panel"),(1,3,4),(0,1,2)))
+
+
+def valid_notes(v):
+    e=v.get("note_request_evidence",{});a=v.get("note_answer_evidence",{});u=v.get("note_ui_evidence",{})
+    return (v.get("note_stage")=="native-note-complete" and exact_true(u,NOTE_UI)
+            and e.get("violation") is False and integer(e.get("rejected_chats"),{0})
+            and all_true(e,("deny_has_bound_reference","allow_has_bound_reference","distinct_task_references","approved_exact_note_observation","no_preapproval_private_note","no_note_replay"))
+            and request_totals(e,v,range(1,15),range(2,15),range(1,15)) and e["requests"]<=14 and integer(e.get("generic_report_requests"),{1,2})
+            and all(all_true(a.get(k,{}),("answer_exact","rendered_exact","rendered_matches_reply")) for k in ("allow","after")))
+
+
+def valid_lookup(v):
+    e=v.get("local_lookup_request_evidence",{});u=v.get("lookup_ui_evidence",{})
+    return (v.get("lookup_stage")=="native-local-lookup-complete" and v.get("result_kind")=="app-verified-local-lookup-not-model-report"
+            and exact_true(u,LOOKUP_UI)
+            and e.get("violation") is False and e.get("model_report_claimed") is False
+            and integer(e.get("rejected_chats"),{0}) and integer(e.get("post_approval_requests"),{0})
+            and request_totals(e,v,{1},{1},{1,2})
+            and all_true(e,("deny_has_bound_reference","allow_has_bound_reference","distinct_task_references","no_note_data_on_wire","no_note_replay")))
+
+
+
+
+VALIDATORS={"core":valid_core,"team":valid_team,"notes":valid_notes,"lookup":valid_lookup}
+
+
+def projected_model(kind,v,source,package,exe):
+    # No arbitrary value from a receipt enters the public log; validators can
+    # inspect it locally, but only fixed statuses and whitelisted counts leave.
+    projected={"passed":False}
+    try: projected["passed"]=exact_model_base(v,source,package,exe) and VALIDATORS[kind](v)
+    except Exception: pass
+    if integer(v.get("completed_local_chat_requests")):projected["completed_chats"]=v["completed_local_chat_requests"]
+    return projected
+
+
+def one_package(directory, pattern):
+    if directory.is_symlink():raise ValueError("package directory")
+    matches=list(directory.glob(pattern));
+    if len(matches)!=1:raise ValueError("package count")
+    return matches[0]
+
+
+def package_path(kind,source):
+    if kind=="vault":return one_package(Path("src-tauri/target/release/bundle/nsis"),"*.exe")
+    stamp=Path("native-artifacts/source-commit.txt")
+    if stamp.is_symlink() or stamp.stat().st_size!=41 or stamp.read_text(encoding="ascii").strip()!=source:raise ValueError("source stamp")
+    pattern="*.deb" if kind in {"qwen","workflow"} else "*.exe" if kind=="windows-startup" else "Manus-macos-arm64.zip"
+    return one_package(Path("native-artifacts"),pattern)
+
+
+def linux_executable_hash():
+    actual=checked_hash(Path("/usr/bin/manus-tauri"));pristine=checked_hash(Path(os.environ["RUNNER_TEMP"])/"manus-deb/usr/bin/manus-tauri")
+    if actual!=pristine:raise ValueError("installed identity")
+    return actual
+
+
+def valid_single(kind,v,source,package,exe):
+    if v.get("source_commit")!=source or v.get("status")!="passed":return False
+    if kind=="workflow":
+        return (v.get("stage")=="complete" and v.get("deb_sha256")==package and v.get("installed_exe_sha256")==exe
+                and v.get("method")=="installed native GTK WebView; explicit local text workflow; no model or provider fixture"
+                and exact_typed_equal(v.get("manual_workflow"),WORKFLOW) and exact_typed_equal(v.get("checks"),list(WORKFLOW_CHECKS)))
+    if kind=="windows-startup":
+        return (v.get("installer_sha256", "").lower()==package and integer(v.get("installer_exit_code"),{0})
+                and sha_ok(v.get("installed_executable_sha256")) and v.get("installed_executable_sha256")==v.get("expected_nsis_executable_sha256")
+                and sha_ok(v.get("standalone_executable_sha256")) and v.get("passed")==list(WINDOWS_CHECKS)
+                and all(all_true(v.get("caption_targets",{}).get(name,{}),("Found",)) for name in ("Minimize","Maximize","Restore","Close","Close after setup")))
+    if kind=="vault":return v.get("checks")==list(VAULT_CHECKS) and v.get("cleanup")=="slot-absent" and v.get("failed_at") is None
+    if kind=="mac-package":
+        return (v.get("stage")=="complete" and v.get("archive_sha256")==package and sha_ok(v.get("executable_sha256"))
+                and v.get("architecture")=="arm64" and v.get("bundle_identity_verified") is True
+                and v.get("configured_minimum")==v.get("plist_minimum")==v.get("macho_minimum")=="11.0.0"
+                and v.get("runtime_launch_verified") is False and v.get("notarization_verified") is False)
+    return False
+
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument("kind",choices=("qwen",*SINGLE));parser.add_argument("exit_code",type=int);args=parser.parse_args()
+    summary={"suite":args.kind,"passed":False}
+    try:
+        source=subprocess.check_output(["git","rev-parse","HEAD"],text=True,stderr=subprocess.DEVNULL).strip()
+        event=read_json(Path(os.environ["GITHUB_EVENT_PATH"]),2_000_000)
+        if not verify_environment(event,source,os.environ) or not verified_source():raise ValueError("scope")
+        summary["source_commit"]=source
+        package=checked_hash(package_path(args.kind,source));summary["package_sha256"]=package
+        exe=linux_executable_hash() if args.kind in {"qwen","workflow"} else None
+        if exe:summary["installed_executable_sha256"]=exe
+        directory=Path("native-smoke-evidence")
+        if directory.is_symlink():raise ValueError("evidence directory")
+        if args.kind=="qwen":
+            outcomes={}
+            for kind,filename in QWEN.items():
+                try:outcomes[kind]=projected_model(kind,read_json(directory/filename),source,package,exe)
+                except Exception:outcomes[kind]={"passed":False}
+            summary["models"]=outcomes
+            summary["passed"]=args.exit_code==0 and all(v["passed"] is True for v in outcomes.values())
+        else:
+            v=read_json(directory/SINGLE[args.kind]);summary["passed"]=args.exit_code==0 and valid_single(args.kind,v,source,package,exe)
+            if summary["passed"] and args.kind=="windows-startup":summary["installed_executable_sha256"]=v["installed_executable_sha256"].lower()
+            if summary["passed"] and args.kind=="mac-package":summary["mac_executable_sha256"]=v["executable_sha256"].lower();summary["runtime_launch_verified"]=False
+            if summary["passed"] and args.kind=="workflow":summary["manual_runs"]=4;summary["word_counts"]=[6,9]
+            if summary["passed"] and args.kind=="vault":summary["synthetic_slot_absent"]=True
+    except Exception:
+        summary["passed"]=False
+    print("ARTIFACT_FREE_NATIVE",json.dumps(summary,sort_keys=True,separators=(",",":")))
+    return 0 if summary["passed"] else 1
+
+if __name__=="__main__":sys.exit(main())

@@ -4,11 +4,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   Settings as SettingsIcon, Cpu, Key, Shield, Database, Keyboard,
-  Info, ArrowLeft, Search, Server, Activity, Rocket, CheckCircle2,
+  Info, ArrowLeft, Search, Server, Activity, Rocket,
   RotateCcw
 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
+import type { CommitManualMcpDraft } from '../../lib/manualMcpComposerDraft';
 
 import { GeneralSettings } from './GeneralSettings';
 import { AIModelsSettings } from './AIModelsSettings';
@@ -56,7 +57,7 @@ const SetupSettings: React.FC<{
     setView('onboarding');
   };
 
-  const markSetupComplete = () => {
+  const openWorkspace = () => {
     setOnboardingComplete(true);
     setView('workspace');
   };
@@ -64,26 +65,22 @@ const SetupSettings: React.FC<{
   return (
     <SettingsSection title="Starting Setup" isVisible={isVisible}>
       <SettingRow
-        title="Setup Status"
-        description={`Provider: ${modelConfig.provider} - Model: ${modelConfig.model ?? 'default model'}`}
+        title="Startup wizard preference"
+        description={`This preference selects the startup screen; it does not verify the model, endpoint or API key. Saved model preference: ${modelConfig.provider} - ${modelConfig.model ?? 'default model'}.`}
         isMatch={matches.has('status')}
         searchQuery={searchQuery}
       >
         <span
-          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
-            onboarding_complete
-              ? 'border-accent-teal/30 bg-accent-teal/10 text-accent-teal'
-              : 'border-yellow-500/30 bg-yellow-500/10 text-yellow-300'
-          }`}
+          className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-bg-tertiary px-3 py-1 text-xs font-semibold text-text-secondary"
         >
-          <CheckCircle2 size={13} />
-          {onboarding_complete ? 'Complete' : 'Incomplete'}
+          <Info size={13} aria-hidden="true" />
+          {onboarding_complete ? 'Starts in workspace' : 'Starts in setup'}
         </span>
       </SettingRow>
 
       <SettingRow
         title="Startup Wizard"
-        description="Reopen the first-run setup for provider, API access point, key, permissions, and first task."
+        description="Reopen the first-run setup, or enter the workspace with the current preferences. Entering without setup does not check a model or grant permissions."
         isMatch={matches.has('run')}
         searchQuery={searchQuery}
       >
@@ -97,11 +94,11 @@ const SetupSettings: React.FC<{
             Run Setup
           </button>
           <button
-            onClick={markSetupComplete}
+            onClick={openWorkspace}
             className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-xs font-semibold text-text-secondary transition-colors hover:text-text-primary"
             type="button"
           >
-            Done
+            {onboarding_complete ? 'Return to workspace' : 'Continue without setup'}
           </button>
         </div>
       </SettingRow>
@@ -148,7 +145,7 @@ function getInitialCategory(): SettingsCategory {
   return 'setup';
 }
 
-export const SettingsView: React.FC = () => {
+export const SettingsView: React.FC<{onMcpComposerDraft?:CommitManualMcpDraft}> = ({onMcpComposerDraft}) => {
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>(getInitialCategory);
   const [searchQuery, setSearchQuery] = useState('');
   const { setView } = useAgentStore();
@@ -250,7 +247,7 @@ export const SettingsView: React.FC = () => {
                 {(activeCategory === 'apikeys' || searchQuery) && <APIKeysSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'tools' || searchQuery) && <ToolPermissionsSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'audit' || searchQuery) && <AuditLogSettings searchQuery={searchQuery} />}
-                {(activeCategory === 'mcp' || searchQuery) && <MCPServersSettings searchQuery={searchQuery} />}
+                {(activeCategory === 'mcp' || searchQuery) && <MCPServersSettings searchQuery={searchQuery} onComposerDraft={onMcpComposerDraft} />}
                 {(activeCategory === 'health' || searchQuery) && <HealthDashboardSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'storage' || searchQuery) && <MemoryStorageSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'shortcuts' || searchQuery) && <KeyboardShortcutsSettings searchQuery={searchQuery} />}

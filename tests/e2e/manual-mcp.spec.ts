@@ -157,3 +157,133 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
     expect(external).toEqual([]);
   }finally{release?.();fixture.closeAllConnections();await new Promise<void>(resolve=>fixture.close(()=>resolve()));}
 });
+
+test('reviewed local MCP argument help appends only structural metadata to the exact composer session without a call or submit',async({page})=>{
+  const app=new URL(process.env.MANUS_TEST_BASE_URL||'http://localhost:3000');
+  const endpoint='http://127.0.0.1:8765/private-endpoint-canary';
+  const posts:string[]=[];
+  await page.route('**/*',route=>{
+    if(route.request().method()==='POST')posts.push(route.request().url());
+    return new URL(route.request().url()).origin===app.origin?route.continue():route.abort();
+  });
+  // Synthetic in-page responses only. No localhost server is started, and a
+  // tools/call attempt is rejected, counted, and never sent to the network.
+  await page.addInitScript(({endpoint})=>{
+    if(!sessionStorage.getItem('mcp-help-draft-fixture')){
+      sessionStorage.setItem('mcp-help-draft-fixture','yes');
+      localStorage.clear();
+      localStorage.setItem('ai-agent-settings',JSON.stringify({state:{onboarding_complete:true,shownTips:[]},version:0}));
+      localStorage.setItem('manus-agent-store',JSON.stringify({state:{sessions:[
+        {id:'mcp_draft_a',title:'Fixture A',status:'idle',timestamp:Date.now()},
+        {id:'mcp_draft_b',title:'Fixture B',status:'idle',timestamp:Date.now()-1},
+      ],currentSessionId:'mcp_draft_a'},version:0}));
+      localStorage.setItem('manus-composer-draft-v2:session:mcp_draft_a','A existing  \n');
+      localStorage.setItem('manus-composer-draft-v2:session:mcp_draft_b','B unchanged');
+    }
+    const calls:string[]=[];
+    (window as unknown as {__mcpHelpCalls:string[]}).__mcpHelpCalls=calls;
+    const actual=window.fetch.bind(window);
+    window.fetch=async(input,init)=>{
+      if(String(input)!==endpoint)return actual(input,init);
+      const rpc=JSON.parse(String(init?.body));
+      calls.push(rpc.method);
+      if(rpc.method==='initialize')return Response.json({jsonrpc:'2.0',id:1,result:{
+        protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'private-server-canary',version:'1'}
+      }});
+      if(rpc.method==='notifications/initialized')return new Response(null,{status:202});
+      if(rpc.method==='tools/list')return Response.json({jsonrpc:'2.0',id:2,result:{tools:[{
+        name:'help_fixture',description:'private-description-canary',inputSchema:{
+          type:'object',required:['label'],additionalProperties:false,properties:{
+            label:{type:'string',minLength:1,maxLength:80,enum:['private-enum-canary','another value']},
+            count:{type:'integer',minimum:0,maximum:10},
+          },
+        },annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
+      }]}});
+      throw Error('No actual tool call permitted in this fixture');
+    };
+  },{endpoint});
+  await page.goto(app.href);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await expect(editor).toHaveValue('A existing  \n');
+  const openSettings=async()=>{
+    await page.getByRole('button',{name:'Application settings'}).click();
+    await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+  };
+  const discover=async()=>{
+    await page.getByRole('button',{name:'Test and discover Synthetic help',exact:true}).click();
+    await page.getByRole('button',{name:'Prepare manual call',exact:true}).click();
+  };
+  await openSettings();
+  await page.getByRole('button',{name:'Add MCP endpoint'}).click();
+  await page.getByLabel('Server label').fill('Synthetic help');
+  await page.getByLabel('Local MCP endpoint').fill(endpoint);
+  await page.getByRole('button',{name:'Save MCP endpoint'}).click();
+  await discover();
+  const panel=page.getByRole('group',{name:'Manual local MCP tool'});
+  const args=panel.getByLabel('Tool arguments (JSON)');
+  const prepare=panel.getByRole('button',{name:'Prepare argument-help draft',exact:true});
+  const exact=panel.getByLabel('Exact argument-help draft',{exact:true});
+  const add=panel.getByRole('button',{name:'Add reviewed summary to composer',exact:true});
+  await args.fill('{"label":"private-entered-args-canary"}');
+  await expect(prepare).toBeDisabled();
+  await expect(args).toHaveValue('{"label":"private-entered-args-canary"}');
+  await args.fill('{}');
+  await expect(prepare).toBeEnabled();
+  await prepare.click();
+  await expect(panel.getByText(/Reviewed draft destination: Fixture A/)).toBeVisible();
+  const reviewed=await exact.textContent();
+  expect(reviewed).toContain('help_fixture');expect(reviewed).toContain('enumChoicesOmitted');
+  expect(reviewed).not.toMatch(/private-.*-canary|127\.0\.0\.1|another value/);
+  // Fail only the reviewed append write once. The old saved draft must not
+  // be removed, the app must stay in Settings, and retry needs a new review.
+  await page.evaluate(()=>{
+    const original=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){
+      if(key==='manus-composer-draft-v2:session:mcp_draft_a'){
+        Storage.prototype.setItem=original;
+        throw new DOMException('Synthetic storage quota failure','QuotaExceededError');
+      }
+      return original.call(this,key,value);
+    };
+  });
+  await add.click();
+  await expect(panel.getByRole('status')).toHaveText('Could not save the reviewed summary locally. Your existing draft was not changed.');
+  await expect(panel).toBeVisible();
+  await expect(exact).toHaveCount(0);
+  await expect(editor).toBeHidden();
+  expect(await page.evaluate(()=>localStorage.getItem('manus-composer-draft-v2:session:mcp_draft_a'))).toBe('A existing  \n');
+  await prepare.click();
+  await expect(exact).toHaveText(reviewed!);
+  await add.click();
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveValue('A existing  \n\n\n'+reviewed);
+  expect(await page.evaluate(()=>localStorage.getItem('manus-composer-draft-v2:session:mcp_draft_b'))).toBe('B unchanged');
+  expect(await page.evaluate(()=>(window as unknown as {__mcpHelpCalls:string[]}).__mcpHelpCalls)).toEqual([
+    'initialize','notifications/initialized','tools/list',
+  ]);
+  // Review belongs to one selection epoch, not merely a session ID.
+  await openSettings();await discover();await prepare.click();
+  await expect(exact).toBeVisible();
+  await page.evaluate(async()=>{
+    const moduleUrl='/src/store/useAgentStore.ts';
+    const {useAgentStore}=await import(moduleUrl);
+    useAgentStore.getState().setCurrentSession('mcp_draft_b');
+  });
+  await expect(exact).toHaveCount(0);
+  await expect(panel.getByText(/selected composer session changed/)).toBeVisible();
+  await page.evaluate(async()=>{
+    const moduleUrl='/src/store/useAgentStore.ts';
+    const {useAgentStore}=await import(moduleUrl);
+    useAgentStore.getState().setCurrentSession('mcp_draft_a');
+  });
+  await expect(add).toHaveCount(0);
+  expect(await page.evaluate(()=>localStorage.getItem('manus-composer-draft-v2:session:mcp_draft_a'))).toBe('A existing  \n\n\n'+reviewed);
+  expect(await page.evaluate(()=>localStorage.getItem('manus-composer-draft-v2:session:mcp_draft_b'))).toBe('B unchanged');
+  await prepare.click();await expect(exact).toBeVisible();
+  await page.getByRole('button',{name:'Remove Synthetic help',exact:true}).click();
+  await expect(panel).toHaveCount(0);
+  expect(await page.evaluate(()=>(window as unknown as {__mcpHelpCalls:string[]}).__mcpHelpCalls)).toEqual([
+    'initialize','notifications/initialized','tools/list','initialize','notifications/initialized','tools/list',
+  ]);
+  expect(posts).toEqual([]);
+});

@@ -127,3 +127,59 @@ test('invalid files fail before a blob is made and changing session or tab clear
   await expect(panel.getByText('No image selected.',{exact:true})).toBeVisible();
   expect(outside).toEqual([]);
 });
+
+test('leaving the workspace for Settings releases references and rejects a late preparation after return',async({page})=>{
+  const {panel,outside,urls}=await setup(page);
+  const preview=panel.getByRole('img',{name:'Selected local browser reference',exact:true});
+  const file=panel.getByLabel('Select browser reference image',{exact:true});
+  const address=panel.getByLabel('Web address (system browser)',{exact:true});
+  const label=panel.getByLabel('Image source label (not opened)',{exact:true});
+  await file.setInputFiles({name:'before-settings.png',mimeType:'image/png',buffer:png(2,3,[6,14,22])});
+  await expect(preview).toBeVisible();await expect.poll(async()=> (await urls()).made.length).toBe(1);
+  await address.fill('https://not-opened.invalid/draft');
+  await label.fill('Synthetic retained reference label');await panel.getByRole('button',{name:'Set label',exact:true}).click();
+  await expect(panel.getByRole('button',{name:'View reference Synthetic retained reference label',exact:true})).toBeVisible();
+  // Defer ONLY this disposable synthetic file read. No actual user file,
+  // screenshot, native picker, remote site or system browser is involved.
+  await page.evaluate(()=>{
+    const original=File.prototype.arrayBuffer;
+    const fixture:{started:boolean;released:boolean;release?:()=>Promise<void>}={started:false,released:false};
+    Object.defineProperty(window,'lateReferenceFixture',{value:fixture});
+    Object.defineProperty(File.prototype,'arrayBuffer',{configurable:true,value:function(this:File){
+      if(this.name!=='late-reference.png')return original.call(this);
+      fixture.started=true;
+      return new Promise<ArrayBuffer>((resolve,reject)=>{fixture.release=async()=>{
+        try {resolve(await original.call(this));}catch(e){reject(e);}finally{fixture.released=true;}
+      };});
+    }});
+  });
+  try{
+    await file.setInputFiles({name:'late-reference.png',mimeType:'image/png',buffer:png(3,4,[33,44,55])});
+    await expect(panel.getByRole('button',{name:'Preparing…',exact:true})).toBeDisabled();
+    await expect.poll(()=>page.evaluate(()=>Boolean((window as any).lateReferenceFixture.started))).toBe(true);
+    const initial=(await urls()).made[0];
+    await page.getByRole('button',{name:'Application settings',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Settings',exact:true})).toBeVisible();
+    await expect.poll(async()=> (await urls()).revoked).toEqual([initial]);
+    await page.getByRole('button',{name:'Back to workspace',exact:true}).click();
+    await expect(panel.getByText('No image selected.',{exact:true})).toBeVisible();
+    await expect(panel.getByText('0 / 4 local references',{exact:true})).toBeVisible();
+    await expect(address).toHaveValue('');await expect(label).toHaveValue('');
+    await expect(panel.getByText('Synthetic retained reference label',{exact:false})).toHaveCount(0);
+    await page.evaluate(async()=>{
+      await (window as any).lateReferenceFixture.release();
+      // Yield rendering turns after the deferred completion so the stale
+      // continuation has had a chance to run before the no-resurrection checks.
+      await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+    });
+    await expect(panel.getByText('No image selected.',{exact:true})).toBeVisible();
+    await expect(panel.getByRole('button',{name:'View reference late-reference.png',exact:true})).toHaveCount(0);
+    expect((await urls()).made).toEqual([initial]);expect((await urls()).revoked).toEqual([initial]);
+    await panel.getByLabel('Select browser reference image',{exact:true}).setInputFiles({name:'new-review.png',mimeType:'image/png',buffer:png(4,2,[90,20,10])});
+    await expect(panel.getByRole('button',{name:'View reference new-review.png',exact:true})).toBeVisible();
+    await expect(panel.getByText('1 / 4 local references',{exact:true})).toBeVisible();
+    expect((await urls()).made).toHaveLength(2);expect(outside).toEqual([]);
+  }finally{
+    await page.evaluate(async()=>{const fixture=(window as any).lateReferenceFixture;if(fixture?.release&&!fixture.released)await fixture.release();});
+  }
+});
