@@ -13,7 +13,7 @@ export type OrchestratorEventType =
   | 'breakpoint_hit';
 
 export type AgentEvent =
-  | { type: 'status_change'; status: string; message?: string; timestamp?: number; iteration?: number }
+  | { type: 'status_change'; status: string; message?: string; historyContextNotice?: true; timestamp?: number; iteration?: number }
   | { type: 'thought'; content: string; timestamp?: number; iteration?: number }
   | { type: 'tool_call'; toolName: string; input: any; timestamp?: number; iteration?: number }
   | { type: 'tool_result'; toolName: string; output: string; success: boolean; durationMs: number; timestamp?: number; iteration?: number }

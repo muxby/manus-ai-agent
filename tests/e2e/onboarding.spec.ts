@@ -378,3 +378,32 @@ test('onboarding rechecks the chosen tag before saving and rejects an explicitly
   expect(calls).toEqual(['GET '+endpoint+'/api/tags','GET '+endpoint+'/api/tags']);
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('ai-agent-settings')??'{}').state?.modelConfig?.provider)).not.toBe('ollama');
 });
+
+test('rerunning setup hides unsafe saved endpoint text and requires an explicitly reviewed valid replacement',async({page})=>{
+  const legacy='https://fixture:SYNTHETIC_PRIVATE_WIZARD_URL_CANARY@api.openai.com/v1';
+  const calls:string[]=[];
+  await page.route('**/*',route=>{const address=new URL(route.request().url());if(address.origin===origin)return route.continue();calls.push(address.href);return route.abort();});
+  await page.addInitScript(legacy=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[],modelConfig:{provider:'openai',model:'gpt-4o',baseUrl:legacy,maxTokens:256,temperature:0},providerAccessPoints:{},fallbackProviderIds:[]}})),legacy);
+  await page.goto(url);
+  await page.getByRole('button',{name:'Application settings',exact:true}).click();
+  await page.getByRole('button',{name:'Run Setup',exact:true}).click();
+  const setup=page.getByRole('region',{name:'Starting setup'});
+  await setup.getByRole('button',{name:'Get Started',exact:true}).click();
+  const address=setup.getByLabel('API Access Point',{exact:true});
+  const next=setup.getByRole('button',{name:'Continue',exact:true});
+  await expect(address).toHaveValue(''); await expect(address).toHaveAttribute('aria-invalid','true');
+  await expect(setup.getByText('A saved invalid address was hidden.',{exact:false})).toBeVisible();
+  await expect(setup.getByText('SYNTHETIC_PRIVATE_WIZARD_URL_CANARY',{exact:false})).toHaveCount(0);
+  await expect(next).toBeDisabled();
+  const preferences=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('ai-agent-settings')!).state);
+  expect((await preferences()).modelConfig.baseUrl).toBe(legacy);expect((await preferences()).providerAccessPoints.openai).toBeUndefined();expect(calls).toEqual([]);
+  const useDefault=setup.getByRole('button',{name:'Use default access point (review and Continue)',exact:true});
+  await useDefault.click();await expect(address).toHaveValue('https://api.openai.com/v1');await expect(next).toBeEnabled();
+  // Selecting a default is not a save. Clearing it still requires explicit
+  // repair rather than falling through to the normal empty/default path.
+  await address.fill(''); await expect(next).toBeDisabled(); await useDefault.click();
+  expect((await preferences()).modelConfig.baseUrl).toBe(legacy);expect((await preferences()).providerAccessPoints.openai).toBeUndefined();expect(calls).toEqual([]);
+  await next.click();await expect(setup.getByRole('heading',{name:'Permissions',exact:true})).toBeVisible();
+  expect((await preferences()).modelConfig.baseUrl).toBe('https://api.openai.com/v1');
+  expect((await preferences()).providerAccessPoints.openai).toBe('https://api.openai.com/v1'); expect(calls).toEqual([]);
+});

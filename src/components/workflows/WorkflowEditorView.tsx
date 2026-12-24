@@ -497,6 +497,14 @@ const Editor = () => {
     setFitAfterLayoutChange(true);
   };
 
+  const insertPreset = (graph: WorkflowGraph, expectedDiagram: string): string | null => {
+    if (activeRun.current || !presetOpen || transferOpen || connectOpen || serializeDraft(present) !== expectedDiagram) {
+      return 'The open diagram changed or is busy. Choose the insertion step again.';
+    }
+    replaceOpenDiagram(graph,'preset');
+    return null;
+  };
+
   const close = () => {
     if (activeRun.current || modalOpen) return;
     if (dirty && !window.confirm('Discard unsaved changes to this workflow?')) return;
@@ -722,7 +730,7 @@ const Editor = () => {
        {connectOpen && <ConnectionDialog graph={present} onConnect={addManualConnection} onClose={() => setConnectOpen(false)}
          returnFocus={() => connectButton.current?.focus()} />}
        {transferOpen && <WorkflowTransferDialog graph={present} onImport={graph=>replaceOpenDiagram(graph,'transfer')} onClose={() => setTransferOpen(false)} />}
-       {presetOpen && <WorkflowPresetsDialog graph={present} onLoad={graph=>replaceOpenDiagram(graph,'preset')}
+       {presetOpen && <WorkflowPresetsDialog graph={present} onLoad={graph=>replaceOpenDiagram(graph,'preset')} onInsert={insertPreset}
          onClose={()=>setPresetOpen(false)} returnFocus={()=>presetButton.current?.focus()} />}
     </div>
   );

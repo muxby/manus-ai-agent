@@ -77,6 +77,7 @@ function ModelStep({ onNext, onBack, isFirst, setData, onSavingChange }: StepPro
   });
   const [selectedProvider,setSelectedProvider]=useState(initial.provider);
   const [baseUrl,setBaseUrl]=useState(initial.baseUrl);
+  const [endpointRepairRequired,setEndpointRepairRequired]=useState(initial.requiresExplicitEndpoint===true);
   const [cloudModel,setCloudModel]=useState(initial.cloudModel);
   const [apiKey,setApiKey]=useState('');
   const { setApiKey:saveApiKey,setModelConfig,setProviderAccessPoint,apiKeys }=useSettingsStore();
@@ -99,7 +100,7 @@ function ModelStep({ onNext, onBack, isFirst, setData, onSavingChange }: StepPro
   const providers=providerRegistry.getAllProviders().filter(entry=>isRuntimeProvider(entry.id));
   const isLocal=selectedProvider==='ollama';
   let endpoint:string|undefined, endpointError='';
-  try{endpoint=wizardEndpoint(selectedProvider,baseUrl);}
+  try{endpoint=wizardEndpoint(selectedProvider,baseUrl,endpointRepairRequired);}
   catch(error){endpointError=error instanceof Error?error.message:'Choose a valid provider access point.';}
   const localModel=usableLocalModel(localChoice,endpoint);
   const names=catalog?.endpoint===endpoint?catalog?.names??[]:[];
@@ -111,7 +112,7 @@ function ModelStep({ onNext, onBack, isFirst, setData, onSavingChange }: StepPro
     scanOwner.current.cancel();setScanning(false);
     const state=useSettingsStore.getState();
     const draft=wizardModelDraft(state.modelConfig,state.providerAccessPoints,providerId);
-    setSelectedProvider(draft.provider);setBaseUrl(draft.baseUrl);setCloudModel(draft.cloudModel);
+    setSelectedProvider(draft.provider);setBaseUrl(draft.baseUrl);setEndpointRepairRequired(draft.requiresExplicitEndpoint===true);setCloudModel(draft.cloudModel);
     setApiKey('');setCatalog(undefined);setLocalChoice(draft.localChoice);setStatus('');
   };
 
@@ -159,7 +160,7 @@ function ModelStep({ onNext, onBack, isFirst, setData, onSavingChange }: StepPro
     savingRef.current=true;setSaving(true);onSavingChange?.(true);setStatus('');
     try{
       const provider=requireRuntimeProvider(selectedProvider);
-      const accessPoint=wizardEndpoint(provider,baseUrl);
+      const accessPoint=wizardEndpoint(provider,baseUrl,endpointRepairRequired);
       const model=isLocal?selectedOllamaTag(usableLocalModel(localChoice,accessPoint)):cloudModel;
       if(!model)throw Error('Choose a model for this access point.');
       if(isLocal){
@@ -236,8 +237,10 @@ function ModelStep({ onNext, onBack, isFirst, setData, onSavingChange }: StepPro
           className="w-full px-3 py-2 rounded-lg border border-[var(--color-border-subtle)] bg-transparent text-sm focus:outline-none focus:border-purple-500/50"
         />
         <p id="wizard-access-point-help" className="text-xs opacity-70">
-          For cloud keys use the official provider access point. For Ollama use a loopback URL on this computer. Blank uses the shown default.
+          For cloud keys use the official provider access point. For Ollama use a loopback URL on this computer. {endpointRepairRequired?'A saved invalid address was hidden. Choose a valid address; the saved configuration stays unchanged until Continue.':'Blank uses the shown default.'}
         </p>
+        {endpointRepairRequired&&<Button type="button" variant="outline" size="sm" disabled={scanning||saving||!selectedProvider}
+          onClick={()=>handleEndpointChange(defaultWizardAccessPoint(selectedProvider))}>Use default access point (review and Continue)</Button>}
         {endpointError&&<p role="alert" className="text-xs text-red-400">{endpointError}</p>}
       </div>
 

@@ -561,3 +561,94 @@ test('named local workflow presets save inert copies, reject stale selections an
   expect(await page.evaluate(key=>localStorage.getItem(key),draft)).toBeNull();
   expect(posts).toEqual([]);
 });
+
+test('insert a named linear preset as visible steps, with stale selection protection and fresh manual approvals', async ({page})=>{
+  const posts:string[]=[];
+  page.on('request',request=>{if(request.method()==='POST')posts.push(request.url());});
+  const draftKey='manus-workflow-draft',presetsKey='manus-workflow-presets-v1';
+  const current=JSON.stringify({version:1,nodes:[
+    {id:'input',type:'UserMessage',position:{x:250,y:50},data:{label:'Input'}},
+    {id:'normalize',type:'NormalizeWhitespace',position:{x:250,y:180},data:{label:'Normalize'}},
+  ],edges:[{id:'base',source:'input',target:'normalize'}]});
+  const library=(count:number)=>JSON.stringify({version:1,entries:[{name:'Repeat and count',diagram:JSON.stringify({
+    version:1,nodes:[
+      {id:'sourceRoot',type:'UserMessage',position:{x:100,y:50},data:{label:'Input'}},
+      {id:'sourceRepeat',type:'Loop',position:{x:100,y:170},data:{label:'Repeat',repeatCount:count}},
+      {id:'sourceCount',type:'ToolCall',position:{x:100,y:300},data:{label:'Count'}},
+    ],edges:[{id:'s1',source:'sourceRoot',target:'sourceRepeat'},{id:'s2',source:'sourceRepeat',target:'sourceCount'}],
+  })}]});
+  const initial=library(3);
+  await page.evaluate(({draftKey,presetsKey,current,initial})=>{
+    localStorage.setItem(draftKey,current);localStorage.setItem(presetsKey,initial);
+  },{draftKey,presetsKey,current,initial});
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  const open=page.getByRole('button',{name:'Workflow presets',exact:true});
+  const dialog=page.getByRole('dialog',{name:'Workflow presets',exact:true});
+  const choose=dialog.getByRole('combobox',{name:'Saved preset',exact:true});
+  const anchor=dialog.getByRole('combobox',{name:'Insert after text output',exact:true});
+  const insert=dialog.getByRole('button',{name:'Insert preset steps',exact:true});
+  const nodes=page.locator('.react-flow__node'),edges=page.locator('.react-flow__edge');
+  const input=page.getByLabel('Input text',{exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const approval=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const undo=page.getByRole('button',{name:'Undo',exact:true});
+  const redo=page.getByRole('button',{name:'Redo',exact:true});
+  await input.fill('private-insert-run-canary');
+  await open.click();
+  await choose.selectOption('Repeat and count');
+  await expect(anchor).toHaveAccessibleName('Insert after text output');
+  await expect(insert).toBeDisabled();
+  await anchor.selectOption('normalize');
+  await expect(dialog.getByText(/Ready to insert 2 visible step\(s\) and 3 planned operation\(s\)/)).toBeVisible();
+  await insert.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes).toHaveCount(4);
+  await expect(edges).toHaveCount(3);
+  await expect(nodes.getByText('Repeat text (fixed count)',{exact:true})).toHaveCount(1);
+  await expect(input).toHaveValue('');
+  await expect(run).toBeDisabled();
+  await expect(approval).toHaveCount(0);
+  expect(await page.evaluate(key=>localStorage.getItem(key),draftKey)).toBe(current);
+  expect(await page.evaluate(key=>localStorage.getItem(key),presetsKey)).toBe(initial);
+  await undo.click();
+  await expect(nodes).toHaveCount(2);
+  await redo.click();
+  await expect(nodes).toHaveCount(4);
+  await input.fill('  two   words ');
+  await run.click();
+  await expect(approval.getByText('Workflow.normalizeWhitespace',{exact:true})).toBeVisible();
+  await approval.getByRole('button',{name:/^Allow once/}).click();
+  await expect(approval.getByText(/Copy 2 of 3\./)).toBeVisible();
+  await approval.getByRole('button',{name:/^Allow once/}).click();
+  await expect(approval.getByText(/Copy 3 of 3\./)).toBeVisible();
+  await approval.getByRole('button',{name:/^Allow once/}).click();
+  await expect(approval.getByText('Utility.wordCount',{exact:true})).toBeVisible();
+  await approval.getByRole('button',{name:/^Allow once/}).click();
+  await expect(page.getByText('Word count: 6',{exact:true})).toBeVisible();
+
+  // Same-window replacement has no storage event; the exact stale preset
+  // must be rejected before insertion even though its name is unchanged.
+  await undo.click();
+  await expect(nodes).toHaveCount(2);
+  await open.click();
+  await choose.selectOption('Repeat and count');
+  await anchor.selectOption('normalize');
+  await expect(insert).toBeEnabled();
+  const latest=library(2);
+  await page.evaluate(({key,latest})=>localStorage.setItem(key,latest),{key:presetsKey,latest});
+  await insert.click();
+  await expect(dialog.getByRole('alert')).toContainText('Saved presets changed');
+  await expect(choose).toHaveValue('');
+  await expect(nodes).toHaveCount(2);
+  expect(await page.evaluate(key=>localStorage.getItem(key),presetsKey)).toBe(latest);
+  await choose.selectOption('Repeat and count');
+  await anchor.selectOption('normalize');
+  await expect(dialog.getByText(/Ready to insert 2 visible step\(s\) and 2 planned operation\(s\)/)).toBeVisible();
+  await insert.click();
+  await expect(nodes).toHaveCount(4);
+  await expect(page.getByRole('combobox',{name:'Total copies 1',exact:true})).toHaveValue('2');
+  await expect(input).toHaveValue('');
+  await expect(approval).toHaveCount(0);
+  expect(await page.evaluate(key=>localStorage.getItem(key),draftKey)).toBe(current);
+  expect(posts).toEqual([]);
+});

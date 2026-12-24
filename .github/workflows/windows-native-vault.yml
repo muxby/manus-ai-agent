@@ -16,7 +16,7 @@ jobs:
   windows-vault:
     if: >-
       (github.repository == 'muxby/manus-ai-agent' && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'manus-sprint-native-vault-20261223' || github.event.pull_request.head.ref == 'manus-sprint-native-lifecycle-20261223' || github.event.pull_request.head.ref == 'manus-sprint-native-observation-20261223' || github.event.pull_request.head.ref == 'manus-sprint-native-validated-20261223' || github.event.pull_request.head.ref == 'manus-sprint-native-grounded-20261223' || github.event.pull_request.head.ref == 'manus-sprint-native-release-20261223' || github.event.pull_request.head.ref == 'manus-sprint-next-features-20261223' || github.event.pull_request.head.ref == 'manus-sprint-independent-features-20261223' || github.event.pull_request.head.ref == 'manus-sprint-independent-ui-20261224' || github.event.pull_request.head.ref == 'manus-sprint-scoped-workflow-export-20261224' || github.event.pull_request.head.ref == 'manus-sprint-attachment-workflow-usage-20261224' || github.event.pull_request.head.ref == 'manus-sprint-local-experience-20261224' || (github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.pull_request.number == 32 && github.event.pull_request.head.ref == 'manus-sprint-native-ipc-tauri-security-20261224' && github.event.repository.id > 0 && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.base.repo.id == github.event.repository.id && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.sha != '') || (github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.pull_request.number == 27 && github.event.pull_request.head.ref == 'manus-sprint-native-note-qwen-v2-20261224' && github.event.repository.id > 0 && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.base.repo.id == github.event.repository.id && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.sha != '') || (github.event.pull_request.number == 25 && github.event.pull_request.head.ref == 'manus-sprint-native-capture-v3-20261223'))) ||
-      (github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id > 0 && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-sprint-next-cycle-20261224-01' && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.base.repo.id == github.event.repository.id && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.sha != '')
+      (github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id > 0 && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && (github.event.pull_request.head.ref == 'manus-sprint-next-cycle-20261224-01' || github.event.pull_request.head.ref == 'manus-sprint-next-cycle-20261224-02') && github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.base.repo.id == github.event.repository.id && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.sha != '')
     runs-on: windows-2022
     timeout-minutes: 70
     env:
@@ -35,7 +35,7 @@ jobs:
           $raw = gh api "repos/muxby/manus-ai-agent/pulls/$env:PR_NUMBER"
           if ($LASTEXITCODE -ne 0) { throw 'Cannot verify current pull request.' }
           $pr = $raw | ConvertFrom-Json
-          # The unique next-cycle opening has a stricter, independently
+          # Each explicitly approved next-cycle opening has a stricter, independently
           # checked event scope. Do not guess its PR number or admit a sync.
           $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
           $eventPr = $event.pull_request
@@ -48,7 +48,7 @@ jobs:
               ($repoId -is [int] -or $repoId -is [long]) -and $repoId -gt 0 -and
               ($eventPr.number -is [int] -or $eventPr.number -is [long]) -and $eventPr.number -gt 0 -and $eventPr.number -eq $expectedNumber -and
               $eventPr.draft -is [bool] -and $eventPr.draft -eq $true -and
-              $eventPr.base.ref -ceq 'main' -and $eventPr.head.ref -ceq 'manus-sprint-next-cycle-20261224-01' -and
+              $eventPr.base.ref -ceq 'main' -and ($eventPr.head.ref -ceq 'manus-sprint-next-cycle-20261224-01' -or $eventPr.head.ref -ceq 'manus-sprint-next-cycle-20261224-02') -and
               ($eventPr.head.repo.id -is [int] -or $eventPr.head.repo.id -is [long]) -and
               ($eventPr.base.repo.id -is [int] -or $eventPr.base.repo.id -is [long]) -and
               $eventPr.head.repo.id -eq $repoId -and $eventPr.base.repo.id -eq $repoId -and
@@ -57,7 +57,7 @@ jobs:
           $nextCycleCurrent = $nextCycleOpened -and
               ($pr.number -is [int] -or $pr.number -is [long]) -and $pr.number -eq $expectedNumber -and
               $pr.state -ceq 'open' -and $pr.draft -is [bool] -and $pr.draft -eq $true -and
-              $pr.base.ref -ceq 'main' -and $pr.head.ref -ceq 'manus-sprint-next-cycle-20261224-01' -and
+              $pr.base.ref -ceq 'main' -and $pr.head.ref -ceq $eventPr.head.ref -and
               ($pr.head.repo.id -is [int] -or $pr.head.repo.id -is [long]) -and ($pr.base.repo.id -is [int] -or $pr.base.repo.id -is [long]) -and
               $pr.head.repo.id -eq $repoId -and $pr.base.repo.id -eq $repoId -and
               $pr.head.repo.full_name -ceq $event.repository.full_name -and $pr.base.repo.full_name -ceq $event.repository.full_name -and
