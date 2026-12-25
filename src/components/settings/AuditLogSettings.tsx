@@ -67,13 +67,13 @@ export const AuditLogSettings: React.FC<{ searchQuery: string }> = ({ searchQuer
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="min-w-0 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
            <h2 className="text-xl font-bold font-mono tracking-tight text-text-primary">Local Activity Log</h2>
            <p className="text-sm text-text-tertiary mt-1">Up to {auditLimit} recorded events from this app run. This is not a complete or tamper-proof history. Network addresses show the origin only. Paths and payloads are omitted.</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
            <button
               disabled={!logs.length}
               onClick={handleGenerateReport}
@@ -105,7 +105,7 @@ export const AuditLogSettings: React.FC<{ searchQuery: string }> = ({ searchQuer
            </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto w-full">
+        <div className="min-w-0 flex-1 overflow-auto w-full">
            <table className="w-full text-left text-xs whitespace-nowrap">
               <thead className="bg-bg-secondary sticky top-0 z-10 border-b border-border-subtle shadow-sm">
                  <tr>
@@ -142,8 +142,9 @@ export const AuditLogSettings: React.FC<{ searchQuery: string }> = ({ searchQuer
                                 )}
                              </div>
                           </td>
-                          <td className="px-4 py-2.5 text-text-tertiary overflow-hidden text-ellipsis max-w-xs" title={log.url || log.event_type}>
-                             {log.url || log.event_type}
+                          <td className="px-4 py-2.5 text-text-tertiary min-w-40 whitespace-normal" title={log.url || log.event_type}>
+                             {/* Keep the sanitized event/origin readable rather than clipping the only visible label. */}
+                             <span className="block [overflow-wrap:anywhere]">{log.url || log.event_type}</span>
                           </td>
                           <td className="px-4 py-2.5">
                              <button
