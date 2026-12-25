@@ -73,6 +73,28 @@ for (const [name, fixture] of Object.entries({
   await expect(d.getByRole('img')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__windowTest.stopped)).toBe(name === 'audio' ? 2 : 1);
 });
+test('discard clears a still and coordinate, keeps focus and panel, and only explicit reselection captures again', async ({ page }) => {
+  const preview = await open(page, {surface: 'window'});
+  const choose = preview.getByRole('button', {name: 'Choose a window'});
+  await choose.click();
+  const frame = preview.getByRole('img', {name: 'Local snapshot of the chosen window'});
+  await expect(frame).toBeVisible();
+  await frame.click({position:{x:40,y:45}});
+  await expect(preview.getByText(/Frame position: 40, 45/)).toBeVisible();
+  const oldCanvas = await frame.elementHandle();
+  await preview.getByRole('button', {name: 'Discard snapshot'}).click();
+  await expect(preview).toBeVisible();
+  await expect(preview.getByRole('button', {name: 'Close preview'})).toBeFocused();
+  await expect(preview.getByRole('status')).toHaveText(/Snapshot and recognized text discarded/);
+  await expect(frame).toHaveCount(0);
+  await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
+  await expect(preview.getByRole('button', {name: 'Read English text locally'})).toHaveCount(0);
+  expect(await oldCanvas!.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([0, 0]);
+  expect(await page.evaluate(() => [(window as any).__windowTest.calls,(window as any).__windowTest.stopped])).toEqual([1,1]);
+  await choose.click();
+  await expect(frame).toBeVisible();
+  expect(await page.evaluate(() => [(window as any).__windowTest.calls,(window as any).__windowTest.stopped])).toEqual([2,2]);
+});
 test('late picker resolution after close is stopped and cannot resurrect preview', async ({ page }) => {
   const d = await open(page, { surface: 'window', delay: true });
   await d.getByRole('button', { name: 'Choose a window' }).click();
@@ -148,12 +170,17 @@ test('real local WASM recognizes visible English only when requested; output is 
   }
   expect(external).toEqual([]);
   expect(uploads).toEqual([]);
+  await preview.getByRole('button', { name: 'Discard snapshot' }).click();
+  await expect(preview).toBeVisible();
+  await expect(recognized).toHaveCount(0);
+  await expect(preview.getByRole('img')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__windowTest.calls)).toBe(1);
   await preview.getByRole('button', { name: 'Close preview' }).click();
   await page.getByRole('button', { name: 'Window preview' }).click();
   await expect(recognized).toHaveCount(0);
   await expect(preview.getByRole('img')).toHaveCount(0);
 });
-test('closing during OCR terminates the worker and clears the snapshot', async ({ page }) => {
+for (const clearMode of ['close','discard'] as const) test(`${clearMode} during OCR terminates the worker and clears the snapshot`, async ({ page }) => {
   await page.addInitScript(() => {
     const NativeWorker = window.Worker;
     const trace = { started: 0, terminated: 0, created: [] as string[], revoked: [] as string[] };
@@ -194,16 +221,26 @@ test('closing during OCR terminates the worker and clears the snapshot', async (
   await expect(preview.getByRole('img')).toBeVisible();
   await preview.getByRole('button', { name: 'Read English text locally' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__ocrTest.started)).toBe(1);
-  await preview.getByRole('button', { name: 'Close preview' }).click();
+  const oldCanvas = await preview.getByRole('img').elementHandle();
+  await preview.getByRole('button', { name: clearMode === 'close' ? 'Close preview' : 'Discard snapshot' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__ocrTest.terminated)).toBe(1);
+  expect(await oldCanvas!.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([0, 0]);
   await expect.poll(() => page.evaluate(() => {
     const trace = (window as any).__ocrTest;
     return { created: trace.created.length,
       allRevoked: trace.revoked.length === trace.created.length && trace.created.every((url: string) => trace.revoked.includes(url)) };
   })).toEqual({ created: 3, allRevoked: true });
-  await page.getByRole('button', { name: 'Window preview' }).click();
+  if (clearMode === 'close') {
+    await page.getByRole('button', { name: 'Window preview' }).click();
+  } else {
+    await expect(preview).toBeVisible();
+    await expect(preview.getByRole('button', {name: 'Close preview'})).toBeFocused();
+    await expect(preview.getByRole('status')).toHaveText(/Snapshot and recognized text discarded/);
+  }
   await expect(preview.getByRole('img')).toHaveCount(0);
   await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
+  await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__windowTest.calls)).toBe(1);
 });
 test('closing and reopening the panel does not open a second pending system picker', async ({ page }) => {
   const preview = await open(page, { surface: 'window', delay: true });
