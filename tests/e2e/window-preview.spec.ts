@@ -180,10 +180,37 @@ test('real local WASM recognizes visible English only when requested; output is 
   await expect(recognized).toHaveCount(0);
   await expect(preview.getByRole('img')).toHaveCount(0);
 });
+test('a bounded synthetic OCR reply discloses truncation without changing the untruncated success status or requesting another window', async ({page}) => {
+  await page.addInitScript(()=>{
+    const NativeWorker=window.Worker;
+    window.Worker=class extends NativeWorker {
+      private isOcr=false;
+      constructor(url:string|URL,options?:WorkerOptions){super(url,options);this.isOcr=String(url).includes('windowOcrWorker');}
+      postMessage(data:unknown,options?:StructuredSerializeOptions|Transferable[]) {
+        if(this.isOcr){queueMicrotask(()=>this.dispatchEvent(new MessageEvent('message',{data:{text:'x'.repeat(6000),truncated:true}})));return;}
+        if(Array.isArray(options))super.postMessage(data,options);else super.postMessage(data,options);
+      }
+    };
+  });
+  const preview=await open(page,{surface:'window'});
+  const uploads:string[]=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))uploads.push(r.method())});
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  await expect(preview.getByRole('img')).toBeVisible();
+  await preview.getByRole('button',{name:'Read English text locally'}).click();
+  await expect(preview.getByLabel('Recognized window text')).toHaveValue('x'.repeat(6000));
+  await expect(preview.getByRole('status')).toHaveText('Text read locally. Nothing was sent to your chat or model.');
+  await expect(preview.getByRole('note')).toHaveText('Only the beginning is shown because the local OCR output limit was reached.');
+  await expect(preview.getByLabel('Recognized window text')).toHaveAttribute('aria-describedby','window-ocr-truncation-notice');
+  await preview.getByRole('button',{name:'Discard snapshot'}).click();
+  await expect(preview.getByRole('note')).toHaveCount(0);
+  await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
+  expect(await page.evaluate(()=>(window as any).__windowTest.calls)).toBe(1);
+  expect(uploads).toEqual([]);
+});
 for (const clearMode of ['close','discard'] as const) test(`${clearMode} during OCR terminates the worker and clears the snapshot`, async ({ page }) => {
   await page.addInitScript(() => {
     const NativeWorker = window.Worker;
-    const trace = { started: 0, terminated: 0, created: [] as string[], revoked: [] as string[] };
+    const trace = { started: 0, terminated: 0, created: [] as string[], revoked: [] as string[], deliverLate: undefined as (() => void) | undefined };
     (window as any).__ocrTest = trace;
     const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
     URL.createObjectURL = (object: Blob | MediaSource) => {
@@ -206,7 +233,7 @@ for (const clearMode of ['close','discard'] as const) test(`${clearMode} during 
       }
       postMessage(data: unknown, options?: StructuredSerializeOptions | Transferable[]) {
         // Hold the synthetic image submission until the dialog closes.
-        if (this.isOcr) return;
+        if (this.isOcr) { trace.deliverLate = () => this.dispatchEvent(new MessageEvent('message', {data:{text:'x'.repeat(6000),truncated:true}})); return; }
         if (Array.isArray(options)) super.postMessage(data, options);
         else super.postMessage(data, options);
       }
@@ -237,8 +264,11 @@ for (const clearMode of ['close','discard'] as const) test(`${clearMode} during 
     await expect(preview.getByRole('button', {name: 'Close preview'})).toBeFocused();
     await expect(preview.getByRole('status')).toHaveText(/Snapshot and recognized text discarded/);
   }
+  await page.evaluate(() => { (window as any).__ocrTest.deliverLate?.(); });
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(preview.getByRole('img')).toHaveCount(0);
   await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
+  await expect(preview.getByRole('note')).toHaveCount(0);
   await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__windowTest.calls)).toBe(1);
 });

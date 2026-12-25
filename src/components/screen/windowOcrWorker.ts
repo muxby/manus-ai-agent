@@ -1,9 +1,10 @@
 import Tesseract from 'tesseract.js/dist/tesseract.esm.min.js';
 import type { Worker as OcrWorker } from 'tesseract.js';
+import { boundWindowOcrText, type WindowOcrText } from './windowOcrText';
 
 type OcrFailure = 'invalid-input' | 'engine-init' | 'recognition';
 const scope = self as unknown as {
-  postMessage(value: { text?: string; error?: OcrFailure }): void;
+  postMessage(value: WindowOcrText | { error: OcrFailure }): void;
   addEventListener(event: 'message', handler: (message: MessageEvent<unknown>) => void, options: { once: boolean }): void;
 };
 
@@ -54,7 +55,7 @@ scope.addEventListener('message', async ({ data }) => {
     })]);
     phase = 'recognition';
     const result = await Promise.race([fault, engine.recognize(image)]);
-    scope.postMessage({ text: result.data.text.trim().slice(0, 6000) });
+    scope.postMessage(boundWindowOcrText(result.data.text));
   } catch {
     // Only a fixed stage is returned. No raw error, URL, frame or OCR bytes.
     scope.postMessage({ error: phase });
