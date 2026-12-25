@@ -36,7 +36,6 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   const endpointChoice=resolveOllamaEndpointChoice(providerAccessPoints.ollama,isLocal?modelConfig.baseUrl:undefined,defaultEndpoint);
   const localAddress=endpointChoice.ok?endpointChoice.endpoint:'';
   const displayedLocalAddress=endpointChoice.ok?endpointChoice.endpoint:'Unconfirmed or invalid. Update it in Manage Endpoints.';
-  const [localRecheck,setLocalRecheck]=useState(0);
   // Status and catalogs below are scoped to this render's exact endpoint
   // and model choice rather than a previous answer for the same text.
   const [scan,setScan]=useState<{scope:object;request:AbortController;names:string[];message:string;state:'pending'|'ready'|'failed'}>();
@@ -111,8 +110,8 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
 
   const localSectionVisible=matches.has('local');
   const scanScope=useMemo(()=>({endpoint:localAddress,visible:localSectionVisible}),[localAddress,localSectionVisible]);
-  const availabilityScope=useMemo(()=>({endpoint:localAddress,model:selectedLocalModel,visible:localSectionVisible,recheck:localRecheck}),
-    [localAddress,selectedLocalModel,localSectionVisible,localRecheck]);
+  const availabilityScope=useMemo(()=>({endpoint:localAddress,model:selectedLocalModel,visible:localSectionVisible}),
+    [localAddress,selectedLocalModel,localSectionVisible]);
   const scanOwner=useMemo(()=>new OllamaProbeOwner(),[scanScope]);
   const availabilityOwner=useMemo(()=>new OllamaProbeOwner(),[availabilityScope]);
   const currentScan=scan?.scope===scanScope?scan:undefined;
@@ -128,8 +127,8 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
     const sameSelectedModel=!!availabilityScope.model&&liveEndpointMatches(scanScope.endpoint,availabilityScope.model);
     // This newer manual catalog request supersedes an older availability
     // result for the same selected model. Share its single response rather
-    // than issuing another /api/tags check. Selection/recheck/unmount retain
-    // their own scopes and cannot receive an older manual result.
+    // than issuing another /api/tags check. Selection/unmount retain their
+    // own scopes, and a newer explicit refresh owns a different request.
     if(sameSelectedModel){
       availabilityOwner.cancel();
       setLocalCheck({scope:availabilityScope,request});
@@ -251,7 +250,10 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
               <p role="status" className={`text-xs ${availability?.kind === 'available' ? 'text-accent-teal' : availability ? 'text-red-400' : 'text-text-tertiary'}`}>
                 {endpointChoice.ok?(availability?.message??'Checking the selected model tag…'):'Confirm the endpoint before checking this tag.'}
               </p>
-              <button type="button" onClick={() => setLocalRecheck(n => n + 1)} disabled={!endpointChoice.ok||!availability}
+              {/* Explicit recheck reads the same catalog as Find. Replace both
+                  the picker and selected-tag status from that single response. */}
+              <button type="button" onClick={scanLocalModels} disabled={!endpointChoice.ok||!availability||isRefreshingLocal}
+                title="Refresh the model list and selected tag"
                 className="text-xs font-semibold text-accent-purple hover:underline disabled:opacity-50">
                 Check again
               </button>
