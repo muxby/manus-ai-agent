@@ -1,0 +1,207 @@
+name: Verified public Manus Windows preview 5085e295
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions: {}
+concurrency:
+  group: manus-public-win-5085-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-public-windows-installer-5085e295' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: none
+      pull-requests: read
+    outputs:
+      verified_sha: ${{ steps.current.outputs.verified_sha }}
+      verified_pr: ${{ steps.current.outputs.verified_pr }}
+    steps:
+      - name: Verify exact public draft opening and current owned head before checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false);
+            def exact: (.number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .base.sha == "5085e295f8fbb84a5037b14cc99c40a89e169d0d" and .head.ref == "manus-public-windows-installer-5085e295" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          printf 'verified_sha=%s\nverified_pr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$EXPECTED_PR/files?per_page=2" --jq '[.[].filename]|join(",")')" = ".github/workflows/public-windows-5085.yml"
+          echo 'PASS: exact public opened draft and read-only current head check.'
+  package:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha
+    runs-on: windows-2022
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      TARGET_BUNDLE: nsis
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5085e295f8fbb84a5037b14cc99c40a89e169d0d
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify immutable release source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5085e295f8fbb84a5037b14cc99c40a89e169d0d
+          test "$(git rev-parse 'HEAD^{tree}')" = d11153a8d1a799651bf15bff04fdfd6861f7f5c5
+          git diff-index --quiet HEAD --
+          test -z "$(git ls-files --others --exclude-standard)"
+      - name: Build and test from locked dependencies
+        run: |
+          set -euo pipefail
+          out="$(cygpath -u "$RUNNER_TEMP")/manus-private-build.log"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$out" 2>&1 <<'LOCAL'
+          npm ci --ignore-scripts --no-audit --no-fund
+          node -e 'require("fs").writeFileSync("ci-bundle.json",JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles nsis --config "$(pwd)/ci-bundle.json" -- --locked
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --bin manus-tauri
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform x86_64-pc-windows-msvc > cargo-notices-input.json
+          LOCAL
+          then echo "PASS: locked build and Rust tests"; else echo "FAIL: build or tests"; exit 1; fi
+      - name: Reverify pristine test helpers after compiling and before launch
+        run: |
+          set -euo pipefail
+          python -I -B - <<'CHECK'
+          def check_scripts():
+              import subprocess as sp
+              for cached in ([],['--cached']):
+                  sp.run(['git','diff',*cached,'--quiet','--','.github/scripts'],check=True)
+              if sp.check_output(['git','ls-files','--others','-z','--','.github/scripts']):
+                  raise SystemExit('Unexpected untracked or ignored CI helper.')
+          check_scripts()
+          CHECK
+      - name: Install and launch the actual built executable
+        shell: powershell
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $allowedEnvironment = @('PATH','PATHEXT','SystemRoot','WINDIR','ComSpec','TEMP','TMP','USERPROFILE','HOME','USERNAME','USERDOMAIN','LOCALAPPDATA','APPDATA','ProgramData','ProgramFiles','ProgramFiles(x86)','CommonProgramFiles','CommonProgramFiles(x86)','SystemDrive','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','NUMBER_OF_PROCESSORS','OS','SESSIONNAME','HOMEDRIVE','HOMEPATH','PUBLIC','ALLUSERSPROFILE','PSModulePath','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_OS','RUNNER_TEMP')
+            foreach ($entry in @(Get-ChildItem Env:)) {
+              if ($entry.Name -notin $allowedEnvironment) { Remove-Item -LiteralPath ('Env:'+$entry.Name) }
+            }
+            $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-File','.github/scripts/windows-startup.ps1') -NoNewWindow -Wait -PassThru -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'startup.out') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'startup.err')
+            if ($child.ExitCode -ne 0) { throw 'Installed startup failed.' }
+            Write-Host 'PASS: installed startup.'
+          } catch { Write-Host 'FAIL: installed startup.'; exit 1 }
+      - name: Match tested installer bytes and assemble public download
+        run: |
+          set -euo pipefail
+          python -I -B - <<'PY'
+          from pathlib import Path
+          import hashlib, json, re, subprocess, zipfile
+          from stat import S_ISREG
+          def check_scripts():
+              import subprocess as sp
+              for cached in ([],['--cached']):
+                  sp.run(['git','diff',*cached,'--quiet','--','.github/scripts'],check=True)
+              if sp.check_output(['git','ls-files','--others','-z','--','.github/scripts']):
+                  raise SystemExit('Unexpected untracked or ignored CI helper.')
+          check_scripts()
+          sha = '5085e295f8fbb84a5037b14cc99c40a89e169d0d'
+          tree = 'd11153a8d1a799651bf15bff04fdfd6861f7f5c5'
+          def require(ok):
+              if not ok: raise SystemExit('Release validation failed.')
+          def gh(*cmd):
+              return subprocess.check_output(['git',*cmd], text=True).strip()
+          require(gh('rev-parse','HEAD') == sha and gh('rev-parse','HEAD^{tree}') == tree)
+          subprocess.run(['git','diff','--exit-code','--quiet','HEAD','--'],check=True)
+          read=lambda p: json.loads(Path(p).read_text(encoding='utf-8-sig'))
+          def digest(p):
+              with p.open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
+          pack, = Path('src-tauri/target/release/bundle/nsis').glob('*.exe')
+          binary=Path('src-tauri/target/release/manus-tauri.exe')
+          r=read('native-smoke-evidence/windows-startup.json')
+          require(r['source_commit']==sha and r['runner']=='Windows' and r['status']=='passed' and type(r['installer_exit_code']) is int and r['installer_exit_code']==0)
+          require(r['passed']==["installed exact packaged release executable","fresh first-run screen in installed Manus WebView2","all three OS caption targets visible on screen while first-run wizard is open","native minimize, maximize and restore system commands changed the installed window state before Skip Setup","keyless Skip Setup -> Settings -> AI Models -> visible Ollama discovery","real empty-host Ollama discovery failure reported without key","Manage Endpoints opens working editor and saves local access point without key","native Close exited installed process"])
+          require(r['installer_sha256'].lower()==digest(pack) and r['standalone_executable_sha256'].lower()==digest(binary))
+          raw=binary.read_bytes()
+          marker=b'__TAURI_BUNDLE_TYPE_VAR_UNK'
+          require(raw.count(marker)==1)
+          expected=hashlib.sha256(raw.replace(marker,b'__TAURI_BUNDLE_TYPE_VAR_NSS')).hexdigest()
+          require(expected == r['expected_nsis_executable_sha256'].lower() == r['installed_executable_sha256'].lower())
+          target=Path('public-package');target.mkdir()
+          name='Manus-Windows-x64-5085e295'
+          archive=target/(name+'.zip')
+          def notices(z):
+              seen=set()
+              def include(file,key):
+                  require(key not in seen and not file.is_symlink() and S_ISREG(file.stat().st_mode) and file.stat().st_size<=4*1024*1024)
+                  seen.add(key);z.write(file,'notices/'+key)
+              for filename in ('ocr-apache-2.0.txt','ocr-worker-notices.txt','window-ocr.txt','windows-capture-2.0.1-mit.txt'):
+                  f=Path('public/licenses')/filename
+                  require(gh('rev-parse','HEAD:'+f.as_posix())==gh('hash-object','--path='+f.as_posix(),f.as_posix()))
+                  include(f,'ocr-and-capture/'+filename)
+              def collect(base,prefix,extra=()):
+                  names=set(extra)
+                  for file in sorted(base.iterdir()):
+                      if file.is_file() and (re.fullmatch(r'(?:licen[cs]e|copying|copyright|notice)(?:[._-][A-Za-z0-9._-]+)?',file.name,re.I) or file.name in names):
+                          include(file,prefix+'/'+file.name)
+              for rel,entry in sorted(read('package-lock.json')['packages'].items()):
+                  if not rel or entry.get('dev') or not Path(rel).is_dir(): continue
+                  require(rel.startswith('node_modules/') and '..' not in Path(rel).parts)
+                  require(Path(rel).resolve().is_relative_to(Path('node_modules').resolve()))
+                  collect(Path(rel),'npm/'+rel)
+              require(all(any(n.startswith('npm/node_modules/@fontsource/'+font+'/') for n in seen) for font in ('geist','geist-mono')))
+              for dep in read('cargo-notices-input.json')['packages']:
+                  if not (dep.get('source') or '').startswith('registry+'): continue
+                  base=Path(dep['manifest_path']).parent
+                  key=dep['name']+'-'+dep['version']
+                  require(re.fullmatch(r'[A-Za-z0-9._+\-]+',key))
+                  collect(base,'cargo/'+key)
+              return len(seen)
+          with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+              z.write(pack,name+'-setup.exe')
+              z.writestr('source-commit.txt',sha+'\n')
+              count=notices(z)
+          with zipfile.ZipFile(archive) as z:
+              require(z.testzip() is None and hashlib.sha256(z.read(name+'-setup.exe')).hexdigest()==r['installer_sha256'].lower())
+          manifest=target/'SOURCE.json'
+          manifest.write_text(json.dumps(dict(repository='muxby/manus-ai-agent',source_commit=sha,source_tree=tree,platform='windows-x64',unsigned=True,source_license_note='README declares MIT; root LICENSE absent at this revision. Component notices apply separately.',installed_startup_verified=True,installer_sha256=digest(pack),installed_executable_sha256=expected,archive_sha256=digest(archive),notice_files=count),indent=2)+'\n',encoding='utf-8')
+          (target/'SHA256SUMS.txt').write_text(''.join(digest(p)+'  '+p.name+'\n' for p in (archive,manifest)),encoding='ascii')
+          PY
+      - name: Upload only the verified Windows download and its public metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Manus-Windows-x64-5085e295
+          path: |
+            public-package/Manus-Windows-x64-5085e295.zip
+            public-package/SOURCE.json
+            public-package/SHA256SUMS.txt
+          if-no-files-found: error
+          include-hidden-files: false
+          compression-level: 0
+          retention-days: 7
