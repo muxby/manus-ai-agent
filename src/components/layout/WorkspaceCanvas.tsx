@@ -80,7 +80,7 @@ import { useAgentStream } from '../../hooks/useAgentStream';
 import { matchingQueuedTask, nextReadyQueuedTask } from '../../agent-core/queueDispatch';
 import { useSession } from '../../hooks/useDatabase';
 import { visibleSessionTitle } from '../../lib/sessionPresentation';
-import { VoiceInputButton } from '../voice/VoiceInputButton';
+import { VoiceInputButton, type VoiceInputHandle } from '../voice/VoiceInputButton';
 import { NotificationService } from '../../agent-core/os/NotificationService';
 import { AnimatePresence, motion } from 'motion/react';
 
@@ -602,6 +602,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     updateSession,
   ]);
 
+  const voiceRef=useRef<VoiceInputHandle>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const focusComposer=useCallback((scope:ComposerDraftScope)=>{
     if(!composerDrafts.isCurrent(scope)||useAgentStore.getState().view!=='workspace')return;
@@ -774,6 +775,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      if (!noteForRun && !attachmentCount) rememberObjective(objective);
      // This explicit successful submission consumes only its exact original
      // draft, before selecting the newly created session or starting a task.
+     // Keyboard Send need not cause an outside click or session change.
+     // Retire its pending dictation only after staging succeeds.
+     voiceRef.current?.discard();
      setInputValue('');
      setAttachmentDraft({owner:sessionId,files:[],notice:''});
      clearNoteDraft();
@@ -929,6 +933,8 @@ ${objective}` +
 
   const clearComposer = () => {
     if(!setInputValue(''))return;
+    // Explicit Clear consumes the existing draft even in the same session.
+    voiceRef.current?.discard();
     setAttachmentDraft({ owner: currentSessionId, files: [], notice: '' });
     clearNoteDraft();
     setNoteNotice('');
@@ -1460,7 +1466,7 @@ ${objective}` +
                 >
                    @
                 </button>
-                <VoiceInputButton
+                <VoiceInputButton ref={voiceRef}
                   onTranscription={(text) => {
                     setInputValue(prev => prev + (prev.trim() ? " " : "") + text);
                   }}

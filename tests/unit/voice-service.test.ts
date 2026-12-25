@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { checkSpeechService, transcribeLocally, voiceCaptureAvailability, VOICE_ORIGIN } from '../../src/agent-core/voice/stt';
+import { VoiceRequestOwner } from '../../src/agent-core/voice/requestOwner';
 
 afterEach(()=>vi.unstubAllGlobals());
 const signal=()=>new AbortController().signal;
@@ -66,4 +67,31 @@ it('cancels before fetching and never follows a failed connection',async()=>{
   expect(fetch).not.toHaveBeenCalled();
   await expect(checkSpeechService(signal())).rejects.toMatchObject({code:'unreachable'});
   expect(fetch).toHaveBeenCalledOnce();
+});
+
+
+// The actual speech client must also reject an already-dispatched response
+// from a transport that ignores cancellation, without disturbing a new owner.
+it('retiring a consumed draft invalidates a late synthetic speech response before a new request can receive it',async()=>{
+  const owner=new VoiceRequestOwner(),old=owner.begin()!;
+  let deliver!:(response:Response)=>void;
+  const fetch=vi.fn(()=>new Promise<Response>(resolve=>{deliver=resolve;}));
+  vi.stubGlobal('fetch',fetch);
+  const appended:string[]=[];
+  const pending=transcribeLocally(audio(),old.controller.signal).then(text=>{
+    if(owner.owns(old))appended.push(text);
+    return text;
+  });
+  const outcome=expect(pending).rejects.toMatchObject({name:'AbortError'});
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(VOICE_ORIGIN+'/inference',expect.objectContaining({method:'POST',signal:old.controller.signal}));
+  owner.invalidate(); // the synchronous discard-only handle's underlying gate
+  const fresh=owner.begin()!;
+  expect(old.controller.signal.aborted).toBe(true);
+  deliver(Response.json({text:'OLD_TRANSCRIPT'})); // synthetic reply ignores transport abort
+  await outcome;
+  expect(appended).toEqual([]);
+  expect(owner.finish(old)).toBe(false);
+  expect(owner.owns(fresh)).toBe(true);
+  expect(fetch).toHaveBeenCalledOnce();
+  owner.invalidate();
 });
