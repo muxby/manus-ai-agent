@@ -110,8 +110,9 @@ export const LoopNode: React.FC = () => (
   <BaseNode title="Repeat text (fixed count)" icon={Repeat} colorClass="border-l-accent-teal" />
 );
 
-export const ParallelNode: React.FC<any> = ({ data }) => (
-  <BaseNode title={data?.label || 'Parallel'} icon={SplitSquareHorizontal} colorClass="border-l-pink-500" />
+// An imported custom label must not make this unsupported node look runnable.
+export const ParallelNode: React.FC = () => (
+  <BaseNode title="Parallel · Diagram only" icon={SplitSquareHorizontal} colorClass="border-l-pink-500" />
 );
 
 export const SubWorkflowNode: React.FC<any> = ({ data }) => (
