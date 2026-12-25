@@ -6,6 +6,7 @@ import { permissionManager, PermissionRequest, PermissionResponse, PermissionSco
 import { ShieldAlert } from 'lucide-react';
 import { nextPermissionFocus } from './permissionFocus';
 import { filePermissionPreview } from './filePermissionPreview';
+import { WorkflowReviewTextPreview } from './WorkflowReviewTextPreview';
 
 interface PendingRequest {
    id: string;
@@ -160,7 +161,8 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
            <pre tabIndex={0} aria-label="Exact extracted attachment text" dir="ltr" className="my-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-left text-xs text-text-primary">{currentRequest.req.preview.content}</pre>
            <p className="text-xs text-text-tertiary">Review the entire extracted value. Only this text, not the original markup, is sent if you allow it.</p>
         </div>}
-        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
+        {currentRequest.req.preview?.kind === 'workflow-review' && <WorkflowReviewTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />}
+        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact destination</p>
            <p className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
            <FileTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />

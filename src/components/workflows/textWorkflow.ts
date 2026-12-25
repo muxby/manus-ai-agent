@@ -13,6 +13,7 @@ const toolNames = {
   NormalizeWhitespace: 'Workflow.normalizeWhitespace',
   TrimNonblankLines: 'Workflow.trimNonblankLines',
   DeduplicateLines: 'Workflow.deduplicateLines',
+  ReviewText: 'Workflow.reviewText',
   FilterLines: 'Workflow.filterLines',
   Condition: 'Workflow.containsLiteral',
   CreateSlug: 'Utility.slugify',
@@ -39,7 +40,7 @@ function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
     return { problem: 'Use at most ' + MAX_WORKFLOW_STEPS + ' steps after Text input.' };
   }
   if (graph.nodes.some(node => node.type !== 'UserMessage' && !isTransform(node.type))) {
-    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Keep matching lines, If text contains, Repeat text (fixed count), Create slug, Join text, and Word count can run.' };
+    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Review text, Keep matching lines, If text contains, Repeat text (fixed count), Create slug, Join text, and Word count can run.' };
   }
   if (graph.nodes.some(node => node.type !== 'FilterLines' && node.data && Object.hasOwn(node.data, 'filterLiteral'))) {
     return { problem: 'A matching literal belongs only to a Keep matching lines step.' };
@@ -384,6 +385,9 @@ export function startTextWorkflow(
           } else {
             if (typeof result.output !== 'string' || result.output.length > MAX_WORKFLOW_INPUT) {
               return { status: 'failed', message: `${unit} ${operationStart} (${step.label}) returned invalid or oversized text.` };
+            }
+            if (step.name === 'Workflow.reviewText' && result.output !== first.output) {
+              return { status:'failed', message:'Review text returned an unexpected change. The workflow stopped without a final result.' };
             }
             if ('first' in input && result.output !== input.first + '\n' + input.second) {
               return { status: 'failed', message: 'Join text returned an unexpected ordered result.' };

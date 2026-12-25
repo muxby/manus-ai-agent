@@ -29,7 +29,7 @@ export function WorkflowRunPreflight({problem, running, modalOpen, hasInput, pla
     )}
     <details className="text-[10px] text-text-tertiary">
       <summary className="cursor-pointer">Workflow rules</summary>
-      <p>Up to {maxSteps} planned local operations (count every repeat append and both conditional alternatives). Fork text into branches; only Join text may receive two parents, one at First and one at Second. A join inserts one line break. One If text contains may choose Match or Otherwise; conditional workflows cannot use Join text. Repeat text makes a fixed number of copies, not a programmable loop. A named Sub-Workflow runs a bounded local text snapshot; its child operations count toward the same limit. Word count ends its branch. Operations run one-by-one with approval; no AI model is used.</p>
+      <p>Up to {maxSteps} planned local operations (count every repeat append and both conditional alternatives). Fork text into branches; only Join text may receive two parents, one at First and one at Second. A join inserts one line break. One If text contains may choose Match or Otherwise; conditional workflows cannot use Join text. Repeat text makes a fixed number of copies, not a programmable loop. Review text shows the current local text and continues unchanged only after approval. A named Sub-Workflow runs a bounded local text snapshot; its child operations count toward the same limit. Word count ends its branch. Operations run one-by-one with approval; no AI model is used.</p>
     </details>
   </>;
 }

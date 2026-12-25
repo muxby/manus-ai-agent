@@ -22,6 +22,25 @@ const NormalizeTextTool: Tool = {
   },
 };
 
+// A visible human checkpoint, not a transformation, model call, OS action,
+// or general Agent tool. The manual registry presents the exact frozen input.
+const ReviewTextTool: Tool = {
+  name: 'Workflow.reviewText',
+  category: 'System',
+  description: 'Review the current local workflow text and pass it through unchanged only after fresh approval.',
+  requiresConfirmation: true,
+  isDestructive: false,
+  schema: {
+    type: 'object',
+    properties: { text: { type: 'string', maxLength: MAX_WORKFLOW_INPUT } },
+    required: ['text'],
+    additionalProperties: false,
+  },
+  async execute(input: { text: string }) {
+    return { success: true, output: input.text, duration_ms: 0 };
+  },
+};
+
 // Use the same explicit line boundary convention in both list operations.
 const lines = (text: string) => text.split(/\r\n?|\n/u);
 
@@ -150,6 +169,21 @@ type WorkflowTextInput = Readonly<{ text: string }> | Readonly<{ text: string; l
 // Resolve the exact bounded shape for the fixed manual tool, then own a
 // snapshot. Permission waits must not allow an input object to be changed.
 export function prepareWorkflowTextInput(name: string, input: unknown): WorkflowTextInput | undefined {
+  if (name === ReviewTextTool.name) {
+    // Bind the exact own data field, without reading an accessor, hidden
+    // content or extra property. A malformed structural input is no review.
+    if (!input || typeof input !== 'object') return undefined;
+    try {
+      const proto = Object.getPrototypeOf(input);
+      if (proto !== Object.prototype && proto !== null) return undefined;
+      const keys = Reflect.ownKeys(input);
+      if (keys.length !== 1 || keys[0] !== 'text') return undefined;
+      const descriptor = Object.getOwnPropertyDescriptor(input, 'text');
+      if (!descriptor?.enumerable || !Object.hasOwn(descriptor, 'value') ||
+          typeof descriptor.value !== 'string' || descriptor.value.length > MAX_WORKFLOW_INPUT) return undefined;
+      return Object.freeze({text:descriptor.value});
+    } catch { return undefined; }
+  }
   if (!getWorkflowTextTool(name) || !input || typeof input !== 'object' || Array.isArray(input)) return undefined;
   const fields = Object.getOwnPropertyDescriptors(input);
   const keys = Reflect.ownKeys(fields);
@@ -188,6 +222,8 @@ export function prepareWorkflowTextInput(name: string, input: unknown): Workflow
 }
 
 const work = [
+  { tool: ReviewTextTool, label: 'Review text', permission: 'workflow:review-text',
+    action: 'review the exact current workflow text locally and continue with it unchanged only after your approval' },
   { tool: NormalizeTextTool, label: 'Normalize whitespace', permission: 'workflow:normalize-whitespace',
     action: 'normalize whitespace in this workflow’s text locally' },
   { tool: TrimNonblankLinesTool, label: 'Trim nonblank lines', permission: 'workflow:trim-nonblank-lines',
