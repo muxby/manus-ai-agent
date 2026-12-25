@@ -59,7 +59,7 @@ import { TaskQueueItem, useTaskQueueStore } from '../../store/useTaskQueueStore'
 import { useAgentRuntimeStore } from '../../store/useAgentRuntimeStore';
 import { AgentProfile, useAgentProfileStore } from '../../store/useAgentProfileStore';
 import { estimateTokens, useCostStore } from '../../store/useCostStore';
-import { recordedProviderAt, validTokenCount } from '../../lib/recordedUsage';
+import { recordedProviderAt, recordedProviderUsageAt } from '../../lib/recordedUsage';
 import { useApprovalStore } from '../../store/useApprovalStore';
 import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
 import { conflictingPrivateSelection, eligibleMemoryNote, isCurrentMemoryNote, memoryNoteDraftMatchesSelection, memoryNoteUnavailable,
@@ -502,7 +502,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           return;
         }
         const newEvents = events.slice(processedEventCountRef.current);
-        if (sessions.some(session => session.id === eventSessionId)) newEvents.forEach((event) => {
+        if (sessions.some(session => session.id === eventSessionId)) newEvents.forEach((event,offset) => {
+          const usage=event.type==='token_usage'
+            ? recordedProviderUsageAt(events,event,processedEventCountRef.current+offset) : undefined;
+          // Do not persist duplicate/unproven metrics in either the cost
+          // store or the activity transcript, even if the bridge repeats one.
+          if (event.type==='token_usage' && !usage) return;
           const normalizedEvent = normalizeAgentEvent(event, eventSessionId);
           addEvent(eventSessionId, normalizedEvent);
 
@@ -528,13 +533,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           } else if (event.type === 'error' && event.code === 'permission_denied') {
             addMessage(eventSessionId, createTranscriptMessage('system', event.message, 'diagnostic'));
           } else if (event.type === 'token_usage') {
-            addCostRecord({
-              sessionId: eventSessionId,
-              ...recordedProviderAt(events,event),
-              promptTokens: validTokenCount(event.prompt),
-              completionTokens: validTokenCount(event.completion),
-              tokenCountBasis: 'provider-reported',
-            });
+            if(usage) addCostRecord({ sessionId:eventSessionId, ...usage });
           } else if (event.type === 'breakpoint_hit') {
             const requestId = event.id || `approval_${eventSessionId}_${event.timestamp || Date.now()}`;
             addApprovalRequest({
@@ -552,7 +551,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
            updateSession(eventSessionId, { status: 'completed', timestamp: Date.now() });
            const updatedEvents = [...(eventsBySession[eventSessionId] || []), normalizeAgentEvent(lastEvent, eventSessionId)];
            if (sessions.some(session => session.id === eventSessionId)) setSummary(eventSessionId, summarizeTranscript(updatedEvents));
-           if (!events.some((event) => event.type === 'token_usage')) {
+           if (!events.some((event,index) => !!recordedProviderUsageAt(events,event,index))) {
              addCostRecord({
                sessionId: eventSessionId,
                ...recordedProviderAt(events,lastEvent),

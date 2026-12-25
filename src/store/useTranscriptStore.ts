@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { AgentEvent } from '../agent-core/types';
+import { checkedUsageEvent } from '../agent-core/os/providerUsage';
 import { hasVerifiedLocalNoteLookupSource } from '../agent-core/noteDigitsReport';
 import { fileActivityAnswer } from '../agent-core/privateFileActivity';
 
@@ -151,15 +152,17 @@ export function normalizeAgentEvent(event: AgentEvent, sessionId: string): Trans
         detail: event.originalError,
         timestamp,
       };
-    case 'token_usage':
+    case 'token_usage': {
+      const usage=checkedUsageEvent(event);
       return {
-        id: `event_${timestamp}_${event.type}`,
+        id: `event_${timestamp}_${event.type}_${usage?event.usageSequence:'unknown'}`,
         sessionId,
         type: event.type,
         label: 'Token Usage',
-        detail: `${event.total || (event.prompt || 0) + (event.completion || 0)} tokens`,
+        detail: usage ? `Provider-reported: ${usage.total} tokens` : 'No verified token counts recorded.',
         timestamp,
       };
+    }
     case 'breakpoint_hit':
       return {
         id: `event_${timestamp}_${event.type}_${event.id || event.breakpointType || 'approval'}`,
@@ -216,7 +219,9 @@ export function buildSessionIndexContent(
   return [
     safeSummary ? `Summary: ${safeSummary}` : '',
     ...messages.filter(message => !isPrivateTranscriptRecord(message)).map(message => `${message.role}: ${message.content}`),
-    ...events.filter(event => !isPrivateTranscriptRecord(event)).map(event => `${event.label}: ${event.detail}`),
+    // Usage counts belong to the local metrics/activity display, not model
+    // searchable transcript content (even for a privately selected note).
+    ...events.filter(event => event.type!=='token_usage' && !isPrivateTranscriptRecord(event)).map(event => `${event.label}: ${event.detail}`),
   ].filter(Boolean).join('\n');
 }
 

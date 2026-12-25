@@ -334,6 +334,7 @@ export function useAgentRunner() {
           if(noteTaskId && (activeMemoryNote(notePublishScope)?.reference!==noteReference
               || memoryNoteRecipient(notePublishScope)!==expectedNoteRecipient))throw Error(memoryNoteUnavailable);
         };
+        let usageSequence=0;
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
           const { provider, model, baseUrl } = candidateConfigs[index];
           try {
@@ -372,9 +373,16 @@ export function useAgentRunner() {
             eventType: 'sub_agent_failed',
             agentId: 'model-fallback',
             task: candidates[index].label,
+            data:{attempt:index+1,totalCandidates:candidates.length},
             timestamp: Date.now(),
           });
-        }, assertPrivateCurrent);
+        }, assertPrivateCurrent, async (usage,index) => {
+          // Exactly one completed provider call, including bounded reviewer
+          // or repair requests, belongs to this run. The bridge binds the
+          // session/run and the already-pinned provider attempt.
+          await emitIfCurrent({type:'token_usage',prompt:usage.prompt,completion:usage.completion,
+            total:usage.total,usageSource:usage.source,usageAttempt:index+1,usageSequence:++usageSequence},assertPrivateCurrent);
+        });
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
         const historyContext = queued && !attachmentTaskId && !noteTaskId ? collectSessionContext(
           useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,

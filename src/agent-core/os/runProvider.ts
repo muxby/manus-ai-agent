@@ -1,5 +1,6 @@
 import type { ChatOptions, ModelProvider } from './index';
-import type { Message, StreamChunk } from '../types';
+import type { Message, ProviderTokenUsage, StreamChunk } from '../types';
+import { checkedProviderUsage } from './providerUsage';
 
 export interface ProviderCandidate {
   label: string;
@@ -15,26 +16,48 @@ export function createRunProvider(
   onAttempt: (index: number) => Promise<void>,
   onFailure: (index: number) => Promise<void>,
   assertRequestScope: () => void = () => {},
+  onCompletedUsage?: (usage: ProviderTokenUsage, candidateIndex: number) => void | Promise<void>,
 ): ModelProvider {
   let selected: ModelProvider | undefined;
   let selectedLabel: string | undefined;
+  let selectedIndex: number | undefined;
 
-  async function* read(provider: ModelProvider, messages: Message[], signal: AbortSignal, options?: ChatOptions) {
+  async function* read(provider: ModelProvider, candidateIndex: number, messages: Message[], signal: AbortSignal, options?: ChatOptions): AsyncGenerator<StreamChunk> {
     // Preparation and status delivery can await native IPC. Check the live
     // data grant at dispatch, not only before those asynchronous operations.
     signal.throwIfAborted();
     assertRequestScope();
-    let hasText = false;
+    let hasText = false, usageSeen=false, duplicateUsage=false;
+    let usage:ProviderTokenUsage|undefined;
     for await (const chunk of provider.chat(messages, { ...options, signal })) {
       signal.throwIfAborted();
       assertRequestScope();
       if (chunk.type === 'error') throw new Error('Provider returned an error');
+      if (chunk.type === 'usage') {
+        // The adapters publish one terminal metadata record. Hold it until
+        // clean exhaustion and a usable text response; never attribute a
+        // failed or revoked partial stream to a subsequent provider.
+        if (usageSeen || !hasText) duplicateUsage=true;
+        usageSeen=true;
+        usage=checkedProviderUsage(chunk.usage);
+        continue;
+      }
+      if (usageSeen) duplicateUsage=true;
       if (chunk.type === 'text' && chunk.text) hasText = true;
       yield chunk;
     }
     signal.throwIfAborted();
     assertRequestScope();
     if (!hasText) throw new Error('Provider returned no text');
+    if (usage && !duplicateUsage) {
+      // Reporting is not inference, and failure to save a metric may not
+      // restart or change a successful provider response. Revocation still
+      // fails closed and prevents any later tool/observation dispatch.
+      try { await onCompletedUsage?.(usage,candidateIndex); } catch { /* no retry */ }
+      signal.throwIfAborted();
+      assertRequestScope();
+      yield {type:'usage',usage};
+    }
   }
 
   return {
@@ -43,9 +66,9 @@ export function createRunProvider(
         ? AbortSignal.any([runSignal, options.signal]) : runSignal;
       signal.throwIfAborted();
       assertRequestScope();
-      if (selected) {
+      if (selected && selectedIndex!==undefined) {
         try {
-          yield* read(selected, messages, signal, options);
+          yield* read(selected, selectedIndex, messages, signal, options);
         } catch {
           signal.throwIfAborted();
           assertRequestScope();
@@ -61,10 +84,11 @@ export function createRunProvider(
           await candidate.prepare?.();
           signal.throwIfAborted();
           const provider = candidate.create();
-          for await (const chunk of read(provider, messages, signal, options)) {
+          for await (const chunk of read(provider, index, messages, signal, options)) {
             if (chunk.type === 'text' && chunk.text) {
               selected = provider;
               selectedLabel = candidate.label;
+              selectedIndex = index;
             }
             yield chunk;
           }

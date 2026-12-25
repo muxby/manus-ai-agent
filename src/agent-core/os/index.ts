@@ -1,11 +1,12 @@
 
 
 
-import { ModelConfig, Message, StreamChunk } from '../types';
+import { ModelConfig, Message, StreamChunk, type ProviderTokenUsage } from '../types';
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
 import { streamGemini } from './geminiStream';
 import { readOllamaResponse } from './ollamaStream';
+import { AnthropicUsage, openAIUsage } from './providerUsage';
 import { cloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint';
 import { localOllamaEndpoint } from '../../providers/localOllama';
 import { localInferenceOptions } from '../../providers/localInferenceOptions';
@@ -38,14 +39,29 @@ export class OpenAIProvider implements ModelProvider {
       model: this.model,
       messages: messages as any,
       stream: true,
+      stream_options: { include_usage: true },
       stop: options?.stop,
     }, { signal: options?.signal });
 
+    let finished=false, usageSeen=false, invalidUsage=false, wroteText=false;
+    let usage:ProviderTokenUsage|undefined;
     for await (const chunk of stream) {
+      // Official streaming contract: one extra usage-only chunk, after the
+      // finished text choice. Intermediate/duplicate metadata is not final.
+      if (usageSeen || (finished && chunk.choices.length!==0)) invalidUsage=true;
+      if (chunk.usage != null) {
+        if (!finished || chunk.choices.length!==0 || usageSeen) invalidUsage=true;
+        usageSeen=true;
+        usage=openAIUsage(chunk.usage);
+      }
       if (chunk.choices[0]?.delta?.content) {
+        wroteText=true;
         yield { type: 'text', text: chunk.choices[0].delta.content };
       }
+      if (chunk.choices[0]?.finish_reason) finished=['stop','length'].includes(chunk.choices[0].finish_reason);
     }
+    options?.signal?.throwIfAborted();
+    if (finished && wroteText && usage && !invalidUsage) yield {type:'usage',usage};
   }
 }
 
@@ -80,11 +96,18 @@ export class AnthropicProvider implements ModelProvider {
       max_tokens: 4096,
     }, { signal: options?.signal });
 
+    const counts=new AnthropicUsage();
+    let wroteText=false;
     for await (const chunk of stream) {
+      counts.observe(chunk);
       if (chunk.type === 'content_block_delta' && chunk.delta.type === 'text_delta') {
+        if (chunk.delta.text) wroteText=true;
         yield { type: 'text', text: chunk.delta.text };
       }
     }
+    options?.signal?.throwIfAborted();
+    const usage=counts.completed();
+    if (wroteText && usage) yield {type:'usage',usage};
   }
 }
 

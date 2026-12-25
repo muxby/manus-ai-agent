@@ -1,4 +1,5 @@
-import type { Message, StreamChunk } from '../types';
+import type { Message, ProviderTokenUsage, StreamChunk } from '../types';
+import { geminiUsage, sameUsage } from './providerUsage';
 import { cloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint';
 
 const maxEvent = 1_048_576, maxResponse = 8_388_608;
@@ -85,7 +86,14 @@ export async function* streamGemini(
     if (!response.ok) throw new Error('Gemini returned HTTP '+response.status+'.');
     throw invalid();
   }
-  let completed = false, wroteText = false;
+  let completed = false, wroteText = false, invalidUsage = false;
+  let finalUsage:ProviderTokenUsage|undefined;
+  const observeUsage=(value:unknown)=>{
+    if (!completed || value===undefined) return;
+    const current=geminiUsage(value);
+    if (!current || (finalUsage && !sameUsage(finalUsage,current))) invalidUsage=true;
+    else finalUsage=current;
+  };
   for await (const data of eventData(response.body, signal)) {
     let chunk;
     try { chunk = JSON.parse(data); } catch { throw invalid(); }
@@ -93,7 +101,7 @@ export async function* streamGemini(
     if (chunk.error || chunk.promptFeedback?.blockReason) throw new Error('Gemini did not complete the generation.');
     if (chunk.candidates != null && !Array.isArray(chunk.candidates)) throw invalid();
     const candidate = chunk.candidates?.[0];
-    if (!candidate) continue;  // Usage-only and prompt feedback records carry no answer text.
+    if (!candidate) {observeUsage(chunk.usageMetadata);continue;} // Usage-only records carry no answer text.
     if (completed) throw invalid();
     if (candidate.finishReason && !['STOP','MAX_TOKENS'].includes(candidate.finishReason)) {
       throw new Error('Gemini did not complete the generation.');
@@ -106,6 +114,9 @@ export async function* streamGemini(
       }
     }
     if (candidate.finishReason) completed = true;
+    observeUsage(chunk.usageMetadata);
   }
   if (!completed || !wroteText) throw new Error('Gemini stream ended without a completed text response.');
+  checkSignal(signal);
+  if (finalUsage && !invalidUsage) yield {type:'usage',usage:finalUsage};
 }

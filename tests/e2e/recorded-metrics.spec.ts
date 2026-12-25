@@ -238,3 +238,61 @@ test('workspace saved usage: selected-session records only, explicit unknown/par
   expect(records.find((row:{id:string})=>row.id==='legacy-cloud').estimatedCostUsd).toBe(42.987);
   expect(records).toHaveLength(6);
 });
+
+// Browser integration over scripted local wire responses only. This is not
+// model inference. The real composer, provider parser, runner, scoped events,
+// CostStore persistence and saved usage dashboard remain in use.
+test('synthetic local wire: actual composer persists terminal provider counts once and separately labels a later missing-metadata estimate',async({page})=>{
+  const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000';
+  const origin=new URL(url).origin,provider='http://127.0.0.1:11984';
+  const outside:string[]=[];let chats=0;
+  await page.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===origin)return route.continue();
+    if(u.origin!==provider||!['/api/tags','/api/chat'].includes(u.pathname)){outside.push(u.origin);return route.abort();}
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(req.method()==='GET'&&u.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'fixture'}]}});
+    if(req.method()!=='POST'||u.pathname!=='/api/chat')return route.abort();
+    chats++;
+    if(chats>2)return route.abort();
+    const body=JSON.stringify({done:false,message:{content:chats===1?'Measured fixture answer.':'Unmeasured fixture answer.'},
+      prompt_eval_count:999999,eval_count:999999})+'\n'+JSON.stringify(chats===1
+        ?{done:true,prompt_eval_count:13,eval_count:7,privateFixtureField:'not persisted'}
+        :{done:true})+'\n';
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body});
+  });
+  await page.addInitScript(baseUrl=>{
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+      onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'fixture',baseUrl,maxTokens:4096,temperature:0},
+      providerAccessPoints:{ollama:baseUrl},
+    }}));
+  },provider);
+  await page.goto(url);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  const history=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-cost-store')??'{}').state?.records??[]);
+  await composer.fill('/text Reply with one short sentence.');
+  await composer.press('Enter');
+  await expect(page.locator('[data-index] .prose').getByText('Measured fixture answer.',{exact:true})).toBeVisible();
+  await expect.poll(history).toMatchObject([{promptTokens:13,completionTokens:7,tokenCountBasis:'provider-reported',
+    provider:'ollama',model:'fixture',apiFeeBasis:'verified-loopback-ollama',estimatedCostUsd:0}]);
+  const header=page.getByRole('region',{name:'Workspace saved usage'});
+  await expect(header.getByText('20',{exact:true})).toBeVisible();
+  await composer.fill('/text Reply with another short sentence.');
+  await composer.press('Enter');
+  await expect(page.locator('[data-index] .prose').getByText('Unmeasured fixture answer.',{exact:true})).toBeVisible();
+  await expect.poll(history).toMatchObject([
+    {tokenCountBasis:'task-answer-estimate'},{promptTokens:13,completionTokens:7,tokenCountBasis:'provider-reported'}
+  ]);
+  const actual=await history();
+  expect(actual).toHaveLength(2);
+  expect(actual[0].sessionId).toBe(actual[1].sessionId);
+  expect(actual[0].promptTokens).toBeGreaterThan(0);
+  expect(actual[0].completionTokens).toBeGreaterThan(0);
+  expect(JSON.stringify(actual)).not.toMatch(/999999|privateFixtureField|not persisted|11984/);
+  await header.getByRole('button',{name:'Saved session usage details'}).click();
+  await expect(page.getByRole('dialog',{name:'Saved session usage details'}).getByText(
+    'Count basis (records): 1 provider-reported · 1 task/answer text estimate · 0 legacy/unknown.',{exact:true})).toBeVisible();
+  expect(chats).toBe(2);expect(outside).toEqual([]);
+});

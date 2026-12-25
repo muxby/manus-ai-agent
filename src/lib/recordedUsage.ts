@@ -1,4 +1,5 @@
 import type { ScopedAgentEvent } from '../agent-core/runScope';
+import { checkedUsageEvent } from '../agent-core/os/providerUsage';
 import { localOllamaEndpoint } from '../providers/localOllama';
 import type { CostRecord } from '../store/useCostStore';
 
@@ -63,6 +64,75 @@ export function recordedProviderAt(events: readonly ScopedAgentEvent[], observat
   return unknownProvider();
 }
 
+// A measured response is bound to the producer's exact candidate ordinal.
+// Never infer the producer merely from the closest earlier provider marker:
+// a delayed A result must not be counted as B after fallback, nor as A after
+// its failure/terminal event. The normal runner serializes these transitions.
+function activeReportedAttempt(events:readonly ScopedAgentEvent[],observation:ScopedAgentEvent,index:number):RecordedProvider|undefined {
+  if (observation.type!=='token_usage' || !checkedUsageEvent(observation)) return;
+  let last=0, candidateCount=0, failed=false, completedText=false;
+  let provider:RecordedProvider|undefined;
+  for(let i=0;i<index;i++){
+    const event=events[i];
+    if(event.runId!==observation.runId||event.sessionId!==observation.sessionId) continue;
+    if(event.type==='final_answer'||event.type==='error') return;
+    if(event.type==='token_usage'){
+      if(provider && !failed && event.usageAttempt===last && checkedUsageEvent(event)) completedText=true;
+      continue;
+    }
+    if(event.type!=='orchestrator_event'||event.agentId!=='model-fallback'
+      || !['task_delegated','sub_agent_failed'].includes(event.eventType)) continue;
+    const data=event.data;
+    if(!data||typeof data!=='object'||!('attempt' in data)||!('totalCandidates' in data)
+      || !Number.isSafeInteger(data.attempt)||typeof data.attempt!=='number'||data.attempt<1
+      || !Number.isSafeInteger(data.totalCandidates)||typeof data.totalCandidates!=='number'||data.totalCandidates<data.attempt) return;
+    if(event.eventType==='task_delegated'){
+      if(data.attempt!==last+1 || (last>0 && (!failed || completedText || data.totalCandidates!==candidateCount))
+        || !('provider' in data)||!('model' in data)||typeof data.provider!=='string'||typeof data.model!=='string'
+        || !['ollama','openai','anthropic','google'].includes(data.provider)||!data.model.trim()) return;
+      last=data.attempt;candidateCount=data.totalCandidates;failed=false;
+      provider={provider:data.provider,model:data.model,
+        apiFeeBasis:normalizeApiFeeBasis(data.provider,'apiFeeBasis' in data?data.apiFeeBasis:undefined)};
+    }else{
+      if(!provider||failed||data.attempt!==last||data.totalCandidates!==candidateCount) return;
+      failed=true;
+    }
+  }
+  return !failed&&observation.usageAttempt===last ? provider : undefined;
+}
+
+// Duplicate and reordered bridge deliveries for already counted sequences
+// cannot inflate saved records. An invalid, mismatched prior event cannot
+// consume the sequence of a later genuinely attributed record.
+export function recordedProviderUsageAt(events:readonly ScopedAgentEvent[], observation:ScopedAgentEvent, index:number) {
+  const usage=checkedUsageEvent(observation);
+  if (!usage || observation.type!=='token_usage' || !Number.isSafeInteger(index) || index<0 || events[index]!==observation) return;
+  const provider=activeReportedAttempt(events,observation,index);
+  if(!provider)return;
+  for (let i=0;i<index;i++){
+    const prior=events[i];
+    if(prior.type==='token_usage' && prior.runId===observation.runId && prior.sessionId===observation.sessionId
+      && checkedUsageEvent(prior) && prior.usageSequence!>=observation.usageSequence! && activeReportedAttempt(events,prior,i)) return;
+  }
+  return {...provider,promptTokens:usage.prompt,completionTokens:usage.completion,
+    tokenCountBasis:'provider-reported' as const};
+}
+
+// The live stream's internal accessor is also measured-only; no reported
+// records or unrepresentable totals are unknown, not measured zeros.
+export function scopedProviderUsageTotals(events:readonly ScopedAgentEvent[]) {
+  const valid=events.flatMap((event,index)=>{
+    const usage=recordedProviderUsageAt(events,event,index);
+    return usage?[usage]:[];
+  });
+  const sum=(values:number[])=>{
+    if(!values.length)return null;
+    const total=values.reduce((a,b)=>a+b,0);
+    return Number.isSafeInteger(total)?total:null;
+  };
+  return {prompt:sum(valid.map(row=>row.promptTokens)),completion:sum(valid.map(row=>row.completionTokens))};
+}
+
 export const validTokenCount = (value: unknown): number | null =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
@@ -96,7 +166,7 @@ export function apiFeeLabel(usage: Pick<ReturnType<typeof summarizeUsage>, 'coun
   return usage.unpricedRecords > 0 ? 'Not priced' : '$0 local estimate';
 }
 export const API_FEE_EXPLANATION = 'Only verified loopback Ollama records have a $0 Manus cloud API fee estimate. Other or legacy records are unpriced. Actual invoices, local server charges, hardware and energy are not measured.';
-export const TOKEN_USAGE_EXPLANATION = 'Saved counts include rough task/answer text estimates and any reported usage. These are not current context-window occupancy or complete provider billing totals.';
+export const TOKEN_USAGE_EXPLANATION = 'Saved counts include rough task/answer text estimates and any reported usage. These are not current context-window occupancy or complete provider billing totals. Responses without reported usage and interrupted requests may be absent.';
 
 export function recordTokenBasis(record: CostRecord): string {
   return record.tokenCountBasis === 'provider-reported' ? 'Provider-reported'

@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {AgentEvent} from '../../src/agent-core/types';
 import type {RunScope,ScopedAgentEvent} from '../../src/agent-core/runScope';
 import type {ModelProvider} from '../../src/agent-core/os';
+import {completedTokenUsage} from '../../src/agent-core/os/providerUsage';
+import {scopedProviderUsageTotals} from '../../src/lib/recordedUsage';
 import {useAgentRunner} from '../../src/hooks/useAgentRunner';
 import {useAgentStream} from '../../src/hooks/useAgentStream';
 import {permissionManager} from '../../src/agent-core/security/permissions';
@@ -236,6 +238,32 @@ describe('owned Stop racing with asynchronous native startup acknowledgement',()
     expect(terminals(plan.scope!.runId)).toMatchObject([{type:'error',message:'Agent was aborted by user.'}]);
   });
 
+  it('does not publish terminal-shaped usage received before clean provider exhaustion when the owned run stops',async()=>{
+    const pending=latch();let signal:AbortSignal|undefined;
+    const chat:ModelProvider['chat']=async function*(_messages,options){
+      signal=options?.signal;
+      yield {type:'text',text:'Final Answer: synthetic incomplete'};
+      yield {type:'usage',usage:completedTokenUsage(99,7)!};
+      pending.open();
+      await new Promise<void>((_,reject)=>{
+        if(signal!.aborted)reject(signal!.reason);
+        else signal!.addEventListener('abort',()=>reject(signal!.reason),{once:true});
+      });
+    };
+    mock.chat.mockImplementation(chat);
+    const plan=planned(),start=stream.executeTask('Synthetic pending terminal metadata','session-a');
+    plan.accept.open();await plan.accepted.promise;plan.ack.open();await start;await pending.promise;
+    expect(mock.events.filter(e=>e.type==='token_usage')).toEqual([]);
+    mock.abortFailures=1;await stream.abort();expect(signal?.aborted).toBe(true);
+    await plan.runner;held();
+    expect(mock.events.filter(e=>e.type==='token_usage')).toEqual([]);
+    expect(scopedProviderUsageTotals(mock.events)).toEqual({prompt:null,completion:null});
+    expect(terminals(plan.scope!.runId)).toEqual([]);
+    await stream.abort();released();
+    expect(terminals(plan.scope!.runId)).toMatchObject([{type:'error',message:'Agent was aborted by user.'}]);
+    expect(mock.provider).toHaveBeenCalledOnce();
+  });
+
   it('cancels actual pending registry consent and refuses a late approval before bridge acknowledgement',async()=>{
     mock.chat.mockImplementation(async function*(){yield {type:'text',text:'Action: Utility.wordCount\nAction Input: {"text":"synthetic"}'};});
     const waiting=latch();let allow!:()=>void;
@@ -295,7 +323,7 @@ describe('owned Stop racing with asynchronous native startup acknowledgement',()
           });
         }
         const text=requests.length===1?'Action: Attachments.readText\nAction Input: '+JSON.stringify({name}):JSON.stringify(marker);
-        return new Response(JSON.stringify({done:false,message:{content:text}})+'\n'+JSON.stringify({done:true})+'\n',{status:200});
+        return new Response(JSON.stringify({done:false,message:{content:text}})+'\n'+JSON.stringify({done:true,prompt_eval_count:10*requests.length,eval_count:2*requests.length})+'\n',{status:200});
       });
       vi.stubGlobal('fetch',transport);
       const {OllamaProvider}=await vi.importActual<typeof import('../../src/agent-core/os')>('../../src/agent-core/os');
@@ -323,6 +351,12 @@ describe('owned Stop racing with asynchronous native startup acknowledgement',()
           await stream.abort();released();
           expect(terminals(plan.scope!.runId)).toMatchObject([{type:'error',message:'Agent was aborted by user.'}]);
         }
+        const usage=mock.events.filter(e=>e.type==='token_usage');
+        expect(usage).toMatchObject(mode==='allow'?[
+          {type:'token_usage',prompt:10,completion:2,total:12,usageSource:'provider-reported',usageAttempt:1,usageSequence:1,...plan.scope!},
+          {type:'token_usage',prompt:20,completion:4,total:24,usageSource:'provider-reported',usageAttempt:1,usageSequence:2,...plan.scope!},
+        ]:[{type:'token_usage',prompt:10,completion:2,total:12,usageSource:'provider-reported',usageAttempt:1,usageSequence:1,...plan.scope!}]);
+        expect(scopedProviderUsageTotals(mock.events)).toEqual(mode==='allow'?{prompt:30,completion:6}:{prompt:10,completion:2});
         expect(mock.provider).toHaveBeenCalledOnce();expect(mock.getKey).not.toHaveBeenCalled();
         expect(JSON.stringify(requests[0])).not.toContain(marker);
         expect(JSON.stringify(requests)).not.toMatch(/UNAPPROVED_RAW_MARKUP|<script>/);
