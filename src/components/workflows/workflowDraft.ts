@@ -2,6 +2,7 @@ import { addEdge, applyEdgeChanges, applyNodeChanges } from '@xyflow/react';
 import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/react';
 import { validWorkflowLiteral } from '../../lib/workflowLiteral';
 import { validWorkflowCopies } from '../../lib/workflowRepeat';
+import { readSubworkflow, SUBWORKFLOW_FORMAT, type SubworkflowSnapshot } from './workflowSubworkflow';
 
 export const WORKFLOW_DRAFT_KEY = 'manus-workflow-draft';
 export const MAX_DRAFT_BYTES = 256 * 1024;
@@ -9,13 +10,13 @@ export const MAX_DRAFT_NODES = 64;
 export const MAX_DRAFT_EDGES = 128;
 const MAX_LABEL_LENGTH = 256;
 export const MAX_DRAFT_POSITION = 1_000_000;
-const schemaError = 'Invalid workflow diagram. Use version 1 JSON with supported node types, valid IDs, positions, and connections only.';
+const schemaError = 'Invalid workflow diagram. Use supported version 1 or named Sub-Workflow version 2 JSON with supported node types, valid IDs, positions, and connections only.';
 const sizeError = 'Workflow JSON must be at most 256 KiB.';
 const incompatibleError = 'This saved workflow uses a different diagram version. Use a compatible app version; the stored diagram is unchanged.';
 const shapeError = 'Workflow diagrams support up to 64 nodes and 128 connections, with labels of at most 256 characters.';
 const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'FilterLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
-type WorkflowNodeData = { label: string; filterLiteral?: string; conditionLiteral?: string; repeatCount?: number };
+type WorkflowNodeData = { label: string; filterLiteral?: string; conditionLiteral?: string; repeatCount?: number; subworkflow?: SubworkflowSnapshot };
 type WorkflowNode = Node<WorkflowNodeData, WorkflowNodeKind>;
 export type WorkflowGraph = { nodes: WorkflowNode[]; edges: Edge[] };
 
@@ -47,7 +48,10 @@ function diagram({ nodes, edges }: WorkflowGraph): WorkflowGraph {
       return { id, type, position: { x: position.x, y: position.y },
         data: key ? { label: data.label, [key]: Object.hasOwn(data, key) ? data[key] : '' }
           : type === 'Loop' && Object.hasOwn(data, 'repeatCount') && data.repeatCount !== undefined
-            ? { label: data.label, repeatCount: data.repeatCount } : { label: data.label } };
+            ? { label: data.label, repeatCount: data.repeatCount }
+            : type === 'SubWorkflow' && Object.hasOwn(data,'subworkflow')
+              ? {label:data.label,subworkflow:readSubworkflow(data.subworkflow) ?? data.subworkflow}
+              : { label: data.label } };
     }),
     edges: edges.map(({ id, source, target, sourceHandle, targetHandle, animated }) => ({
       id, source, target, sourceHandle: sourceHandle ?? null, targetHandle: targetHandle ?? null,
@@ -57,7 +61,9 @@ function diagram({ nodes, edges }: WorkflowGraph): WorkflowGraph {
 }
 
 export function serializeDraft(graph: WorkflowGraph) {
-  return JSON.stringify({ version: 1, ...diagram(graph) });
+  const canonical=diagram(graph);
+  const configured=canonical.nodes.some(n=>n.type==='SubWorkflow'&&Object.hasOwn(n.data,'subworkflow'));
+  return JSON.stringify(configured?{version:2,format:SUBWORKFLOW_FORMAT,...canonical}:{version:1,...canonical});
 }
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -83,10 +89,11 @@ export function decodeDraft(raw: string): DraftRead {
   // app version without guessing its schema. It is not a corrupt v1 draft
   // that this older app is authorized to erase or replace.
   if (record(saved) && typeof saved.version === 'number' && Number.isSafeInteger(saved.version) &&
-      saved.version >= 0 && saved.version !== 1) {
-    return { ok: false, message: 'Unsupported workflow diagram version. This app reads version 1 only.', incompatibleVersion: true };
+      saved.version >= 0 && saved.version !== 1 && !(saved.version===2&&saved.format===SUBWORKFLOW_FORMAT)) {
+    return { ok: false, message: 'Unsupported workflow diagram version. This app reads version 1 and named Sub-Workflow version 2 only.', incompatibleVersion: true };
   }
-  if (!record(saved) || !only(saved, ['version', 'nodes', 'edges']) || saved.version !== 1 ||
+  const subflowVersion=record(saved)&&saved.version===2&&saved.format===SUBWORKFLOW_FORMAT;
+  if (!record(saved) || !only(saved, subflowVersion?['version','format','nodes','edges']:['version', 'nodes', 'edges']) || (saved.version !== 1&&!subflowVersion) ||
       !Array.isArray(saved.nodes) || !Array.isArray(saved.edges)) return failure(schemaError);
   if (saved.nodes.length > MAX_DRAFT_NODES || saved.edges.length > MAX_DRAFT_EDGES) return failure(shapeError);
 
@@ -99,7 +106,7 @@ export function decodeDraft(raw: string): DraftRead {
         !validId(n.id) || nodeIds.has(n.id) || !isWorkflowNodeKind(n.type) ||
         !validDraftPosition(n.position) || !record(n.data) ||
         !only(n.data, literalKey(n.type) ? ['label', literalKey(n.type)!]
-          : n.type === 'Loop' ? ['label', 'repeatCount'] : ['label']) ||
+          : n.type === 'Loop' ? ['label', 'repeatCount'] : n.type==='SubWorkflow'&&subflowVersion?['label','subworkflow']:['label']) ||
         typeof n.data.label !== 'string' || /[\u0000-\u001f\u007f]/.test(n.data.label)) return failure(schemaError);
     if (n.data.label.length > MAX_LABEL_LENGTH) return failure(shapeError);
     const key = literalKey(n.type);
@@ -108,10 +115,14 @@ export function decodeDraft(raw: string): DraftRead {
     const hasRepeat = n.type === 'Loop' && Object.hasOwn(n.data, 'repeatCount');
     const repeatCount = n.data.repeatCount;
     if (hasRepeat && !validWorkflowCopies(repeatCount)) return failure(schemaError);
+    const hasSubflow=n.type==='SubWorkflow'&&Object.hasOwn(n.data,'subworkflow');
+    const subflow=hasSubflow?readSubworkflow(n.data.subworkflow):null;
+    if(hasSubflow&&!subflow)return failure(schemaError);
     nodeIds.add(n.id);
     nodes.push({ id: n.id, type: n.type, position: { x: n.position.x, y: n.position.y },
       data: key ? { label: n.data.label, [key]: literal }
-        : hasRepeat && validWorkflowCopies(repeatCount) ? { label: n.data.label, repeatCount } : { label: n.data.label } });
+        : hasRepeat && validWorkflowCopies(repeatCount) ? { label: n.data.label, repeatCount }
+        : subflow?{label:n.data.label,subworkflow:subflow}:{ label: n.data.label } });
   }
   for (const e of saved.edges as unknown[]) {
     if (!record(e) || !only(e, ['id', 'source', 'target', 'sourceHandle', 'targetHandle', 'animated']) ||
@@ -123,6 +134,7 @@ export function decodeDraft(raw: string): DraftRead {
     edges.push({ id: e.id, source: e.source, target: e.target,
       sourceHandle: e.sourceHandle ?? null, targetHandle: e.targetHandle ?? null, animated: e.animated === true });
   }
+  if(subflowVersion&&!nodes.some(n=>n.type==='SubWorkflow'&&n.data.subworkflow))return failure(schemaError);
   return { ok: true, graph: { nodes, edges } };
 }
 
