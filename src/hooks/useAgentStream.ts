@@ -3,6 +3,7 @@ import type { AgentEvent } from '../agent-core/types';
 import { isRunScope, isTerminal, matchesRun, type RunScope, type ScopedAgentEvent } from '../agent-core/runScope';
 import { listen, agentIPC } from '../lib/tauri';
 import { beginOwnedRunStop, captureOwnedRunStop, finishOwnedRunStop, requestOwnedRunStop } from '../agent-core/ownedRunStop';
+import { scopedProviderUsageTotals } from '../lib/recordedUsage';
 
 type StreamStatus = 'idle' | 'thinking' | 'acting' | 'waiting';
 
@@ -72,9 +73,7 @@ export function useAgentStream(observerSessionId?: string | null) {
   }, [observer, observerSessionId]);
 
   const observed = observer ? events.filter(event => event.sessionId === observerSessionId) : events;
-  const tokensUsed = observed.reduce((tokens, event) => event.type === 'token_usage'
-    ? { prompt: tokens.prompt + (event.prompt || 0), completion: tokens.completion + (event.completion || 0) }
-    : tokens, { prompt: 0, completion: 0 });
+  const tokensUsed = scopedProviderUsageTotals(observed);
   const currentThought = observed.findLast(event => event.type === 'thought')?.content;
   const currentToolCall = observed.findLast(event => event.type === 'tool_call');
   const lastAnswer = observed.findLast(event => event.type === 'final_answer')?.content;

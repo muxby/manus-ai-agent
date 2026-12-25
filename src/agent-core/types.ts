@@ -21,7 +21,7 @@ export type AgentEvent =
   | { type: 'error'; message: string; code?: 'permission_denied'; recoverable?: boolean; timestamp?: number; iteration?: number }
   | { type: 'stream_text'; text: string; timestamp?: number; iteration?: number }
   | { type: 'self_correction'; originalError: string; timestamp?: number; iteration?: number }
-  | { type: 'token_usage'; prompt?: number; completion?: number; total?: number; timestamp?: number; iteration?: number }
+  | { type: 'token_usage'; prompt?: number; completion?: number; total?: number; usageSource?: 'provider-reported'; usageAttempt?: number; usageSequence?: number; timestamp?: number; iteration?: number }
   | { type: 'breakpoint_hit'; actionDescription?: string; breakpointType?: string; context?: unknown; id?: string; timestamp?: number; iteration?: number }
   | { type: 'orchestrator_event'; eventType: OrchestratorEventType; agentId?: string; task?: string; data?: unknown; timestamp?: number; iteration?: number }
   | { type: 'task_decomposed'; mermaid: string; timestamp?: number; iteration?: number };
@@ -48,10 +48,17 @@ export interface Message {
   name?: string;
 }
 
+export interface ProviderTokenUsage {
+  prompt: number;
+  completion: number;
+  total: number;
+  source: 'provider-reported';
+}
+
 export interface StreamChunk {
   type: 'text' | 'usage' | 'error' | 'done';
   text?: string;
-  usage?: { prompt: number; completion: number };
+  usage?: ProviderTokenUsage;
   error?: string;
 }
 

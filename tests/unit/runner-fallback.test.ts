@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ModelProvider } from '../../src/agent-core/os';
 import type { AgentEvent } from '../../src/agent-core/types';
+import { completedTokenUsage } from '../../src/agent-core/os/providerUsage';
 import { useAgentRunner } from '../../src/hooks/useAgentRunner';
 import { agentIPC } from '../../src/lib/tauri';
 import { encodeQueuedRun } from '../../src/agent-core/sessionHistory';
@@ -78,6 +79,59 @@ describe('agent:start provider selection', () => {
     expect(mock.provider.mock.calls.map(([c]) => c.provider)).toEqual(['openai', 'google']);
     expect(terminals()).toMatchObject([{type: 'final_answer', content: 'done'}]);
     expect(JSON.stringify(mock.events)).not.toContain('sensitive SDK detail');
+  });
+  it('publishes scoped completed provider counts once before the final answer, never failed candidate metadata', async () => {
+    mock.provider.mockReturnValueOnce({async *chat(){yield {type:'usage',usage:completedTokenUsage(900,900)};}})
+      .mockReturnValueOnce({async *chat(){yield {type:'text',text:'Final Answer: done'};yield {type:'usage',usage:completedTokenUsage(13,7)};}});
+    await start();
+    expect(mock.provider.mock.calls.map(([config])=>config.provider)).toEqual(['openai','google']);
+    expect(mock.events.filter(e=>e.type==='token_usage')).toMatchObject([{runId:'test-run',prompt:13,completion:7,total:20,usageSource:'provider-reported',usageAttempt:2,usageSequence:1}]);
+    expect(mock.events.find(e=>e.type==='orchestrator_event'&&e.eventType==='sub_agent_failed')).toMatchObject({data:{attempt:1,totalCandidates:2}});
+    expect(mock.events.findIndex(e=>e.type==='token_usage')).toBeLessThan(mock.events.findIndex(e=>e.type==='final_answer'));
+    expect(terminals()).toMatchObject([{type:'final_answer',content:'done'}]);
+  });
+  it('counts both actual completed provider streams in a tool round without replay',async()=>{
+    const chat=vi.fn().mockImplementationOnce(async function*(){
+      yield {type:'text',text:'Action: test_counter\nAction Input: {}'};
+      yield {type:'usage',usage:completedTokenUsage(11,3)};
+    }).mockImplementationOnce(async function*(){
+      yield {type:'text',text:'Final Answer: counted'};
+      yield {type:'usage',usage:completedTokenUsage(21,5)};
+    });
+    mock.provider.mockReturnValue({chat});
+    mock.registry.execute.mockResolvedValue({success:true,output:'counted',duration_ms:1});
+    await start();
+    expect(mock.registry.execute).toHaveBeenCalledOnce();expect(chat).toHaveBeenCalledTimes(2);
+    expect(mock.events.filter(e=>e.type==='token_usage')).toMatchObject([
+      {prompt:11,completion:3,total:14,usageAttempt:1,usageSequence:1},{prompt:21,completion:5,total:26,usageAttempt:1,usageSequence:2},
+    ]);
+    expect(mock.provider).toHaveBeenCalledOnce();
+    expect(terminals()).toMatchObject([{type:'final_answer',content:'counted'}]);
+  });
+  it('counts the primary, two bounded reviewers and synthesis on their same selected provider without exposing their messages',async()=>{
+    const replies=['Final Answer: base','review note one','review note two','combined'];
+    let count=0;
+    mock.provider.mockReturnValue({async *chat(){
+      const index=count++;
+      yield {type:'text',text:replies[index]};
+      yield {type:'usage',usage:{...completedTokenUsage(10+index,5)!,raw:'private raw metadata fixture'}};
+    }});
+    await mock.listeners.get('agent:start')!({payload:{text:'/panel Draft a comparison.',sessionId:'test',runId:'test-run'}});
+    const observed=mock.events.filter(e=>e.type==='token_usage');
+    expect(observed).toMatchObject([0,1,2,3].map(index=>({prompt:10+index,completion:5,total:15+index,usageSequence:index+1,usageAttempt:1,usageSource:'provider-reported'})));
+    expect(JSON.stringify(observed)).not.toContain('private raw metadata fixture');
+    expect(mock.provider).toHaveBeenCalledOnce();expect(mock.registry.execute).not.toHaveBeenCalled();expect(count).toBe(4);
+    expect(terminals()).toMatchObject([{type:'final_answer',content:'combined'}]);
+  });
+  it('cancellation before stream exhaustion does not emit a late usage or terminal event',async()=>{
+    mock.provider.mockReturnValue({async *chat(){
+      yield {type:'text',text:'Final Answer: done'};
+      yield {type:'usage',usage:completedTokenUsage(13,7)};
+      mock.listeners.get('agent:event')!({payload:{type:'error',message:'Agent was aborted by user.',runId:'test-run',sessionId:'test'}});
+    }});
+    await start();
+    expect(mock.events.filter(e=>e.type==='token_usage')).toEqual([]);
+    expect(terminals()).toEqual([]);expect(mock.provider).toHaveBeenCalledOnce();
   });
   it('uses the selected provider’s official endpoint, not a stale primary URL', async () => {
     vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ state: {

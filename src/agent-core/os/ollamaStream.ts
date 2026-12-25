@@ -1,4 +1,5 @@
-import type { StreamChunk } from '../types';
+import type { ProviderTokenUsage, StreamChunk } from '../types';
+import { completedTokenUsage } from './providerUsage';
 
 const maxRecordBytes = 1024 * 1024;
 const completionGraceMs = 2_000;
@@ -19,6 +20,8 @@ export async function* readOllamaResponse(response: Response): AsyncGenerator<St
   let recordBytes = 0;
   let firstLine = true;
   let completionDeadline: number | undefined;
+  let finalUsage: ProviderTokenUsage | undefined;
+  let wroteText=false;
 
   function decode(bytes?: Uint8Array): string {
     try {
@@ -61,8 +64,11 @@ export async function* readOllamaResponse(response: Response): AsyncGenerator<St
     const content = (message as Record<string, unknown> | undefined)?.content;
     if (content !== undefined && typeof content !== 'string') throw new Error('Invalid Ollama record');
 
-    if (done === true) completionDeadline = performance.now() + completionGraceMs;
-    if (typeof content === 'string' && content) return { type: 'text', text: content };
+    if (done === true) {
+      completionDeadline = performance.now() + completionGraceMs;
+      finalUsage = completedTokenUsage(record.prompt_eval_count, record.eval_count);
+    }
+    if (typeof content === 'string' && content) {wroteText=true;return { type: 'text', text: content };}
   }
 
   async function readNext() {
@@ -92,6 +98,8 @@ export async function* readOllamaResponse(response: Response): AsyncGenerator<St
         const last = finishLine();
         if (completionDeadline === undefined) throw new Error('Ollama stream ended before its final record');
         if (last) yield last;
+        // Only a clean EOF after the terminal record can publish usage.
+        if (wroteText && finalUsage) yield {type:'usage',usage:finalUsage};
         return;
       }
       let start = 0;
