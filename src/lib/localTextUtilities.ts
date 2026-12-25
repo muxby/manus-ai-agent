@@ -61,19 +61,43 @@ const hidden = new Set(['nav','header','footer']);
 const entities = {amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
 const invalidMarkup = () => Error('Unsupported or malformed HTML fragment. Use balanced, supported text tags and complete attributes.');
 
-function decodeTextEntities(text: string) {
-  return text.replace(/&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|([a-z]+));/gi, (match,hex,dec,name) => {
+// Attachment transfer promises an exact readable preview. Unlike the generic
+// lexical utility, refuse invisible formatting controls and invalid numeric
+// text references, including decoded controls that whitespace folding could hide.
+const unsafeAttachmentMarkupText = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\p{Cf}\p{Cs}]/u;
+function requireSafeAttachmentMarkupText(text: string): void {
+  if (unsafeAttachmentMarkupText.test(text)) throw invalidMarkup();
+}
+function decodeTextEntities(text: string, strictAttachmentText: boolean) {
+  if (strictAttachmentText) {
+    const numeric = /&#(?:x[0-9a-f]{1,6}|[0-9]{1,7});/iy;
+    let i = text.indexOf('&#');
+    while (i !== -1) {
+      numeric.lastIndex = i;
+      if (!numeric.exec(text)) throw invalidMarkup();
+      i = text.indexOf('&#', numeric.lastIndex);
+    }
+  }
+  const decoded = text.replace(/&(?:#x([0-9a-f]{1,6})|#([0-9]{1,7})|([a-z]+));/gi, (match,hex,dec,name) => {
     if (name) return Object.hasOwn(entities,name) ? entities[name] : match;
     const cp = Number.parseInt(hex ?? dec, hex ? 16 : 10);
-    return cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? '\uFFFD' : String.fromCodePoint(cp);
+    const invalidScalar = cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff);
+    if (invalidScalar && strictAttachmentText) throw invalidMarkup();
+    return invalidScalar ? '\uFFFD' : String.fromCodePoint(cp);
   });
+  // Validate before normalizing whitespace: e.g. &#11; or &#xFEFF;
+  // must not turn into an innocuous-looking space in an approved preview.
+  if (strictAttachmentText) requireSafeAttachmentMarkupText(decoded);
+  return decoded;
 }
 
 // A deliberately small balanced-fragment grammar, not a complete browser HTML
 // parser. It doesn't render CSS, sanitize HTML or infer omitted closing tags.
 // Unknown elements / malformed markup fail instead of returning pretend text.
-export function extractMarkupText(source: string): string {
+export function extractMarkupText(source: string, options: { strictAttachmentText?: boolean } = {}): string {
   requireText(source);
+  const strictAttachmentText = options.strictAttachmentText === true;
+  if (strictAttachmentText) requireSafeAttachmentMarkupText(source);
   const output: string[] = [], stack: string[] = [];
   let i = 0, suppressed = 0;
   const token = /<\/?([a-z][a-z0-9]*)/iy;
@@ -85,7 +109,7 @@ export function extractMarkupText(source: string): string {
   while (i < source.length) {
     if (source[i] !== '<') {
       const next = source.indexOf('<',i), end = next < 0 ? source.length : next;
-      if (!suppressed) output.push(decodeTextEntities(source.slice(i,end)));
+      if (!suppressed) output.push(decodeTextEntities(source.slice(i,end), strictAttachmentText));
       i = end;
       continue;
     }
