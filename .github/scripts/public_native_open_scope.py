@@ -4,11 +4,21 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 
 REPO = "muxby/manus-ai-agent"
 REPO_ID = 1245806311
 BRANCH = "manus-sprint-native-nonhtml-20261224-artifact-free"
+ATTACHMENT_BRANCH = "manus-sprint-native-attachment-verbatim-20261225-177979-followup-v10"
+
+def attachment_scope():
+    return runpy.run_path(str(Path(__file__).with_name("public_attachment_verbatim_scope.py")))
+
+def is_attachment_event(event):
+    return (type(event) is dict and type(event.get("pull_request")) is dict and
+        type(event["pull_request"].get("head")) is dict and event["pull_request"]["head"].get("ref")==ATTACHMENT_BRANCH)
+
 
 
 # A four-model-lane release is legitimate only for this independently reviewed
@@ -83,6 +93,12 @@ def pristine_scripts(cwd=None):
 
 
 def verified_source(check_worktree=False):
+    try:
+        path=Path(os.environ["GITHUB_EVENT_PATH"])
+        if path.stat().st_size<=2_000_000 and is_attachment_event(json.loads(path.read_text(encoding="utf-8"))):
+            try:return attachment_scope()["verified_source"](check_worktree=check_worktree)
+            except Exception:return False
+    except Exception:pass
     def resolve(path):
         result=subprocess.run(["git","rev-parse","--verify","HEAD:"+path],text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         return result.stdout.strip() if result.returncode==0 else None
@@ -116,6 +132,9 @@ def exact_public_open(event, sha, pr_number):
 
 
 def verify_environment(event, sha, env):
+    if is_attachment_event(event):
+        try:return attachment_scope()["verify_environment"](event,sha,env)
+        except Exception:return False
     number = env.get("MANUS_PUBLIC_OPEN_VERIFIED_PR", "")
     return (env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and env.get("RUNNER_OS") in {"Linux", "Windows", "macOS"}

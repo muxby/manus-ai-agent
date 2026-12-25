@@ -1,0 +1,704 @@
+name: Artifact-free public exact attachment native acceptance
+
+# One explicit future draft opening, not a generic synchronize/manual lane.
+# The repo is public. No packages, receipt files, cache, screenshots or raw
+# subprocess logs leave the runner; only fixed typed proof metadata is printed.
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+
+permissions:
+  contents: none
+
+concurrency:
+  group: attachment-verbatim-native-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.repository.owner.login == 'muxby' && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.state == 'open' && github.event.pull_request.base.sha == '1779792e3542e52241fae2346c91f6611c25f249' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-sprint-native-attachment-verbatim-20261225-177979-followup-v10' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.head.repo.owner.login == 'muxby' && github.event.pull_request.base.repo.private == false && github.event.pull_request.base.repo.owner.login == 'muxby' && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verified_sha: ${{ steps.current.outputs.verified_sha }}
+      verified_pr: ${{ steps.current.outputs.verified_pr }}
+    steps:
+      - name: Verify exact public draft opening and current owned head before checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public base lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-sprint-native-attachment-verbatim-20261225-177979-followup-v10" > "$work/head.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public literal head lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-sprint-native-attachment-verbatim-20261225-177979-followup-v10" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public literal head refused.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "1779792e3542e52241fae2346c91f6611c25f249"' "$work/base.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public main base refused.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "1779792e3542e52241fae2346c91f6611c25f249" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-sprint-native-attachment-verbatim-20261225-177979-followup-v10" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          printf 'verified_sha=%s\nverified_pr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: exact public opened draft and read-only current head check.'
+
+  package:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    name: Local-only native ${{ matrix.platform }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: windows-x64, runner: windows-2022, target_bundle: nsis}
+          - {platform: macos-arm64, runner: macos-15, target_bundle: app}
+          - {platform: linux-x64, runner: ubuntu-24.04, target_bundle: deb}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_BUILD_JOBS: '2'
+      TARGET_BUNDLE: ${{ matrix.target_bundle }}
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact opened receipt and actual checkout
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify","--pristine"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify","--pristine"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, no cache requested
+        with:
+          node-version: '24'
+      - name: Verify local synthetic guard and classifier policies
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then log_root="$(cygpath -u "$RUNNER_TEMP")"; fi
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-guard-policy.log" 2>&1 <<'LOCAL_ONLY'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -B .github/scripts/test_pr32_native_guards.py
+          python3 -B .github/scripts/test_linux_qwen_html.py
+          python3 -B .github/scripts/test_linux_qwen_text.py
+          python3 -B .github/scripts/test_workflow_native_cases.py
+
+          python3 -B .github/scripts/test_public_native_open_scope.py
+          python3 -B .github/scripts/test_public_attachment_verbatim_scope.py
+          python3 -B .github/scripts/test_create_attachment_native_proof_dir.py
+          python3 -B .github/scripts/test_public_native_evidence.py
+          python3 -B .github/scripts/test_public_attachment_native_evidence.py
+          python3 -B .github/scripts/test_public_native_build_env.py
+          LOCAL_ONLY
+          then echo 'PASS: guard-policy.'
+          else echo 'FAIL: guard-policy.' >&2; exit 1; fi
+      - name: Install signed Linux build dependencies locally
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then log_root="$(cygpath -u "$RUNNER_TEMP")"; fi
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-linux-dependencies.log" 2>&1 <<'LOCAL_ONLY'
+          set -euo pipefail
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          # Use the runner's existing signed Ubuntu package sources. A
+          # transient index failure must not silently leave stale indexes.
+          echo "Refreshing Linux build package indexes"
+          sudo apt-get "${apt_options[@]}" --error-on=any update
+          echo "Installing Linux build dependencies"
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" install -y --no-install-recommends build-essential pkg-config curl file libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxkbcommon-dev libdbus-1-dev libssl-dev patchelf
+          echo "Linux build dependencies installed"
+          LOCAL_ONLY
+          then echo 'PASS: linux-dependencies.'
+          else echo 'FAIL: linux-dependencies.' >&2; exit 1; fi
+      - name: Verify build environment locally
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then log_root="$(cygpath -u "$RUNNER_TEMP")"; fi
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-build-environment.log" 2>&1 <<'LOCAL_ONLY'
+          git rev-parse HEAD
+          rustc -vV
+          cargo --version
+          node --version
+          npm --version
+          LOCAL_ONLY
+          then echo 'PASS: build-environment.'
+          else echo 'FAIL: build-environment.' >&2; exit 1; fi
+      - name: Restore locked JavaScript dependencies locally
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then log_root="$(cygpath -u "$RUNNER_TEMP")"; fi
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-js-dependencies.log" 2>&1 <<'LOCAL_ONLY'
+          npm ci --ignore-scripts --no-audit --no-fund
+          LOCAL_ONLY
+          then echo 'PASS: js-dependencies.'
+          else echo 'FAIL: js-dependencies.' >&2; exit 1; fi
+      - name: Build unsigned exact package and Rust tests in one locked compilation phase
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then log_root="$(cygpath -u "$RUNNER_TEMP")"; fi
+          marker="$log_root/manus-attachment-package-compile-stage"
+          [[ ! -e "$marker" && ! -L "$marker" ]]
+          printf 'B\n' > "$marker"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-compile-package.log" 2>&1 <<'LOCAL_ONLY'
+          marker="$RUNNER_TEMP/manus-attachment-package-compile-stage"
+          if [[ "$RUNNER_OS" == Windows ]]; then marker="$(cygpath -u "$RUNNER_TEMP")/manus-attachment-package-compile-stage"; fi
+          printf 'A\n' > "$marker"
+          proof="$RUNNER_TEMP/manus-attachment-verbatim-package-proof"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            proof="$(cygpath -u "$RUNNER_TEMP")/manus-attachment-verbatim-package-proof"
+            native_proof="$(cygpath -w "$proof")"
+          fi
+          printf 'P\n' > "$marker"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -I -B -c 'import hashlib,subprocess,sys; oid="18ee82b0edf7554944f8288301479e9727a7eb7a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable Windows proof-directory helper identity.") if hashlib.sha256(src).hexdigest()!="6bcf29c42013447a9277186f67b5632234d6d1460f2410d620fe24c51427801c" else None; sys.argv=["reviewed-windows-proof-dir",*sys.argv[1:]]; exec(compile(src,"<immutable-reviewed-proof-directory>","exec"),{"__name__":"__main__"})' package "$native_proof"
+          else
+            mkdir -m 700 -- "$proof"
+          fi
+          printf 'C\n' > "$marker"
+          node -e 'const fs=require("node:fs"); fs.writeFileSync("ci-bundle.json", JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",linux:{deb:{depends:["libxdo3"]}},icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          printf 'G\n' > "$marker"
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; fi
+          printf 'T\n' > "$marker"
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles "$TARGET_BUNDLE" --config "$(pwd)/ci-bundle.json" -- --locked --message-format=json > "$proof/cargo-build.jsonl"
+          printf 'R\n' > "$marker"
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --bin manus-tauri --message-format=json > "$proof/cargo-test.jsonl"
+          case "$RUNNER_OS" in
+            Windows) triple=x86_64-pc-windows-msvc ;;
+            Linux) triple=x86_64-unknown-linux-gnu ;;
+            macOS) triple=aarch64-apple-darwin ;;
+            *) exit 1 ;;
+          esac
+          printf 'M\n' > "$marker"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform "$triple" > "$proof/cargo-metadata.json"
+          printf 'S\n' > "$marker"
+          LOCAL_ONLY
+          then echo 'PASS: locked compile-package and Rust tests.'
+          else
+            echo 'FAIL: locked compile-package or Rust tests.' >&2
+            stage=B
+            if [[ -f "$marker" && ! -L "$marker" && "$(wc -c < "$marker")" -eq 2 ]]; then IFS= read -r -n 1 stage < "$marker" || stage=B; fi
+            case "$stage" in
+              A) echo 'FAIL: attachment package stage canonical-proof-path.' >&2 ;;
+              P) echo 'FAIL: attachment package stage proof-directory.' >&2 ;;
+              C) echo 'FAIL: attachment package stage fixed-config.' >&2 ;;
+              G) echo 'FAIL: attachment package stage sanitized-source-guard.' >&2 ;;
+              T) echo 'FAIL: attachment package stage locked-tauri-build.' >&2 ;;
+              M) echo 'FAIL: attachment package stage locked-cargo-metadata.' >&2 ;;
+              R) echo 'FAIL: attachment package stage locked-rust-tests.' >&2 ;;
+              *) echo 'FAIL: attachment package stage sterile-child-bootstrap.' >&2 ;;
+            esac
+            exit 1
+          fi
+      - name: Verify actual compiled ACL and restore only exact generated documents
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","normalize","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","normalize","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; fi
+      - name: Verify and retain package only in disposable runner
+        id: package_verified
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then log_root="$(cygpath -u "$RUNNER_TEMP")"; fi
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-package-check.log" 2>&1 <<'LOCAL_ONLY'
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; fi
+          mkdir -p native-artifacts
+          case "$TARGET_BUNDLE" in
+            nsis)
+              test -s src-tauri/target/release/manus-tauri.exe
+              shopt -s nullglob
+              packs=(src-tauri/target/release/bundle/nsis/*.exe)
+              [[ ${#packs[@]} -eq 1 && -s "${packs[0]}" ]]
+              cp "${packs[0]}" native-artifacts/
+              ;;
+            app)
+              shopt -s nullglob
+              packs=(src-tauri/target/release/bundle/macos/*.app)
+              [[ ${#packs[@]} -eq 1 ]]
+              exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "${packs[0]}/Contents/Info.plist")
+              test -s "${packs[0]}/Contents/MacOS/$exe"
+              file "${packs[0]}/Contents/MacOS/$exe"
+              ditto -c -k --keepParent "${packs[0]}" native-artifacts/Manus-macos-arm64.zip
+              ;;
+            deb)
+              shopt -s nullglob
+              packs=(src-tauri/target/release/bundle/deb/*.deb)
+              [[ ${#packs[@]} -eq 1 && -s "${packs[0]}" ]]
+              dpkg-deb --info "${packs[0]}"
+              dpkg-deb --field "${packs[0]}" Depends | grep -Eq '(^|[ ,])libxdo3([ ,(]|$)'
+              test "$(dpkg-deb --field "${packs[0]}" Architecture)" = amd64
+              dpkg-deb --extract "${packs[0]}" "$RUNNER_TEMP/manus-deb"
+              bins=("$RUNNER_TEMP"/manus-deb/usr/bin/*)
+              [[ ${#bins[@]} -gt 0 ]]
+              file "${bins[@]}" | grep -F "ELF 64-bit"
+              cp "${packs[0]}" native-artifacts/
+              ;;
+            *) exit 1 ;;
+          esac
+          git rev-parse HEAD > native-artifacts/source-commit.txt
+          if [[ "$TARGET_BUNDLE" == app ]]; then
+            python3 -B -m unittest discover -s .github/scripts -p test_macos_package_check.py
+            python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+            python3 -B .github/scripts/macos_package_check.py --archive native-artifacts/Manus-macos-arm64.zip \
+              --config src-tauri/tauri.conf.json --source-stamp native-artifacts/source-commit.txt \
+              --expected-commit "$(git rev-parse HEAD)" --evidence native-smoke-evidence/macos-package.json
+            python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          fi
+          LOCAL_ONLY
+          then echo 'PASS: package-check.'
+          else echo 'FAIL: package-check.' >&2; exit 1; fi
+      - name: Seal exact retained local package bytes
+        id: retained_verified
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","seal-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","seal-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; fi
+      - name: Actual installed Linux core team note lookup HTML and exact text Qwen acceptance
+        if: runner.os == 'Linux'
+        timeout-minutes: 55
+        env:
+          MANUS_NATIVE_QWEN_TEAM: 'true'
+          MANUS_NATIVE_QWEN_NOTES: 'true'
+          MANUS_NATIVE_QWEN_LOOKUP: 'true'
+          MANUS_NATIVE_QWEN_HTML: 'true'
+          MANUS_NATIVE_QWEN_TEXT: 'true'
+        run: |
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          rc=0
+          env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_OS="$RUNNER_OS" RUNNER_TEMP="$RUNNER_TEMP" \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
+            MANUS_PUBLIC_OPEN_VERIFIED_SHA="$MANUS_PUBLIC_OPEN_VERIFIED_SHA" MANUS_PUBLIC_OPEN_VERIFIED_PR="$MANUS_PUBLIC_OPEN_VERIFIED_PR" \
+            MANUS_NATIVE_QWEN_TEAM=true MANUS_NATIVE_QWEN_NOTES=true MANUS_NATIVE_QWEN_LOOKUP=true MANUS_NATIVE_QWEN_HTML=true MANUS_NATIVE_QWEN_TEXT=true \
+            bash .github/scripts/linux-attachment-qwen-native.sh > "$RUNNER_TEMP/native-artifact-free-qwen.log" 2>&1 || rc=$?
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          projection_rc=0
+          env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" MANUS_PUBLIC_OPEN_VERIFIED_SHA="$MANUS_PUBLIC_OPEN_VERIFIED_SHA" MANUS_PUBLIC_OPEN_VERIFIED_PR="$MANUS_PUBLIC_OPEN_VERIFIED_PR" \
+            python3 -B .github/scripts/public_attachment_native_evidence.py qwen "$rc" || projection_rc=$?
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          exit "$projection_rc"
+      - name: Actual installed Linux independent local workflow without a model
+        if: ${{ !cancelled() && steps.package_verified.outcome == 'success' && steps.retained_verified.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          rc=0
+          env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_OS="$RUNNER_OS" RUNNER_TEMP="$RUNNER_TEMP" \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
+            MANUS_PUBLIC_OPEN_VERIFIED_SHA="$MANUS_PUBLIC_OPEN_VERIFIED_SHA" MANUS_PUBLIC_OPEN_VERIFIED_PR="$MANUS_PUBLIC_OPEN_VERIFIED_PR" \
+            bash .github/scripts/linux-workflow-native.sh > "$RUNNER_TEMP/native-artifact-free-workflow.log" 2>&1 || rc=$?
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          projection_rc=0
+          env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" MANUS_PUBLIC_OPEN_VERIFIED_SHA="$MANUS_PUBLIC_OPEN_VERIFIED_SHA" MANUS_PUBLIC_OPEN_VERIFIED_PR="$MANUS_PUBLIC_OPEN_VERIFIED_PR" \
+            python3 -B .github/scripts/public_attachment_native_evidence.py workflow "$rc" || projection_rc=$?
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          exit "$projection_rc"
+      - name: Actual installed Windows startup and OS captions through close
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $OutputEncoding = [System.Text.Encoding]::ASCII
+          try {
+            # Retain only OS/tool discovery and the already-verified synthetic
+            # event/receipt. No Actions runtime token, API key or provider secret
+            # is inherited by the native fixture or its app process.
+            $allowedEnvironment = @('PATH','PATHEXT','SystemRoot','WINDIR','ComSpec','TEMP','TMP','USERPROFILE','HOME','USERNAME','USERDOMAIN','LOCALAPPDATA','APPDATA','ProgramData','ProgramFiles','ProgramFiles(x86)','CommonProgramFiles','CommonProgramFiles(x86)','SystemDrive','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','NUMBER_OF_PROCESSORS','OS','SESSIONNAME','HOMEDRIVE','HOMEPATH','PUBLIC','ALLUSERSPROFILE','PSModulePath','GITHUB_ACTIONS','GITHUB_EVENT_NAME','GITHUB_REPOSITORY','GITHUB_EVENT_PATH','RUNNER_ENVIRONMENT','RUNNER_OS','RUNNER_TEMP','RUNNER_WORKSPACE','GITHUB_WORKSPACE','GITHUB_SHA','MANUS_PUBLIC_OPEN_VERIFIED_SHA','MANUS_PUBLIC_OPEN_VERIFIED_PR','EXPECTED_SHA','PR_NUMBER')
+            foreach ($entry in @(Get-ChildItem Env:)) {
+              if ($entry.Name -notin $allowedEnvironment) { Remove-Item -LiteralPath ('Env:'+$entry.Name) }
+            }
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Artifact-free native helper source verification refused.' }
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Exact normalized package identity refused.' }
+            $privateOut = Join-Path $env:RUNNER_TEMP 'native-artifact-free-startup.out'
+            $privateErr = Join-Path $env:RUNNER_TEMP 'native-artifact-free-startup.err'
+            $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-File','.github/scripts/windows-startup.ps1') -NoNewWindow -Wait -PassThru -RedirectStandardOutput $privateOut -RedirectStandardError $privateErr
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Artifact-free native helper source verification refused.' }
+            & python -B .github/scripts/public_attachment_native_evidence.py windows-startup $child.ExitCode
+            $projectionExit = $LASTEXITCODE
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Artifact-free native helper source verification refused.' }
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Exact normalized package identity refused.' }
+            exit $projectionExit
+          } catch {
+            Write-Host 'FAIL: native startup fixture launch or projection.'
+            exit 1
+          }
+      - name: Verify Apple Silicon package proof only, not a runtime launch
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh <<'VERIFY_MAC'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          projection_rc=0
+          python3 -B .github/scripts/public_attachment_native_evidence.py mac-package 0 || projection_rc=$?
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          exit "$projection_rc"
+          VERIFY_MAC
+
+      - name: Verify normalized and retained package identities after local checks
+        if: ${{ !cancelled() && steps.retained_verified.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; fi
+
+  vault:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    name: Local-only native Windows credential acceptance
+    permissions:
+      contents: read
+    runs-on: windows-2022
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      EXPECTED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      PR_NUMBER: ${{ needs.scope.outputs.verified_pr }}
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact opened receipt and actual checkout
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify","--pristine"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify","--pristine"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, no cache requested
+        with:
+          node-version: '24'
+      - name: Build unsigned vault fixture package only on runner
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then log_root="$(cygpath -u "$RUNNER_TEMP")"; fi
+          marker="$log_root/manus-attachment-vault-compile-stage"
+          [[ ! -e "$marker" && ! -L "$marker" ]]
+          printf 'B\n' > "$marker"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-vault-package.log" 2>&1 <<'LOCAL_ONLY'
+          marker="$RUNNER_TEMP/manus-attachment-vault-compile-stage"
+          if [[ "$RUNNER_OS" == Windows ]]; then marker="$(cygpath -u "$RUNNER_TEMP")/manus-attachment-vault-compile-stage"; fi
+          set -euo pipefail
+          printf 'H\n' > "$marker"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          printf 'N\n' > "$marker"
+          npm ci --ignore-scripts --no-audit --no-fund
+          printf 'A\n' > "$marker"
+          proof="$RUNNER_TEMP/manus-attachment-verbatim-vault-proof"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            proof="$(cygpath -u "$RUNNER_TEMP")/manus-attachment-verbatim-vault-proof"
+            native_proof="$(cygpath -w "$proof")"
+          fi
+          printf 'P\n' > "$marker"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -I -B -c 'import hashlib,subprocess,sys; oid="18ee82b0edf7554944f8288301479e9727a7eb7a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable Windows proof-directory helper identity.") if hashlib.sha256(src).hexdigest()!="6bcf29c42013447a9277186f67b5632234d6d1460f2410d620fe24c51427801c" else None; sys.argv=["reviewed-windows-proof-dir",*sys.argv[1:]]; exec(compile(src,"<immutable-reviewed-proof-directory>","exec"),{"__name__":"__main__"})' vault "$native_proof"
+          else
+            mkdir -m 700 -- "$proof"
+          fi
+          printf 'C\n' > "$marker"
+          node -e 'const fs=require("node:fs");fs.writeFileSync("ci-vault-bundle.json", JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          printf 'G\n' > "$marker"
+          python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          printf 'T\n' > "$marker"
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles nsis --config "$(pwd)/ci-vault-bundle.json" -- --locked --message-format=json > "$proof/cargo-build.jsonl"
+          printf 'M\n' > "$marker"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform x86_64-pc-windows-msvc > "$proof/cargo-metadata.json"
+          printf 'S\n' > "$marker"
+          LOCAL_ONLY
+          then echo 'PASS: vault-package.'
+          else
+            echo 'FAIL: vault-package.' >&2
+            stage=B
+            if [[ -f "$marker" && ! -L "$marker" && "$(wc -c < "$marker")" -eq 2 ]]; then IFS= read -r -n 1 stage < "$marker" || stage=B; fi
+            case "$stage" in
+              A) echo 'FAIL: attachment vault stage canonical-proof-path.' >&2 ;;
+              P) echo 'FAIL: attachment vault stage proof-directory.' >&2 ;;
+              C) echo 'FAIL: attachment vault stage fixed-config.' >&2 ;;
+              G) echo 'FAIL: attachment vault stage sanitized-source-guard.' >&2 ;;
+              T) echo 'FAIL: attachment vault stage locked-tauri-build.' >&2 ;;
+              M) echo 'FAIL: attachment vault stage locked-cargo-metadata.' >&2 ;;
+              H) echo 'FAIL: attachment vault stage exact-source-head.' >&2 ;;
+              N) echo 'FAIL: attachment vault stage locked-js-dependencies.' >&2 ;;
+              *) echo 'FAIL: attachment vault stage sterile-child-bootstrap.' >&2 ;;
+            esac
+            exit 1
+          fi
+      - name: Verify compiled vault ACL and restore only exact generated documents
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","normalize","vault"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","normalize","vault"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; fi
+      - name: Actual Windows credential save, fresh process and delete using synthetic slot
+        timeout-minutes: 8
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $OutputEncoding = [System.Text.Encoding]::ASCII
+          try {
+            # Retain only OS/tool discovery and the already-verified synthetic
+            # event/receipt. No Actions runtime token, API key or provider secret
+            # is inherited by the native fixture or its app process.
+            $allowedEnvironment = @('PATH','PATHEXT','SystemRoot','WINDIR','ComSpec','TEMP','TMP','USERPROFILE','HOME','USERNAME','USERDOMAIN','LOCALAPPDATA','APPDATA','ProgramData','ProgramFiles','ProgramFiles(x86)','CommonProgramFiles','CommonProgramFiles(x86)','SystemDrive','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','NUMBER_OF_PROCESSORS','OS','SESSIONNAME','HOMEDRIVE','HOMEPATH','PUBLIC','ALLUSERSPROFILE','PSModulePath','GITHUB_ACTIONS','GITHUB_EVENT_NAME','GITHUB_REPOSITORY','GITHUB_EVENT_PATH','RUNNER_ENVIRONMENT','RUNNER_OS','RUNNER_TEMP','RUNNER_WORKSPACE','GITHUB_WORKSPACE','GITHUB_SHA','MANUS_PUBLIC_OPEN_VERIFIED_SHA','MANUS_PUBLIC_OPEN_VERIFIED_PR','EXPECTED_SHA','PR_NUMBER')
+            foreach ($entry in @(Get-ChildItem Env:)) {
+              if ($entry.Name -notin $allowedEnvironment) { Remove-Item -LiteralPath ('Env:'+$entry.Name) }
+            }
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Artifact-free native helper source verification refused.' }
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify","vault"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Exact normalized vault package identity refused.' }
+            $privateOut = Join-Path $env:RUNNER_TEMP 'native-artifact-free-vault.out'
+            $privateErr = Join-Path $env:RUNNER_TEMP 'native-artifact-free-vault.err'
+            $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-File','.github/scripts/windows-attachment-vault-smoke.ps1') -NoNewWindow -Wait -PassThru -RedirectStandardOutput $privateOut -RedirectStandardError $privateErr
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Artifact-free native helper source verification refused.' }
+            & python -B .github/scripts/public_attachment_native_evidence.py vault $child.ExitCode
+            $projectionExit = $LASTEXITCODE
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Artifact-free native helper source verification refused.' }
+            $immutablePython = @'
+          import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify","vault"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})
+          '@
+            $immutablePython | & python -I -B -
+            if ($LASTEXITCODE -ne 0) { throw 'Exact normalized vault package identity refused.' }
+            exit $projectionExit
+          } catch {
+            Write-Host 'FAIL: native vault fixture launch or projection.'
+            exit 1
+          }
+      - name: Verify exact normalized vault package after local checks
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify","vault"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify","vault"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then python -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; else python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'; fi
+
+  offline-regressions:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    name: Local-only unit and generated stream regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact opened receipt and actual checkout
+        run: |
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify","--pristine"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, no cache requested
+        with:
+          node-version: '24'
+      - name: Execute exact regressions-2 locally
+        run: |
+          set -euo pipefail
+          if env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=true bash -euo pipefail > "$RUNNER_TEMP/native-artifact-free-regressions-2.log" 2>&1 <<'LOCAL_ONLY'
+          npm ci --ignore-scripts --no-audit --no-fund
+          LOCAL_ONLY
+          then echo 'PASS: regressions-2.'
+          else echo 'FAIL: regressions-2.' >&2; exit 1; fi
+      - name: Execute exact regressions-3 locally
+        run: |
+          set -euo pipefail
+          if env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=true bash -euo pipefail > "$RUNNER_TEMP/native-artifact-free-regressions-3.log" 2>&1 <<'LOCAL_ONLY'
+          npm run lint
+          LOCAL_ONLY
+          then echo 'PASS: regressions-3.'
+          else echo 'FAIL: regressions-3.' >&2; exit 1; fi
+      - name: Execute exact regressions-4 locally
+        run: |
+          set -euo pipefail
+          if env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=true MANUS_STREAM_CAMPAIGN=1 bash -euo pipefail > "$RUNNER_TEMP/native-artifact-free-regressions-4.log" 2>&1 <<'LOCAL_ONLY'
+          npm exec -- vitest run
+          LOCAL_ONLY
+          then echo 'PASS: regressions-4.'
+          else echo 'FAIL: regressions-4.' >&2; exit 1; fi
+
+  offline-browser-smoke:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    name: Local-only Chromium regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact opened receipt and actual checkout
+        run: |
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="b6168da87b640fed8df12eaba9c87f15ece10697"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="ad210e0a3856a1a639a15c31d7aa01c059bddf8e23eba0046dd3331b44da8a90" else None; sys.argv=["reviewed-attachment-guard","--verify","--pristine"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, no cache requested
+        with:
+          node-version: '24'
+      - name: Execute exact browser-smoke-2 locally
+        run: |
+          set -euo pipefail
+          if env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=true bash -euo pipefail > "$RUNNER_TEMP/native-artifact-free-browser-smoke-2.log" 2>&1 <<'LOCAL_ONLY'
+          npm ci --ignore-scripts --no-audit --no-fund
+          LOCAL_ONLY
+          then echo 'PASS: browser-smoke-2.'
+          else echo 'FAIL: browser-smoke-2.' >&2; exit 1; fi
+      - name: Execute exact browser-smoke-3 locally
+        run: |
+          set -euo pipefail
+          if env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=true bash -euo pipefail > "$RUNNER_TEMP/native-artifact-free-browser-smoke-3.log" 2>&1 <<'LOCAL_ONLY'
+          npm exec -- playwright install --with-deps chromium
+          LOCAL_ONLY
+          then echo 'PASS: browser-smoke-3.'
+          else echo 'FAIL: browser-smoke-3.' >&2; exit 1; fi
+      - name: Execute exact browser-smoke-4 locally
+        run: |
+          set -euo pipefail
+          if env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=true MANUS_TEST_BASE_URL=http://127.0.0.1:3000 bash -euo pipefail > "$RUNNER_TEMP/native-artifact-free-browser-smoke-4.log" 2>&1 <<'LOCAL_ONLY'
+          npm exec -- playwright test --project=chromium --reporter=line --retries=0 tests/e2e/composer-tool-loop.spec.ts tests/e2e/permission-prompt.spec.ts tests/e2e/native-window-chrome.spec.ts tests/e2e/header-popovers.spec.ts tests/e2e/busy-workspace-viewport.spec.ts tests/e2e/model-setup.spec.ts tests/e2e/onboarding.spec.ts tests/e2e/composer-attachment-state.spec.ts tests/e2e/attachment-picker-scope.spec.ts tests/e2e/composer-draft-owner.spec.ts tests/e2e/workspace-folder.spec.ts tests/e2e/workspace-output.spec.ts tests/e2e/window-preview.spec.ts tests/e2e/session-context.spec.ts tests/e2e/attachment-read.spec.ts tests/e2e/workflow-draft.spec.ts tests/e2e/workflow-transfer.spec.ts tests/e2e/sidebar-export.spec.ts tests/e2e/session-delete.spec.ts tests/e2e/recorded-metrics.spec.ts tests/e2e/workflow-run.spec.ts tests/e2e/session-labels.spec.ts tests/e2e/session-folders.spec.ts tests/e2e/transcript-archive.spec.ts tests/e2e/browser-references.spec.ts tests/e2e/memory-notes.spec.ts tests/e2e/local-note-lookup.spec.ts tests/e2e/local-mcp.spec.ts tests/e2e/manual-mcp.spec.ts tests/e2e/about-updates.spec.ts tests/e2e/local-voice.spec.ts tests/e2e/default-tool-catalog.spec.ts tests/e2e/text-digest.spec.ts tests/e2e/flat-json-schema.spec.ts tests/e2e/workspace-lines.spec.ts tests/e2e/plugin-inventory.spec.ts tests/e2e/app-shortcuts.spec.ts tests/e2e/literal-settings-search.spec.ts tests/e2e/general-settings.spec.ts tests/e2e/privacy-settings.spec.ts tests/e2e/credential-vault.spec.ts tests/e2e/audit-presentation.spec.ts tests/e2e/run-session-scope.spec.ts tests/e2e/markdown-output.spec.ts tests/e2e/configured-primary-model.spec.ts tests/e2e/file-tools.spec.ts tests/e2e/legacy-ui-contracts.spec.ts
+          LOCAL_ONLY
+          then echo 'PASS: browser-smoke-4.'
+          else echo 'FAIL: browser-smoke-4.' >&2; exit 1; fi
+
+  final-current:
+    needs: [scope, package, vault, offline-regressions, offline-browser-smoke]
+    if: needs.scope.result == 'success' && needs.package.result == 'success' && needs.vault.result == 'success' && needs.offline-regressions.result == 'success' && needs.offline-browser-smoke.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Refuse moved base, replaced head or closed draft after all native checks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public base lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-sprint-native-attachment-verbatim-20261225-177979-followup-v10" > "$work/head.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public literal head lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-sprint-native-attachment-verbatim-20261225-177979-followup-v10" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public literal head refused.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "1779792e3542e52241fae2346c91f6611c25f249"' "$work/base.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public main base refused.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "1779792e3542e52241fae2346c91f6611c25f249" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-sprint-native-attachment-verbatim-20261225-177979-followup-v10" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          echo 'PASS: exact public opened draft and read-only current head check.'
