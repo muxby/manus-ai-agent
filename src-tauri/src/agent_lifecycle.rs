@@ -88,3 +88,9 @@ mod tests {
         assert!(gate.finish("one").is_none());
     }
 }
+
+// Private admission is intentionally a test-only native policy experiment.
+// No private command, producer, or reservation is compiled into the app.
+#[cfg(test)]
+#[path = "private_run_admission_proof.rs"]
+mod private_run_admission_proof;

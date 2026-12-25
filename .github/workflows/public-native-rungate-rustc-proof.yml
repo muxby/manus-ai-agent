@@ -1,0 +1,206 @@
+name: Artifact-free preinstalled Rust native RunGate policy proof
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions: {}
+concurrency:
+  group: native-rungate-rustc-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.actor == 'muxby' && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.repository.owner.login == 'muxby' && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.pull_request.state == 'open' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.base.sha == 'a683f75668634eeb98de5d3cd8689a43c38f95d2' && github.event.pull_request.head.ref == 'manus-native-rungate-rustc-proof-a683-20261225-v1' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.repo.owner.login == 'muxby' && github.event.pull_request.base.repo.owner.login == 'muxby' && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.current.outputs.head }}
+      pr: ${{ steps.current.outputs.pr }}
+    steps:
+      - name: Exact owner-open current draft and reviewed path admission
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_EVENT_NAME" == pull_request && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/rungate-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/$GITHUB_REPOSITORY/pulls/$EXPECTED_PR" > "$work/pr.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/ref/heads/main" > "$work/base.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/ref/heads/manus-native-rungate-rustc-proof-a683-20261225-v1" > "$work/head.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/commits/$EXPECTED_SHA" > "$work/commit.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/pulls/$EXPECTED_PR/files?per_page=10" > "$work/files.json" 2>"$work/api.err"; then
+            echo 'FAIL: native RunGate exact read-only scope lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson pr "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.number==$pr and (.number|type=="number" and .>0 and .==floor) and .state=="open" and .draft==true and .user.login=="muxby" and .base.ref=="main" and .base.sha=="a683f75668634eeb98de5d3cd8689a43c38f95d2" and .head.ref=="manus-native-rungate-rustc-proof-a683-20261225-v1" and .head.sha==$sha and (.base.repo|repo) and (.head.repo|repo));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|repo) and (.pull_request|exact)) and exact
+          ' "$work/pr.json" >/dev/null 2>"$work/verify.err" ||
+          ! jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="a683f75668634eeb98de5d3cd8689a43c38f95d2"' "$work/base.json" >/dev/null 2>&1 ||
+          ! jq -e --arg sha "$EXPECTED_SHA" '.ref=="refs/heads/manus-native-rungate-rustc-proof-a683-20261225-v1" and .object.type=="commit" and .object.sha==$sha' "$work/head.json" >/dev/null 2>&1 ||
+          ! jq -e --arg sha "$EXPECTED_SHA" '.sha==$sha and (.parents|type=="array" and length==1) and .parents[0].sha=="a683f75668634eeb98de5d3cd8689a43c38f95d2"' "$work/commit.json" >/dev/null 2>&1 ||
+          ! jq -e 'type=="array" and length==6 and ([.[]|{filename,status}]|sort_by(.filename)) == ([
+            {filename:".github/scripts/native_rungate_rustc_gate.py",status:"added"},
+            {filename:".github/scripts/test_native_rungate_rustc_gate.py",status:"added"},
+            {filename:".github/workflows/offline-regression.yml",status:"modified"},
+            {filename:".github/workflows/public-native-rungate-rustc-proof.yml",status:"added"},
+            {filename:"src-tauri/src/agent_lifecycle.rs",status:"modified"},
+            {filename:"src-tauri/src/private_run_admission_proof.rs",status:"added"}
+          ]|sort_by(.filename))' "$work/files.json" >/dev/null 2>&1; then
+            echo 'FAIL: native RunGate exact owned draft/current refs/sole parent/path scope refused.' >&2; exit 1
+          fi
+          printf 'head=%s\npr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: native RunGate exact public owner opening and current scoped head.'
+  proof:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.head == github.event.pull_request.head.sha && needs.scope.outputs.pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.scope.outputs.head }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Actual isolated preinstalled rustc test binary, std-only source, no app or IPC
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.scope.outputs.head }}
+          EXPECTED_PR: ${{ needs.scope.outputs.pr }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/rungate-rustc.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 "$work/home" "$work/tmp"
+          clean=(env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_ACTOR="$GITHUB_ACTOR" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_OS="$RUNNER_OS" RUNNER_TEMP="$RUNNER_TEMP")
+          guard=(/usr/bin/python3 -I -B -c 'import hashlib,subprocess,sys; oid,digest=sys.argv[1:3]; raw=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit(1) if hashlib.sha256(raw).hexdigest()!=digest else None; sys.argv=["reviewed-rungate-proof",*sys.argv[3:]]; exec(compile(raw,"<immutable-rungate-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})' '205ecd49f73c2db5267069b7d1eed8494ec0ceb6' '79cc2ccaf82c35270f0a1e503367eab0923486aff59875aeb1e3a012f2ff45e2')
+          stage(){ printf '%s\n' "$1" > "$work/stage"; }
+          set +e
+          (
+            set -euo pipefail
+            stage source-policy
+            "${clean[@]}" "${guard[@]}" stage --head "$EXPECTED_SHA" --pr "$EXPECTED_PR" --work "$work"
+            "${clean[@]}" /usr/bin/python3 -I -B .github/scripts/test_native_rungate_rustc_gate.py
+            stage preinstalled-rustc
+            # Do NOT run a rustup proxy, install action, cargo or dependency fetch.
+            # Use a preinstalled actual stable toolchain executable or fail closed.
+            rust_home="${RUSTUP_HOME:-$HOME/.rustup}"
+            toolchain="$(realpath -e "$rust_home/toolchains/stable-x86_64-unknown-linux-gnu")"
+            rustc="$toolchain/bin/rustc"
+            [[ -d "$toolchain" && -f "$rustc" && ! -L "$rustc" && -x "$rustc" && "$(realpath -e "$rustc")" == "$rustc" ]]
+            [[ "$(id -u)" != 0 && "$(id -g)" != 0 ]]
+            stage namespace-entry
+            printf 'namespace-entry\n' > "$work/namespace"
+            cat > "$work/run-private.sh" <<'RUN_PRIVATE'
+            set -euo pipefail
+            umask 077
+            ulimit -c 0
+            work="$1"; compiler="$2"; toolchain="$3"; uid="$4"; gid="$5"
+            [[ "$(id -u)" == "$uid" && "$(id -g)" == "$gid" && "$uid" != 0 && "$gid" != 0 ]]
+            [[ "$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status)" == 1 ]]
+            for key in CapInh CapPrm CapEff CapBnd CapAmb; do
+              value="$(awk -v key="$key:" '$1==key {print $2}' /proc/self/status)"
+              [[ "$value" =~ ^0+$ ]]
+            done
+            [[ "$(awk -F: 'NR>2 {gsub(/[[:space:]]/,"",$1); print $1}' /proc/self/net/dev)" == lo ]]
+            [[ -f "$work/namespace" && ! -L "$work/namespace" ]]
+            printf 'privilege-dropped\n' > "$work/namespace"
+            printf 'compiler-identity\n' > "$work/stage"
+            "$compiler" --version > "$work/version.txt" 2> "$work/version.err"
+            "$compiler" --print sysroot > "$work/sysroot.txt" 2> "$work/sysroot.err"
+            [[ "$(cat "$work/sysroot.txt")" == "$toolchain" ]]
+            printf 'direct-preinstalled-rustc\n' > "$work/compiler"
+            printf 'compile-std-test\n' > "$work/stage"
+            cd "$work/source"
+            timeout --kill-after=5s 90s "$compiler" --edition=2021 --crate-name manus_native_rungate_proof --test agent_lifecycle.rs -o "$work/rungate-proof" > "$work/compile.out" 2> "$work/compile.err"
+            [[ -f "$work/rungate-proof" && ! -L "$work/rungate-proof" && -x "$work/rungate-proof" ]]
+            sha256sum "$work/rungate-proof" | cut -d' ' -f1 > "$work/binary.sha256"
+            printf 'list-exact-tests\n' > "$work/stage"
+            timeout --kill-after=5s 30s "$work/rungate-proof" --list --color never > "$work/list.txt" 2> "$work/list.err"
+            printf 'run-exact-tests\n' > "$work/stage"
+            timeout --kill-after=5s 90s "$work/rungate-proof" --test-threads=1 --format=pretty --color never > "$work/run.txt" 2> "$work/run.err"
+            [[ "$(sha256sum "$work/rungate-proof" | cut -d' ' -f1)" == "$(cat "$work/binary.sha256")" ]]
+            printf 'complete\n' > "$work/complete"
+          RUN_PRIVATE
+            sudo env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin unshare --net --fork /bin/bash --noprofile --norc -c '
+              set -euo pipefail
+              uid="$1";gid="$2";work="$3";compiler="$4";toolchain="$5"
+              printf "namespace-entered\n" > "$work/namespace"
+              [[ "$(awk -F: '"'"'NR>2 {gsub(/[[:space:]]/,"",$1); print $1}'"'"' /proc/self/net/dev)" == lo ]]
+              printf "namespace-loopback\n" > "$work/namespace"
+              exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- /usr/bin/env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 RUST_BACKTRACE=0 /bin/bash --noprofile --norc "$work/run-private.sh" "$work" "$compiler" "$toolchain" "$uid" "$gid"
+            ' _ "$(id -u)" "$(id -g)" "$work" "$rustc" "$toolchain"
+            stage strict-receipt
+            "${clean[@]}" "${guard[@]}" receipt --head "$EXPECTED_SHA" --pr "$EXPECTED_PR" --work "$work" > "$work/receipt.json"
+            [[ -s "$work/receipt.json" ]]
+          ) > "$work/private-run.log" 2>&1
+          status=$?
+          set -e
+          if [[ "$status" == 0 ]]; then
+            cat "$work/receipt.json"
+          else
+            fixed="$(head -c 128 "$work/stage" 2>/dev/null || true)"
+            case "$fixed" in
+              source-policy|preinstalled-rustc|namespace-entry|compiler-identity|compile-std-test|list-exact-tests|run-exact-tests|strict-receipt) ;;
+              *) fixed=preflight ;;
+            esac
+            printf 'FAIL: native RunGate std-only proof stage %s.\n' "$fixed" >&2; exit 1
+          fi
+  final-current:
+    needs: [scope, proof]
+    if: needs.scope.result == 'success' && needs.proof.result == 'success' && needs.scope.outputs.head == github.event.pull_request.head.sha && needs.scope.outputs.pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Final current owned draft and passed exact native policy proof only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ needs.scope.outputs.head }}
+          EXPECTED_PR: ${{ needs.scope.outputs.pr }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_EVENT_NAME" == pull_request && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/rungate-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/$GITHUB_REPOSITORY/pulls/$EXPECTED_PR" > "$work/pr.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/ref/heads/main" > "$work/base.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/ref/heads/manus-native-rungate-rustc-proof-a683-20261225-v1" > "$work/head.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/commits/$EXPECTED_SHA" > "$work/commit.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/pulls/$EXPECTED_PR/files?per_page=10" > "$work/files.json" 2>"$work/api.err"; then
+            echo 'FAIL: native RunGate exact read-only scope lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson pr "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.number==$pr and (.number|type=="number" and .>0 and .==floor) and .state=="open" and .draft==true and .user.login=="muxby" and .base.ref=="main" and .base.sha=="a683f75668634eeb98de5d3cd8689a43c38f95d2" and .head.ref=="manus-native-rungate-rustc-proof-a683-20261225-v1" and .head.sha==$sha and (.base.repo|repo) and (.head.repo|repo));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|repo) and (.pull_request|exact)) and exact
+          ' "$work/pr.json" >/dev/null 2>"$work/verify.err" ||
+          ! jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="a683f75668634eeb98de5d3cd8689a43c38f95d2"' "$work/base.json" >/dev/null 2>&1 ||
+          ! jq -e --arg sha "$EXPECTED_SHA" '.ref=="refs/heads/manus-native-rungate-rustc-proof-a683-20261225-v1" and .object.type=="commit" and .object.sha==$sha' "$work/head.json" >/dev/null 2>&1 ||
+          ! jq -e --arg sha "$EXPECTED_SHA" '.sha==$sha and (.parents|type=="array" and length==1) and .parents[0].sha=="a683f75668634eeb98de5d3cd8689a43c38f95d2"' "$work/commit.json" >/dev/null 2>&1 ||
+          ! jq -e 'type=="array" and length==6 and ([.[]|{filename,status}]|sort_by(.filename)) == ([
+            {filename:".github/scripts/native_rungate_rustc_gate.py",status:"added"},
+            {filename:".github/scripts/test_native_rungate_rustc_gate.py",status:"added"},
+            {filename:".github/workflows/offline-regression.yml",status:"modified"},
+            {filename:".github/workflows/public-native-rungate-rustc-proof.yml",status:"added"},
+            {filename:"src-tauri/src/agent_lifecycle.rs",status:"modified"},
+            {filename:"src-tauri/src/private_run_admission_proof.rs",status:"added"}
+          ]|sort_by(.filename))' "$work/files.json" >/dev/null 2>&1; then
+            echo 'FAIL: native RunGate exact owned draft/current refs/sole parent/path scope refused.' >&2; exit 1
+          fi
+          echo 'PASS: native RunGate exact public current head and actual std-only test binary proof.'
