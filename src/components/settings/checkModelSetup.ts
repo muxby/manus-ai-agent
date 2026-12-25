@@ -1,4 +1,5 @@
 import { resolveCloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint';
+import type { CredentialActivity, KeyPresence } from '../../store/useSettingsStore';
 
 export interface ModelSetupEndpoint {
   bound?:unknown;
@@ -43,4 +44,30 @@ export async function checkModelSetup(
   } catch {
     return { ready: false, message: 'Could not check local credential storage. The provider was not contacted.' };
   }
+}
+
+/** A local configuration check is a receipt for the exact provider's
+ * in-memory presence observation and mutation state. Never reuse a green
+ * receipt after a save, delete, or status refresh (including failures). */
+export type ModelSetupScope = Readonly<{
+  presence:KeyPresence|undefined;
+  activity:CredentialActivity|undefined;
+}>;
+export function sameModelSetupScope(a:ModelSetupScope,b:ModelSetupScope):boolean {
+  return a.presence===b.presence && a.activity===b.activity;
+}
+
+type CheckTicket = Readonly<{scope:ModelSetupScope}>;
+export class ModelSetupCheckOwner {
+  private ticket?:CheckTicket;
+  begin(scope:ModelSetupScope,live:ModelSetupScope):CheckTicket|undefined {
+    if(!sameModelSetupScope(scope,live)||live.activity?.pending||
+        (this.ticket&&sameModelSetupScope(this.ticket.scope,live)))return;
+    return this.ticket={scope};
+  }
+  owns(ticket:CheckTicket,live:ModelSetupScope):boolean {
+    return this.ticket===ticket && !live.activity?.pending && sameModelSetupScope(ticket.scope,live);
+  }
+  finish(ticket:CheckTicket){if(this.ticket===ticket)this.ticket=undefined;}
+  cancel(){this.ticket=undefined;}
 }

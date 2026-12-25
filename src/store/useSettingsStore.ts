@@ -10,11 +10,24 @@ import { secretManager } from '../secrets/SecretManager';
 import { ResolvedModelConfig } from '../providers/ProviderRegistry';
 
 // API key presence metadata — never stores the secret value in the store
-type KeyPresence = {
+export type KeyPresence = {
   saved: boolean;
   unavailable?: boolean;
   lastUpdated?: number;
 };
+
+// Unique, nonpersisted metadata objects invalidate a local check when an
+// explicit keychain change starts or ends (including a failed change).
+export type CredentialActivity = Readonly<{pending:number}>;
+export const useCredentialActivityStore=create<{byProvider:ReadonlyMap<string,CredentialActivity>}>(()=>({byProvider:new Map()}));
+function credentialActivityChange(provider:string,delta:1|-1) {
+  // Unknown/unsupported names still go through the existing vault
+  // validation, but cannot create activity entries for arbitrary keys.
+  if(!secretManager.getMapping(provider))return;
+  useCredentialActivityStore.setState(state=>({byProvider:new Map(state.byProvider).set(provider,{
+    pending:Math.max(0,(state.byProvider.get(provider)?.pending??0)+delta),
+  })}));
+}
 
 interface SettingsState {
   onboarding_complete: boolean;
@@ -64,11 +77,12 @@ export const useSettingsStore = create<SettingsState>()(
 
       /** Probe each vault key on startup; update presence metadata. */
       loadApiKeys: async () => {
-        const before = _get().apiKeys;
+        const before = _get().apiKeys, beforeChanges=useCredentialActivityStore.getState().byProvider;
         const presence: Record<string, KeyPresence> = {};
         const providers = providerRegistry.getAllProviders();
         await Promise.all(
           providers.map(async (provider) => {
+            if (beforeChanges.get(provider.id)?.pending) return;
             try {
               const hasSecret = await secretManager.hasSecret(provider.id);
               presence[provider.id] = { saved: hasSecret };
@@ -80,7 +94,10 @@ export const useSettingsStore = create<SettingsState>()(
         set(state => {
           const current = { ...state.apiKeys };
           for (const [id, status] of Object.entries(presence)) {
-            if (current[id] === before[id]) current[id] = status;
+            // Do not publish a presence answer across a keychain mutation,
+            // even if that mutation has not yet updated the presence record.
+            if (current[id] === before[id] &&
+                useCredentialActivityStore.getState().byProvider.get(id) === beforeChanges.get(id)) current[id] = status;
           }
           return { apiKeys: current };
         });
@@ -88,21 +105,31 @@ export const useSettingsStore = create<SettingsState>()(
 
       /** Store value in secret manager; update presence. */
       setApiKey: async (provider, value) => {
-        await secretManager.setSecret(provider, value);
-        set((state) => ({
-          apiKeys: {
-            ...state.apiKeys,
-            [provider]: { saved: true, lastUpdated: Date.now() },
-          },
-        }));
+        credentialActivityChange(provider,1);
+        try {
+          await secretManager.setSecret(provider, value);
+          set((state) => ({
+            apiKeys: {
+              ...state.apiKeys,
+              [provider]: { saved: true, lastUpdated: Date.now() },
+            },
+          }));
+        } finally {
+          credentialActivityChange(provider,-1);
+        }
       },
 
       /** Remove from secret manager; update presence. */
       deleteApiKey: async (provider) => {
-        await secretManager.deleteSecret(provider);
-        set((state) => {
-          return { apiKeys: { ...state.apiKeys, [provider]: { saved: false } } };
-        });
+        credentialActivityChange(provider,1);
+        try {
+          await secretManager.deleteSecret(provider);
+          set((state) => {
+            return { apiKeys: { ...state.apiKeys, [provider]: { saved: false } } };
+          });
+        } finally {
+          credentialActivityChange(provider,-1);
+        }
       },
 
       // ── Model Config ─────────────────────────────────────────────────

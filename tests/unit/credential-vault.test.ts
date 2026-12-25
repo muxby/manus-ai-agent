@@ -12,8 +12,8 @@ async function setup(backend='os-keychain', desktop=true) {
   vi.stubGlobal('window',{localStorage:storage,location:{protocol:'tauri:',hostname:'localhost',port:''}});
   native.isTauri.mockReturnValue(desktop);
   const {secretManager:secrets} = await import('../../src/secrets/SecretManager');
-  const {useSettingsStore:store} = await import('../../src/store/useSettingsStore');
-  return {secrets,store,values};
+  const {useSettingsStore:store,useCredentialActivityStore:activity} = await import('../../src/store/useSettingsStore');
+  return {secrets,store,activity,values};
 }
 beforeEach(()=>{native.invoke.mockReset();});
 afterEach(()=>{vi.unstubAllGlobals();});
@@ -96,4 +96,61 @@ it('does not store an accidental secret property in model preferences or trust c
   store.getState().setModelConfig({provider:'openai',apiKey:sample});
   expect(store.getState().modelConfig).not.toHaveProperty('apiKey');
   expect(values.get('ai-agent-settings')).not.toContain(sample);
+});
+
+
+it('does not publish an earlier presence lookup across a pending or failed same-provider delete',async()=>{
+  const {store,activity,values}=await setup();
+  native.invoke.mockResolvedValueOnce(undefined); await store.getState().setApiKey('openai',sample);
+  const original=store.getState().apiKeys.openai;
+  const priorActivity=activity.getState().byProvider.get('openai');
+  const beforeStorage=values.get('ai-agent-settings');
+  let resolveHas!:(saved:boolean)=>void;
+  let rejectDelete!:(error:unknown)=>void;
+  native.invoke.mockImplementation(async(command,args)=>{
+    if(command==='vault_has')return args.provider==='openai'?new Promise<boolean>(resolve=>{resolveHas=resolve;}):args.provider==='anthropic';
+    if(command==='vault_delete')return new Promise<void>((_,reject)=>{rejectDelete=reject;});
+    throw Error('Unexpected native request');
+  });
+  const scan=store.getState().loadApiKeys();
+  const deletion=store.getState().deleteApiKey('openai');
+  const pending=activity.getState().byProvider.get('openai');
+  expect(pending).not.toBe(priorActivity);
+  expect(pending?.pending).toBe(1);
+  expect(values.get('ai-agent-settings')).toBe(beforeStorage); // transient activity makes no storage write
+  resolveHas(false); await scan;
+  expect(store.getState().apiKeys.openai).toBe(original);
+  expect(store.getState().apiKeys.anthropic).toEqual({saved:true});
+  native.invoke.mockClear();
+  await store.getState().loadApiKeys();
+  expect(native.invoke.mock.calls.some(([cmd,args])=>cmd==='vault_has'&&args.provider==='openai')).toBe(false);
+  rejectDelete('vault_locked'); await expect(deletion).rejects.toThrow(/locked/);
+  expect(store.getState().apiKeys.openai).toBe(original);
+  expect(activity.getState().byProvider.get('openai')).not.toBe(pending);
+  expect(activity.getState().byProvider.get('openai')?.pending).toBe(0);
+  expect(JSON.parse(values.get('ai-agent-settings')!).state).not.toHaveProperty('credentialActivity');
+});
+it('tracks only known credential slots transiently; failures and independent slots never reuse the previous activity object',async()=>{
+  const {store,activity,values}=await setup();
+  const beforeStorage=values.get('ai-agent-settings');
+  let finishSet!:()=>void;
+  native.invoke.mockImplementation(async(command,args)=>{
+    if(command==='vault_set'&&args.provider==='openai')return new Promise<void>(resolve=>{finishSet=resolve;});
+    if(command==='vault_delete'&&args.provider==='google')throw 'vault_locked';
+    throw Error('Unexpected native request');
+  });
+  const saved=store.getState().setApiKey('openai',sample);
+  const writing=activity.getState().byProvider.get('openai');
+  expect(writing?.pending).toBe(1);
+  await expect(store.getState().deleteApiKey('google')).rejects.toThrow(/locked/);
+  expect(activity.getState().byProvider.get('openai')).toBe(writing);
+  expect(activity.getState().byProvider.get('google')?.pending).toBe(0);
+  await expect(store.getState().setApiKey('__proto__',sample)).rejects.toThrow(/slot/);
+  expect(activity.getState().byProvider.has('__proto__')).toBe(false);
+  expect(values.get('ai-agent-settings')).toBe(beforeStorage);
+  finishSet(); await saved;
+  expect(activity.getState().byProvider.get('openai')).not.toBe(writing);
+  expect(activity.getState().byProvider.get('openai')?.pending).toBe(0);
+  expect(JSON.stringify([...values])).not.toContain(sample);
+  expect(JSON.parse(values.get('ai-agent-settings')!).state).not.toHaveProperty('credentialActivity');
 });

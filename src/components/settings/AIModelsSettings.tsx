@@ -1,13 +1,13 @@
 
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import { Network, Zap, CheckCircle2, ChevronRight, Activity } from 'lucide-react';
-import { useSettingsStore } from '../../store/useSettingsStore';
+import { useSettingsStore, useCredentialActivityStore } from '../../store/useSettingsStore';
 import { localInferenceOptions } from '../../providers/localInferenceOptions';
 import { providerRegistry } from '../../providers/ProviderRegistry';
 import { secretManager } from '../../secrets/SecretManager';
-import { checkModelSetup, type ModelSetupResult, type ModelSetupEndpoint } from './checkModelSetup';
+import { checkModelSetup, type ModelSetupResult, type ModelSetupEndpoint, type ModelSetupScope, ModelSetupCheckOwner, sameModelSetupScope } from './checkModelSetup';
 import { DEFAULT_OLLAMA_ENDPOINT, OllamaCatalogError, checkOllamaAvailability, discoverOllamaCatalog, ollamaCatalogMessage, selectedOllamaTag, resolveOllamaEndpointChoice, OllamaProbeOwner, availabilityFromCatalog, availabilityFromCatalogFailure, type OllamaAvailability } from '../../providers/localOllama';
 
 // These are menu choices, not a server-discovered catalog or availability check.
@@ -422,16 +422,32 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
 // Key the component by provider and model so a stale credential lookup cannot
 // publish a result for a different model after the user changes the selection.
 function ModelSetupCheck({ provider, model, endpoint }: { provider: string; model: string; endpoint:ModelSetupEndpoint }) {
-  const [result, setResult] = useState<ModelSetupResult | null>(null);
-  const [checking, setChecking] = useState(false);
+  const presence=useSettingsStore(s=>s.apiKeys[provider]);
+  const activity=useCredentialActivityStore(s=>s.byProvider.get(provider));
+  const scope:ModelSetupScope={presence,activity};
+  const liveScope=():ModelSetupScope=>{
+    const state=useSettingsStore.getState();
+    return {presence:state.apiKeys[provider],activity:useCredentialActivityStore.getState().byProvider.get(provider)};
+  };
+  const owner=useRef(new ModelSetupCheckOwner()).current;
+  const [probe,setProbe]=useState<{scope:ModelSetupScope;result?:ModelSetupResult}>();
+  const visible=probe&&sameModelSetupScope(probe.scope,scope)?probe:undefined;
+  const result=visible?.result;
+  const checking=!!visible&&!visible.result;
+  const changing=!!activity?.pending;
+  useEffect(()=>()=>owner.cancel(),[owner]);
 
   const check = async () => {
-    setChecking(true);
-    setResult(null);
+    const ticket=owner.begin(scope,liveScope());
+    if(!ticket)return;
+    setProbe({scope});
     try {
-      setResult(await checkModelSetup(provider, model, id => secretManager.hasSecret(id),endpoint));
+      const result=await checkModelSetup(provider, model, id => secretManager.hasSecret(id),endpoint);
+      if(owner.owns(ticket,liveScope()))setProbe({scope,result});
+    } catch {
+      if(owner.owns(ticket,liveScope()))setProbe({scope,result:{ready:false,message:'Could not check local configuration. The provider was not contacted.'}});
     } finally {
-      setChecking(false);
+      owner.finish(ticket);
     }
   };
 
@@ -440,12 +456,14 @@ function ModelSetupCheck({ provider, model, endpoint }: { provider: string; mode
       <button
         type="button"
         onClick={check}
-        disabled={checking}
+        disabled={checking||changing}
         className="flex flex-1 items-center justify-center gap-2 bg-bg-tertiary hover:bg-bg-secondary border border-border-subtle text-text-secondary font-semibold py-1.5 px-4 rounded-lg transition-colors disabled:opacity-50"
       >
         {checking ? <Activity size={14} className="animate-spin" /> : <Network size={14} />}
         <span className="text-sm">Check local configuration</span>
       </button>
+      {changing && <p role="status" className="text-xs text-text-tertiary">A keychain change is in progress. Check local configuration again afterward.</p>}
+      {!changing && probe&&!visible && <p role="status" className="text-xs text-text-tertiary">Credential status changed. Check local configuration again.</p>}
       {result && (
         <div role="status" className={`text-xs mt-1 flex items-center gap-1.5 font-mono ${result.ready ? 'text-accent-teal' : 'text-red-500'}`}>
           {result.ready ? <CheckCircle2 size={12} /> : <Zap size={12} />}
