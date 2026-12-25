@@ -267,3 +267,74 @@ test('a newer same-endpoint catalog refresh replaces old selected-model availabi
     expect(calls).toEqual(Array(5).fill('GET '+endpoint+'/api/tags'));
   }finally{waiting?.();}
 });
+
+test('explicit selected Ollama recheck replaces the old picker and status from one current catalog',async({page})=>{
+  const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000';
+  const endpoint='http://127.0.0.1:12121',selected='qwen2.5:1.5b',retired='llama3.2:latest',replacement='new-local:1b',fresh='llama3.1:latest';
+  const calls:string[]=[];
+  let mode:'original'|'replacement'|'failed'|'recovered'='original';
+  let release:(()=>void)|undefined,held:Promise<void>|undefined;
+  await page.route('**/*',async route=>{
+    const url=new URL(route.request().url()),method=route.request().method();
+    if(url.origin===new URL(app).origin)return route.continue();
+    calls.push(method+' '+url.href);
+    if(url.href!==endpoint+'/api/tags'||method!=='GET')return route.abort();
+    const captured=mode;
+    if(held)await held;
+    if(captured==='failed')return route.abort();
+    const models=captured==='original'?[{name:selected},{name:retired}]:captured==='replacement'?
+      [{name:replacement},{name:retired,remote_model:'synthetic-remote'},{name:'remote:cloud'}]:[{name:selected},{name:fresh}];
+    return route.fulfill({json:{models}});
+  });
+  await page.addInitScript(({endpoint,selected})=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[],modelConfig:{provider:'ollama',model:selected,baseUrl:endpoint,maxTokens:256,temperature:0},providerAccessPoints:{ollama:endpoint},fallbackProviderIds:[]}})),{endpoint,selected});
+  const storedModel=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('ai-agent-settings')!).state.modelConfig);
+  try{
+    await page.goto(app); await page.getByRole('button',{name:'Application settings',exact:true}).click();
+    await page.getByRole('button',{name:'AI Models',exact:true}).click();
+    const available=page.getByRole('status').filter({hasText:`Ollama is reachable and lists model tag ${selected}.`});
+    const foundTwo=page.getByRole('status').filter({hasText:'Found 2 model tag(s)'});
+    const foundOne=page.getByRole('status').filter({hasText:'Found 1 model tag(s)'});
+    const picker=page.getByRole('combobox',{name:'Choose a local Ollama model'});
+    const primary=page.getByRole('combobox',{name:'Primary reasoning model'});
+    const find=page.getByRole('button',{name:'Find Ollama models',exact:true});
+    const recheck=page.getByRole('button',{name:'Check again',exact:true});
+    await expect(available).toBeVisible(); expect(calls).toHaveLength(1);
+    await expect(foundTwo).toHaveCount(0);
+    await expect(picker.locator(`option[value="${retired}"]`)).toHaveCount(0);
+    await find.click(); await expect(foundTwo).toBeVisible();
+    await expect(picker.locator(`option[value="${retired}"]`)).toHaveCount(1);
+    await expect(primary.locator(`option[value="local:${retired}"]`)).toHaveCount(1);
+    expect(calls).toHaveLength(2);
+    mode='replacement'; held=new Promise<void>(resolve=>{release=resolve;});
+    await recheck.click(); await expect.poll(()=>calls.length).toBe(3);
+    // A pending newer explicit check is not allowed to leave the previous
+    // picker or count available for another model selection.
+    await expect(foundTwo).toHaveCount(0); await expect(available).toHaveCount(0);
+    await expect(picker.locator(`option[value="${retired}"]`)).toHaveCount(0);
+    await expect(primary.locator(`option[value="local:${retired}"]`)).toHaveCount(0);
+    await expect(recheck).toBeDisabled();
+    release?.(); held=undefined;
+    await expect(foundOne).toContainText('2 explicitly remote/cloud-backed tag(s) excluded');
+    await expect(page.getByRole('status').filter({hasText:`model tag ${selected} is not listed`})).toBeVisible();
+    await expect(picker).toHaveValue(selected); await expect(primary).toHaveValue(`local:${selected}`);
+    await expect(picker.locator(`option[value="${selected}"]`)).toBeDisabled();
+    await expect(picker.locator(`option[value="${replacement}"]`)).toHaveCount(1);
+    await expect(picker.locator(`option[value="${retired}"]`)).toHaveCount(0);
+    await expect(picker.locator('option[value="remote:cloud"]')).toHaveCount(0);
+    expect(calls).toHaveLength(3);
+    mode='failed'; await recheck.click();
+    await expect(page.getByRole('status').filter({hasText:`Ollama is unavailable at ${endpoint}`})).toBeVisible();
+    await expect(foundOne).toHaveCount(0);
+    await expect(picker.locator(`option[value="${replacement}"]`)).toHaveCount(0);
+    await expect(primary.locator(`option[value="local:${replacement}"]`)).toHaveCount(0);
+    expect(calls).toHaveLength(4);
+    mode='recovered'; await recheck.click();
+    await expect(available).toBeVisible(); await expect(foundTwo).toBeVisible();
+    await expect(page.getByRole('status').filter({hasText:/Could not reach Ollama/})).toHaveCount(0);
+    await expect(picker.locator(`option[value="${fresh}"]`)).toHaveCount(1);
+    await expect(primary.locator(`option[value="local:${fresh}"]`)).toHaveCount(1);
+    await expect(picker.locator(`option[value="${retired}"]`)).toHaveCount(0);
+    expect(await storedModel()).toMatchObject({provider:'ollama',model:selected,baseUrl:endpoint});
+    expect(calls).toEqual(Array(5).fill('GET '+endpoint+'/api/tags'));
+  }finally{release?.();}
+});
