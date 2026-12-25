@@ -8,7 +8,7 @@ import { localInferenceOptions } from '../../providers/localInferenceOptions';
 import { providerRegistry } from '../../providers/ProviderRegistry';
 import { secretManager } from '../../secrets/SecretManager';
 import { checkModelSetup, type ModelSetupResult, type ModelSetupEndpoint, type ModelSetupScope, ModelSetupCheckOwner, sameModelSetupScope } from './checkModelSetup';
-import { DEFAULT_OLLAMA_ENDPOINT, OllamaCatalogError, checkOllamaAvailability, discoverOllamaCatalog, ollamaCatalogMessage, selectedOllamaTag, resolveOllamaEndpointChoice, OllamaProbeOwner, availabilityFromCatalog, availabilityFromCatalogFailure, type OllamaAvailability } from '../../providers/localOllama';
+import { DEFAULT_OLLAMA_ENDPOINT, OllamaCatalogError, checkOllamaAvailability, discoverOllamaCatalog, ollamaCatalogMessage, selectedOllamaTag, resolveOllamaEndpointChoice, OllamaProbeOwner, availabilityFromCatalog, availabilityFromCatalogFailure, canonicalOllamaTag, type OllamaAvailability } from '../../providers/localOllama';
 
 // These are menu choices, not a server-discovered catalog or availability check.
 const cloudChoices = [
@@ -116,6 +116,11 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   const availabilityOwner=useMemo(()=>new OllamaProbeOwner(),[availabilityScope]);
   const currentScan=scan?.scope===scanScope?scan:undefined;
   const localModels=currentScan?.state==='ready'?currentScan.names:[];
+  // Display membership like the selected-tag availability check: a bare
+  // saved alias and its :latest tag refer to the same eligible catalog entry.
+  // Do not rewrite the saved model or broaden the exact selection guard.
+  const listedLocalTags=new Set(localModels.map(canonicalOllamaTag));
+  const absentFromCatalog=(model:string)=>currentScan?.state==='ready'&&!listedLocalTags.has(canonicalOllamaTag(model));
   const isRefreshingLocal=currentScan?.state==='pending';
   const localOptions=selectedLocalModel&&!localModels.includes(selectedLocalModel)?[selectedLocalModel,...localModels]:localModels;
   const availability=localCheck?.scope===availabilityScope?localCheck.answer:undefined;
@@ -227,7 +232,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
               onChange={(event) => event.target.value && handlePrimaryChange(`local:${event.target.value}`)}
               className="w-full rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-1.5 text-sm text-text-primary">
               <option value="" disabled>Choose a local model</option>
-              {localOptions.map((model) => <option key={model} value={model} disabled={currentScan?.state==='ready'&&!localModels.includes(model)}>{model}</option>)}
+              {localOptions.map((model) => <option key={model} value={model} disabled={absentFromCatalog(model)}>{model}</option>)}
             </select>
           )}
           {isLocal&&!selectedLocalModel&&<p role="status" className="text-xs text-amber-300">Choose a listed Ollama model tag. No model check has been run.</p>}
@@ -300,7 +305,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
             {localOptions.length > 0 && (
               <optgroup label="Local (Ollama)">
                 {localOptions.map((m) => (
-                  <option key={m} value={`local:${m}`} disabled={!endpointChoice.ok||(currentScan?.state==='ready'&&!localModels.includes(m))}>
+                  <option key={m} value={`local:${m}`} disabled={!endpointChoice.ok||absentFromCatalog(m)}>
                     {m}
                   </option>
                 ))}
