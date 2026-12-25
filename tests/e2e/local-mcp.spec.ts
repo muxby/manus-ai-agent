@@ -32,6 +32,7 @@ test('MCP Settings saves locally, discovers real metadata on explicit click, and
     if (rpc.method === 'notifications/initialized') return res.writeHead(202).end();
     if (rpc.method === 'tools/list') {
       res.setHeader('Content-Type','text/event-stream');
+      res.write('id: prime-initialize-1\r\ndata:\r\n\r\n');
       // Included solely as a standard, benign server notification. The client never sends a reply.
       res.write('data: '+JSON.stringify({jsonrpc:'2.0',method:'notifications/message',params:{level:'info',data:'Started'}})+'\r\n\r');
       await new Promise(resolve=>setTimeout(resolve,15));
@@ -173,4 +174,65 @@ test('MCP metadata refuses stale saves and unreadable storage without contacting
   await expect(page.getByRole('alert')).toHaveCount(0);
   expect(await page.evaluate(key=>localStorage.getItem(key),key)).toBe(replacement);
   expect(requests).toEqual([]);
+});
+
+
+test('MCP discovery blocks legacy and stale same-view selections before subsequent local requests',async({page})=>{
+  const app=new URL(process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000');
+  const methods:string[]=[];
+  let release:()=>void=()=>{};const paused=new Promise<void>(resolve=>{release=resolve;});
+  const fixture=createServer(async(req,res)=>{
+    if(req.headers.origin!==app.origin)return res.writeHead(403).end();
+    res.setHeader('Access-Control-Allow-Origin',app.origin);
+    res.setHeader('Access-Control-Allow-Methods','POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers','Content-Type, MCP-Session-Id, MCP-Protocol-Version');
+    if(req.method==='OPTIONS')return res.writeHead(204).end();
+    if(req.method!=='POST')return res.writeHead(405).end();
+    let raw='';for await(const chunk of req)raw+=chunk;
+    const rpc=JSON.parse(raw);methods.push(rpc.method);
+    if(rpc.method!=='initialize')return res.writeHead(405).end();
+    await paused;
+    res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result:{
+      protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Local fixture',version:'1'},
+    }}));
+  });
+  await new Promise<void>(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+  const port=(fixture.address() as AddressInfo).port;
+  const endpoint=`http://127.0.0.1:${port}`;
+  const key='manus-local-mcp-v1';
+  const legacy={name:'Legacy',endpoint:`http://localhost:${port}/mcp`};
+  const first={name:'Initial choice',endpoint:endpoint+'/mcp'};
+  const next={name:'Fresh choice',endpoint:endpoint+'/next'};
+  const blocked:string[]=[];
+  await page.route('**/*',route=>{
+    const origin=new URL(route.request().url()).origin;
+    if(origin===app.origin||origin===endpoint)return route.continue();
+    blocked.push(origin);return route.abort();
+  });
+  try{
+    await page.goto(app.href);await page.getByRole('button',{name:'Skip Setup'}).click();
+    await page.evaluate(({key,rows})=>localStorage.setItem(key,JSON.stringify(rows)),{key,rows:[legacy,first]});
+    await page.getByRole('button',{name:'Application settings'}).click();
+    await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Test and discover Legacy'})).toBeDisabled();
+    await expect(page.getByText('Saved legacy endpoint.',{exact:false})).toBeVisible();
+    expect(methods).toEqual([]);
+    // Change the list in the same renderer. No storage event is delivered.
+    await page.evaluate(({key,rows})=>localStorage.setItem(key,JSON.stringify(rows)),{key,rows:[legacy,next]});
+    await page.getByRole('button',{name:'Test and discover Initial choice'}).click();
+    await expect(page.getByRole('alert')).toContainText('Saved MCP endpoints changed');
+    await expect(page.getByRole('button',{name:'Test and discover Initial choice'})).toHaveCount(0);
+    expect(methods).toEqual([]);
+    await page.getByRole('button',{name:'Test and discover Fresh choice'}).click();
+    await expect.poll(()=>methods).toEqual(['initialize']);
+    await page.evaluate(({key,rows})=>localStorage.setItem(key,JSON.stringify(rows)),{key,rows:[legacy]});
+    release();
+    await expect(page.getByRole('button',{name:'Test and discover Fresh choice'})).toHaveCount(0);
+    await expect(page.getByRole('alert')).toContainText('Saved MCP endpoints changed');
+    await expect(page.getByText('Discovery succeeded:',{exact:false})).toHaveCount(0);
+    expect(methods).toEqual(['initialize']);
+    await page.getByRole('button',{name:'Remove Legacy'}).click();
+    await expect(page.getByText('No MCP servers configured.')).toBeVisible();
+    expect(blocked).toEqual([]);
+  } finally {release();fixture.closeAllConnections();await new Promise<void>(resolve=>fixture.close(()=>resolve()));}
 });
