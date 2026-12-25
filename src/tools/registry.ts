@@ -283,6 +283,9 @@ export class ToolRegistry {
     });
 
     try {
+      // The start audit may yield to a changed folder or recipient. Do not
+      // open a stale workspace permission prompt after that boundary.
+      if(workspaceChanged())throw Error('Workspace selection or model destination changed. Request access again.');
       let isGranted: boolean;
       if(lineRead){
         if(!workspaceLinesCurrent(lineRead,context))throw Error('Workspace line selection or local recipient changed. Request access again.');

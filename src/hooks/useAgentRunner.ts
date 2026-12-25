@@ -21,6 +21,7 @@ import { captureOwnedRunStop } from '../agent-core/ownedRunStop';
 import { fileActivityError, isPrivateFileTool } from '../agent-core/privateFileActivity';
 import { workspaceObservationUnavailable } from '../tools/workspace';
 import { htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable } from '../agent-core/htmlVerbatimReport';
+import { workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained } from '../agent-core/workspaceIntegerReport';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
 import { providerRegistry } from '../providers/ProviderRegistry';
 import { resolveCloudCredentialEndpoint } from '../providers/cloudCredentialEndpoint';
@@ -473,7 +474,7 @@ export function useAgentRunner() {
             ? [memoryNoteUnavailable, memoryNoteNotRead, noteDigitsMismatch, noteDigitsUnavailable, conflictingPrivateSelection, workspaceObservationUnavailable].includes(err?.message) ? err.message
               : 'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.'
             : fileScopedRun
-              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable, htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable].includes(err?.message) ? err.message : fileActivityError
+              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable, htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained].includes(err?.message) ? err.message : fileActivityError
               : err?.message || String(err),
           timestamp: Date.now(),
         });
