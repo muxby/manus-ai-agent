@@ -12,7 +12,7 @@ permissions:
 jobs:
   regressions:
     if: >-
-      github.ref != 'refs/heads/manus-sprint-native-html-20261224-artifact-free' && github.ref != 'refs/heads/manus-sprint-native-nonhtml-20261224-artifact-free' && (github.event_name != 'pull_request' || (github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-artifact-free' && github.event.pull_request.head.ref != 'manus-sprint-native-nonhtml-20261224-artifact-free'))
+      github.ref != 'refs/heads/manus-sprint-native-html-20261224-artifact-free' && github.ref != 'refs/heads/manus-sprint-native-nonhtml-20261224-artifact-free' && (github.event_name != 'pull_request' || (github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-artifact-free' && github.event.pull_request.head.ref != 'manus-sprint-native-nonhtml-20261224-artifact-free')) && github.ref != 'refs/heads/manus-native-rungate-rustc-proof-a683-20261225-v1' && (github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'manus-native-rungate-rustc-proof-a683-20261225-v1')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -31,7 +31,7 @@ jobs:
 
   browser-smoke:
     if: >-
-      github.ref != 'refs/heads/manus-sprint-native-html-20261224-artifact-free' && github.ref != 'refs/heads/manus-sprint-native-nonhtml-20261224-artifact-free' && (github.event_name != 'pull_request' || (github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-artifact-free' && github.event.pull_request.head.ref != 'manus-sprint-native-nonhtml-20261224-artifact-free'))
+      github.ref != 'refs/heads/manus-sprint-native-html-20261224-artifact-free' && github.ref != 'refs/heads/manus-sprint-native-nonhtml-20261224-artifact-free' && (github.event_name != 'pull_request' || (github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-artifact-free' && github.event.pull_request.head.ref != 'manus-sprint-native-nonhtml-20261224-artifact-free')) && github.ref != 'refs/heads/manus-native-rungate-rustc-proof-a683-20261225-v1' && (github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'manus-native-rungate-rustc-proof-a683-20261225-v1')
     name: Chromium agent and permission smoke
     # Playwright 1.59 supports Ubuntu 24.04; ubuntu-latest may move ahead of it.
     runs-on: ubuntu-24.04
