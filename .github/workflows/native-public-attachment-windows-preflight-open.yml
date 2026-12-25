@@ -1,0 +1,262 @@
+name: Artifact-free public Windows attachment sterile preflight only
+
+# Windows preparation-only, no compilation, install, model, package or artifact.
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+
+permissions:
+  contents: none
+
+concurrency:
+  group: attachment-windows-preflight-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.repository.owner.login == 'muxby' && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.state == 'open' && github.event.pull_request.base.sha == '503eb43587b3e4df8298e5a0924e8641c46d67ed' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-sprint-native-attachment-windows-preflight-20261225-503e-v1' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.head.repo.owner.login == 'muxby' && github.event.pull_request.base.repo.private == false && github.event.pull_request.base.repo.owner.login == 'muxby' && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verified_sha: ${{ steps.current.outputs.verified_sha }}
+      verified_pr: ${{ steps.current.outputs.verified_pr }}
+    steps:
+      - name: Verify exact public draft opening and current owned head before checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public base lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-sprint-native-attachment-windows-preflight-20261225-503e-v1" > "$work/head.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public literal head lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-sprint-native-attachment-windows-preflight-20261225-503e-v1" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public literal head refused.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed"' "$work/base.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public main base refused.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-sprint-native-attachment-windows-preflight-20261225-503e-v1" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          printf 'verified_sha=%s\nverified_pr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: exact public opened draft and read-only current head check.'
+
+  preflight:
+    name: Local-only Windows ${{ matrix.phase }} sterile build preparation
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: windows-2022
+    timeout-minutes: 18
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [package, vault]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_BUILD_JOBS: '2'
+      TARGET_BUNDLE: nsis
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Prove exact source and opened receipt before dependencies
+        run: |
+          set -euo pipefail
+          python -I -B -c 'import hashlib,subprocess,sys; oid="8b7aafa1e9841af744195e37a0cdbb4ef750806e"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="aa73654290c197f1ed2fb3d2035203df7583e2bf1f58fe5c6ebef7ee894f9a7f" else None; sys.argv=["reviewed-attachment-guard","--verify","--pristine"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify same sterile build environment and restore locked JavaScript dependencies
+        run: |
+          set -euo pipefail
+          log_root="$(cygpath -u "$RUNNER_TEMP")"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-preflight-dependencies.log" 2>&1 <<'LOCAL_ONLY'
+          git rev-parse HEAD
+          rustc -vV
+          cargo --version
+          node --version
+          npm --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          LOCAL_ONLY
+          then echo 'PASS: sterile Windows environment and locked dependencies.'
+          else echo 'FAIL: sterile Windows environment or dependencies.' >&2; exit 1; fi
+      - name: Exact package proof directory, configuration, sanitized source guard and locked metadata (no compile)
+        if: matrix.phase == 'package'
+        run: |
+          set -euo pipefail
+          log_root="$(cygpath -u "$RUNNER_TEMP")"
+          marker="$log_root/manus-attachment-preflight-package-stage"
+          [[ ! -e "$marker" && ! -L "$marker" ]]
+          printf 'B\n' > "$marker"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-preflight-package.log" 2>&1 <<'LOCAL_ONLY'
+          marker="$(cygpath -u "$RUNNER_TEMP")/manus-attachment-preflight-package-stage"
+          printf 'P\n' > "$marker"
+          proof="$(cygpath -u "$RUNNER_TEMP")/manus-attachment-verbatim-package-proof"
+          mkdir -m 700 -- "$proof"
+          printf 'C\n' > "$marker"
+          node -e 'const fs=require("node:fs"); fs.writeFileSync("ci-bundle.json", JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",linux:{deb:{depends:["libxdo3"]}},icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          printf 'G\n' > "$marker"
+          python -I -B -c 'import hashlib,subprocess,sys; oid="8b7aafa1e9841af744195e37a0cdbb4ef750806e"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="aa73654290c197f1ed2fb3d2035203df7583e2bf1f58fe5c6ebef7ee894f9a7f" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          printf 'M\n' > "$marker"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform x86_64-pc-windows-msvc > "$proof/cargo-metadata.json"
+          printf 'V\n' > "$marker"
+          python -I -B - <<'CHECK_LOCAL'
+          import json,os,stat
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+          proof=root/'manus-attachment-verbatim-package-proof'
+          metadata=proof/'cargo-metadata.json'
+          a,b=proof.lstat(),metadata.lstat()
+          assert not getattr(a,'st_file_attributes',0)&0x400 and stat.S_ISDIR(a.st_mode) and proof.resolve(strict=True).parent==root
+          assert not getattr(b,'st_file_attributes',0)&0x400 and stat.S_ISREG(b.st_mode) and b.st_nlink==1 and 0<b.st_size<=64*1024*1024
+          v=json.loads(metadata.read_text(encoding='utf-8'))
+          assert type(v) is dict and type(v.get('packages')) is list and len(v['packages'])>0 and type(v.get('workspace_members')) is list and len(v['workspace_members'])>0
+          CHECK_LOCAL
+          printf 'S\n' > "$marker"
+          LOCAL_ONLY
+          then echo 'PASS: Windows package sterile proof-directory, config, source and locked metadata (not a native build).'
+          else
+            stage=B
+            if [[ -f "$marker" && ! -L "$marker" && "$(wc -c < "$marker")" -eq 2 ]]; then IFS= read -r -n 1 stage < "$marker" || stage=B; fi
+            case "$stage" in
+              P) echo 'FAIL: Windows package proof-directory.' ;;
+              C) echo 'FAIL: Windows package fixed-config.' ;;
+              G) echo 'FAIL: Windows package sanitized-source-guard.' ;;
+              M) echo 'FAIL: Windows package locked-metadata.' ;;
+              V) echo 'FAIL: Windows package exact-local-metadata-receipt.' ;;
+              *) echo 'FAIL: Windows package sterile-child-bootstrap.' ;;
+            esac
+            exit 1
+          fi
+      - name: Exact vault proof directory, configuration, sanitized source guard and locked metadata (no compile)
+        if: matrix.phase == 'vault'
+        run: |
+          set -euo pipefail
+          log_root="$(cygpath -u "$RUNNER_TEMP")"
+          marker="$log_root/manus-attachment-preflight-vault-stage"
+          [[ ! -e "$marker" && ! -L "$marker" ]]
+          printf 'B\n' > "$marker"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-preflight-vault.log" 2>&1 <<'LOCAL_ONLY'
+          marker="$(cygpath -u "$RUNNER_TEMP")/manus-attachment-preflight-vault-stage"
+          printf 'P\n' > "$marker"
+          proof="$(cygpath -u "$RUNNER_TEMP")/manus-attachment-verbatim-vault-proof"
+          mkdir -m 700 -- "$proof"
+          printf 'C\n' > "$marker"
+          node -e 'const fs=require("node:fs");fs.writeFileSync("ci-vault-bundle.json", JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          printf 'G\n' > "$marker"
+          python -I -B -c 'import hashlib,subprocess,sys; oid="8b7aafa1e9841af744195e37a0cdbb4ef750806e"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="aa73654290c197f1ed2fb3d2035203df7583e2bf1f58fe5c6ebef7ee894f9a7f" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          printf 'M\n' > "$marker"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform x86_64-pc-windows-msvc > "$proof/cargo-metadata.json"
+          printf 'V\n' > "$marker"
+          python -I -B - <<'CHECK_LOCAL'
+          import json,os,stat
+          from pathlib import Path
+          root=Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+          proof=root/'manus-attachment-verbatim-vault-proof'
+          metadata=proof/'cargo-metadata.json'
+          a,b=proof.lstat(),metadata.lstat()
+          assert not getattr(a,'st_file_attributes',0)&0x400 and stat.S_ISDIR(a.st_mode) and proof.resolve(strict=True).parent==root
+          assert not getattr(b,'st_file_attributes',0)&0x400 and stat.S_ISREG(b.st_mode) and b.st_nlink==1 and 0<b.st_size<=64*1024*1024
+          v=json.loads(metadata.read_text(encoding='utf-8'))
+          assert type(v) is dict and type(v.get('packages')) is list and len(v['packages'])>0 and type(v.get('workspace_members')) is list and len(v['workspace_members'])>0
+          CHECK_LOCAL
+          printf 'S\n' > "$marker"
+          LOCAL_ONLY
+          then echo 'PASS: Windows vault sterile proof-directory, config, source and locked metadata (not a native build).'
+          else
+            stage=B
+            if [[ -f "$marker" && ! -L "$marker" && "$(wc -c < "$marker")" -eq 2 ]]; then IFS= read -r -n 1 stage < "$marker" || stage=B; fi
+            case "$stage" in
+              P) echo 'FAIL: Windows vault proof-directory.' ;;
+              C) echo 'FAIL: Windows vault fixed-config.' ;;
+              G) echo 'FAIL: Windows vault sanitized-source-guard.' ;;
+              M) echo 'FAIL: Windows vault locked-metadata.' ;;
+              V) echo 'FAIL: Windows vault exact-local-metadata-receipt.' ;;
+              *) echo 'FAIL: Windows vault sterile-child-bootstrap.' ;;
+            esac
+            exit 1
+          fi
+      - name: Recheck exact physical source after preparation, no compile or installation performed
+        run: |
+          set -euo pipefail
+          python -I -B -c 'import hashlib,subprocess,sys; oid="8b7aafa1e9841af744195e37a0cdbb4ef750806e"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="aa73654290c197f1ed2fb3d2035203df7583e2bf1f58fe5c6ebef7ee894f9a7f" else None; sys.argv=["reviewed-attachment-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+
+  final-current:
+    needs: [scope, preflight]
+    if: needs.scope.result == 'success' && needs.preflight.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Refuse moved base, replaced head or closed draft after sterile preflight
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public base lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-sprint-native-attachment-windows-preflight-20261225-503e-v1" > "$work/head.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public literal head lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-sprint-native-attachment-windows-preflight-20261225-503e-v1" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public literal head refused.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed"' "$work/base.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public main base refused.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-sprint-native-attachment-windows-preflight-20261225-503e-v1" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          echo 'PASS: exact public opened draft and read-only current head check.'
