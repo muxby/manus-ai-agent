@@ -20,6 +20,78 @@ export function voiceCaptureAvailability(): VoiceAvailability {
   return {available:true};
 }
 
+// Fixed setup-stage errors keep browser/device exception details out of the
+// assistant/UI while telling the user which local capture step failed.
+const captureSetupMessages = {
+  'context-create': 'Audio capture could not initialize the required 16 kHz audio context. Your draft is unchanged.',
+  'context-resume': 'The audio context could not start. Check audio output availability, then try again. Your draft is unchanged.',
+  'input-request': 'The microphone request failed before capture. Check microphone access, then try again. Your draft is unchanged.',
+  'track-setup': 'The microphone track could not be initialized. Your draft is unchanged.',
+  'worklet-load': 'The recording audio processor could not be loaded. Your draft is unchanged.',
+  'graph-connect': 'The recording audio graph could not start. Your draft is unchanged.',
+} as const;
+export type VoiceCaptureSetupStage = keyof typeof captureSetupMessages;
+export class VoiceCaptureSetupError extends Error {
+  constructor(readonly stage: VoiceCaptureSetupStage) {
+    super(captureSetupMessages[stage]);
+    this.name='VoiceCaptureSetupError';
+  }
+}
+const knownMicrophoneNames = new Set(['NotAllowedError','NotFoundError','OverconstrainedError','NotReadableError','AbortError']);
+const inputRequestMessages = {
+  SecurityError: 'Microphone access was blocked by a browser security restriction. Your draft is unchanged.',
+  InvalidStateError: 'This app window could not start microphone access in its current state. Your draft is unchanged.',
+  TypeError: 'The browser rejected the microphone request. Check app microphone support, then try again. Your draft is unchanged.',
+  NotSupportedError: 'This browser or platform does not support the requested microphone capture. Your draft is unchanged.',
+  UnknownError: 'The browser reported an unknown microphone request failure. Your draft is unchanged.',
+  TimeoutError: 'The browser timed out requesting microphone access. Your draft is unchanged.',
+} as const;
+export type VoiceInputRequestCode=keyof typeof inputRequestMessages;
+export class VoiceInputRequestError extends Error {
+  constructor(readonly code:VoiceInputRequestCode){
+    super(inputRequestMessages[code]);this.name='VoiceInputRequestError';
+  }
+}
+function browserExceptionName(error:unknown):string|undefined {
+  // Native browser promises can reject with a different realm's Error or a
+  // DOMException subclass. Classify only a fixed property, never its message,
+  // constraint, device label, or arbitrary text from the browser.
+  if((typeof error==='object'&&error!==null)||typeof error==='function'){
+    try{
+      const name=(error as {name?:unknown}).name;
+      if(typeof name==='string')return name;
+    }catch{/* nonstandard exception; fall back to the fixed setup stage */}
+  }
+  return undefined;
+}
+function captureSetupFailure(stage:VoiceCaptureSetupStage, error:unknown):Error {
+  // Only a rejection of the actual getUserMedia call is an input-request
+  // error. Context/worklet/graph failures can share DOMException names but
+  // must not imply a microphone permission/device failure or trigger a probe.
+  if(stage==='input-request'){
+    const name=browserExceptionName(error);
+    if(name&&knownMicrophoneNames.has(name))
+      return new DOMException('Microphone setup did not finish.',name);
+    if(name&&Object.hasOwn(inputRequestMessages,name))
+      return new VoiceInputRequestError(name as VoiceInputRequestCode);
+  }
+  return new VoiceCaptureSetupError(stage);
+}
+export function voiceRecordingProblem(error:unknown):string {
+  if(error instanceof VoiceInputRequestError&&Object.hasOwn(inputRequestMessages,error.code))
+    return inputRequestMessages[error.code];
+  if(error instanceof VoiceCaptureSetupError && Object.hasOwn(captureSetupMessages,error.stage))
+    return captureSetupMessages[error.stage];
+  if(error instanceof DOMException){
+    if(error.name==='NotAllowedError')return 'Microphone permission was denied. Your draft is unchanged.';
+    if(error.name==='NotFoundError'||error.name==='OverconstrainedError')return 'No compatible microphone is available. Check your input device.';
+    if(error.name==='NotReadableError'||error.name==='AbortError')return 'Could not start the microphone. Check whether it is in use, then try again.';
+  }
+  const safeMessages=[MICROPHONE_ENDED,'Microphone setup took too long. Try recording again.','This device cannot capture the required 16 kHz audio.','The recording was too short. Try again.','No audible input was recorded. Check your microphone.'];
+  if(error instanceof Error&&safeMessages.includes(error.message))return error.message;
+  return 'Microphone capture could not finish. Your draft is unchanged.';
+}
+
 export class SpeechServiceError extends Error {
   constructor(readonly code: 'loading'|'not-ready'|'denied'|'unreachable'|'invalid'|'too-large'|'no-text', message: string) {
     super(message);
@@ -145,18 +217,26 @@ export class VoiceRecorder {
   }
 
   private async initializeCapture(onLimit: () => void, onInterrupted: (error: Error) => void): Promise<void> {
-    const ctx = this.ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+    let ctx:AudioContext;
+    try { ctx=this.ctx=new AudioContext({sampleRate:SAMPLE_RATE}); }
+    catch(error){throw captureSetupFailure('context-create',error);}
     // Initiate resume during the explicit Record gesture, before the permission prompt.
-    const resumed = ctx.resume();
+    let resumed:Promise<void>;
+    try { resumed=ctx.resume(); }
+    catch(error){throw captureSetupFailure('context-resume',error);}
     void resumed.catch(() => {});
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+    let stream:MediaStream;
+    try { stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1}}); }
+    catch(error){throw captureSetupFailure('input-request',error);}
     if (this.cancelled) {
       // getUserMedia can resolve even after we timed out or closed the UI.
       stream.getTracks().forEach(track => track.stop());
       throw new DOMException('Recording cancelled.', 'AbortError');
     }
     this.stream = stream;
-    const tracks = stream.getAudioTracks();
+    let tracks:MediaStreamTrack[];
+    try { tracks=stream.getAudioTracks(); }
+    catch(error){throw captureSetupFailure('track-setup',error);}
     if (!tracks.length || tracks.some(track => track.readyState !== 'live')) throw new Error(MICROPHONE_ENDED);
     const ended = () => {
       if (this.cancelled) return;
@@ -169,25 +249,30 @@ export class VoiceRecorder {
       onInterrupted(error);
     };
     this.detachEnded = () => tracks.forEach(track => track.removeEventListener('ended', ended));
-    tracks.forEach(track => track.addEventListener('ended', ended, { once: true }));
+    try { tracks.forEach(track => track.addEventListener('ended', ended, {once:true})); }
+    catch(error){throw captureSetupFailure('track-setup',error);}
     // Check again after subscribing so a track already revoked while setup
     // was pending cannot leave the recorder falsely active.
     if (tracks.some(track => track.readyState !== 'live')) ended();
-    await resumed;
+    try { await resumed; }
+    catch(error){throw captureSetupFailure('context-resume',error);}
     if (this.cancelled) throw new DOMException('Recording cancelled.', 'AbortError');
-    await ctx.audioWorklet.addModule(workletUrl);
+    try { await ctx.audioWorklet.addModule(workletUrl); }
+    catch(error){throw captureSetupFailure('worklet-load',error);}
     if (this.cancelled) throw new DOMException('Recording cancelled.', 'AbortError');
     if (ctx.sampleRate !== SAMPLE_RATE) throw new Error('This device cannot capture the required 16 kHz audio.');
-    const node = this.node = new AudioWorkletNode(ctx, 'manus-local-dictation', { channelCount: 1, channelCountMode: 'explicit' });
-    node.port.onmessage = ({ data }) => {
-      if (this.cancelled || !(data instanceof Float32Array)) return;
-      const len = Math.min(MAX_FRAMES - this.count, data.length);
-      if (len <= 0) return;
-      this.chunks.push(data.subarray(0, len)); this.count += len;
-      if (this.count === MAX_FRAMES) onLimit();
-    };
-    ctx.createMediaStreamSource(stream).connect(node);
-    node.connect(ctx.destination); // The worklet only copies its input to the message port; its output is silence.
+    try {
+      const node = this.node = new AudioWorkletNode(ctx, 'manus-local-dictation', { channelCount: 1, channelCountMode: 'explicit' });
+      node.port.onmessage = ({ data }) => {
+        if (this.cancelled || !(data instanceof Float32Array)) return;
+        const len = Math.min(MAX_FRAMES - this.count, data.length);
+        if (len <= 0) return;
+        this.chunks.push(data.subarray(0, len)); this.count += len;
+        if (this.count === MAX_FRAMES) onLimit();
+      };
+      ctx.createMediaStreamSource(stream).connect(node);
+      node.connect(ctx.destination); // The worklet only copies its input to the message port; its output is silence.
+    }catch(error){throw captureSetupFailure('graph-connect',error);}
   }
 
   stop(): Blob {
