@@ -46,8 +46,11 @@ export async function listen(event: string, handler: EventHandler): Promise<() =
     try {
       const tauriEvents = await import("@tauri-apps/api/event" as any);
       return tauriEvents.listen(event, handler);
-    } catch {
-      // Fall through to the local event bus when Tauri events are unavailable.
+    } catch (error) {
+      // A native agent's events cannot arrive on the browser preview bus.
+      // Never report lifecycle readiness after a failed native subscription.
+      if (event === 'agent:start' || event === 'agent:event') throw error;
+      // Fall through to the local event bus for unrelated preview events.
     }
   }
 
