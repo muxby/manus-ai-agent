@@ -279,7 +279,7 @@ describe('manual workflow and attachment permission boundaries', () => {
     onRequest((req,respond)=>{
       calls.push(req);expect(req.onceOnly).toBe(true);
       expect(req.actionDescription).not.toContain('private-repeat-canary');
-      respond({granted:true,scope:'always'}); // Must not remember approval.
+      respond({granted:true,scope:'once'}); // Must not remember approval.
     });
     permissionManager.addPermission({id:'test-workflow-remembered-permission',tool_category:'workflow:append-repeat-copy',
       granted:true,granted_at:0,scope:'always'});
@@ -425,7 +425,7 @@ describe('manual workflow and attachment permission boundaries', () => {
     const calls:PermissionRequest[]=[];
     onRequest((req,respond)=>{
       calls.push(req);expect(req.onceOnly).toBe(true);
-      respond({granted:true,scope:'always'});
+      respond({granted:true,scope:'once'});
     });
     permissionManager.addPermission({id:'test-workflow-remembered-permission',tool_category:'workflow:append-repeat-copy',
       granted:true,granted_at:0,scope:'always'});
@@ -1201,7 +1201,7 @@ describe('manual workflow and attachment permission boundaries', () => {
       requests.push(request.toolName);
       expect(request.onceOnly).toBe(true);
       expect(request.actionDescription).not.toContain('Bright Day');
-      respond({ granted: true, scope: 'always' }); // Even this response cannot remember a grant.
+      respond({ granted: true, scope: 'once' }); // Never remember this grant.
     });
     const graph = chain('NormalizeWhitespace', 'CreateSlug');
     graph.nodes.reverse();

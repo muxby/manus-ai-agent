@@ -17,7 +17,7 @@ afterEach(()=>{permissionManager.removeAllListeners('request');revokeWorkspace('
 });
 function approve(granted=true){
   const prompts:PermissionRequest[]=[];
-  permissionManager.on('request',(request,respond)=>{prompts.push(request);respond({granted,scope:'always'});});
+  permissionManager.on('request',(request,respond)=>{prompts.push(request);respond({granted,scope:'once'});});
   return prompts;
 }
 describe('exact scoped local workspace line reads',()=>{
@@ -32,7 +32,7 @@ describe('exact scoped local workspace line reads',()=>{
       expect(request.actionDescription).toContain('Manus does not independently verify where inference runs.');
       expect(request.actionDescription).not.toContain('Café');
       expect(JSON.parse(request.preview!.content)).toEqual(args);
-      respond({granted:true,scope:'always'}); // one-time means no remembered grant
+      respond({granted:true,scope:'once'}); // one-time means no remembered grant
     });
     for(let i=0;i<2;i++) {
       const mutable={...args};
@@ -41,6 +41,14 @@ describe('exact scoped local workspace line reads',()=>{
       expect(await result).toMatchObject({success:true,output:{path:'sample.txt',startLine:2,endLine:3,lines:[{line:2,text:'  Café 🍎'},{line:3,text:'ثالث'}]}});
     }
     expect(prompts).toHaveLength(2);
+  });
+  it.each(['always','session'] as const)('a malformed %s scope never grants selected workspace line bytes',async scope=>{
+    const f=file('sample.txt','one\ntwo\nthree'),read=vi.spyOn(f,'arrayBuffer');
+    selectWorkspace('lines',[f]);
+    const prompt=vi.fn((_req,respond)=>respond({granted:true,scope}));
+    permissionManager.on('request',prompt);
+    expect(await globalRegistry.execute(ReadWorkspaceLinesTool.name,args,ctx())).toMatchObject({success:false,output:null,errorCode:'permission_denied'});
+    expect(prompt).toHaveBeenCalledOnce();expect(read).not.toHaveBeenCalled();
   });
   it('denies without reading and rejects direct execution, other session, arbitrary paths, unsafe recipient and invalid ranges',async()=>{
     const f=file('sample.txt','one\ntwo\nthree'),read=vi.spyOn(f,'arrayBuffer');

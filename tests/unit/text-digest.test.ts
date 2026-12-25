@@ -51,7 +51,7 @@ describe('real local SHA-256 text digest',()=>{
       expect(request.onceOnly).toBe(true);
       expect(JSON.parse(request.preview!.content)).toEqual({content:original,algorithm:'sha256'});
       mutable.content='modified outside preview';
-      respond({granted:true,scope:'always'});
+      respond({granted:true,scope:'once'});
     });
     for(let i=0;i<2;i++){
       mutable.content=original;

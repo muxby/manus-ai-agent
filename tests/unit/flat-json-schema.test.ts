@@ -64,7 +64,7 @@ describe('local restricted flat JSON Schema',()=>{
       prompts.push(request);expect(request.onceOnly).toBe(true);
       expect(JSON.parse(request.preview!.content)).toEqual({schemaStr,dataStr});
       input.schemaStr='malformed after preview';input.dataStr='malformed after preview';
-      respond({granted:true,scope:'always'});
+      respond({granted:true,scope:'once'});
     });
     for(let i=0;i<2;i++){
       Object.assign(input,{schemaStr,dataStr});

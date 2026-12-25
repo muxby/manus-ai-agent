@@ -71,8 +71,8 @@ describe('selected text attachment capability', () => {
     const pending = read('note.txt');
     await vi.waitFor(() => expect(onPrompt).toHaveBeenCalledTimes(1));
     expect(bytes).not.toHaveBeenCalled();
-    // Even a legacy broad response only permits this exact read.
-    seenReply({granted:true,scope:'always'});
+    // The exact visible Allow once reply authorizes this read, but not another.
+    seenReply({granted:true,scope:'once'});
     await expect(pending).resolves.toMatchObject({success:true,output:{name:'note.txt',text:'pine lantern 7442'}});
     expect(bytes).toHaveBeenCalledTimes(1);
     permissionManager.removeAllListeners('request');
@@ -80,6 +80,13 @@ describe('selected text attachment capability', () => {
     await expect(read('note.txt')).resolves.toMatchObject({success:false,errorCode:'permission_denied',output:null});
     expect(denied).toHaveBeenCalledTimes(1);
     expect(bytes).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['always','session'] as const)('malformed %s attachment reply never reads bytes',async scope=>{
+    const file=txt('note.txt'),bytes=vi.spyOn(file,'arrayBuffer');stage([file]);
+    const request=mockApproval({granted:true,scope});
+    await expect(read('note.txt')).resolves.toMatchObject({success:false,errorCode:'permission_denied',output:null});
+    expect(request).toHaveBeenCalledOnce();expect(bytes).not.toHaveBeenCalled();
   });
 
   it('rejects different sessions, tasks, paths, missing model, and extra arguments before consent', async () => {
