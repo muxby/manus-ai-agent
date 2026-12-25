@@ -1,0 +1,200 @@
+name: Isolated public pinned speech browser acceptance
+# One explicit future owner-opened draft only. Does not run on synchronize,
+# dispatch, fork, main push, or inherited/private proof lanes.
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions:
+  contents: none
+concurrency:
+  group: pinned-real-voice-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.state == 'open' && github.event.pull_request.base.sha == 'da8b95536c0d291a575d91c5a8f09006129243c7' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-pinned-jfk-voice-acceptance-20261225-mit-v2' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.current.outputs.head }}
+      pr: ${{ steps.current.outputs.pr }}
+    steps:
+      - name: Verify exact current owner opening and base without checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/pinned-voice-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2>"$work/api.err" ||
+             ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "da8b95536c0d291a575d91c5a8f09006129243c7"' "$work/base.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+              def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false);
+              def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "da8b95536c0d291a575d91c5a8f09006129243c7" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-pinned-jfk-voice-acceptance-20261225-mit-v2" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+              ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+              ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and exact
+             ' "$work/current.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: pinned voice scope refused.' >&2; exit 1
+          fi
+          printf 'head=%s\npr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: pinned voice exact public owner opening.'
+  real-voice:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.head == github.event.pull_request.head.sha && needs.scope.outputs.pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.scope.outputs.head }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, no cache
+        with:
+          node-version: '24'
+      - name: Exact-source browser to real loopback speech model to draft, no artifacts
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.scope.outputs.head }}
+          BASE_SHA: da8b95536c0d291a575d91c5a8f09006129243c7
+          # SHA256 of the complete reviewed recursive Git tree record with only
+          # this self-referential workflow file omitted; includes guard & spec.
+          REVIEWED_TREE: b01f4526b8b8e0e2cbb94e72a7f3999d0b2b8bcd4f3c7c698ce4bb90f425920e
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/pinned-voice.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 "$work/home" "$work/tmp" "$work/browsers"
+          safe_path="$(dirname "$(command -v node)"):/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          clean=(env -i "PATH=$safe_path" "HOME=$work/home" "TMPDIR=$work/tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=1 GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0)
+          stage=preflight
+          # The stage file contains only fixed labels; never emit runner logs.
+          set_stage() { printf "%s\n" "$1" > "$work/stage"; }
+          # Do not place this subshell within an if condition: that would
+          # disable Bash errexit inside it and could run after a failed pin.
+          set +e
+          (
+            set -euo pipefail
+            set_stage checkout-policy
+            "${clean[@]}" python3 -I -B .github/scripts/pinned_voice_hosted_gate.py checkout --head "$EXPECTED_SHA" --base "$BASE_SHA" --digest "$REVIEWED_TREE" --phase initial
+            "${clean[@]}" python3 -I -B .github/scripts/test_pinned_voice_hosted_gate.py
+            set_stage upstream-fetch
+            "${clean[@]}" git -c credential.helper= -c core.hooksPath=/dev/null init "$work/source"
+            "${clean[@]}" git -C "$work/source" -c credential.helper= -c core.hooksPath=/dev/null -c submodule.recurse=false fetch --no-tags --depth=1 https://github.com/ggml-org/whisper.cpp.git 96ec4d9823e9d0211944172da35f9f29134af990
+            "${clean[@]}" git -C "$work/source" -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+            set_stage upstream-identity
+            source_status="$(git -C "$work/source" status --porcelain --untracked-files=all)"
+            source_other="$(git -C "$work/source" ls-files --others)"
+            [[ "$(git -C "$work/source" rev-parse HEAD)" == 96ec4d9823e9d0211944172da35f9f29134af990 &&
+               "$(git -C "$work/source" rev-parse 'HEAD^{tree}')" == bf31a3c3535eea85fef3bb7e5b4fee55132dc1c3 &&
+               -z "$source_status" && -z "$source_other" ]]
+            git -C "$work/source" fsck --strict --no-reflogs
+            set_stage sample-checksum
+            sample="$work/source/samples/jfk.wav"
+            [[ "$(stat -c %s "$sample")" == 352078 ]]
+            printf '%s  %s\n' 59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e "$sample" | sha256sum -c -
+            set_stage model-fetch
+            model="$work/ggml-tiny.en-q5_1.bin"
+            "${clean[@]}" curl --fail --location --proto '=https' --proto-redir '=https' --max-time 180 --max-filesize 35651584 --retry 1 --silent --show-error -o "$model" https://huggingface.co/ggerganov/whisper.cpp/resolve/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-tiny.en-q5_1.bin
+            set_stage model-checksum
+            printf '%s  %s\n' c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b "$model" | sha256sum -c -
+            set_stage cmake-configure
+            "${clean[@]}" cmake -S "$work/source" -B "$work/build" -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_IS_DEV=ON -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON -DGGML_NATIVE=OFF -DGGML_CUDA=OFF -DGGML_VULKAN=OFF -DGGML_OPENMP=OFF
+            set_stage cmake-build
+            "${clean[@]}" cmake --build "$work/build" --target whisper-server --parallel 2
+            set_stage upstream-generated-check
+            # The pinned standalone CMake intentionally generates this exact
+            # ignored metadata file; verify and remove only its exact bytes.
+            "${clean[@]}" python3 -I -B .github/scripts/pinned_voice_hosted_gate.py normalize-upstream-cmake-output "$work/source"
+            set_stage executable-identity
+            server="$work/build/bin/whisper-server"
+            [[ -f "$server" && ! -L "$server" && -x "$server" && "$(stat -c %s "$server")" -le 134217728 ]]
+            server_sha="$(sha256sum "$server" | cut -d ' ' -f 1)"
+            [[ "$server_sha" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s\n' "$server_sha" > "$work/server.sha"
+            set_stage js-dependencies
+            "${clean[@]}" npm ci --ignore-scripts --no-audit --no-fund
+            "${clean[@]}" node -e 'const fs=require("node:fs"); const p=require("./node_modules/@playwright/test/package.json"); const b=require("./node_modules/playwright-core/browsers.json").browsers; if(p.version!=="1.59.1" || !["chromium","chromium-headless-shell"].every(n=>b.some(x=>x.name===n&&x.revision==="1217"&&x.browserVersion==="147.0.7727.15"))) process.exit(1)'
+            set_stage browser-install
+            "${clean[@]}" "PLAYWRIGHT_BROWSERS_PATH=$work/browsers" node node_modules/@playwright/test/cli.js install --with-deps chromium
+            set_stage before-browser-checkout
+            "${clean[@]}" python3 -I -B .github/scripts/pinned_voice_hosted_gate.py checkout --head "$EXPECTED_SHA" --base "$BASE_SHA" --digest "$REVIEWED_TREE" --phase after
+            # Only the owned GitHub-hosted runner is involved. The privileged
+            # wrapper creates a fresh network namespace, enables just loopback,
+            # and irrevocably drops to the runner UID before starting any code.
+            set_stage browser-acceptance
+            [[ "$(id -u)" != 0 && "$(id -g)" != 0 ]]
+            sudo env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin unshare --net --fork /bin/bash --noprofile --norc -c '
+              set -euo pipefail
+              uid="$1"; gid="$2"; root="$3"; safe="$4"; shift 4
+              /usr/sbin/ip link set lo up
+              [[ "$(awk -F: '"'"'NR>2 {gsub(/[[:space:]]/,"",$1); print $1}'"'"' /proc/self/net/dev)" == lo ]]
+              cd "$root"
+              exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- /usr/bin/env -i "PATH=$safe" "$@"
+            ' _ "$(id -u)" "$(id -g)" "$PWD" "$safe_path" "HOME=$work/home" "TMPDIR=$work/tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=1 "PLAYWRIGHT_BROWSERS_PATH=$work/browsers" MANUS_WHISPER_PINNED_LIVE=1 MANUS_WHISPER_SERVER_SOURCE=96ec4d9823e9d0211944172da35f9f29134af990 "MANUS_WHISPER_SERVER=$server" "MANUS_WHISPER_SERVER_SHA256=$server_sha" "MANUS_WHISPER_MODEL=$model" "MANUS_WHISPER_SAMPLE=$sample" "PLAYWRIGHT_JSON_OUTPUT_FILE=$work/report.json" node node_modules/@playwright/test/cli.js test --config=playwright.pinned-voice.config.ts --reporter=json --output="$work/test-results"
+            set_stage after-browser-checkout
+            "${clean[@]}" python3 -I -B .github/scripts/pinned_voice_hosted_gate.py checkout --head "$EXPECTED_SHA" --base "$BASE_SHA" --digest "$REVIEWED_TREE" --phase after
+            set_stage strict-receipt
+            "${clean[@]}" python3 -I -B .github/scripts/pinned_voice_hosted_gate.py receipt "$work/report.json" --head "$EXPECTED_SHA" --server-sha "$server_sha" > "$work/receipt.json"
+            [[ -s "$work/receipt.json" ]]
+          ) > "$work/runner.log" 2>&1
+          run_status=$?
+          set -e
+          if [[ "$run_status" == 0 ]]; then
+            # Only the fixed typed projection is printed; never the runner log,
+            # Playwright report, transcript, model, WAV, screenshot or trace.
+            cat "$work/receipt.json"
+          else
+            candidate_stage="$(head -c 128 "$work/stage" 2>/dev/null || true)"
+            case "$candidate_stage" in
+              checkout-policy|upstream-fetch|upstream-identity|sample-checksum|model-fetch|model-checksum|cmake-configure|cmake-build|upstream-generated-check|executable-identity|js-dependencies|browser-install|before-browser-checkout|browser-acceptance|after-browser-checkout|strict-receipt) stage="$candidate_stage" ;;
+              *) stage=preflight ;;
+            esac
+            printf 'FAIL: pinned real voice stage %s.\n' "$stage" >&2; exit 1
+          fi
+  final-current:
+    needs: [scope, real-voice]
+    if: always() && needs.scope.result == 'success' && needs.scope.outputs.head == github.event.pull_request.head.sha && needs.scope.outputs.pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Revalidate exact owned current head and require passed real acceptance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ needs.scope.outputs.head }}
+          EXPECTED_PR: ${{ needs.scope.outputs.pr }}
+          REAL_RESULT: ${{ needs.real-voice.result }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/pinned-voice-final.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2>"$work/api.err" ||
+             ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "da8b95536c0d291a575d91c5a8f09006129243c7"' "$work/base.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+              def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false);
+              def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "da8b95536c0d291a575d91c5a8f09006129243c7" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-pinned-jfk-voice-acceptance-20261225-mit-v2" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+              ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+              ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and exact
+             ' "$work/current.json" >/dev/null 2>"$work/verify.err" ||
+             [[ "$REAL_RESULT" != success ]]; then
+            echo 'FAIL: pinned voice final current head or actual acceptance.' >&2; exit 1
+          fi
+          echo 'PASS: pinned voice exact public current head and actual browser acceptance.'
