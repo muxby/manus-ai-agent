@@ -50,10 +50,12 @@ beforeEach(() => {
   decoded = makeBitmap();
   decode = vi.fn(async () => decoded);
   vi.stubGlobal('createImageBitmap', decode);
-  // Not a genuine PNG: fake decode result only. No real screenshot or file.
+  // Valid generated transparent RGBA8 PNG at the exact fixture dimensions.
+  // The decoder is still synthetic and supplies only the marker pixels below;
+  // this is not a real image decoder, native capture, or desktop proof.
   invoke.mockImplementation(async (command: string) => {
     if (command !== 'capture_native_window_preview') throw new Error('Unexpected native command in read-only test');
-    return new Uint8Array([1, 3, 5, 7]).buffer;
+    return Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAYAAADlNHIOAAAAL0lEQVR4nO3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgLcBYEAAAU0dPpIAAAAASUVORK5CYII='), c => c.charCodeAt(0)).buffer;
   });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -221,6 +223,15 @@ describe('selected-window dry run: native renderer adapter + synthetic marker on
     decoded = { ...decoded, width: 961 };
     await expect(capture()).rejects.toThrow('invalid snapshot size');
     expect(decoded.close).toHaveBeenCalledOnce();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+  it('native adapter refuses malformed wire bytes before any fixture decoding or inspection', async () => {
+    const bytes = new Uint8Array([1, 3, 5, 7]);
+    invoke.mockResolvedValueOnce(bytes.buffer);
+    await expect(capture()).rejects.toThrow('invalid snapshot');
+    expect(decode).not.toHaveBeenCalled();
+    expect(Array.from(bytes)).toEqual([0, 0, 0, 0]);
+    expect(new LocalInspectionFixture().inspect(undefined, 30, 24)).toBeNull();
     expect(invoke).toHaveBeenCalledTimes(1);
   });
   it('cancellation has no decoded frame or target to inspect', async () => {

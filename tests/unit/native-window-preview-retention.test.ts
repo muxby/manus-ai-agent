@@ -4,7 +4,8 @@ import { takeNativeWindowPreview } from '../../src/components/screen/captureNati
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
-const sample = () => new Uint8Array([1, 9, 8, 4, 2]).buffer;
+// Valid synthetic 100 × 50 transparent RGBA8 PNG, no user pixels.
+const sample = () => Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAGQAAAAyCAYAAACqNX6+AAAAKklEQVR4nO3BAQ0AAADCoPdPbQ43oAAAAAAAAAAAAAAAAAAAAAAAAAD4NE5SAAEah7rXAAAAAElFTkSuQmCC'), c => c.charCodeAt(0)).buffer;
 const cleared = (bytes: ArrayBuffer) => new Uint8Array(bytes).every(byte => byte === 0);
 const signal = () => new AbortController().signal;
 function deferred<T>() {
@@ -69,13 +70,30 @@ describe('native preview renderer retention (isolated IPC/canvas fixture)', () =
     expect(decode).not.toHaveBeenCalled();
   });
 
+  it('rejects a malformed native image before decoding and disposes its bytes', async () => {
+    const bytes = sample();
+    new Uint8Array(bytes)[15] = 0;
+    invoke.mockResolvedValueOnce(bytes);
+    await expect(takeNativeWindowPreview(signal())).rejects.toThrow('invalid snapshot');
+    expect(decode).not.toHaveBeenCalled();
+    expect(cleared(bytes)).toBe(true);
+  });
+
+  it('rejects a valid-sized decoder output if it disagrees with its wire header', async () => {
+    invoke.mockResolvedValueOnce(sample());
+    bitmap.width = 99;
+    await expect(takeNativeWindowPreview(signal())).rejects.toThrow('invalid snapshot size');
+    expect(bitmap.close).toHaveBeenCalledOnce();
+    expect(createCanvas).not.toHaveBeenCalled();
+  });
+
   it('copies the valid local PNG Blob then immediately clears the mutable IPC bytes', async () => {
     const bytes = sample();
     invoke.mockResolvedValueOnce(bytes);
     decode.mockImplementationOnce(async (blob: Blob) => {
       expect(blob.type).toBe('image/png');
       expect(cleared(bytes)).toBe(true);
-      expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual([1, 9, 8, 4, 2]);
+      expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual(Array.from(new Uint8Array(sample())));
       return bitmap;
     });
     const frame = await takeNativeWindowPreview(signal());
