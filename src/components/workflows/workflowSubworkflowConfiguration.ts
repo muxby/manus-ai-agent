@@ -10,6 +10,7 @@ export function inspectNamedSubworkflow(source:WorkflowGraph,name:string):{ok:tr
   // Terminal counts return a number, not the one text output a composite
   // must expose to its parent. No nested/branching preset is eligible.
   if(chain.steps.some(step=>step.type==='ToolCall'))return fail('A Sub-Workflow needs one text output; Word count cannot be inside it.');
+  if(chain.steps.some(step=>step.type==='ReviewText'))return fail('Review checkpoints must remain visible in the parent diagram. Load or insert this preset as ordinary steps instead.');
   const snapshot=readSubworkflow({name,steps:chain.steps.map(step=>step.type==='FilterLines'
     ?{kind:step.type,literal:step.data.filterLiteral}
     :step.type==='Loop'?{kind:step.type,copies:step.data.repeatCount}:{kind:step.type})});
