@@ -8,7 +8,7 @@ import { encodeComposerBrief } from '../../src/agent-core/composerBrief';
 import { useTaskQueueStore } from '../../src/store/useTaskQueueStore';
 import { useWorkspaceIndexStore } from '../../src/store/useWorkspaceIndexStore';
 import { memoryNoteUnavailable, stageMemoryNote, revokeTaskMemoryNote } from '../../src/tools/memoryNotes';
-import { attachmentUnavailable, revokeSessionAttachments, revokeAttachmentFiles, stageAttachmentFiles } from '../../src/tools/attachments';
+import { attachmentUnavailable, revokeSessionAttachments, revokeAttachmentFiles, stageAttachmentFiles, bindAttachmentFiles, ReadAttachmentTool } from '../../src/tools/attachments';
 import { Agent } from '../../src/agent-core/agent';
 import { selectWorkspace, revokeWorkspace, workspaceObservationUnavailable, workspaceTools } from '../../src/tools/workspace';
 
@@ -370,6 +370,61 @@ describe('agent:start provider selection', () => {
       await pending?.catch(()=>{});
       emit.mockRestore();run.mockRestore();registry.mockRestore();
       revokeWorkspace('test');
+    }
+  });
+
+  it('suppresses a grounded HTML final after same-task same-name File replacement during deferred IPC publication',async()=>{
+    const marker='SYNTHETIC_DEFERRED_HTML_736198',endpoint='http://localhost:11434',sessionId='test',runId='test-run',taskId='html-task',name='fixture.html';
+    const objective='Use Attachments.readText on the selected file '+name+'. Reply with only the exact extracted plain text.';
+    const payload=encodeComposerBrief({objective,context:'Attached references:\n- '+name+' (1 KB)',attachmentCount:1});
+    const original=new File(['<p>'+marker+'</p>'],name,{type:'text/html'});
+    expect(stageAttachmentFiles(sessionId,taskId,[original])).toBe(true);
+    useTaskQueueStore.setState({tasks:[{id:taskId,sessionId,title:'Selected file task',payload,status:'running',
+      attachmentCount:1,attempts:1,createdAt:0,updatedAt:0}]});
+    vi.stubGlobal('localStorage',{getItem:()=>JSON.stringify({state:{modelConfig:{provider:'ollama',model:'fixture'},
+      providerAccessPoints:{ollama:endpoint},fallbackProviderIds:['openai']}}),setItem:()=>{}});
+    const posted:Array<{messages:unknown[];format?:unknown}>=[],transport=vi.fn(async(url:string,init?:RequestInit)=>{
+      if(url===endpoint+'/api/tags')return new Response(JSON.stringify({models:[{name:'fixture'}]}),{status:200});
+      if(url!==endpoint+'/api/chat')throw Error('Unexpected transport request');
+      posted.push(JSON.parse(init?.body as string));
+      const text=posted.length===1?'Action: Attachments.readText\nAction Input: '+JSON.stringify({name}):JSON.stringify(marker);
+      return new Response(JSON.stringify({done:false,message:{content:text}})+'\n'+JSON.stringify({done:true})+'\n',{status:200});
+    });
+    vi.stubGlobal('fetch',transport);
+    const {OllamaProvider}=await vi.importActual<typeof import('../../src/agent-core/os')>('../../src/agent-core/os');
+    mock.provider.mockImplementation(config=>new OllamaProvider(config));
+    // Registry result fixture only; real dual-consent File/registry evidence
+    // is covered by html-verbatim-report.test.ts. This tests the actual
+    // deferred bridge guard against replacement after the Agent has finished.
+    const registry=vi.spyOn(mock.registry,'getAll').mockReturnValue([ReadAttachmentTool]);
+    mock.registry.execute.mockResolvedValue({success:true,output:{name,text:marker},duration_ms:1});
+    let parked=false,finished=false,release!:()=>void;
+    const resume=new Promise<void>(r=>{release=r;});
+    const originalEmit=agentIPC.emitEvent,emit=vi.spyOn(agentIPC,'emitEvent').mockImplementation(async(run,event)=>{
+      if(event.type==='tool_result'&&event.success){parked=true;await resume;}
+      await originalEmit(run,event);
+    });
+    const originalRun=Agent.prototype.run,run=vi.spyOn(Agent.prototype,'run').mockImplementation(async function(this:Agent,...args:Parameters<Agent['run']>){
+      try{return await originalRun.apply(this,args);}finally{finished=true;}
+    });
+    let pending:Promise<unknown>|undefined;
+    try{
+      pending=mock.listeners.get('agent:start')!({payload:{text:encodeQueuedRun(taskId,payload),sessionId,runId}});
+      await vi.waitFor(()=>expect(parked&&finished).toBe(true));
+      expect(posted).toHaveLength(2);expect(posted[1].format).toEqual({type:'string'});
+      expect(terminals()).toEqual([]);
+      revokeSessionAttachments(sessionId);
+      const replacement=new File(['<p>Unapproved replacement</p>'],name,{type:'text/html'}),bytes=vi.spyOn(replacement,'arrayBuffer');
+      expect(stageAttachmentFiles(sessionId,taskId,[replacement])).toBe(true);
+      expect(bindAttachmentFiles(sessionId,taskId,runId,1)).toBe(true);
+      release();await pending;
+      expect(mock.registry.execute).toHaveBeenCalledTimes(1);
+      expect(mock.provider).toHaveBeenCalledTimes(1);expect(bytes).not.toHaveBeenCalled();
+      expect(terminals()).toMatchObject([{type:'error',message:attachmentUnavailable,runId}]);
+      expect(JSON.stringify(mock.events)).not.toContain(marker);
+    }finally{
+      release();await pending?.catch(()=>{});emit.mockRestore();run.mockRestore();registry.mockRestore();
+      revokeSessionAttachments(sessionId);useTaskQueueStore.setState({tasks:[]});
     }
   });
 
