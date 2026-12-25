@@ -4,6 +4,7 @@ import workerAsset from 'tesseract.js/dist/worker.min.js?url';
 import coreAsset from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
 import englishAsset from '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url';
 import { DEV_OCR_ASSET_PATHS, OCR_ASSET_DIGESTS, readExactOcrAsset, type LocalOcrAsset } from './localOcrAsset';
+import { readWindowOcrText, type WindowOcrText } from './windowOcrText';
 
 export class WindowOcrError extends Error {}
 
@@ -23,7 +24,7 @@ const OCR_ASSETS: readonly LocalOcrAsset[] = [
 
 // Reads only the current, user-captured local canvas. Own the worker and all
 // object URLs, so closing the dialog stops loading and the entire OCR job.
-export async function recognizeWindowText(canvas: HTMLCanvasElement, signal: AbortSignal): Promise<string> {
+export async function recognizeWindowText(canvas: HTMLCanvasElement, signal: AbortSignal): Promise<WindowOcrText> {
   signal.throwIfAborted();
   const controller = new AbortController();
   const urls: string[] = [];
@@ -73,11 +74,14 @@ export async function recognizeWindowText(canvas: HTMLCanvasElement, signal: Abo
       throw new WindowOcrError('Local OCR isolated worker could not start.');
     }
     const activeWorker = worker;
-    return new Promise<string>((resolve, reject) => {
-      activeWorker.onmessage = ({ data }: MessageEvent<{ text?: unknown; error?: unknown }>) => {
-        if (typeof data?.text === 'string' && data.text.length <= 6000) resolve(data.text);
-        else if (data?.error === 'engine-init') reject(new WindowOcrError('Local OCR could not initialize its packaged engine.'));
-        else if (data?.error === 'recognition') reject(new WindowOcrError('Local OCR could not recognize text in this host.'));
+    return new Promise<WindowOcrText>((resolve, reject) => {
+      activeWorker.onmessage = ({ data }: MessageEvent<unknown>) => {
+        const result = readWindowOcrText(data);
+        if (result) { resolve(result); return; }
+        // Fixed diagnostic values only; no raw response data is displayed.
+        const error = data && typeof data === 'object' ? Object.getOwnPropertyDescriptor(data, 'error')?.value : undefined;
+        if (error === 'engine-init') reject(new WindowOcrError('Local OCR could not initialize its packaged engine.'));
+        else if (error === 'recognition') reject(new WindowOcrError('Local OCR could not recognize text in this host.'));
         else reject(new WindowOcrError('Local text extraction could not run in this host.'));
       };
       activeWorker.onerror = event => {

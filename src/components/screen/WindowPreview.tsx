@@ -3,6 +3,7 @@ import { AppWindow } from 'lucide-react';
 import { browserWindowPreviewOffer, framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
 import { discardWindowSnapshot, isCurrentWindowWork } from './discardWindowSnapshot';
+import type { WindowOcrText } from './windowOcrText';
 import {
   CAPTURE_RESTART_MESSAGE, isWindowsNativePreviewHost, nativePreviewNotice,
   readNativeWindowPreviewState, takeNativeWindowPreview, type NativePreviewState,
@@ -15,7 +16,7 @@ export function WindowPreview() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [reading, setReading] = useState(false);
-  const [windowText, setWindowText] = useState<string | null>(null);
+  const [windowText, setWindowText] = useState<WindowOcrText | null>(null);
   const extraction = useRef<AbortController | null>(null);
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -108,10 +109,10 @@ export function WindowPreview() {
     setWindowText(null);
     setStatus('Reading visible English text locally…');
     try {
-      const text = await recognizeWindowText(currentFrame.canvas, controller.signal);
+      const result = await recognizeWindowText(currentFrame.canvas, controller.signal);
       if (!isCurrentWindowWork(extraction, controller) || frame.current !== currentFrame) return;
-      if (text) {
-        setWindowText(text);
+      if (result.text) {
+        setWindowText(result);
         setStatus('Text read locally. Nothing was sent to your chat or model.');
       } else {
         setStatus('No readable English text was found in this snapshot.');
@@ -155,8 +156,10 @@ export function WindowPreview() {
         </button>
         <button type="button" className={button} onClick={discard}>Discard snapshot</button>
       </div>}
-      {windowText !== null && <textarea readOnly spellCheck={false} rows={4} value={windowText} aria-label="Recognized window text"
+      {windowText !== null && <textarea readOnly spellCheck={false} rows={4} value={windowText.text} aria-label="Recognized window text"
+        aria-describedby={windowText.truncated ? "window-ocr-truncation-notice" : undefined}
         className="mt-2 block max-h-40 w-full resize-y rounded border border-border-subtle bg-transparent p-2 font-mono text-sm text-text-secondary" />}
+      {windowText?.truncated && <p id="window-ocr-truncation-notice" role="note" className="mt-1 text-sm text-text-secondary">Only the beginning is shown because the local OCR output limit was reached.</p>}
       {point && <p className="mt-2 text-sm text-text-secondary">Frame position: {point.x}, {point.y} · not a desktop click</p>}
     </dialog>}
   </>;
