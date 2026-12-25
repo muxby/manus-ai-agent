@@ -1,21 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Mic, X } from 'lucide-react';
-import { MAX_SECONDS, MICROPHONE_ENDED, VOICE_ORIGIN, VoiceRecorder, checkSpeechService, transcribeLocally, voiceCaptureAvailability, SpeechServiceError } from '../../agent-core/voice/stt';
+import { MAX_SECONDS, VOICE_ORIGIN, VoiceRecorder, checkSpeechService, transcribeLocally, voiceCaptureAvailability, SpeechServiceError, voiceRecordingProblem } from '../../agent-core/voice/stt';
 
 import { useAgentStore } from '../../store/useAgentStore';
 import { VoiceRequestOwner } from '../../agent-core/voice/requestOwner';
 import { isVoiceDictationShortcut, VOICE_DICTATION_SHORTCUT_LABEL } from '../../lib/appShortcuts';
-
-function recordingProblem(error:unknown):string {
-  if (error instanceof DOMException) {
-    if (error.name==='NotAllowedError') return 'Microphone permission was denied. Your draft is unchanged.';
-    if (error.name==='NotFoundError' || error.name==='OverconstrainedError') return 'No compatible microphone is available. Check your input device.';
-    if (error.name==='NotReadableError' || error.name==='AbortError') return 'Could not start the microphone. Check whether it is in use, then try again.';
-  }
-  const safeMessages=[MICROPHONE_ENDED,'Microphone setup took too long. Try recording again.','This device cannot capture the required 16 kHz audio.', 'The recording was too short. Try again.','No audible input was recorded. Check your microphone.'];
-  if (error instanceof Error && safeMessages.includes(error.message)) return error.message;
-  return 'Microphone capture could not finish. Your draft is unchanged.';
-}
 
 type State = 'setup' | 'checking' | 'ready' | 'starting' | 'recording' | 'review' | 'transcribing';
 export function VoiceInputButton({ onTranscription }: { onTranscription: (text: string) => void }) {
@@ -51,7 +40,7 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
     if (!active || !stillCurrent()) return;
     recorder.current = null;
     try { audio.current = active.stop(); set('review'); }
-    catch (e) { set('ready'); setError(recordingProblem(e)); }
+    catch (e) { set('ready'); setError(voiceRecordingProblem(e)); }
   }, [stillCurrent]);
 
   useLayoutEffect(() => {
@@ -133,7 +122,7 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
       recorder.current = null;
       audio.current = null;
       rec.cancel();
-      set('ready'); setError(recordingProblem(e));
+      set('ready'); setError(voiceRecordingProblem(e));
     };
     try {
       await rec.start(finish, failed);
