@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppWindow } from 'lucide-react';
 import { browserWindowPreviewOffer, framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
+import { discardWindowSnapshot, isCurrentWindowWork } from './discardWindowSnapshot';
 import {
   CAPTURE_RESTART_MESSAGE, isWindowsNativePreviewHost, nativePreviewNotice,
   readNativeWindowPreviewState, takeNativeWindowPreview, type NativePreviewState,
@@ -19,6 +20,7 @@ export function WindowPreview() {
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
   const request = useRef<AbortController | null>(null);
   const frame = useRef<Frame | null>(null);
   const nativeWindows = isWindowsNativePreviewHost();
@@ -30,19 +32,21 @@ export function WindowPreview() {
   const supported = browserOffer.offered;
 
   const clear = useCallback(() => {
-    request.current?.abort();
-    request.current = null;
-    extraction.current?.abort();
-    extraction.current = null;
-    if (frame.current) { frame.current.canvas.width = 0; frame.current.canvas.height = 0; }
-    frame.current = null;
-    host.current?.replaceChildren();
+    discardWindowSnapshot({ request, extraction, frame, host });
   }, []);
   const close = useCallback(() => {
     clear();
     dialog.current?.close();
     setPoint(null); setStatus(''); setBusy(false); setOpened(false);
     setReading(false); setWindowText(null);
+  }, [clear]);
+  const discard = useCallback(() => {
+    clear();
+    setPoint(null); setReading(false); setWindowText(null);
+    setStatus('Snapshot and recognized text discarded. No new window was requested.');
+    // The discard button disappears with the snapshot. Move focus to a
+    // stable control inside the same dialog, never to an OS picker.
+    closeButton.current?.focus();
   }, [clear]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) close(); };
@@ -65,13 +69,13 @@ export function WindowPreview() {
   }, [opened, nativeWindows]);
 
   async function capture(native = false) {
-    if (busy || blocked || (native ? !nativeWindows : !supported)) return;
+    if (busy || request.current || blocked || (native ? !nativeWindows : !supported)) return;
     clear(); setReading(false); setWindowText(null); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
     try {
       const result = await (native ? takeNativeWindowPreview : takeWindowPreview)(controller.signal);
-      if (controller.signal.aborted || !dialog.current?.open || !host.current) {
+      if (!isCurrentWindowWork(request, controller) || !dialog.current?.open || !host.current) {
         result.canvas.width = 0; result.canvas.height = 0; return;
       }
       frame.current = result;
@@ -81,7 +85,7 @@ export function WindowPreview() {
       host.current.replaceChildren(result.canvas);
       setStatus('Snapshot ready. Sharing stopped. Click the image to inspect a frame coordinate.');
     } catch (err) {
-      if (!controller.signal.aborted) {
+      if (isCurrentWindowWork(request, controller)) {
         if (native && err instanceof PreviewError && err.message === CAPTURE_RESTART_MESSAGE) {
           setNativeState('restart-required');
         }
@@ -91,7 +95,7 @@ export function WindowPreview() {
           : 'No preview: the host could not share a single window.');
       }
     } finally {
-      if (!controller.signal.aborted) { setBusy(false); request.current = null; }
+      if (isCurrentWindowWork(request, controller)) { setBusy(false); request.current = null; }
     }
   }
 
@@ -105,7 +109,7 @@ export function WindowPreview() {
     setStatus('Reading visible English text locally…');
     try {
       const text = await recognizeWindowText(currentFrame.canvas, controller.signal);
-      if (controller.signal.aborted || frame.current !== currentFrame) return;
+      if (!isCurrentWindowWork(extraction, controller) || frame.current !== currentFrame) return;
       if (text) {
         setWindowText(text);
         setStatus('Text read locally. Nothing was sent to your chat or model.');
@@ -113,7 +117,7 @@ export function WindowPreview() {
         setStatus('No readable English text was found in this snapshot.');
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (isCurrentWindowWork(extraction, controller) && frame.current === currentFrame) {
         setStatus(error instanceof WindowOcrError ? error.message : 'Local text extraction could not run in this host.');
       }
     } finally {
@@ -130,8 +134,8 @@ export function WindowPreview() {
     {opened && <dialog ref={dialog} aria-labelledby="window-preview-heading" onCancel={event => { event.preventDefault(); close(); }}
       className="m-auto w-[min(92vw,42rem)] max-h-[90vh] overflow-y-auto rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/50">
       <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-base font-semibold" id="window-preview-heading">Window preview</h2>
-        <button type="button" className={button} onClick={close}>Close preview</button></div>
-      <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays here, is never sent to the agent, and cannot control your mouse. Closing this preview clears it.</p>
+        <button type="button" ref={closeButton} className={button} onClick={close}>Close preview</button></div>
+      <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays here, is never sent to the agent, and cannot control your mouse. Discarding the snapshot or closing this preview clears it.</p>
       <div className="flex flex-wrap gap-2">
         {nativeWindows && <button type="button" className={button} onClick={() => void capture(true)} disabled={busy || blocked}>
           Choose a Windows window (11 24H2+)
@@ -145,9 +149,12 @@ export function WindowPreview() {
         const f = frame.current;
         if (f && event.target === f.canvas) setPoint(framePoint(event.clientX, event.clientY, f.canvas.getBoundingClientRect(), f.width, f.height));
       }}></div>
-      {frame.current && <button type="button" className={button + ' mt-3'} onClick={readText} disabled={reading}>
-        {reading ? 'Reading text…' : 'Read English text locally'}
-      </button>}
+      {frame.current && <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className={button} onClick={readText} disabled={reading}>
+          {reading ? 'Reading text…' : 'Read English text locally'}
+        </button>
+        <button type="button" className={button} onClick={discard}>Discard snapshot</button>
+      </div>}
       {windowText !== null && <textarea readOnly spellCheck={false} rows={4} value={windowText} aria-label="Recognized window text"
         className="mt-2 block max-h-40 w-full resize-y rounded border border-border-subtle bg-transparent p-2 font-mono text-sm text-text-secondary" />}
       {point && <p className="mt-2 text-sm text-text-secondary">Frame position: {point.x}, {point.y} · not a desktop click</p>}
