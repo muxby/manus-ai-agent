@@ -39,7 +39,7 @@ const proposals = new WeakSet<ManualProposal>();
 
 export function manualMCPEndpoint(value: string): string {
   // No host lookup, alternate IP spelling, default port, percent encoding,
-  // path normalization, credentials, or query/fragment. Discovery remains broader.
+  // path normalization, credentials, or query/fragment. Discovery uses the same network boundary.
   if (typeof value !== 'string' || value.length > 256) fail('Manual calls require a literal loopback HTTP endpoint and explicit port.');
   const match = /^http:\/\/(127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})(\/[A-Za-z0-9._/-]*)$/.exec(value);
   if (!match || Number(match[2]) < 1024 || Number(match[2]) > 65535 ||
