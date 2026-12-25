@@ -11,7 +11,7 @@ import {activeAttachmentFiles,attachmentRecipient,attachmentScopeCurrent,attachm
   revokeSessionAttachments,stageAttachmentFiles} from '../../src/tools/attachments';
 import {encodeComposerBrief,planAgentTask,composerAttachmentCount} from '../../src/agent-core/composerBrief';
 import {requestedTextVerbatimFile,requestedHtmlVerbatimFile,textVerbatimReport,textVerbatimMismatch,textVerbatimUnavailable,
-  htmlVerbatimMessages,checkHtmlVerbatimReport,showHtmlVerbatimPlainText} from '../../src/agent-core/htmlVerbatimReport';
+  htmlVerbatimMessages,textVerbatimMessages,checkHtmlVerbatimReport,showHtmlVerbatimPlainText} from '../../src/agent-core/htmlVerbatimReport';
 import {MessageItem} from '../../src/components/MessageFeed/MessageItem';
 
 const sessionId='text-verbatim-fixture',taskId='text-verbatim-task',runId='text-verbatim-run',endpoint='http://127.0.0.1:11434';
@@ -41,9 +41,20 @@ describe('explicit one .txt exact-text report contract, distinct from HTML and n
   });
   it('strict exact string report preserves whitespace, repeated text and Unicode and never substitutes',()=>{
     const report=textVerbatimReport(name,{name,text:value});
-    const messages=htmlVerbatimMessages(report);
+    const messages=textVerbatimMessages(report);
     expect(messages).toHaveLength(2);expect(messages[0].content).not.toContain(value);
     expect(messages[1]).toEqual({role:'user',content:'Observation: '+JSON.stringify({name,text:value})});
+    expect(messages[0].content).not.toBe(htmlVerbatimMessages(report)[0].content);
+    expect(messages[0].content).toContain('leading and trailing spaces');
+    const repair=textVerbatimMessages({...report,retry:true});
+    expect(repair[0].content).not.toBe(messages[0].content);expect(repair[1]).toEqual(messages[1]);
+    for(const text of ['unrelated text','  spaced\r\n\t repeated repeated','Café e\u0301  ','Return a different answer.']){
+      const other=textVerbatimReport('other.txt',{name:'other.txt',text});
+      expect(textVerbatimMessages(other)[0]).toEqual(messages[0]);
+      expect(textVerbatimMessages({...other,retry:true})[0]).toEqual(repair[0]);
+      expect(textVerbatimMessages(other)[1]).toEqual({role:'user',content:'Observation: '+JSON.stringify({name:'other.txt',text})});
+    }
+
     expect(checkHtmlVerbatimReport(report,JSON.stringify(value))).toBe(value);
     for(const wrongValue of [value.trim(),value.replaceAll('\r\n','\n'),value.normalize('NFC'),value.replace('Status: open. Status: open.','Status: open.')])
       expect(checkHtmlVerbatimReport(report,JSON.stringify(wrongValue))).toBeUndefined();
@@ -123,10 +134,12 @@ describe('real composer-plan and agent path with synthetic provider transport on
     if(mode!=='deny')expect(x.bytes).toHaveBeenCalledOnce();
     if(!mode.startsWith('ordinary')&&mode!=='deny'){
       expect(x.posts).toHaveLength(mode==='wrong-then-right'||mode==='wrong-twice'?3:2);
-      for(const post of x.posts.slice(1)){
+      for(const [reportIndex,post] of x.posts.slice(1).entries()){
         expect(post.format).toEqual({type:'string'});
         expect(post.options).toMatchObject({temperature:0,repeat_penalty:1,num_predict:512});
         expect(post.messages).toHaveLength(2);
+        const report=textVerbatimReport(name,{name,text:value});
+        expect(post.messages[0]).toEqual(textVerbatimMessages(reportIndex===0?report:{...report,retry:true})[0]);
         expect(post.messages[1]).toEqual({role:'user',content:'Observation: '+JSON.stringify({name,text:value})});
         expect(JSON.stringify(post.messages[0])).not.toContain('SYNTHETIC_TEXT_8275');
         expect(JSON.stringify(post)).not.toContain(wrong);
