@@ -338,6 +338,8 @@ public static class ManusWindowPreviewSmokeNative {
 }
 '@
 
+. (Join-Path $PSScriptRoot 'wgc-fixture-start-marker.ps1')
+
 function Stop-ManusPreviewFixtures($fixtures) {
     if ($null -eq $fixtures) { return }
     foreach ($process in @($fixtures.Target, $fixtures.Decoy, $fixtures.Replacement, $fixtures.Duplicate)) {
@@ -352,25 +354,46 @@ function Start-PreviewFixtureProcess([string]$Role) {
     $script = Join-Path $PSScriptRoot 'windows-preview-fixture.ps1'
     $pwsh = Join-Path $PSHOME 'powershell.exe'
     $quotedScript = '"' + $script + '"'
-    # Reuse the runner console, not a newly activated PowerShell console.
-    # The fixture Form itself also shows without activation.
-    $process = Start-Process -FilePath $pwsh -NoNewWindow -ArgumentList @(
-        '-NoProfile','-NonInteractive','-STA','-File',$quotedScript,"-Role",$Role
-    ) -PassThru
+    # Fixed failure-only parent state and optional child marker in the existing
+    # private runner proof directory. The actual process launch, native title/
+    # handle oracle, timeout and cleanup remain the same; no activation.
+    $attempt = [ordered]@{role=$Role.ToLowerInvariant(); phase='parent-start-process'; child='unknown'}
+    $marker = New-WgcFixtureStartMarker $Role
+    $arguments = @('-NoProfile','-NonInteractive','-STA','-File',$quotedScript,"-Role",$Role)
+    if ($marker) { $arguments += @('-StageName',$marker) }
+    $process = $null
     try {
+        # Reuse the runner console, not a newly activated PowerShell console.
+        # The fixture Form itself also shows without activation.
+        $process = Start-Process -FilePath $pwsh -NoNewWindow -ArgumentList $arguments -PassThru
+        $attempt.phase = 'parent-await-window'
         $handle = Until {
             $process.Refresh()
-            if ($process.MainWindowHandle -ne [IntPtr]::Zero -and
-                $process.MainWindowTitle -eq "MANUS WGC FIXTURE $($Role.ToUpperInvariant())") { $process.MainWindowHandle }
+            if ($process.HasExited) {
+                $attempt.phase = if ($process.ExitCode -eq 0) { 'parent-child-exited-zero' } else { 'parent-child-exited-nonzero' }
+                throw 'Owned disposable fixture exited before its window was verified.'
+            }
+            if ($process.MainWindowHandle -eq [IntPtr]::Zero) {
+                $attempt.phase = 'parent-window-missing'
+            } elseif ($process.MainWindowTitle -eq "MANUS WGC FIXTURE $($Role.ToUpperInvariant())") {
+                $attempt.phase = 'parent-window-verified'
+                $process.MainWindowHandle
+            } else {
+                $attempt.phase = 'parent-title-mismatch'
+            }
         } "visible $Role synthetic fixture" 15
         @{Process=$process; Handle=$handle}
     } catch {
+        if ($marker) { $attempt.child = Get-WgcFixtureStartMarker $Role $marker }
+        # Failed-report only. Do not change the original success receipt schema.
+        $report.capture_fixture_start_failure = $attempt
         Stop-ManusPreviewFixtures @{Target=$process}
         throw
     }
 }
 
 function Start-ManusPreviewFixtures {
+    Set-WgcFixtureStage 'fixture-host-build'
     $build = [int](Get-CimInstance Win32_OperatingSystem).BuildNumber
     $report.capture_windows_build = $build
     if ($build -lt 26100) {
@@ -380,10 +403,12 @@ function Start-ManusPreviewFixtures {
     $fixtures = @{Target=$null; Decoy=$null; Replacement=$null; Duplicate=$null}
     try {
         foreach ($role in @('Target','Decoy')) {
+            if ($role -ceq 'Target') { Set-WgcFixtureStage 'fixture-target-start' } else { Set-WgcFixtureStage 'fixture-decoy-start' }
             $fixture = Start-PreviewFixtureProcess $role
             $fixtures[$role] = $fixture.Process
             $fixtures["${role}Handle"] = $fixture.Handle
         }
+        Set-WgcFixtureStage 'fixture-cover-check'
         if (-not [ManusWindowPreviewSmokeNative]::DecoyCoversTarget($fixtures.TargetHandle,$fixtures.DecoyHandle)) {
             throw 'The disposable topmost decoy does not physically cover the target.'
         }
@@ -445,12 +470,14 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     }
 
     function PreviewDialog([ValidateSet('cancel','no-selection','selected-window','closed-target')][string]$case) {
+        Set-WgcFixtureStage 'picker-web-control'
         $attempt = [ordered]@{case=$case; phase='waiting-for-web-control'; foreground_owner=$false; pending_ui_seen=$false}
         $report.capture_picker_attempts += $attempt
         $button = Until {
             $candidate = Find-PreviewName $root $nativeChoice
             if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
         } 'enabled Windows window picker after the process status check' 12
+        Set-WgcFixtureStage 'picker-foreground-owner'
         $attempt.phase = 'waiting-for-foreground-owner'
         # Focus only the already rooted control. Never activate an arbitrary
         # HWND; the exact visible and enabled Manus owner must be foreground.
@@ -459,6 +486,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
             $attempt.foreground_owner = [ManusWindowPreviewSmokeNative]::IsReadyOwner($app.Id, $owner)
             $attempt.foreground_owner
         } 'exact Manus main window in foreground before opening the picker' 4)
+        Set-WgcFixtureStage 'picker-native-dialog'
         $attempt.phase = 'waiting-for-owned-dialog'
         Press $button
         Until {
@@ -489,6 +517,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         $confirm = $case -cne 'cancel'
         $name = if ($confirm) { 'Take one snapshot' } else { 'Cancel' }
         $id = if ($confirm) { 1 } else { 2 }
+        Set-WgcFixtureStage 'picker-button-proof'
         $attempt = [ordered]@{case=$case; outcome='verifying-native-button'; foreground_owned=$false; native_label_match=$false;
             uia_present=$false; uia_process_match=$false; uia_type_match=$false; uia_name_match=$false;
             uia_available=$false; uia_invoke_pattern=$false; selection_rechecked=$false}
@@ -519,10 +548,12 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
             # before real confirmation. The native button fallback cannot
             # select an item, mutate the list, or bypass this fixture proof.
             if ($case -ceq 'no-selection') {
+                Set-WgcFixtureStage 'picker-confirm-empty'
                 if (-not [ManusWindowPreviewSmokeNative]::VerifyNativeSelection($app.Id,$owner,$dialog,$false)) {
                     throw 'The exact native picker was not empty at confirmation.'
                 }
             } else {
+                Set-WgcFixtureStage 'picker-confirm-target'
                 PreviewVerifyTarget $dialog
             }
             $attempt.selection_rechecked = $true
@@ -531,6 +562,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
             $attempt.outcome = 'native-button-changed'
             throw 'The exact native button changed before confirmation.'
         }
+        Set-WgcFixtureStage 'picker-button-invoke'
         if ($attempt.uia_type_match -and $attempt.uia_name_match -and $attempt.uia_available -and $attempt.uia_invoke_pattern) {
             $attempt.outcome = 'verified-uia-button-dispatched'
             $invoke.Invoke()
@@ -596,6 +628,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         }
     }
     function PreviewSelectTarget([IntPtr]$dialog) {
+        Set-WgcFixtureStage 'picker-list-select'
         if (-not [ManusWindowPreviewSmokeNative]::VerifyUnselectedNativeFixture($app.Id,$owner,$dialog)) {
             throw 'The actual native disposable fixture was not uniquely available without a prior selection.'
         }
@@ -737,9 +770,11 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
     }
 
     try {
+        Set-WgcFixtureStage 'preview-open'
         Press (Button $root 'Window preview')
         $dialog = PreviewDialog 'cancel'
         PreviewPress $dialog 'cancel'
+        Set-WgcFixtureStage 'preview-cancel-result'
         [void](Until { Find-PreviewName $root 'Window selection cancelled. Nothing was captured.' } 'local cancellation acknowledgement')
         PreviewNoFrame
         Passed 'WGC cancellation did not create an image or text'
@@ -749,10 +784,12 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
             throw 'The native picker opened with an implicit window selection.'
         }
         PreviewPress $dialog 'no-selection'
+        Set-WgcFixtureStage 'preview-no-selection-result'
         [void](Until { Find-PreviewName $root 'No window was selected. Nothing was captured.' } 'explicit no-selection refusal')
         PreviewNoFrame
         Passed 'WGC confirmation with no chosen window was rejected'
 
+        Set-WgcFixtureStage 'preview-cover-proof'
         if (-not [ManusWindowPreviewSmokeNative]::DecoyCoversTarget($fixtures.TargetHandle,$fixtures.DecoyHandle)) {
             throw 'Cannot prove target is covered by the disposable decoy before capture.'
         }
@@ -763,13 +800,17 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
             throw 'The target was no longer occluded at capture confirmation.'
         }
         PreviewPress $dialog 'selected-window'
+        Set-WgcFixtureStage 'frame-result'
         [void](Until { Find-PreviewName $root $imageName } 'one resulting snapshot in installed Windows WebView2' 14)
         $report.capture_frame.image_seen = $true
+        Set-WgcFixtureStage 'frame-sharing-stopped'
         [void](Until { Find-PreviewName $root 'Snapshot ready. Sharing stopped. Click the image to inspect a frame coordinate.' } 'capture completion status')
         $report.capture_frame.sharing_stopped = $true
+        Set-WgcFixtureStage 'ocr-before-request'
         PreviewNoRecognizedText
         Press (Button $root 'Read English text locally')
         $report.capture_ocr.button_invoked = $true
+        Set-WgcFixtureStage 'ocr-result'
         [void](Until { PreviewOcrDone } 'exact local OCR target marker from the selected native frame' 23)
         if (-not $report.capture_ocr.target_marker -or $report.capture_ocr.decoy_marker -or
             $report.capture_ocr.status -cne 'text-read-locally') {
@@ -779,6 +820,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
 
         # A successful snapshot plus OCR must be cleared on closing/reopening
         # the actual panel, with no retained UI frame or extracted text.
+        Set-WgcFixtureStage 'preview-discard-reopen'
         Press (Button $root 'Close preview')
         Press (Button $root 'Window preview')
         PreviewNoFrame
@@ -790,6 +832,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         PreviewNoFrame
         # Fixed, sanitized booleans only. The real selected list and modal
         # remain unchanged. Never restore/steal foreground to make a test pass.
+        Set-WgcFixtureStage 'stale-target-before-close'
         $stale = [ordered]@{foreground_before_close=$false; target_exited=$false;
             foreground_after_close=$false; replacement_distinct_process=$false;
             replacement_same_bounds=$false; replacement_covered=$false; foreground_after_replacement=$false}
@@ -798,6 +841,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         $bounds = [ManusWindowPreviewSmokeNative]::VerifiedTargetFixtureBounds($oldPid,$fixtures.TargetHandle)
         $stale.foreground_before_close = [ManusWindowPreviewSmokeNative]::IsForegroundPreviewDialog($app.Id,$owner,$dialog)
         if (-not $stale.foreground_before_close) { throw 'The exact picker lost foreground before the stale-target test.' }
+        Set-WgcFixtureStage 'stale-target-close'
         [void]$fixtures.Target.CloseMainWindow()
         $stale.target_exited = $fixtures.Target.WaitForExit(5000)
         if (-not $stale.target_exited) { throw 'Fixture target did not close before capture confirmation.' }
@@ -805,6 +849,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if (-not $stale.foreground_after_close) { throw 'The exact picker lost foreground when the old fixture closed.' }
         # The same title/content/geometry in a different no-activation
         # fixture process must not become the target of the old grant.
+        Set-WgcFixtureStage 'stale-target-replacement'
         $replacement = Start-PreviewFixtureProcess 'Target'
         $fixtures.Replacement = $replacement.Process
         $stale.replacement_distinct_process = $fixtures.Replacement.Id -ne $oldPid
@@ -820,6 +865,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         # Independent native and MSAA selection recheck, and actual
         # separately verified foreground confirmation, still required.
         PreviewPress $dialog 'closed-target'
+        Set-WgcFixtureStage 'stale-target-refusal'
         [void](Until { Find-PreviewName $root $changedName } 'closed-target refusal after explicit selection' 14)
         PreviewNoFrame
         Passed 'WGC rejected the expired grant and did not capture a similar replacement or the decoy'
@@ -827,6 +873,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         # Two distinct disposable processes now have exactly the same title
         # and bounds. A real attempt must refuse the ambiguous displayed list
         # before opening a consent dialog, not select either process.
+        Set-WgcFixtureStage 'ambiguity-fixture'
         $ambiguous = [ordered]@{foreground=$false; distinct_process=$false; same_bounds=$false;
             covered=$false; refused_without_dialog=$false; recovery_cancelled=$false}
         $report.capture_ambiguous_catalog = $ambiguous
@@ -845,6 +892,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         if (-not $ambiguous.distinct_process -or -not $ambiguous.same_bounds -or -not $ambiguous.covered -or -not $ambiguous.foreground) {
             throw 'The two exact disposable target fixtures or the foreground owner were not verified.'
         }
+        Set-WgcFixtureStage 'ambiguity-refusal'
         $button = Until {
             $candidate = Find-PreviewName $root $nativeChoice
             if ($candidate -and $candidate.Current.IsEnabled) { $candidate }
@@ -863,6 +911,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         PreviewNoFrame
         $ambiguous.refused_without_dialog = $true
         Passed 'WGC refused indistinguishable visible windows without a picker, frame or OCR'
+        Set-WgcFixtureStage 'ambiguity-recovery'
         [void]$fixtures.Duplicate.CloseMainWindow()
         if (-not $fixtures.Duplicate.WaitForExit(5000)) { throw 'The duplicate fixture did not close.' }
         # A new panel rereads the native process gate and removes the earlier
@@ -876,6 +925,7 @@ function Test-ManusNativeWindowPreview($app, [IntPtr]$owner, $root, $fixtures) {
         PreviewNoFrame
         $ambiguous.recovery_cancelled = $true
         Passed 'Removing the duplicate restored an explicitly cancellable picker without retained data'
+        Set-WgcFixtureStage 'preview-close'
         Press (Button $root 'Close preview')
         $report.capture_status='passed'
     } catch {
