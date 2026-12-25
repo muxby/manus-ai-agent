@@ -4,9 +4,10 @@ import type { WorkflowGraph } from './workflowDraft';
 import { keepWorkflowMatchingLines, MAX_WORKFLOW_LITERAL, validWorkflowLiteral } from '../../lib/workflowLiteral';
 import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies, repeatedTextLength } from '../../lib/workflowRepeat';
 import type { ToolResult } from '../../tools/types';
+import { readSubworkflow, MAX_SUBWORKFLOW_OPERATIONS } from './workflowSubworkflow';
 
 export { MAX_WORKFLOW_INPUT };
-export const MAX_WORKFLOW_STEPS = 6;
+export const MAX_WORKFLOW_STEPS = MAX_SUBWORKFLOW_OPERATIONS;
 
 const toolNames = {
   NormalizeWhitespace: 'Workflow.normalizeWhitespace',
@@ -23,7 +24,7 @@ const toolNames = {
 type TransformKind = keyof typeof toolNames;
 type ConditionPath = 'match' | 'otherwise';
 type Step = { id: string; parents: readonly string[]; name: (typeof toolNames)[TransformKind]; label: string; literal?: string; repeatCount?: number; when?: ConditionPath };
-type Plan = { root: string; steps: readonly Step[]; leaves: readonly string[]; conditional: boolean; operationCount: number; hasRepeat: boolean; problem?: never }
+type Plan = { root: string; steps: readonly Step[]; leaves: readonly string[]; conditional: boolean; operationCount: number; hasRepeat: boolean; expanded?: boolean; problem?: never }
   | { steps?: never; problem: string };
 
 function isTransform(kind: unknown): kind is TransformKind {
@@ -33,7 +34,7 @@ function isTransform(kind: unknown): kind is TransformKind {
 const wiringProblem = 'Connect every step from Text input: exactly one parent per ordinary step, one arrow per input, and no cycles. Join text needs distinct First and Second parents.';
 const conditionWiringProblem = 'If text contains needs one Match output and one Otherwise output, connected to distinct steps.';
 
-function compileTextWorkflow(graph: WorkflowGraph): Plan {
+function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
   if (graph.nodes.length > MAX_WORKFLOW_STEPS + 1) {
     return { problem: 'Use at most ' + MAX_WORKFLOW_STEPS + ' steps after Text input.' };
   }
@@ -172,6 +173,66 @@ function compileTextWorkflow(graph: WorkflowGraph): Plan {
     ? { root: start.id, steps, leaves, conditional: conditionId !== undefined, operationCount, hasRepeat: repeats.length > 0 }
     : { problem: wiringProblem };
 }
+/** Compile the named one-input/one-output local snapshot once before Run.
+ * The visible diagram remains one composite node. Child operations pass
+ * through the same ordinary validator and fresh consent path. */
+function compileTextWorkflow(graph:WorkflowGraph):Plan {
+  if(graph.nodes.some(n=>n.type!=='SubWorkflow'&&n.data&&Object.hasOwn(n.data,'subworkflow')))
+    return {problem:'A named snapshot belongs only to a Sub-Workflow step.'};
+  const subflows=graph.nodes.filter(n=>n.type==='SubWorkflow');
+  if(!subflows.length)return compileOrdinaryTextWorkflow(graph);
+  if(graph.nodes.length>MAX_WORKFLOW_STEPS+1)return {problem:'Use at most '+MAX_WORKFLOW_STEPS+' steps after Text input.'};
+  if(new Set(graph.nodes.map(n=>n.id)).size!==graph.nodes.length||
+    graph.nodes.some(n=>typeof n.id!=='string'||!n.id||n.id.length>128))return {problem:wiringProblem};
+  const usedNodes=new Set(graph.nodes.map(n=>n.id)),usedEdges=new Set(graph.edges.map(e=>e.id));
+  let ordinal=0,edgeOrdinal=0;
+  const nextNode=()=>{let id:string;do{id='subflow_expanded_'+(++ordinal);}while(usedNodes.has(id));usedNodes.add(id);return id;};
+  const nextEdge=()=>{let id:string;do{id='subflow_edge_'+(++edgeOrdinal);}while(usedEdges.has(id));usedEdges.add(id);return id;};
+  const nodes:WorkflowGraph['nodes']=[],internalEdges:WorkflowGraph['edges']=[];
+  const entries=new Map<string,{first:string;last:string}>();
+  const owners=new Map<string,string>();
+  // Stable allocation independent of graph array order or canvas position.
+  for(const node of [...graph.nodes].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)){
+    if(node.type!=='SubWorkflow'){nodes.push(node);entries.set(node.id,{first:node.id,last:node.id});continue;}
+    if(!node.data||typeof node.data!=='object'||Array.isArray(node.data)||Object.keys(node.data).some(key=>key!=='label'&&key!=='subworkflow'))
+      return {problem:'Configure Sub-Workflow using only its named local text snapshot.'};
+    const snapshot=readSubworkflow(node.data.subworkflow);
+    if(!snapshot)return {problem:'Remove unsupported steps or configure each Sub-Workflow from a valid named text preset.'};
+    let first='',previous='';
+    for(const step of snapshot.steps){
+      const id=nextNode();if(!first)first=id;
+      nodes.push({id,type:step.kind,position:{...node.position},data:{label:step.kind,
+        ...(step.kind==='FilterLines'?{filterLiteral:step.literal}:{}),
+        ...(step.kind==='Loop'?{repeatCount:step.copies}:{})}});
+      owners.set(id,snapshot.name);
+      if(previous)internalEdges.push({id:nextEdge(),source:previous,target:id});
+      previous=id;
+    }
+    entries.set(node.id,{first,last:previous});
+  }
+  for(const edge of graph.edges){
+    if(!entries.has(edge.source)||!entries.has(edge.target)||edge.source===edge.target||
+      (subflows.some(n=>n.id===edge.source)&&edge.sourceHandle!=null)||
+      (subflows.some(n=>n.id===edge.target)&&edge.targetHandle!=null))return {problem:wiringProblem};
+  }
+  const edges=graph.edges.map(edge=>({...edge,source:entries.get(edge.source)!.last,target:entries.get(edge.target)!.first}));
+  const compiled=compileOrdinaryTextWorkflow({nodes,edges:[...edges,...internalEdges]});
+  if(!('root' in compiled))return compiled;
+  return {...compiled,steps:compiled.steps.map(step=>owners.has(step.id)
+    ?{...step,label:'Sub-Workflow '+JSON.stringify(owners.get(step.id))+' · '+step.label}:step),expanded:true};
+}
+
+/** Exact bounded list from the same compiler used by Run. Each actual
+ * repeat append and both conditional alternatives are visible beforehand. */
+export function previewTextWorkflow(graph:WorkflowGraph):readonly string[] {
+  const plan=compileTextWorkflow(graph);if(!('root' in plan))return [];
+  return plan.steps.flatMap(step=>{
+    const prefix=step.when==='match'?'Match only · ':step.when==='otherwise'?'Otherwise only · ':'';
+    if(step.repeatCount!==undefined)return Array.from({length:step.repeatCount-1},(_,i)=>prefix+step.label+': copy '+(i+2)+' of '+step.repeatCount);
+    return [prefix+step.label+(step.literal!==undefined?' · literal '+JSON.stringify(step.literal):'')];
+  });
+}
+
 export function validateTextWorkflow(graph: WorkflowGraph): string | null {
   return compileTextWorkflow(graph).problem ?? null;
 }
@@ -218,7 +279,7 @@ export function startTextWorkflow(
   }
 
   const { signal } = controller;
-  const { root, steps, leaves, conditional, operationCount, hasRepeat } = plan;
+  const { root, steps, leaves, conditional, operationCount, hasRepeat, expanded } = plan;
   activeRuns.set(signal, controller);
   async function execute(): Promise<Outcome> {
     const values = new Map<string, Value>([[root, { status: 'text', output: text }]]);
@@ -227,11 +288,11 @@ export function startTextWorkflow(
     let decision: boolean | undefined;
     let skippedSteps = 0;
     let operationOffset = 0;
-    const unit = hasRepeat ? 'Operation' : 'Step';
+    const unit = hasRepeat || expanded ? 'Operation' : 'Step';
     async function invoke(name: Step['name'], input: unknown, position: number, label: string): Promise<{ result: ToolResult } | { outcome: OperationFailure }> {
       if (signal.aborted) return { outcome: { status: 'cancelled' } };
       onStep({ step: position, total: operationCount, label, ...(conditional ? { conditional: true } : {}),
-        ...(hasRepeat ? { expanded: true } : {}) });
+        ...(hasRepeat || expanded ? { expanded: true } : {}) });
       const result = await globalRegistry.execute(name, input, {
         sessionId: 'local-text-workflow',
         workingDirectory: '',

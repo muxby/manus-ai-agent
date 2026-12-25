@@ -86,7 +86,7 @@ export function WorkflowTransferDialog({ graph, onImport, onClose }: {
     <DialogContent className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded-2xl border-border-subtle bg-bg-secondary text-text-primary p-6">
       <DialogTitle className="text-lg font-bold">Transfer diagram</DialogTitle>
       <DialogDescription className="text-text-secondary">
-        Import or export version 1 workflow JSON locally. Only the diagram, its labels and configured filter/condition literals are included, not run text, results, permissions, model settings or execution history.
+        Import or export local workflow JSON (version 1, or version 2 for named Sub-Workflow snapshots). Only the diagram, its labels, configured filter/condition literals and named snapshots are included, not run text, results, permissions, model settings or execution history.
       </DialogDescription>
       <div className="flex gap-2">
         <button className={button} aria-pressed={mode === 'export'} onClick={() => switchMode('export')}>Export JSON</button>
