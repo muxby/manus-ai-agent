@@ -1,0 +1,35 @@
+import React from 'react';
+
+type Props = Readonly<{
+  problem: string | null;
+  running: boolean;
+  modalOpen: boolean;
+  hasInput: boolean;
+  plan: readonly string[];
+  showOrdinaryPlan: boolean;
+  maxSteps: number;
+}>;
+
+// Presentation only: the editor's existing compiler and runner still own
+// validation, approval, execution and cancellation. Run text is not a prop.
+export function WorkflowRunPreflight({problem, running, modalOpen, hasInput, plan, showOrdinaryPlan, maxSteps}: Props) {
+  const readiness = running ? 'Workflow in progress. Wait for its result or choose Stop Run.'
+    : modalOpen ? 'Close the editor dialog before running the workflow.'
+    : problem ?? (!hasInput ? 'Enter input text to run this diagram.' : 'Ready to run locally. Each operation requires approval.');
+  return <>
+    <p id="workflow-run-requirements" role="status" className="text-[10px] break-words text-text-primary">{readiness}</p>
+    {!problem && showOrdinaryPlan && plan.length>0 && (
+      <details className="rounded border border-border-subtle p-2 text-[10px]">
+        <summary className="cursor-pointer font-semibold text-text-primary">Planned local operations ({plan.length})</summary>
+        <p className="my-1 text-text-tertiary">Preview of the open diagram only. Each executed operation needs fresh approval. Both condition alternatives are listed; only the chosen branch runs. No run text or model is used.</p>
+        <ol aria-label="Planned local operation plan" className="list-decimal space-y-1 pl-4 break-words">
+          {plan.map((label,index)=><li key={index}>{label}</li>)}
+        </ol>
+      </details>
+    )}
+    <details className="text-[10px] text-text-tertiary">
+      <summary className="cursor-pointer">Workflow rules</summary>
+      <p>Up to {maxSteps} planned local operations (count every repeat append and both conditional alternatives). Fork text into branches; only Join text may receive two parents, one at First and one at Second. A join inserts one line break. One If text contains may choose Match or Otherwise; conditional workflows cannot use Join text. Repeat text makes a fixed number of copies, not a programmable loop. A named Sub-Workflow runs a bounded local text snapshot; its child operations count toward the same limit. Word count ends its branch. Operations run one-by-one with approval; no AI model is used.</p>
+    </details>
+  </>;
+}

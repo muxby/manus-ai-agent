@@ -14,6 +14,7 @@ import '@xyflow/react/dist/style.css';
 import { nodeTypes } from './CustomNodes';
 import { WorkflowTransferDialog } from './WorkflowTransferDialog';
 import { WorkflowPresetsDialog } from './WorkflowPresetsDialog';
+import { WorkflowRunPreflight } from './WorkflowRunPreflight';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
 import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus, Filter } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -303,7 +304,7 @@ const Editor = () => {
   const repeatNodes = present.nodes.filter(node => node.type === 'Loop');
   const subflowNodes = present.nodes.filter(node => node.type === 'SubWorkflow');
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
-  const expandedPlan = useMemo(() => present.nodes.some(n=>n.type==='SubWorkflow') ? previewTextWorkflow(present) : [], [present]);
+  const operationPlan = useMemo(() => previewTextWorkflow(present), [present]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
   const canRun = !running && !modalOpen && !graphProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
@@ -618,9 +619,8 @@ const Editor = () => {
                      onClick={() => { if (!activeRun.current && !modalOpen) setPresetOpen(true); }}
                      className="mb-1 rounded border border-border-subtle bg-bg-primary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50">Workflow presets</button>
                    <RemovalControl key={removalGeneration} graph={present} diagram={serialized} disabled={running || modalOpen} onRemove={removeManualItem} />
-                   <p id="workflow-run-requirements" className="text-[10px]">
-                     {graphProblem || `Up to ${MAX_WORKFLOW_STEPS} planned local operations (count every repeat append and both conditional alternatives). Fork text into branches; only Join text may receive two parents, one at First and one at Second. A join inserts one line break. One If text contains may choose Match or Otherwise; conditional workflows cannot use Join text. Repeat text makes a fixed number of copies, not a programmable loop. A named Sub-Workflow runs a bounded local text snapshot; its child operations count toward the same limit. Word count ends its branch. Operations run one-by-one with approval; no AI model is used.`}
-                   </p>
+                   <WorkflowRunPreflight problem={graphProblem} running={running} modalOpen={modalOpen}
+                     hasInput={Boolean(textInput.trim())} plan={operationPlan} showOrdinaryPlan={!subflowNodes.length} maxSteps={MAX_WORKFLOW_STEPS} />
                    <details className="text-[10px] text-text-tertiary">
                      <summary className="cursor-pointer">Line cleanup steps</summary>
                      <p>Trim nonblank lines trims each line and removes blank lines. Remove duplicate lines keeps the first exact occurrence in original order; case and spaces matter. Both use LF line breaks.</p>
@@ -685,9 +685,9 @@ const Editor = () => {
                      <legend className="px-1 text-[10px] font-bold">Named Sub-Workflows</legend>
                      {subflowNodes.map((node,index)=><p key={node.id} className="break-words">{index+1}. {node.data.subworkflow?.name??'Not configured'}</p>)}
                      <p className="mt-1 text-text-tertiary">Use Workflow presets to apply or replace a named text snapshot. Each child operation needs fresh approval; the snapshot is copied, not linked. Parallel is still diagram only.</p>
-                     {expandedPlan.length>0&&<><h3 className="mt-2 font-bold">Expanded operation plan ({expandedPlan.length})</h3>
+                     {operationPlan.length>0&&<><h3 className="mt-2 font-bold">Expanded operation plan ({operationPlan.length})</h3>
                        <ol aria-label="Expanded local operation plan" className="list-decimal space-y-1 pl-4 break-words">
-                         {expandedPlan.map((label,index)=><li key={index}>{label}</li>)}
+                         {operationPlan.map((label,index)=><li key={index}>{label}</li>)}
                        </ol></>}
                    </fieldset>}
                    <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>

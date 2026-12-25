@@ -596,3 +596,39 @@ test('fixed Repeat text requires separate approval for every additional copy, wi
   await expect(prompt).toHaveCount(0);
   expect(posts).toEqual([]);
 });
+
+test('ordinary workflow preflight shows the compiler plan and why Run is unavailable, without running anything',async({page})=>{
+  const posts:string[]=[];const external:string[]=[];
+  page.on('request',request=>{if(request.method()==='POST')posts.push(request.url());});
+  await page.route('**/*',route=>{if(new URL(route.request().url()).origin===new URL(url).origin)return route.continue();external.push(route.request().url());return route.abort();});
+  await page.goto(url);await page.getByRole('button',{name:/skip setup/i}).click();
+  await page.evaluate(()=>localStorage.setItem('manus-workflow-draft',JSON.stringify({version:1,nodes:[
+    {id:'root',type:'UserMessage',position:{x:100,y:0},data:{label:'Input'}},
+    {id:'condition',type:'Condition',position:{x:100,y:100},data:{label:'Condition',conditionLiteral:'flag'}},
+    {id:'a-repeat',type:'Loop',position:{x:0,y:220},data:{label:'Repeat',repeatCount:3}},
+    {id:'b-trim',type:'TrimNonblankLines',position:{x:200,y:220},data:{label:'Trim'}},
+  ],edges:[{id:'a',source:'root',target:'condition'},{id:'b',source:'condition',sourceHandle:'match',target:'a-repeat'},
+    {id:'c',source:'condition',sourceHandle:'otherwise',target:'b-trim'}]})));
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const readiness=page.locator('#workflow-run-requirements');
+  const summary=page.getByText('Planned local operations (4)',{exact:true});
+  const plan=page.getByRole('list',{name:'Planned local operation plan',exact:true});
+  const prompt=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  await expect(run).toBeDisabled();await expect(readiness).toHaveText('Enter input text to run this diagram.');
+  await expect(summary).toBeVisible();await summary.click();await expect(plan).toBeVisible();
+  await expect(plan.getByRole('listitem')).toHaveText([
+    'If text contains · literal "flag"','Match only · Repeat text (fixed count): copy 2 of 3','Match only · Repeat text (fixed count): copy 3 of 3','Otherwise only · Trim nonblank lines',
+  ]);
+  const input=page.getByLabel('Input text',{exact:true});
+  await input.fill('synthetic input value');
+  await expect(readiness).toHaveText('Ready to run locally. Each operation requires approval.');await expect(run).toBeEnabled();
+  await expect(plan).not.toContainText('synthetic input value');await expect(prompt).toHaveCount(0);
+  await page.getByRole('button',{name:'Add Parallel Form',exact:true}).click();
+  await expect(page.getByText('Parallel · Diagram only',{exact:true})).toBeVisible();
+  await expect(readiness).toContainText('Remove unsupported steps');await expect(run).toBeDisabled();
+  await expect(summary).toHaveCount(0);
+  await page.getByRole('button',{name:'Undo',exact:true}).click();
+  await expect(readiness).toHaveText('Ready to run locally. Each operation requires approval.');await expect(run).toBeEnabled();
+  await expect(summary).toBeVisible();await expect(prompt).toHaveCount(0);expect(posts).toEqual([]);expect(external).toEqual([]);
+});
