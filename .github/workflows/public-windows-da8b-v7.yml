@@ -1,0 +1,1328 @@
+name: Verified public Manus Windows preview da8b9553 v7
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions: {}
+concurrency:
+  group: manus-public-win-da8b-v7-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.actor == 'muxby' && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-public-windows-installer-v7-da8b9553' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verified_sha: ${{ steps.current.outputs.verified_sha }}
+      verified_pr: ${{ steps.current.outputs.verified_pr }}
+    steps:
+      - name: Verify exact public draft opening and current owned head before checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .user.login == "muxby" and .base.ref == "main" and .base.sha == "da8b95536c0d291a575d91c5a8f09006129243c7" and .head.ref == "manus-public-windows-installer-v7-da8b9553" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          # Verify live branch refs and the actual one-parent commit using only
+          # repository read APIs. No package/build code runs in this job.
+          if ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/ref/heads/main" > "$work/main.json" 2> "$work/main.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/ref/heads/manus-public-windows-installer-v7-da8b9553" > "$work/head.json" 2> "$work/head.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/commits/$EXPECTED_SHA" > "$work/commit.json" 2> "$work/commit.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/pulls/$EXPECTED_PR/files?per_page=2" > "$work/files.json" 2> "$work/files.err"; then
+            echo 'FAIL: current refs, parent or exact added file lookup.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "da8b95536c0d291a575d91c5a8f09006129243c7"' "$work/main.json" >/dev/null 2>&1 ||
+             ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-public-windows-installer-v7-da8b9553" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>&1 ||
+             ! jq -e --arg sha "$EXPECTED_SHA" '.sha == $sha and (.parents | type == "array" and length == 1) and .parents[0].sha == "da8b95536c0d291a575d91c5a8f09006129243c7"' "$work/commit.json" >/dev/null 2>&1 ||
+             ! jq -e 'type == "array" and length == 1 and .[0].filename == ".github/workflows/public-windows-da8b-v7.yml" and .[0].status == "added"' "$work/files.json" >/dev/null 2>&1; then
+            echo 'FAIL: current refs, exact one-parent commit or exact sole added workflow refused.' >&2; exit 1
+          fi
+          printf 'verified_sha=%s\nverified_pr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: exact public opened draft and read-only current head check.'
+  package:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: windows-2022
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      TARGET_BUNDLE: nsis
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: da8b95536c0d291a575d91c5a8f09006129243c7
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify immutable release source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = da8b95536c0d291a575d91c5a8f09006129243c7
+          test "$(git rev-parse 'HEAD^{tree}')" = 78f7e8859af4722a3fdfc2dd37647ffd0fbdc5eb
+          git diff-index --quiet HEAD --
+          test -z "$(git ls-files --others -- .github/scripts src-tauri/permissions src-tauri/gen/schemas)"
+          python -I -B - <<'INITIAL'
+          import subprocess
+          from pathlib import Path
+          try:
+              def plain(path, file=False):
+                  from stat import S_ISDIR, S_ISREG
+                  node=path.absolute()
+                  for i,current in enumerate((node,*node.parents)):
+                      s=current.lstat()
+                      if (getattr(s,'st_file_attributes',0)&0x400 or not (S_ISREG(s.st_mode) if file and i==0 else S_ISDIR(s.st_mode)) or (file and i==0 and s.st_nlink!=1)):
+                          raise RuntimeError()
+                  return path
+              def check_authority_dirs():
+                  # Check physical files, including empty/untracked directories and Windows junctions.
+                  for folder in (Path('.github/scripts'),Path('src-tauri/capabilities'),Path('src-tauri/gen/schemas')):
+                      plain(folder)
+                      prefix=folder.as_posix()+'/'
+                      tracked={v.decode('utf-8',errors='strict')[len(prefix):] for v in subprocess.check_output(['git','ls-files','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL).split(b'\0') if v}
+                      if any('/' in name or '\\' in name or not name for name in tracked) or {x.name for x in folder.iterdir()}!=tracked:
+                          raise RuntimeError()
+                      if subprocess.check_output(['git','ls-files','--others','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL):
+                          raise RuntimeError()
+                      for name in tracked: plain(folder/name,True)
+              def check_output_scope(phase):
+                  # Git ignores are convenience, not authority; enumerate every ignored and
+                  # untracked path, and verify the physical source tree outside build roots.
+                  commands=('capture_native_window_preview','native_window_preview_state','get_system_memory','get_app_version','open_external_url','workspace_pick_output','workspace_revoke_output','workspace_create_new_text','agent_start','agent_abort','is_agent_running','emit_agent_event','vault_set','vault_has','vault_get','vault_delete')
+                  generated={'src-tauri/permissions/autogenerated/'+c+'.toml' for c in commands}
+                  build_files={'ci-bundle.json','cargo-notices-input.json'}|generated
+                  private_evidence={'native-smoke-evidence/windows-public-build-baseline.json','native-smoke-evidence/windows-startup.json'}
+                  public_output={'public-package/Manus-Windows-x64-da8b9553.zip','public-package/SOURCE.json','public-package/SHA256SUMS.txt'}
+                  roots={'node_modules','dist','src-tauri/target'}
+                  if phase=='initial': roots=set(); extras=set()
+                  elif phase=='prebuild': roots={'node_modules'}; extras={'ci-bundle.json'}
+                  elif phase=='postbuild': extras=build_files
+                  elif phase=='assembly': extras=build_files|private_evidence
+                  elif phase=='final': extras=build_files|private_evidence|public_output
+                  else: raise RuntimeError()
+                  def git_paths(*args):
+                      raw=subprocess.check_output(['git','ls-files',*args,'-z'],stderr=subprocess.DEVNULL)
+                      paths={x.decode('utf-8',errors='strict') for x in raw.split(b'\0') if x}
+                      if any(any(p in ('','.','..') or '\\' in p or ':' in p for p in path.split('/')) for path in paths):
+                          raise RuntimeError()
+                      return paths
+                  tracked=git_paths()
+                  other=git_paths('--others')  # intentionally no --exclude-standard
+                  if not extras<=other or any(x not in extras and not any(x.startswith(root+'/') for root in roots) for x in other):
+                      raise RuntimeError()
+                  expected_files=tracked|extras
+                  expected_dirs=set(roots)
+                  for file in expected_files|roots:
+                      expected_dirs.update(d.as_posix() for d in Path(file).parents if d!=Path('.'))
+                  seen_files=set();seen_dirs=set()
+                  plain(Path('.'))
+                  stack=[Path('.')]
+                  while stack:
+                      for item in stack.pop().iterdir():
+                          name=item.as_posix()
+                          if name=='.git': continue
+                          if name in expected_dirs:
+                              plain(item);seen_dirs.add(name)
+                              if name not in roots: stack.append(item)
+                          elif name in expected_files:
+                              plain(item,True);seen_files.add(name)
+                          else: raise RuntimeError()
+                  if seen_dirs!=expected_dirs or seen_files!=expected_files:
+                      raise RuntimeError()
+                  if 'ci-bundle.json' in extras:
+                      import json
+                      def pair_object(items):
+                          out={}
+                          for k,v in items:
+                              if k in out: raise RuntimeError()
+                              out[k]=v
+                          return out
+                      def reject(_): raise RuntimeError()
+                      exact={'bundle':{'active':True,'publisher':'Manus AI Agent contributors','category':'DeveloperTool','shortDescription':'Desktop AI workspace','icon':['icons/32x32.png','icons/128x128.png','icons/128x128@2x.png','icons/icon.icns','icons/icon.ico']}}
+                      bundle=plain(Path('ci-bundle.json'),True)
+                      if not 0<bundle.stat().st_size<=16384: raise RuntimeError()
+                      observed=json.loads(bundle.read_text(encoding='utf-8'),object_pairs_hook=pair_object,parse_constant=reject)
+                      if json.dumps(observed,sort_keys=True)!=json.dumps(exact,sort_keys=True): raise RuntimeError()
+                  if 'cargo-notices-input.json' in extras and not 0<plain(Path('cargo-notices-input.json'),True).stat().st_size<=64*1024*1024:
+                      raise RuntimeError()
+              check_authority_dirs()
+              check_output_scope('initial')
+              # No source permission files exist in the pinned tree before cargo builds.
+              target=Path('src-tauri/target')
+              if target.exists() or target.is_symlink():
+                  raise RuntimeError()
+              root=Path('src-tauri/permissions')
+              if root.exists() or root.is_symlink() or subprocess.check_output(['git','ls-files','--others','-z','--',root.as_posix()],stderr=subprocess.DEVNULL):
+                  raise RuntimeError()
+              if any(not r.startswith(b'H ') for r in subprocess.check_output(['git','ls-files','-v','-z'],stderr=subprocess.DEVNULL).split(b'\0') if r):
+                  raise RuntimeError()
+              for args in (['diff','--cached','--quiet','HEAD','--'],['diff','--quiet','--']):
+                  subprocess.run(['git',*args],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+              print('PASS: original index/worktree and physical authority.')
+          except Exception:
+              raise SystemExit('FAIL: original index/worktree or authority.') from None
+          INITIAL
+      - name: Restore locked JavaScript dependencies and fixed bundle config
+        run: |
+          set -euo pipefail
+          out="$(cygpath -u "$RUNNER_TEMP")/manus-private-dependencies.log"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$out" 2>&1 <<'LOCAL'
+          npm ci --ignore-scripts --no-audit --no-fund
+          node -e 'require("fs").writeFileSync("ci-bundle.json",JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          LOCAL
+          then echo 'PASS: locked JavaScript dependencies.'; else echo 'FAIL: dependency restoration.'; exit 1; fi
+      - name: Verify exact output boundary before locked metadata
+        run: |
+          set -euo pipefail
+          python -I -B - <<'PREBUILD'
+          import subprocess
+          from pathlib import Path
+          try:
+              def plain(path, file=False):
+                  from stat import S_ISDIR, S_ISREG
+                  node=path.absolute()
+                  for i,current in enumerate((node,*node.parents)):
+                      s=current.lstat()
+                      if (getattr(s,'st_file_attributes',0)&0x400 or not (S_ISREG(s.st_mode) if file and i==0 else S_ISDIR(s.st_mode)) or (file and i==0 and s.st_nlink!=1)):
+                          raise RuntimeError()
+                  return path
+              def check_authority_dirs():
+                  # Check physical files, including empty/untracked directories and Windows junctions.
+                  for folder in (Path('.github/scripts'),Path('src-tauri/capabilities'),Path('src-tauri/gen/schemas')):
+                      plain(folder)
+                      prefix=folder.as_posix()+'/'
+                      tracked={v.decode('utf-8',errors='strict')[len(prefix):] for v in subprocess.check_output(['git','ls-files','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL).split(b'\0') if v}
+                      if any('/' in name or '\\' in name or not name for name in tracked) or {x.name for x in folder.iterdir()}!=tracked:
+                          raise RuntimeError()
+                      if subprocess.check_output(['git','ls-files','--others','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL):
+                          raise RuntimeError()
+                      for name in tracked: plain(folder/name,True)
+              def check_output_scope(phase):
+                  # Git ignores are convenience, not authority; enumerate every ignored and
+                  # untracked path, and verify the physical source tree outside build roots.
+                  commands=('capture_native_window_preview','native_window_preview_state','get_system_memory','get_app_version','open_external_url','workspace_pick_output','workspace_revoke_output','workspace_create_new_text','agent_start','agent_abort','is_agent_running','emit_agent_event','vault_set','vault_has','vault_get','vault_delete')
+                  generated={'src-tauri/permissions/autogenerated/'+c+'.toml' for c in commands}
+                  build_files={'ci-bundle.json','cargo-notices-input.json'}|generated
+                  private_evidence={'native-smoke-evidence/windows-public-build-baseline.json','native-smoke-evidence/windows-startup.json'}
+                  public_output={'public-package/Manus-Windows-x64-da8b9553.zip','public-package/SOURCE.json','public-package/SHA256SUMS.txt'}
+                  roots={'node_modules','dist','src-tauri/target'}
+                  if phase=='initial': roots=set(); extras=set()
+                  elif phase=='prebuild': roots={'node_modules'}; extras={'ci-bundle.json'}
+                  elif phase=='postbuild': extras=build_files
+                  elif phase=='assembly': extras=build_files|private_evidence
+                  elif phase=='final': extras=build_files|private_evidence|public_output
+                  else: raise RuntimeError()
+                  def git_paths(*args):
+                      raw=subprocess.check_output(['git','ls-files',*args,'-z'],stderr=subprocess.DEVNULL)
+                      paths={x.decode('utf-8',errors='strict') for x in raw.split(b'\0') if x}
+                      if any(any(p in ('','.','..') or '\\' in p or ':' in p for p in path.split('/')) for path in paths):
+                          raise RuntimeError()
+                      return paths
+                  tracked=git_paths()
+                  other=git_paths('--others')  # intentionally no --exclude-standard
+                  if not extras<=other or any(x not in extras and not any(x.startswith(root+'/') for root in roots) for x in other):
+                      raise RuntimeError()
+                  expected_files=tracked|extras
+                  expected_dirs=set(roots)
+                  for file in expected_files|roots:
+                      expected_dirs.update(d.as_posix() for d in Path(file).parents if d!=Path('.'))
+                  seen_files=set();seen_dirs=set()
+                  plain(Path('.'))
+                  stack=[Path('.')]
+                  while stack:
+                      for item in stack.pop().iterdir():
+                          name=item.as_posix()
+                          if name=='.git': continue
+                          if name in expected_dirs:
+                              plain(item);seen_dirs.add(name)
+                              if name not in roots: stack.append(item)
+                          elif name in expected_files:
+                              plain(item,True);seen_files.add(name)
+                          else: raise RuntimeError()
+                  if seen_dirs!=expected_dirs or seen_files!=expected_files:
+                      raise RuntimeError()
+                  if 'ci-bundle.json' in extras:
+                      import json
+                      def pair_object(items):
+                          out={}
+                          for k,v in items:
+                              if k in out: raise RuntimeError()
+                              out[k]=v
+                          return out
+                      def reject(_): raise RuntimeError()
+                      exact={'bundle':{'active':True,'publisher':'Manus AI Agent contributors','category':'DeveloperTool','shortDescription':'Desktop AI workspace','icon':['icons/32x32.png','icons/128x128.png','icons/128x128@2x.png','icons/icon.icns','icons/icon.ico']}}
+                      bundle=plain(Path('ci-bundle.json'),True)
+                      if not 0<bundle.stat().st_size<=16384: raise RuntimeError()
+                      observed=json.loads(bundle.read_text(encoding='utf-8'),object_pairs_hook=pair_object,parse_constant=reject)
+                      if json.dumps(observed,sort_keys=True)!=json.dumps(exact,sort_keys=True): raise RuntimeError()
+                  if 'cargo-notices-input.json' in extras and not 0<plain(Path('cargo-notices-input.json'),True).stat().st_size<=64*1024*1024:
+                      raise RuntimeError()
+              check_authority_dirs()
+              check_output_scope('prebuild')
+              # No source permission files exist in the pinned tree before cargo builds.
+              target=Path('src-tauri/target')
+              if target.exists() or target.is_symlink():
+                  raise RuntimeError()
+              root=Path('src-tauri/permissions')
+              if root.exists() or root.is_symlink() or subprocess.check_output(['git','ls-files','--others','-z','--',root.as_posix()],stderr=subprocess.DEVNULL):
+                  raise RuntimeError()
+              if any(not r.startswith(b'H ') for r in subprocess.check_output(['git','ls-files','-v','-z'],stderr=subprocess.DEVNULL).split(b'\0') if r):
+                  raise RuntimeError()
+              for args in (['diff','--cached','--quiet','HEAD','--'],['diff','--quiet','--']):
+                  subprocess.run(['git',*args],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+              print('PASS: exact original source and pre-build dependency outputs.')
+          except Exception:
+              raise SystemExit('FAIL: pre-build dependency output or source boundary.') from None
+          PREBUILD
+      - name: Preflight locked dependency notices locally before native compilation
+        run: |
+          set -euo pipefail
+          out="$(cygpath -u "$RUNNER_TEMP")/manus-private-notice-preflight.log"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$out" 2>&1 <<'LOCAL'
+          proof_root="$(cygpath -u "$RUNNER_TEMP")"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform x86_64-pc-windows-msvc > "$proof_root/manus-private-notice-preflight.json"
+          LOCAL
+          then echo 'PASS: locked preflight metadata.'; else echo 'FAIL: locked preflight metadata.'; exit 1; fi
+          python -I -B - <<'NOTICE'
+          import hashlib,json,os,re,subprocess,tomllib
+          from pathlib import Path
+          from stat import S_ISREG
+          stage='notice preflight initialization'
+          try:
+              def plain(path, file=False):
+                  from stat import S_ISDIR, S_ISREG
+                  node=path.absolute()
+                  for i,current in enumerate((node,*node.parents)):
+                      s=current.lstat()
+                      if (getattr(s,'st_file_attributes',0)&0x400 or not (S_ISREG(s.st_mode) if file and i==0 else S_ISDIR(s.st_mode)) or (file and i==0 and s.st_nlink!=1)):
+                          raise RuntimeError()
+                  return path
+              def require(ok):
+                  if not ok: raise RuntimeError()
+              def gh(*cmd):
+                  return subprocess.check_output(['git',*cmd],text=True,stderr=subprocess.DEVNULL).strip()
+              read=lambda p: json.loads(plain(Path(p),True).read_text(encoding='utf-8-sig'))
+              def notices(z,metadata_path):
+                  global stage
+                  seen=set()
+                  def notice_file(file,category):
+                      global stage
+                      stage=category+' ancestor physical integrity'
+                      plain(file.parent)
+                      stage=category+' regular non-reparse file'
+                      info=file.lstat()
+                      require(S_ISREG(info.st_mode) and not getattr(info,'st_file_attributes',0)&0x400)
+                      stage=category+' single hardlink identity'
+                      require(info.st_nlink==1)
+                      return plain(file,True)
+                  def include(file,key,category):
+                      global stage
+                      stage=category+' unique archive path'
+                      require(key not in seen)
+                      file=notice_file(file,category)
+                      stage=category+' bounded notice size'
+                      require(file.stat().st_size<=4*1024*1024)
+                      stage=category+' readable notice'
+                      z.write(file,'notices/'+key)
+                      seen.add(key)
+                  project_license=notice_file(Path('LICENSE'),'project MIT')
+                  stage='project MIT tracked identity'
+                  require(gh('rev-parse','HEAD:LICENSE')=='72558902aa82df436df50e4a1546ec5bac979659' and gh('hash-object','--path=LICENSE','LICENSE')=='72558902aa82df436df50e4a1546ec5bac979659')
+                  stage='project MIT exact canonical bytes'
+                  text_bytes=subprocess.check_output(['git','cat-file','blob','72558902aa82df436df50e4a1546ec5bac979659'],stderr=subprocess.DEVNULL)
+                  require(len(text_bytes)==1070 and hashlib.sha256(text_bytes).hexdigest()=='b4f1a2659c846cab34c0a70f33e4b4e6d3dc544f0beb341217bfb8dd6f9e1aed')
+                  z.writestr('notices/project/LICENSE',text_bytes)
+                  seen.add('project/LICENSE')
+                  print('PASS: exact owner-approved project MIT notice.')
+                  for index,filename in enumerate(('ocr-apache-2.0.txt','ocr-worker-notices.txt','window-ocr.txt','windows-capture-2.0.1-mit.txt'),1):
+                      category='owned tracked component notice '+str(index)
+                      f=notice_file(Path('public/licenses')/filename,category)
+                      stage=category+' tracked identity'
+                      require(gh('rev-parse','HEAD:'+f.as_posix())==gh('hash-object','--path='+f.as_posix(),f.as_posix()))
+                      include(f,'ocr-and-capture/'+filename,category)
+                  print('PASS: four exact owned tracked component notices.')
+                  def collect(base,prefix,category):
+                      global stage
+                      stage=category+' package root physical integrity'
+                      plain(base)
+                      stage=category+' directory entries'
+                      for file in sorted(base.iterdir()):
+                          if file.is_file() and re.fullmatch(r'(?:licen[cs]e|copying|copyright|notice)(?:[._-][A-Za-z0-9._-]+)?',file.name,re.I):
+                              include(file,prefix+'/'+file.name,category)
+                  stage='npm locked package list and root'
+                  packages=read('package-lock.json')['packages']
+                  npm_root=plain(Path('node_modules')).resolve(strict=True)
+                  npm_start=len(seen)
+                  for rel,entry in sorted(packages.items()):
+                      if not rel or entry.get('dev') or not Path(rel).is_dir(): continue
+                      stage='npm locked package lexical path'
+                      require(rel.startswith('node_modules/') and '..' not in Path(rel).parts and not Path(rel).is_absolute() and '\\' not in rel)
+                      base=Path(rel)
+                      stage='npm installed package physical scope'
+                      plain(base)
+                      require(base.resolve(strict=True).is_relative_to(npm_root))
+                      collect(base,'npm/'+rel,'npm installed license')
+                  print('PASS: npm installed license notices=%d.'%(len(seen)-npm_start))
+                  stage='required bundled Geist font license'
+                  require(any(n.startswith('npm/node_modules/@fontsource/geist/') for n in seen))
+                  stage='required bundled Geist Mono font license'
+                  require(any(n.startswith('npm/node_modules/@fontsource/geist-mono/') for n in seen))
+                  print('PASS: both bundled font notices.')
+                  # Metadata is never path authority. Lock, recognized physical Cargo
+                  # registry containment, and each package manifest identity are mandatory.
+                  stage='Cargo pinned lock package identities'
+                  lock=tomllib.loads(notice_file(Path('src-tauri/Cargo.lock'),'Cargo lock').read_text(encoding='utf-8'))
+                  locked={(dep.get('name'),dep.get('version'),dep.get('source')) for dep in lock['package']}
+                  stage='Cargo registry root physical scope'
+                  registry=Path(os.environ.get('CARGO_HOME',str(Path.home()/'.cargo')))/'registry'/'src'
+                  registry=plain(registry).resolve(strict=True)
+                  print('PASS: physical Cargo registry root.')
+                  stage='Cargo metadata bounded input identity'
+                  metadata_path=notice_file(Path(metadata_path),'Cargo metadata')
+                  require(0<metadata_path.stat().st_size<=64*1024*1024)
+                  metadata=read(metadata_path)
+                  require(type(metadata) is dict and type(metadata.get('packages')) is list)
+                  cargo_start=len(seen);cargo_checked=0
+                  for dep in metadata['packages']:
+                      if not (dep.get('source') or '').startswith('registry+'): continue
+                      stage='Cargo registry package locked identity'
+                      require((dep.get('name'),dep.get('version'),dep.get('source')) in locked)
+                      key=dep['name']+'-'+dep['version']
+                      require(re.fullmatch(r'[A-Za-z0-9._+\-]+',key))
+                      stage='Cargo manifest lexical registry scope'
+                      manifest_path=Path(dep['manifest_path'])
+                      require(manifest_path.is_absolute())
+                      require(not any(part in ('.','..') for part in dep['manifest_path'].replace('\\','/').split('/')))
+                      components=manifest_path.relative_to(registry).parts
+                      stage='Cargo registry directory exact expected name'
+                      require(len(components)==3 and components[1:]==(key,'Cargo.toml') and re.fullmatch(r'(?:index\.crates\.io|github\.com)-[0-9a-f]{16}',components[0]))
+                      notice_file(manifest_path,'Cargo manifest')
+                      stage='Cargo manifest resolved containment'
+                      resolved=manifest_path.resolve(strict=True)
+                      require(manifest_path==resolved and resolved.relative_to(registry).parts==components)
+                      stage='Cargo installed manifest package identity'
+                      manifest=tomllib.loads(manifest_path.read_text(encoding='utf-8'))
+                      require(manifest['package']['name']==dep['name'] and manifest['package']['version']==dep['version'])
+                      cargo_checked+=1
+                      collect(manifest_path.parent,'cargo/'+key,'Cargo registry license')
+                  print('PASS: locked Cargo package manifests=%d registry notices=%d.'%(cargo_checked,len(seen)-cargo_start))
+                  return len(seen)
+              class ReadVerifyOnly:
+                  # Validate readability of each authorized public notice, but create
+                  # no ZIP or notice copy and print neither contents nor hashes.
+                  def write(self,file,key):
+                      with file.open('rb') as stream: hashlib.file_digest(stream,'sha256')
+                  def writestr(self,key,text):
+                      hashlib.sha256(text).digest()
+              count=notices(ReadVerifyOnly(),plain(Path(os.environ['RUNNER_TEMP']))/'manus-private-notice-preflight.json')
+              print('PASS: identical public notice policy preflight, verified files=%d.'%count)
+          except Exception:
+              raise SystemExit('FAIL: notice preflight / '+stage+'.') from None
+          NOTICE
+      - name: Reverify exact output boundary after locked metadata before native build
+        run: |
+          set -euo pipefail
+          python -I -B - <<'PREBUILD'
+          import subprocess
+          from pathlib import Path
+          try:
+              def plain(path, file=False):
+                  from stat import S_ISDIR, S_ISREG
+                  node=path.absolute()
+                  for i,current in enumerate((node,*node.parents)):
+                      s=current.lstat()
+                      if (getattr(s,'st_file_attributes',0)&0x400 or not (S_ISREG(s.st_mode) if file and i==0 else S_ISDIR(s.st_mode)) or (file and i==0 and s.st_nlink!=1)):
+                          raise RuntimeError()
+                  return path
+              def check_authority_dirs():
+                  # Check physical files, including empty/untracked directories and Windows junctions.
+                  for folder in (Path('.github/scripts'),Path('src-tauri/capabilities'),Path('src-tauri/gen/schemas')):
+                      plain(folder)
+                      prefix=folder.as_posix()+'/'
+                      tracked={v.decode('utf-8',errors='strict')[len(prefix):] for v in subprocess.check_output(['git','ls-files','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL).split(b'\0') if v}
+                      if any('/' in name or '\\' in name or not name for name in tracked) or {x.name for x in folder.iterdir()}!=tracked:
+                          raise RuntimeError()
+                      if subprocess.check_output(['git','ls-files','--others','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL):
+                          raise RuntimeError()
+                      for name in tracked: plain(folder/name,True)
+              def check_output_scope(phase):
+                  # Git ignores are convenience, not authority; enumerate every ignored and
+                  # untracked path, and verify the physical source tree outside build roots.
+                  commands=('capture_native_window_preview','native_window_preview_state','get_system_memory','get_app_version','open_external_url','workspace_pick_output','workspace_revoke_output','workspace_create_new_text','agent_start','agent_abort','is_agent_running','emit_agent_event','vault_set','vault_has','vault_get','vault_delete')
+                  generated={'src-tauri/permissions/autogenerated/'+c+'.toml' for c in commands}
+                  build_files={'ci-bundle.json','cargo-notices-input.json'}|generated
+                  private_evidence={'native-smoke-evidence/windows-public-build-baseline.json','native-smoke-evidence/windows-startup.json'}
+                  public_output={'public-package/Manus-Windows-x64-da8b9553.zip','public-package/SOURCE.json','public-package/SHA256SUMS.txt'}
+                  roots={'node_modules','dist','src-tauri/target'}
+                  if phase=='initial': roots=set(); extras=set()
+                  elif phase=='prebuild': roots={'node_modules'}; extras={'ci-bundle.json'}
+                  elif phase=='postbuild': extras=build_files
+                  elif phase=='assembly': extras=build_files|private_evidence
+                  elif phase=='final': extras=build_files|private_evidence|public_output
+                  else: raise RuntimeError()
+                  def git_paths(*args):
+                      raw=subprocess.check_output(['git','ls-files',*args,'-z'],stderr=subprocess.DEVNULL)
+                      paths={x.decode('utf-8',errors='strict') for x in raw.split(b'\0') if x}
+                      if any(any(p in ('','.','..') or '\\' in p or ':' in p for p in path.split('/')) for path in paths):
+                          raise RuntimeError()
+                      return paths
+                  tracked=git_paths()
+                  other=git_paths('--others')  # intentionally no --exclude-standard
+                  if not extras<=other or any(x not in extras and not any(x.startswith(root+'/') for root in roots) for x in other):
+                      raise RuntimeError()
+                  expected_files=tracked|extras
+                  expected_dirs=set(roots)
+                  for file in expected_files|roots:
+                      expected_dirs.update(d.as_posix() for d in Path(file).parents if d!=Path('.'))
+                  seen_files=set();seen_dirs=set()
+                  plain(Path('.'))
+                  stack=[Path('.')]
+                  while stack:
+                      for item in stack.pop().iterdir():
+                          name=item.as_posix()
+                          if name=='.git': continue
+                          if name in expected_dirs:
+                              plain(item);seen_dirs.add(name)
+                              if name not in roots: stack.append(item)
+                          elif name in expected_files:
+                              plain(item,True);seen_files.add(name)
+                          else: raise RuntimeError()
+                  if seen_dirs!=expected_dirs or seen_files!=expected_files:
+                      raise RuntimeError()
+                  if 'ci-bundle.json' in extras:
+                      import json
+                      def pair_object(items):
+                          out={}
+                          for k,v in items:
+                              if k in out: raise RuntimeError()
+                              out[k]=v
+                          return out
+                      def reject(_): raise RuntimeError()
+                      exact={'bundle':{'active':True,'publisher':'Manus AI Agent contributors','category':'DeveloperTool','shortDescription':'Desktop AI workspace','icon':['icons/32x32.png','icons/128x128.png','icons/128x128@2x.png','icons/icon.icns','icons/icon.ico']}}
+                      bundle=plain(Path('ci-bundle.json'),True)
+                      if not 0<bundle.stat().st_size<=16384: raise RuntimeError()
+                      observed=json.loads(bundle.read_text(encoding='utf-8'),object_pairs_hook=pair_object,parse_constant=reject)
+                      if json.dumps(observed,sort_keys=True)!=json.dumps(exact,sort_keys=True): raise RuntimeError()
+                  if 'cargo-notices-input.json' in extras and not 0<plain(Path('cargo-notices-input.json'),True).stat().st_size<=64*1024*1024:
+                      raise RuntimeError()
+              check_authority_dirs()
+              check_output_scope('prebuild')
+              # No source permission files exist in the pinned tree before cargo builds.
+              target=Path('src-tauri/target')
+              if target.exists() or target.is_symlink():
+                  raise RuntimeError()
+              root=Path('src-tauri/permissions')
+              if root.exists() or root.is_symlink() or subprocess.check_output(['git','ls-files','--others','-z','--',root.as_posix()],stderr=subprocess.DEVNULL):
+                  raise RuntimeError()
+              if any(not r.startswith(b'H ') for r in subprocess.check_output(['git','ls-files','-v','-z'],stderr=subprocess.DEVNULL).split(b'\0') if r):
+                  raise RuntimeError()
+              for args in (['diff','--cached','--quiet','HEAD','--'],['diff','--quiet','--']):
+                  subprocess.run(['git',*args],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+              print('PASS: exact original source and pre-build dependency outputs.')
+          except Exception:
+              raise SystemExit('FAIL: pre-build dependency output or source boundary.') from None
+          PREBUILD
+      - name: Build and test from locked dependencies
+        run: |
+          set -euo pipefail
+          out="$(cygpath -u "$RUNNER_TEMP")/manus-private-build.log"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$out" 2>&1 <<'LOCAL'
+          proof_root="$(cygpath -u "$RUNNER_TEMP")"
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles nsis --config "$(pwd)/ci-bundle.json" -- --locked --message-format=json > "$proof_root/manus-public-cargo-build.jsonl"
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --bin manus-tauri --message-format=json > "$proof_root/manus-public-cargo-test.jsonl"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform x86_64-pc-windows-msvc > cargo-notices-input.json
+          LOCAL
+          then echo "PASS: locked build and Rust tests"; else echo "FAIL: build or tests"; exit 1; fi
+      - name: Verify generated Windows metadata and restore exact tracked tree before launch
+        run: |
+          set -euo pipefail
+          python -I -B - <<'CHECK'
+          import hashlib, json, re, subprocess, tomllib
+          from pathlib import Path
+          from stat import S_ISREG
+          stage = 'source'
+          def need(ok):
+              if not ok:
+                  raise RuntimeError()
+          def git(*args):
+              return subprocess.check_output(['git',*args], stderr=subprocess.DEVNULL)
+          def quiet(*args):
+              subprocess.run(['git',*args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+          def pairs(items):
+              out={}
+              for key,value in items:
+                  need(key not in out)
+                  out[key]=value
+              return out
+          def plain(path, file=False, allow_linked=False):
+              from stat import S_ISDIR, S_ISREG
+              node=path.absolute()
+              for i,current in enumerate((node,*node.parents)):
+                  s=current.lstat()
+                  if (getattr(s,'st_file_attributes',0)&0x400 or not (S_ISREG(s.st_mode) if file and i==0 else S_ISDIR(s.st_mode)) or (file and i==0 and not allow_linked and s.st_nlink!=1)):
+                      raise RuntimeError()
+              return path
+          def check_authority_dirs():
+              # Check physical files, including empty/untracked directories and Windows junctions.
+              for folder in (Path('.github/scripts'),Path('src-tauri/capabilities'),Path('src-tauri/gen/schemas')):
+                  plain(folder)
+                  prefix=folder.as_posix()+'/'
+                  tracked={v.decode('utf-8',errors='strict')[len(prefix):] for v in subprocess.check_output(['git','ls-files','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL).split(b'\0') if v}
+                  if any('/' in name or '\\' in name or not name for name in tracked) or {x.name for x in folder.iterdir()}!=tracked:
+                      raise RuntimeError()
+                  if subprocess.check_output(['git','ls-files','--others','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL):
+                      raise RuntimeError()
+                  for name in tracked: plain(folder/name,True)
+          def check_output_scope(phase):
+              # Git ignores are convenience, not authority; enumerate every ignored and
+              # untracked path, and verify the physical source tree outside build roots.
+              commands=('capture_native_window_preview','native_window_preview_state','get_system_memory','get_app_version','open_external_url','workspace_pick_output','workspace_revoke_output','workspace_create_new_text','agent_start','agent_abort','is_agent_running','emit_agent_event','vault_set','vault_has','vault_get','vault_delete')
+              generated={'src-tauri/permissions/autogenerated/'+c+'.toml' for c in commands}
+              build_files={'ci-bundle.json','cargo-notices-input.json'}|generated
+              private_evidence={'native-smoke-evidence/windows-public-build-baseline.json','native-smoke-evidence/windows-startup.json'}
+              public_output={'public-package/Manus-Windows-x64-da8b9553.zip','public-package/SOURCE.json','public-package/SHA256SUMS.txt'}
+              roots={'node_modules','dist','src-tauri/target'}
+              if phase=='initial': roots=set(); extras=set()
+              elif phase=='prebuild': roots={'node_modules'}; extras={'ci-bundle.json'}
+              elif phase=='postbuild': extras=build_files
+              elif phase=='assembly': extras=build_files|private_evidence
+              elif phase=='final': extras=build_files|private_evidence|public_output
+              else: raise RuntimeError()
+              def git_paths(*args):
+                  raw=subprocess.check_output(['git','ls-files',*args,'-z'],stderr=subprocess.DEVNULL)
+                  paths={x.decode('utf-8',errors='strict') for x in raw.split(b'\0') if x}
+                  if any(any(p in ('','.','..') or '\\' in p or ':' in p for p in path.split('/')) for path in paths):
+                      raise RuntimeError()
+                  return paths
+              tracked=git_paths()
+              other=git_paths('--others')  # intentionally no --exclude-standard
+              if not extras<=other or any(x not in extras and not any(x.startswith(root+'/') for root in roots) for x in other):
+                  raise RuntimeError()
+              expected_files=tracked|extras
+              expected_dirs=set(roots)
+              for file in expected_files|roots:
+                  expected_dirs.update(d.as_posix() for d in Path(file).parents if d!=Path('.'))
+              seen_files=set();seen_dirs=set()
+              plain(Path('.'))
+              stack=[Path('.')]
+              while stack:
+                  for item in stack.pop().iterdir():
+                      name=item.as_posix()
+                      if name=='.git': continue
+                      if name in expected_dirs:
+                          plain(item);seen_dirs.add(name)
+                          if name not in roots: stack.append(item)
+                      elif name in expected_files:
+                          plain(item,True);seen_files.add(name)
+                      else: raise RuntimeError()
+              if seen_dirs!=expected_dirs or seen_files!=expected_files:
+                  raise RuntimeError()
+              if 'ci-bundle.json' in extras:
+                  import json
+                  def pair_object(items):
+                      out={}
+                      for k,v in items:
+                          if k in out: raise RuntimeError()
+                          out[k]=v
+                      return out
+                  def reject(_): raise RuntimeError()
+                  exact={'bundle':{'active':True,'publisher':'Manus AI Agent contributors','category':'DeveloperTool','shortDescription':'Desktop AI workspace','icon':['icons/32x32.png','icons/128x128.png','icons/128x128@2x.png','icons/icon.icns','icons/icon.ico']}}
+                  bundle=plain(Path('ci-bundle.json'),True)
+                  if not 0<bundle.stat().st_size<=16384: raise RuntimeError()
+                  observed=json.loads(bundle.read_text(encoding='utf-8'),object_pairs_hook=pair_object,parse_constant=reject)
+                  if json.dumps(observed,sort_keys=True)!=json.dumps(exact,sort_keys=True): raise RuntimeError()
+              if 'cargo-notices-input.json' in extras and not 0<plain(Path('cargo-notices-input.json'),True).stat().st_size<=64*1024*1024:
+                  raise RuntimeError()
+          def verified_build_bytes(path):
+              # The standalone/test executable is not uploaded. Cargo may legitimately
+              # uplift it as hardlinks. Every alias must be physically accounted for
+              # inside the disposable, exact target inventory, not anywhere else.
+              import hashlib, os
+              from stat import S_ISDIR, S_ISREG
+              def check(ok):
+                  if not ok: raise RuntimeError()
+              def ident(s):
+                  return (s.st_dev,s.st_ino,s.st_size,s.st_nlink)
+              target=plain(Path('src-tauri/target')).resolve(strict=True)
+              path=plain(path,True,allow_linked=True).resolve(strict=True)
+              check(path.is_relative_to(target))
+              original=path.lstat()
+              check(type(original.st_nlink) is int and 1<=original.st_nlink<=16 and 0<original.st_size<=256*1024*1024)
+              expected=ident(original)
+              def payload(file,keep=False):
+                  plain(file,True,allow_linked=True)
+                  check(ident(file.lstat())==expected)
+                  with file.open('rb') as f:
+                      check(ident(os.fstat(f.fileno()))==expected)
+                      if keep: result=f.read()
+                      else: result=hashlib.file_digest(f,'sha256').digest()
+                      check(ident(os.fstat(f.fileno()))==expected)
+                  check(ident(file.lstat())==expected)
+                  return result
+              raw=payload(path,True)
+              if original.st_nlink==1: return raw
+              check(original.st_ino!=0)
+              matches=set()
+              todo=[target]
+              inspected=0
+              while todo:
+                  for item in todo.pop().iterdir():
+                      inspected+=1
+                      check(inspected<=250000)
+                      s=item.lstat()
+                      if getattr(s,'st_file_attributes',0)&0x400: continue
+                      if S_ISDIR(s.st_mode): todo.append(item)
+                      elif S_ISREG(s.st_mode) and (s.st_dev,s.st_ino)==(original.st_dev,original.st_ino):
+                          check(ident(s)==expected and item.resolve(strict=True)==item)
+                          matches.add(item)
+              check(path in matches and len(matches)==original.st_nlink)
+              expected_hash=hashlib.sha256(raw).digest()
+              for link in matches:
+                  check(payload(link)==expected_hash)
+              check(ident(path.lstat())==expected)
+              return raw
+          def canonical(value):
+              return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode('utf-8')).hexdigest()
+          def reject_constant(_):
+              raise RuntimeError()
+          def digest(path):
+              plain(path,True)
+              with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def package_digests():
+              pack,=Path('src-tauri/target/release/bundle/nsis').glob('*.exe')
+              return {'installer_sha256':digest(pack),'standalone_sha256':hashlib.sha256(verified_build_bytes(Path('src-tauri/target/release/manus-tauri.exe'))).hexdigest()}
+          def no_hidden_index():
+              need(all(rec.startswith(b'H ') for rec in git('ls-files','-v','-z').split(b'\0') if rec))
+          def read_json(path, max_bytes=2*1024*1024):
+              plain(path,True)
+              need(0 < path.stat().st_size <= max_bytes)
+              return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=pairs, parse_constant=reject_constant)
+          def actual_cargo_permission_proof():
+              import os
+              global stage
+              stage='Cargo metadata app identity'
+              target_root=plain(Path('src-tauri/target')).resolve(strict=True)
+              manifest=plain(Path('src-tauri/Cargo.toml'),True).resolve(strict=True)
+              src=plain(Path('src-tauri/src/main.rs'),True).resolve(strict=True)
+              def physical(value,file=False,allow_linked=False):
+                  need(type(value) is str and not any(x in ('.','..') for x in value.replace('\\','/').split('/')))
+                  item=Path(value)
+                  need(item.is_absolute())
+                  plain(item,file,allow_linked)
+                  resolved=item.resolve(strict=True)
+                  need(item==resolved)
+                  return resolved
+              metadata=read_json(Path('cargo-notices-input.json'),64*1024*1024)
+              need(physical(metadata['workspace_root'])==manifest.parent and physical(metadata['target_directory'])==target_root)
+              candidates=[p for p in metadata['packages'] if p.get('name')=='manus-tauri' and p.get('source') is None and p.get('version')=='0.1.0']
+              need(len(candidates)==1)
+              app=candidates[0]
+              need(physical(app['manifest_path'],True)==manifest and type(app.get('id')) is str and 0<len(app['id'])<=2048 and app['id'] in metadata['workspace_members'])
+              app_id=app['id']
+              def cargo_messages(file):
+                  plain(file,True)
+                  need(0<file.stat().st_size<=64*1024*1024)
+                  result=[]
+                  with file.open('rb') as stream:
+                      for i,line in enumerate(stream):
+                          need(i<100000 and len(line)<=4*1024*1024)
+                          if not line.lstrip().startswith(b'{'): continue
+                          msg=json.loads(line.decode('utf-8'),object_pairs_hook=pairs,parse_constant=reject_constant)
+                          need(type(msg) is dict)
+                          if msg.get('reason')=='build-finished' or (msg.get('package_id')==app_id and msg.get('reason') in ('compiler-artifact','build-script-executed')):
+                              result.append(msg)
+                  need(len(result)<=64)
+                  completed=[x for x in result if x.get('reason')=='build-finished']
+                  need(len(completed)==1 and completed[0].get('success') is True)
+                  return result
+              def recognized_out(value):
+                  out=physical(value)
+                  parts=out.relative_to(target_root).parts
+                  if parts and parts[0]=='x86_64-pc-windows-msvc': parts=parts[1:]
+                  # Cargo 1.100 changed internal build layout (rust-lang/cargo #15010).
+                  # Exact locked Tauri-build 2.7.5 supports both documented shapes.
+                  legacy=len(parts)==4 and parts[:2]==('release','build') and re.fullmatch(r'manus-tauri-[0-9a-f]{16}',parts[2]) and parts[3]=='out'
+                  current=len(parts)==5 and parts[:3]==('release','build','manus-tauri') and re.fullmatch(r'[0-9a-f]{16}',parts[3]) and parts[4]=='out'
+                  need(bool(legacy or current))
+                  return out
+              temporary=plain(Path(os.environ['RUNNER_TEMP']))
+              stage='actual Cargo packaging invocation message stream'
+              build=cargo_messages(temporary/'manus-public-cargo-build.jsonl')
+              stage='actual Cargo Rust test invocation message stream'
+              tests=cargo_messages(temporary/'manus-public-cargo-test.jsonl')
+              def verify_invocation(msgs,test):
+                  global stage
+                  stage='actual test compiler artifact identity' if test else 'actual installer build compiler artifact identity'
+                  binaries=[m for m in msgs if m.get('reason')=='compiler-artifact' and m.get('target',{}).get('kind')==['bin'] and m.get('target',{}).get('name')=='manus-tauri']
+                  need(len(binaries)==1)
+                  m=binaries[0]
+                  need(m.get('package_id')==app_id and physical(m['manifest_path'],True)==manifest and physical(m['target']['src_path'],True)==src and m['profile']['test'] is test)
+                  executable=physical(m['executable'],True,True)
+                  need(executable.is_relative_to(target_root))
+                  if not test:
+                      need(executable==target_root/'release'/'manus-tauri.exe')
+                  else:
+                      need(executable.name=='manus-tauri.exe' or bool(re.fullmatch(r'manus[_-]tauri-[0-9a-f]{16}\.exe',executable.name)))
+                  # For the actual installer build, byte identity is proven again immediately
+                  # before/after restoration. A test binary is never placed in the package.
+                  stage='actual test OUT_DIR identity' if test else 'actual installer build OUT_DIR identity'
+                  emitted=[m.get('out_dir') for m in msgs if m.get('reason')=='build-script-executed' and m.get('package_id')==app_id]
+                  need(1<=len(emitted)<=8)
+                  return {recognized_out(x) for x in emitted}
+              actual=verify_invocation(build,False)|verify_invocation(tests,True)
+              stage='Cargo OUT_DIR exact typed inventory roots'
+              inventory=set()
+              compilation_units=0
+              def executable_unit(folder):
+                  # Cargo 0.101.0/0.102.0 src/compiler/layout.rs documents out/
+                  # for *all* new build units. A compilation unit's out contains
+                  # rustc artifacts; only run/ marks build-script execution. The
+                  # old layout has separate build-script executable and output dirs.
+                  global stage
+                  stage='Cargo compilation unit physical expected rustc artifact'
+                  plain(folder)
+                  need(any(re.fullmatch(r'(?:manus[-_]tauri|build[-_]script[-_]build)(?:-[0-9a-f]{16})?\.exe',file.name) and bool(plain(file,True,allow_linked=True)) for file in folder.iterdir()))
+                  stage='Cargo compilation unit unbound authority rejection'
+                  # Never accept a permission document in an unreported compiler
+                  # unit. Check all physical descendants without reading file data.
+                  remaining=[folder]
+                  count=0
+                  while remaining:
+                      for entry in remaining.pop().iterdir():
+                          count+=1
+                          need(count<=8192 and entry.name.lower() not in ('acl-manifests.json','capabilities.json'))
+                          s=entry.lstat()
+                          need(not getattr(s,'st_file_attributes',0)&0x400)
+                          if S_ISDIR(s.st_mode):
+                              plain(entry)
+                              remaining.append(entry)
+                          else:
+                              plain(entry,True,allow_linked=True)
+              # Inspect only the exact package directories in the recognized host
+              # layouts. Do not mistake compiler out/ dirs for emitted permission
+              # OUT_DIRs, or allow an unbound build-script execution directory.
+              from stat import S_ISDIR
+              for build_root in (target_root/'release/build',target_root/'x86_64-pc-windows-msvc/release/build'):
+                  if not build_root.exists() and not build_root.is_symlink(): continue
+                  plain(build_root)
+                  for folder in build_root.iterdir():
+                      if folder.name=='manus-tauri':
+                          stage='Cargo new package directory integrity'
+                          plain(folder)
+                          for unit in folder.iterdir():
+                              stage='Cargo new build-unit name and physical type'
+                              need(bool(re.fullmatch(r'[0-9a-f]{16}',unit.name)))
+                              plain(unit)
+                              stage='Cargo new build-unit typed markers'
+                              # Per the documented layout, out+fingerprint belong
+                              # to compile and execution units; run is execution-only.
+                              entry_names={entry.name for entry in unit.iterdir()}
+                              need({'out','fingerprint'}<=entry_names and entry_names<={'out','fingerprint','run','.lock'})
+                              out=plain(unit/'out')
+                              plain(unit/'fingerprint')
+                              if '.lock' in entry_names: plain(unit/'.lock',True)
+                              if 'run' in entry_names:
+                                  stage='Cargo new build-script execution markers'
+                                  run=plain(unit/'run')
+                                  need({entry.name for entry in run.iterdir()}=={'invoked.timestamp','stdout','stderr','root-output'})
+                                  for marker in ('invoked.timestamp','stdout','stderr','root-output'): plain(run/marker,True)
+                                  # Cargo writes root-output as the actual script
+                                  # output path. Match physically, never display it.
+                                  marker=run/'root-output'
+                                  need(0<marker.stat().st_size<=32768)
+                                  need(physical(marker.read_bytes().decode('utf-8'))==out)
+                                  inventory.add(recognized_out(str(out)))
+                              else:
+                                  executable_unit(out)
+                                  compilation_units+=1
+                      elif folder.name.startswith('manus-tauri-'):
+                          stage='Cargo legacy build-unit name and physical type'
+                          need(bool(re.fullmatch(r'manus-tauri-[0-9a-f]{16}',folder.name)))
+                          plain(folder)
+                          out=folder/'out'
+                          if out.exists() or out.is_symlink():
+                              inventory.add(recognized_out(str(out)))
+                          else:
+                              executable_unit(folder)
+                              compilation_units+=1
+              stage='Cargo actual emitted versus execution inventory'
+              print('Cargo typed inventory: emitted=%d execution=%d compiler=%d missing=%d extra=%d.'%(len(actual),len(inventory),compilation_units,len(actual-inventory),len(inventory-actual)))
+              need(actual==inventory and bool(actual))
+              for out in sorted(actual):
+                  stage='actual compiled OUT_DIR ACL file integrity'
+                  acl=read_json(out/'acl-manifests.json')
+                  stage='actual compiled OUT_DIR ACL canonical proof'
+                  need(canonical(acl)=='4533337c0a6d3510474975cc086ef292b98d21bc0eec16870269ef3528acbf84')
+                  stage='actual compiled OUT_DIR capability file integrity'
+                  cap=read_json(out/'capabilities.json')
+                  stage='actual compiled OUT_DIR capability canonical proof'
+                  need(canonical(cap)=='5f757be29e3a18dc1959478b0100e89c3c06b3a065d0a37a8b91dd6360d34826')
+              print('PASS: actual installer build and Rust test permission outputs.')
+          
+          def verify_and_restore():
+              global stage
+              need(git('rev-parse','HEAD').decode().strip()=='da8b95536c0d291a575d91c5a8f09006129243c7')
+              need(git('rev-parse','HEAD^{tree}').decode().strip()=='78f7e8859af4722a3fdfc2dd37647ffd0fbdc5eb')
+              stage='index and helper integrity'
+              no_hidden_index()
+              quiet('diff','--cached','--quiet','--')
+              quiet('diff','--quiet','--','.github/scripts')
+              need(not git('ls-files','--others','-z','--','.github/scripts'))
+              check_authority_dirs()
+              stage='global postbuild output scope'
+              check_output_scope('postbuild')
+              stage='generated path scope'
+              # Cargo/Tauri intentionally regenerates these Windows build outputs.
+              # Source: locked tauri-build 2.7.5 acl.rs save_acl_manifests/save_capabilities;
+              # locked tauri-utils 2.10.4 acl/schema.rs generate_capability_schema.
+              # All other tracked changes, including Linux schemas and staged edits, fail.
+              root=Path('src-tauri/gen/schemas')
+              names={'acl-manifests.json','capabilities.json','desktop-schema.json','windows-schema.json'}
+              allowed={(root/name).as_posix() for name in names}
+              changed={x.decode('utf-8',errors='strict') for x in git('diff','--name-only','--no-renames','-z','HEAD','--').split(b'\0') if x}
+              need(changed <= allowed)
+              need(not git('ls-files','--others','-z','--',root.as_posix()))
+              stage='generated capability semantics'
+              pinned=read_json(Path('src-tauri/capabilities/default.json'))
+              pinned.pop('$schema')
+              generated=read_json(root/'capabilities.json')
+              need(generated=={'default':pinned})
+              need(canonical(generated)=='5f757be29e3a18dc1959478b0100e89c3c06b3a065d0a37a8b91dd6360d34826')
+              # Verify the two platform schemas and app ACL are JSON metadata, not
+              # links, replacements, deleted files or non-JSON content.
+              stage='generated app permission definitions'
+              commands=['capture_native_window_preview','native_window_preview_state','get_system_memory','get_app_version','open_external_url','workspace_pick_output','workspace_revoke_output','workspace_create_new_text','agent_start','agent_abort','is_agent_running','emit_agent_event','vault_set','vault_has','vault_get','vault_delete']
+              permission_root=Path('src-tauri/permissions')
+              autogen=permission_root/'autogenerated'
+              expected_files={(autogen/(command+'.toml')).as_posix() for command in commands}
+              actual_files={rec.decode('utf-8',errors='strict') for rec in git('ls-files','--others','-z','--',permission_root.as_posix()).split(b'\0') if rec}
+              need(not git('ls-files','--',permission_root.as_posix()) and actual_files==expected_files)
+              plain(permission_root)
+              plain(autogen)
+              need({item.name for item in permission_root.iterdir()}=={'autogenerated'})
+              need({item.name for item in autogen.iterdir()}=={command+'.toml' for command in commands})
+              app_permissions={}
+              for command in commands:
+                  file=autogen/(command+'.toml')
+                  plain(file,True)
+                  need(0 < file.stat().st_size <= 4096)
+                  suffix=command.replace('_','-')
+                  entries=[]
+                  for action,verb in (('allow','Enables'),('deny','Denies')):
+                      ident=action+'-'+suffix
+                      desc=f'{verb} the {command} command without any pre-configured scope.'
+                      entries.append({'identifier':ident,'description':desc,'commands':{action:[command]}})
+                      app_permissions[ident]={'identifier':ident,'description':desc,'commands':{'allow':[command] if action=='allow' else [],'deny':[command] if action=='deny' else []}}
+                  need(tomllib.loads(file.read_text(encoding='utf-8'))=={'permission':entries})
+              need(set(pinned['permissions'])=={'core:app:allow-version','core:event:allow-listen','core:event:allow-unlisten'}|{'allow-'+c.replace('_','-') for c in commands})
+              stage='generated metadata shape'
+              for name in ('acl-manifests.json','desktop-schema.json','windows-schema.json'):
+                  content=read_json(root/name)
+                  need(type(content) is dict)
+                  if name.endswith('-schema.json'):
+                      stage='generated Windows schema canonical semantics'
+                      need(content.get('title')=='CapabilityFile' and type(content.get('definitions')) is dict)
+                      need(canonical(content['definitions']['Identifier']['oneOf'])=='a918823ee89931f43d58f58c7e481bbfeb96c24cbce3fffb4807cff0320f917b')
+                      need(canonical(content)=='68343242a85fae310693d3b29d047af6ded0abfed53aa92becdd6b8f8d512c24')
+                  else:
+                      stage='generated ACL manifest canonical semantics'
+                      need(canonical(content)=='4533337c0a6d3510474975cc086ef292b98d21bc0eec16870269ef3528acbf84')
+                      manifest=content.get('__app-acl__')
+                      need(manifest=={'default_permission':None,'permissions':app_permissions,'permission_sets':{},'global_scope_schema':None})
+              actual_cargo_permission_proof()
+              stage='pre-restoration package identity'
+              baseline=package_digests()
+              stage='restore exact tracked output'
+              # Restore only previously validated generated copies from the exact
+              # commit, after the locked compilation. Never repair or ignore source edits.
+              if changed: quiet('restore','--source=HEAD','--worktree','--',*sorted(changed))
+              stage='restoration package identity'
+              need(package_digests()==baseline)
+              stage='whole tracked tree integrity'
+              no_hidden_index()
+              quiet('diff','--cached','--quiet','HEAD','--')
+              quiet('diff','--quiet','--')
+              quiet('diff','--exit-code','--quiet','HEAD','--')
+              check_authority_dirs()
+              need(not git('ls-files','--others','-z','--','.github/scripts'))
+              stage='private build hash record'
+              evidence=Path('native-smoke-evidence')
+              evidence.mkdir(exist_ok=True)
+              plain(evidence)
+              with (evidence/'windows-public-build-baseline.json').open('x',encoding='utf-8') as f:
+                  json.dump(baseline,f)
+          try:
+              verify_and_restore()
+              print('PASS: generated Windows metadata verified, exact tracked tree restored.')
+          except Exception:
+              raise SystemExit('FAIL: '+stage+'.') from None
+          CHECK
+      - name: Install and launch the actual built executable
+        shell: powershell
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          try {
+            $allowedEnvironment = @('PATH','PATHEXT','SystemRoot','WINDIR','ComSpec','TEMP','TMP','USERPROFILE','HOME','USERNAME','USERDOMAIN','LOCALAPPDATA','APPDATA','ProgramData','ProgramFiles','ProgramFiles(x86)','CommonProgramFiles','CommonProgramFiles(x86)','SystemDrive','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','NUMBER_OF_PROCESSORS','OS','SESSIONNAME','HOMEDRIVE','HOMEPATH','PUBLIC','ALLUSERSPROFILE','PSModulePath','GITHUB_ACTIONS','RUNNER_ENVIRONMENT','RUNNER_OS','RUNNER_TEMP')
+            foreach ($entry in @(Get-ChildItem Env:)) {
+              if ($entry.Name -notin $allowedEnvironment) { Remove-Item -LiteralPath ('Env:'+$entry.Name) }
+            }
+            $child = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-File','.github/scripts/windows-startup.ps1') -NoNewWindow -Wait -PassThru -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'startup.out') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'startup.err')
+            if ($child.ExitCode -ne 0) { throw 'Installed startup failed.' }
+            Write-Host 'PASS: installed startup.'
+          } catch { Write-Host 'FAIL: installed startup.'; exit 1 }
+      - name: Match tested installer bytes and assemble public download
+        run: |
+          set -euo pipefail
+          python -I -B - <<'PY'
+          stage = 'initialize assembly'
+          try:
+              from pathlib import Path
+              import hashlib, json, os, re, subprocess, tomllib, zipfile
+              from stat import S_ISREG
+              stage = 'filesystem authority'
+              def plain(path, file=False, allow_linked=False):
+                  from stat import S_ISDIR, S_ISREG
+                  node=path.absolute()
+                  for i,current in enumerate((node,*node.parents)):
+                      s=current.lstat()
+                      if (getattr(s,'st_file_attributes',0)&0x400 or not (S_ISREG(s.st_mode) if file and i==0 else S_ISDIR(s.st_mode)) or (file and i==0 and not allow_linked and s.st_nlink!=1)):
+                          raise RuntimeError()
+                  return path
+              def verified_build_bytes(path):
+                  # The standalone/test executable is not uploaded. Cargo may legitimately
+                  # uplift it as hardlinks. Every alias must be physically accounted for
+                  # inside the disposable, exact target inventory, not anywhere else.
+                  import hashlib, os
+                  from stat import S_ISDIR, S_ISREG
+                  def check(ok):
+                      if not ok: raise RuntimeError()
+                  def ident(s):
+                      return (s.st_dev,s.st_ino,s.st_size,s.st_nlink)
+                  target=plain(Path('src-tauri/target')).resolve(strict=True)
+                  path=plain(path,True,allow_linked=True).resolve(strict=True)
+                  check(path.is_relative_to(target))
+                  original=path.lstat()
+                  check(type(original.st_nlink) is int and 1<=original.st_nlink<=16 and 0<original.st_size<=256*1024*1024)
+                  expected=ident(original)
+                  def payload(file,keep=False):
+                      plain(file,True,allow_linked=True)
+                      check(ident(file.lstat())==expected)
+                      with file.open('rb') as f:
+                          check(ident(os.fstat(f.fileno()))==expected)
+                          if keep: result=f.read()
+                          else: result=hashlib.file_digest(f,'sha256').digest()
+                          check(ident(os.fstat(f.fileno()))==expected)
+                      check(ident(file.lstat())==expected)
+                      return result
+                  raw=payload(path,True)
+                  if original.st_nlink==1: return raw
+                  check(original.st_ino!=0)
+                  matches=set()
+                  todo=[target]
+                  inspected=0
+                  while todo:
+                      for item in todo.pop().iterdir():
+                          inspected+=1
+                          check(inspected<=250000)
+                          s=item.lstat()
+                          if getattr(s,'st_file_attributes',0)&0x400: continue
+                          if S_ISDIR(s.st_mode): todo.append(item)
+                          elif S_ISREG(s.st_mode) and (s.st_dev,s.st_ino)==(original.st_dev,original.st_ino):
+                              check(ident(s)==expected and item.resolve(strict=True)==item)
+                              matches.add(item)
+                  check(path in matches and len(matches)==original.st_nlink)
+                  expected_hash=hashlib.sha256(raw).digest()
+                  for link in matches:
+                      check(payload(link)==expected_hash)
+                  check(ident(path.lstat())==expected)
+                  return raw
+              def check_authority_dirs():
+                  # Check physical files, including empty/untracked directories and Windows junctions.
+                  for folder in (Path('.github/scripts'),Path('src-tauri/capabilities'),Path('src-tauri/gen/schemas')):
+                      plain(folder)
+                      prefix=folder.as_posix()+'/'
+                      tracked={v.decode('utf-8',errors='strict')[len(prefix):] for v in subprocess.check_output(['git','ls-files','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL).split(b'\0') if v}
+                      if any('/' in name or '\\' in name or not name for name in tracked) or {x.name for x in folder.iterdir()}!=tracked:
+                          raise RuntimeError()
+                      if subprocess.check_output(['git','ls-files','--others','-z','--',folder.as_posix()],stderr=subprocess.DEVNULL):
+                          raise RuntimeError()
+                      for name in tracked: plain(folder/name,True)
+              def check_output_scope(phase):
+                  # Git ignores are convenience, not authority; enumerate every ignored and
+                  # untracked path, and verify the physical source tree outside build roots.
+                  commands=('capture_native_window_preview','native_window_preview_state','get_system_memory','get_app_version','open_external_url','workspace_pick_output','workspace_revoke_output','workspace_create_new_text','agent_start','agent_abort','is_agent_running','emit_agent_event','vault_set','vault_has','vault_get','vault_delete')
+                  generated={'src-tauri/permissions/autogenerated/'+c+'.toml' for c in commands}
+                  build_files={'ci-bundle.json','cargo-notices-input.json'}|generated
+                  private_evidence={'native-smoke-evidence/windows-public-build-baseline.json','native-smoke-evidence/windows-startup.json'}
+                  public_output={'public-package/Manus-Windows-x64-da8b9553.zip','public-package/SOURCE.json','public-package/SHA256SUMS.txt'}
+                  roots={'node_modules','dist','src-tauri/target'}
+                  if phase=='initial': roots=set(); extras=set()
+                  elif phase=='prebuild': roots={'node_modules'}; extras={'ci-bundle.json'}
+                  elif phase=='postbuild': extras=build_files
+                  elif phase=='assembly': extras=build_files|private_evidence
+                  elif phase=='final': extras=build_files|private_evidence|public_output
+                  else: raise RuntimeError()
+                  def git_paths(*args):
+                      raw=subprocess.check_output(['git','ls-files',*args,'-z'],stderr=subprocess.DEVNULL)
+                      paths={x.decode('utf-8',errors='strict') for x in raw.split(b'\0') if x}
+                      if any(any(p in ('','.','..') or '\\' in p or ':' in p for p in path.split('/')) for path in paths):
+                          raise RuntimeError()
+                      return paths
+                  tracked=git_paths()
+                  other=git_paths('--others')  # intentionally no --exclude-standard
+                  if not extras<=other or any(x not in extras and not any(x.startswith(root+'/') for root in roots) for x in other):
+                      raise RuntimeError()
+                  expected_files=tracked|extras
+                  expected_dirs=set(roots)
+                  for file in expected_files|roots:
+                      expected_dirs.update(d.as_posix() for d in Path(file).parents if d!=Path('.'))
+                  seen_files=set();seen_dirs=set()
+                  plain(Path('.'))
+                  stack=[Path('.')]
+                  while stack:
+                      for item in stack.pop().iterdir():
+                          name=item.as_posix()
+                          if name=='.git': continue
+                          if name in expected_dirs:
+                              plain(item);seen_dirs.add(name)
+                              if name not in roots: stack.append(item)
+                          elif name in expected_files:
+                              plain(item,True);seen_files.add(name)
+                          else: raise RuntimeError()
+                  if seen_dirs!=expected_dirs or seen_files!=expected_files:
+                      raise RuntimeError()
+                  if 'ci-bundle.json' in extras:
+                      import json
+                      def pair_object(items):
+                          out={}
+                          for k,v in items:
+                              if k in out: raise RuntimeError()
+                              out[k]=v
+                          return out
+                      def reject(_): raise RuntimeError()
+                      exact={'bundle':{'active':True,'publisher':'Manus AI Agent contributors','category':'DeveloperTool','shortDescription':'Desktop AI workspace','icon':['icons/32x32.png','icons/128x128.png','icons/128x128@2x.png','icons/icon.icns','icons/icon.ico']}}
+                      bundle=plain(Path('ci-bundle.json'),True)
+                      if not 0<bundle.stat().st_size<=16384: raise RuntimeError()
+                      observed=json.loads(bundle.read_text(encoding='utf-8'),object_pairs_hook=pair_object,parse_constant=reject)
+                      if json.dumps(observed,sort_keys=True)!=json.dumps(exact,sort_keys=True): raise RuntimeError()
+                  if 'cargo-notices-input.json' in extras and not 0<plain(Path('cargo-notices-input.json'),True).stat().st_size<=64*1024*1024:
+                      raise RuntimeError()
+              check_authority_dirs()
+              stage='global post-startup output scope'
+              check_output_scope('assembly')
+              stage = 'pristine CI helpers'
+              def check_scripts():
+                  import subprocess as sp
+                  for cached in ([],['--cached']):
+                      sp.run(['git','diff',*cached,'--quiet','--','.github/scripts'],stdout=sp.DEVNULL,stderr=sp.DEVNULL,check=True)
+                  hidden=sp.check_output(['git','ls-files','-v','-z'],stderr=sp.DEVNULL)
+                  if any(not row.startswith(b'H ') for row in hidden.split(b'\0') if row):
+                      raise RuntimeError()
+                  if sp.check_output(['git','ls-files','--others','-z','--','.github/scripts'],stderr=sp.DEVNULL):
+                      raise RuntimeError()
+              check_scripts()
+              stage = 'exact source and tracked tree'
+              sha = 'da8b95536c0d291a575d91c5a8f09006129243c7'
+              tree = '78f7e8859af4722a3fdfc2dd37647ffd0fbdc5eb'
+              def require(ok):
+                  if not ok: raise RuntimeError()
+              def gh(*cmd):
+                  return subprocess.check_output(['git',*cmd],text=True,stderr=subprocess.DEVNULL).strip()
+              require(gh('rev-parse','HEAD') == sha and gh('rev-parse','HEAD^{tree}') == tree)
+              for args in (['diff','--cached','--quiet','HEAD','--'],['diff','--quiet','--'],['diff','--exit-code','--quiet','HEAD','--']):
+                  subprocess.run(['git',*args],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+              read=lambda p: json.loads(plain(Path(p),True).read_text(encoding='utf-8-sig'))
+              def digest(p):
+                  with plain(p,True).open('rb') as f: return hashlib.file_digest(f, 'sha256').hexdigest()
+              print('PASS: source and tracked tree.')
+              stage='exact installed startup receipt'
+              pack, = Path('src-tauri/target/release/bundle/nsis').glob('*.exe')
+              binary=Path('src-tauri/target/release/manus-tauri.exe')
+              r=read('native-smoke-evidence/windows-startup.json')
+              require(r['source_commit']==sha and r['runner']=='Windows' and r['status']=='passed' and type(r['installer_exit_code']) is int and r['installer_exit_code']==0)
+              require(r['passed']==["installed exact packaged release executable","fresh first-run screen in installed Manus WebView2","all three OS caption targets visible on screen while first-run wizard is open","native minimize, maximize and restore system commands changed the installed window state before Skip Setup","keyless Skip Setup -> Settings -> AI Models -> visible Ollama discovery","real empty-host Ollama discovery failure reported without key","Manage Endpoints opens working editor and saves local access point without key","native Close exited installed process"])
+              print('PASS: all eight installed startup checks.')
+              stage='exact installed executable and installer identity'
+              baseline=read('native-smoke-evidence/windows-public-build-baseline.json')
+              raw=verified_build_bytes(binary)
+              binary_hash=hashlib.sha256(raw).hexdigest()
+              require(baseline=={'installer_sha256':digest(pack),'standalone_sha256':binary_hash})
+              require(r['installer_sha256'].lower()==digest(pack) and r['standalone_executable_sha256'].lower()==binary_hash)
+              marker=b'__TAURI_BUNDLE_TYPE_VAR_UNK'
+              require(raw.count(marker)==1)
+              expected=hashlib.sha256(raw.replace(marker,b'__TAURI_BUNDLE_TYPE_VAR_NSS')).hexdigest()
+              require(expected == r['expected_nsis_executable_sha256'].lower() == r['installed_executable_sha256'].lower())
+              print('PASS: compiled installer, standalone and installed executable hashes.')
+              stage='public dependency notices'
+              target=Path('public-package');target.mkdir();plain(target)
+              name='Manus-Windows-x64-da8b9553'
+              archive=target/(name+'.zip')
+              def notices(z,metadata_path):
+                  global stage
+                  seen=set()
+                  def notice_file(file,category):
+                      global stage
+                      stage=category+' ancestor physical integrity'
+                      plain(file.parent)
+                      stage=category+' regular non-reparse file'
+                      info=file.lstat()
+                      require(S_ISREG(info.st_mode) and not getattr(info,'st_file_attributes',0)&0x400)
+                      stage=category+' single hardlink identity'
+                      require(info.st_nlink==1)
+                      return plain(file,True)
+                  def include(file,key,category):
+                      global stage
+                      stage=category+' unique archive path'
+                      require(key not in seen)
+                      file=notice_file(file,category)
+                      stage=category+' bounded notice size'
+                      require(file.stat().st_size<=4*1024*1024)
+                      stage=category+' readable notice'
+                      z.write(file,'notices/'+key)
+                      seen.add(key)
+                  project_license=notice_file(Path('LICENSE'),'project MIT')
+                  stage='project MIT tracked identity'
+                  require(gh('rev-parse','HEAD:LICENSE')=='72558902aa82df436df50e4a1546ec5bac979659' and gh('hash-object','--path=LICENSE','LICENSE')=='72558902aa82df436df50e4a1546ec5bac979659')
+                  stage='project MIT exact canonical bytes'
+                  text_bytes=subprocess.check_output(['git','cat-file','blob','72558902aa82df436df50e4a1546ec5bac979659'],stderr=subprocess.DEVNULL)
+                  require(len(text_bytes)==1070 and hashlib.sha256(text_bytes).hexdigest()=='b4f1a2659c846cab34c0a70f33e4b4e6d3dc544f0beb341217bfb8dd6f9e1aed')
+                  z.writestr('notices/project/LICENSE',text_bytes)
+                  seen.add('project/LICENSE')
+                  print('PASS: exact owner-approved project MIT notice.')
+                  for index,filename in enumerate(('ocr-apache-2.0.txt','ocr-worker-notices.txt','window-ocr.txt','windows-capture-2.0.1-mit.txt'),1):
+                      category='owned tracked component notice '+str(index)
+                      f=notice_file(Path('public/licenses')/filename,category)
+                      stage=category+' tracked identity'
+                      require(gh('rev-parse','HEAD:'+f.as_posix())==gh('hash-object','--path='+f.as_posix(),f.as_posix()))
+                      include(f,'ocr-and-capture/'+filename,category)
+                  print('PASS: four exact owned tracked component notices.')
+                  def collect(base,prefix,category):
+                      global stage
+                      stage=category+' package root physical integrity'
+                      plain(base)
+                      stage=category+' directory entries'
+                      for file in sorted(base.iterdir()):
+                          if file.is_file() and re.fullmatch(r'(?:licen[cs]e|copying|copyright|notice)(?:[._-][A-Za-z0-9._-]+)?',file.name,re.I):
+                              include(file,prefix+'/'+file.name,category)
+                  stage='npm locked package list and root'
+                  packages=read('package-lock.json')['packages']
+                  npm_root=plain(Path('node_modules')).resolve(strict=True)
+                  npm_start=len(seen)
+                  for rel,entry in sorted(packages.items()):
+                      if not rel or entry.get('dev') or not Path(rel).is_dir(): continue
+                      stage='npm locked package lexical path'
+                      require(rel.startswith('node_modules/') and '..' not in Path(rel).parts and not Path(rel).is_absolute() and '\\' not in rel)
+                      base=Path(rel)
+                      stage='npm installed package physical scope'
+                      plain(base)
+                      require(base.resolve(strict=True).is_relative_to(npm_root))
+                      collect(base,'npm/'+rel,'npm installed license')
+                  print('PASS: npm installed license notices=%d.'%(len(seen)-npm_start))
+                  stage='required bundled Geist font license'
+                  require(any(n.startswith('npm/node_modules/@fontsource/geist/') for n in seen))
+                  stage='required bundled Geist Mono font license'
+                  require(any(n.startswith('npm/node_modules/@fontsource/geist-mono/') for n in seen))
+                  print('PASS: both bundled font notices.')
+                  # Metadata is never path authority. Lock, recognized physical Cargo
+                  # registry containment, and each package manifest identity are mandatory.
+                  stage='Cargo pinned lock package identities'
+                  lock=tomllib.loads(notice_file(Path('src-tauri/Cargo.lock'),'Cargo lock').read_text(encoding='utf-8'))
+                  locked={(dep.get('name'),dep.get('version'),dep.get('source')) for dep in lock['package']}
+                  stage='Cargo registry root physical scope'
+                  registry=Path(os.environ.get('CARGO_HOME',str(Path.home()/'.cargo')))/'registry'/'src'
+                  registry=plain(registry).resolve(strict=True)
+                  print('PASS: physical Cargo registry root.')
+                  stage='Cargo metadata bounded input identity'
+                  metadata_path=notice_file(Path(metadata_path),'Cargo metadata')
+                  require(0<metadata_path.stat().st_size<=64*1024*1024)
+                  metadata=read(metadata_path)
+                  require(type(metadata) is dict and type(metadata.get('packages')) is list)
+                  cargo_start=len(seen);cargo_checked=0
+                  for dep in metadata['packages']:
+                      if not (dep.get('source') or '').startswith('registry+'): continue
+                      stage='Cargo registry package locked identity'
+                      require((dep.get('name'),dep.get('version'),dep.get('source')) in locked)
+                      key=dep['name']+'-'+dep['version']
+                      require(re.fullmatch(r'[A-Za-z0-9._+\-]+',key))
+                      stage='Cargo manifest lexical registry scope'
+                      manifest_path=Path(dep['manifest_path'])
+                      require(manifest_path.is_absolute())
+                      require(not any(part in ('.','..') for part in dep['manifest_path'].replace('\\','/').split('/')))
+                      components=manifest_path.relative_to(registry).parts
+                      stage='Cargo registry directory exact expected name'
+                      require(len(components)==3 and components[1:]==(key,'Cargo.toml') and re.fullmatch(r'(?:index\.crates\.io|github\.com)-[0-9a-f]{16}',components[0]))
+                      notice_file(manifest_path,'Cargo manifest')
+                      stage='Cargo manifest resolved containment'
+                      resolved=manifest_path.resolve(strict=True)
+                      require(manifest_path==resolved and resolved.relative_to(registry).parts==components)
+                      stage='Cargo installed manifest package identity'
+                      manifest=tomllib.loads(manifest_path.read_text(encoding='utf-8'))
+                      require(manifest['package']['name']==dep['name'] and manifest['package']['version']==dep['version'])
+                      cargo_checked+=1
+                      collect(manifest_path.parent,'cargo/'+key,'Cargo registry license')
+                  print('PASS: locked Cargo package manifests=%d registry notices=%d.'%(cargo_checked,len(seen)-cargo_start))
+                  return len(seen)
+              with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+                  z.write(pack,name+'-setup.exe')
+                  z.writestr('source-commit.txt',sha+'\n')
+                  count=notices(z,Path('cargo-notices-input.json'))
+              print('PASS: public dependency notice collection.')
+              stage='exact public ZIP'
+              with zipfile.ZipFile(plain(archive,True)) as z:
+                  require(z.testzip() is None and hashlib.sha256(z.read(name+'-setup.exe')).hexdigest()==r['installer_sha256'].lower())
+              print('PASS: ZIP contents and tested installer bytes.')
+              stage='public source manifest and checksums'
+              manifest=target/'SOURCE.json'
+              manifest.write_text(json.dumps(dict(repository='muxby/manus-ai-agent',source_commit=sha,source_tree=tree,platform='windows-x64',unsigned=True,source_build_metadata_restored=True,source_license='MIT',source_license_sha256='b4f1a2659c846cab34c0a70f33e4b4e6d3dc544f0beb341217bfb8dd6f9e1aed',source_license_note='Root MIT LICENSE as approved by owner; component notices apply separately.',installed_startup_verified=True,installer_sha256=digest(pack),installed_executable_sha256=expected,archive_sha256=digest(archive),notice_files=count),indent=2)+'\n',encoding='utf-8')
+              (target/'SHA256SUMS.txt').write_text(''.join(digest(p)+'  '+p.name+'\n' for p in (archive,manifest)),encoding='ascii')
+              require({x.name for x in target.iterdir()}=={name+'.zip','SOURCE.json','SHA256SUMS.txt'})
+              for output in target.iterdir(): plain(output,True)
+              stage='global final output scope'
+              check_output_scope('final')
+              print('PASS: public manifest and checksums.')
+          except Exception:
+              raise SystemExit('FAIL: '+stage+'.') from None
+          PY
+      - name: Upload only the verified Windows download and its public metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Manus-Windows-x64-da8b9553
+          path: |
+            public-package/Manus-Windows-x64-da8b9553.zip
+            public-package/SOURCE.json
+            public-package/SHA256SUMS.txt
+          if-no-files-found: error
+          include-hidden-files: false
+          compression-level: 0
+          retention-days: 7
