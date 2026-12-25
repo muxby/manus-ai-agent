@@ -12,6 +12,8 @@ interface MessageItemProps {
     timestamp: number;
     source?: import('../../store/useTranscriptStore').TranscriptMessage['source'];
     privateNoteTask?: true;
+    htmlVerbatimReport?: true;
+    textVerbatimReport?: true;
   };
 }
 
@@ -34,6 +36,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({ message }) => {
             <div className="text-xs text-text-tertiary mb-2">Verified local note lookup · not model-generated</div>
             <p className="font-mono whitespace-pre-wrap select-text">{message.content}</p>
           </div>
+        ) : (message.htmlVerbatimReport===true || message.textVerbatimReport===true) && message.role==='assistant' && message.source==='agent' ? (
+          <div className="prose prose-invert prose-sm max-w-none whitespace-pre-wrap break-all select-text" aria-label={message.htmlVerbatimReport===true?"Exact extracted-text report":"Exact attachment-text report"}>{message.content}</div>
         ) : (
           <div className="prose prose-invert prose-sm max-w-none select-text">
             <InertMarkdown

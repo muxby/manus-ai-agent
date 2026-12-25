@@ -1,0 +1,167 @@
+name: Artifact-free public exact attachment Chromium acceptance (synthetic provider)
+
+# One explicit future draft opening, not a generic synchronize/manual lane.
+# The repo is public. No native application, real-model inference, receipt
+# files, cache, screenshots, or raw subprocess logs leave the runner.
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+
+permissions:
+  contents: none
+
+concurrency:
+  group: attachment-chromium-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.state == 'open' && github.event.pull_request.base.sha == 'da8b95536c0d291a575d91c5a8f09006129243c7' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-sprint-attachment-chromium-20261225-v2-artifact-free' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verified_sha: ${{ steps.current.outputs.verified_sha }}
+      verified_pr: ${{ steps.current.outputs.verified_pr }}
+    steps:
+      - name: Verify exact public draft opening and current owned head before checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public base lookup.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "da8b95536c0d291a575d91c5a8f09006129243c7"' "$work/base.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public main base refused.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false);
+            def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "da8b95536c0d291a575d91c5a8f09006129243c7" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-sprint-attachment-chromium-20261225-v2-artifact-free" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          printf 'verified_sha=%s\nverified_pr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: exact public opened draft and read-only current head check.'
+
+  browser:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    name: Locked Chromium 13 actual attachment UI fixture cases (not real model, not native)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          fetch-depth: 2 # direct reviewed parent required for legacy equality tests
+          persist-credentials: false
+      - name: Exact initial immutable source and event proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="7c92ca7dd4a75f6d168e1a1bf5c76b939b99676f"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="adf1d5fed69eed176a54e00e2c63f737ed77837e0580715e96cd89608b582eda" else None; sys.argv=["reviewed-attachment-chromium-guard","--verify","--pristine"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, no cache
+        with:
+          node-version: '24'
+      - name: Pure local scope and receipt policy first
+        shell: bash
+        run: |
+          set -euo pipefail
+          private="$RUNNER_TEMP/manus-attachment-chromium"
+          mkdir -m 700 -- "$private"
+          install -d -m 700 "$private/home" "$private/browser" "$private/tmp"
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="7c92ca7dd4a75f6d168e1a1bf5c76b939b99676f"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="adf1d5fed69eed176a54e00e2c63f737ed77837e0580715e96cd89608b582eda" else None; sys.argv=["reviewed-attachment-chromium-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          if env -i PATH="$PATH" HOME="$private/home" USER="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 TMPDIR="$private/tmp" python3 -B .github/scripts/test_attachment_public_chromium.py > "$private/policy.log" 2>&1; then
+            echo 'PASS: exact attachment Chromium scope and test receipt policy.'
+          else echo 'FAIL: exact attachment Chromium policy.' >&2; exit 1; fi
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="7c92ca7dd4a75f6d168e1a1bf5c76b939b99676f"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="adf1d5fed69eed176a54e00e2c63f737ed77837e0580715e96cd89608b582eda" else None; sys.argv=["reviewed-attachment-chromium-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+      - name: Install exact npm lock and Playwright browser (dependency networking only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          private="$RUNNER_TEMP/manus-attachment-chromium"
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="7c92ca7dd4a75f6d168e1a1bf5c76b939b99676f"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="adf1d5fed69eed176a54e00e2c63f737ed77837e0580715e96cd89608b582eda" else None; sys.argv=["reviewed-attachment-chromium-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          if env -i PATH="$PATH" HOME="$private/home" USER="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=true TMPDIR="$private/tmp" npm ci --ignore-scripts --no-audit --no-fund > "$private/npm.log" 2>&1; then
+            echo 'PASS: exact npm lock.'
+          else echo 'FAIL: npm lock install.' >&2; exit 1; fi
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="7c92ca7dd4a75f6d168e1a1bf5c76b939b99676f"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="adf1d5fed69eed176a54e00e2c63f737ed77837e0580715e96cd89608b582eda" else None; sys.argv=["reviewed-attachment-chromium-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          if env -i PATH="$PATH" HOME="$private/home" USER="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=true TMPDIR="$private/tmp" PLAYWRIGHT_BROWSERS_PATH="$private/browser" node node_modules/@playwright/test/cli.js install --with-deps chromium > "$private/browser-install.log" 2>&1; then
+            echo 'PASS: locked Playwright Chromium installation.'
+          else echo 'FAIL: locked Playwright browser install.' >&2; exit 1; fi
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="7c92ca7dd4a75f6d168e1a1bf5c76b939b99676f"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="adf1d5fed69eed176a54e00e2c63f737ed77837e0580715e96cd89608b582eda" else None; sys.argv=["reviewed-attachment-chromium-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+      - name: Actual Chromium attachment UI tests in isolated loopback-only runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          private="$RUNNER_TEMP/manus-attachment-chromium"
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="7c92ca7dd4a75f6d168e1a1bf5c76b939b99676f"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="adf1d5fed69eed176a54e00e2c63f737ed77837e0580715e96cd89608b582eda" else None; sys.argv=["reviewed-attachment-chromium-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          rc=0
+          env -i PATH="$PATH" HOME="$private/home" USER="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8             bash .github/scripts/attachment-public-chromium.sh "$private" > "$private/runtime.log" 2>&1 || rc=$?
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="7c92ca7dd4a75f6d168e1a1bf5c76b939b99676f"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="adf1d5fed69eed176a54e00e2c63f737ed77837e0580715e96cd89608b582eda" else None; sys.argv=["reviewed-attachment-chromium-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          projection_rc=0
+          env -i PATH="$PATH" HOME="$private/home" USER="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 python3 -I -B .github/scripts/attachment_public_chromium_evidence.py "$private" "$rc" || projection_rc=$?
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="7c92ca7dd4a75f6d168e1a1bf5c76b939b99676f"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="adf1d5fed69eed176a54e00e2c63f737ed77837e0580715e96cd89608b582eda" else None; sys.argv=["reviewed-attachment-chromium-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          exit "$projection_rc"
+
+  final-current:
+    needs: [scope, browser]
+    if: needs.scope.result == 'success' && needs.browser.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Refuse moved base, replaced head or closed draft after exact browser checks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public base lookup.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "da8b95536c0d291a575d91c5a8f09006129243c7"' "$work/base.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public main base refused.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false);
+            def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "da8b95536c0d291a575d91c5a8f09006129243c7" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-sprint-attachment-chromium-20261225-v2-artifact-free" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          echo 'PASS: exact public opened draft and read-only current head check.'
