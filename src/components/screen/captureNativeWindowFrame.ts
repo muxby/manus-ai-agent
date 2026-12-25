@@ -1,3 +1,4 @@
+import { nativePreviewPngSize } from './nativePreviewPng';
 import { claimWindowPreviewSlot, PreviewError, previewSize, type takeWindowPreview } from './captureWindowFrame';
 
 export function isWindowsNativePreviewHost() {
@@ -57,6 +58,8 @@ export async function takeNativeWindowPreview(signal: AbortSignal): ReturnType<t
       throw new PreviewError('The host returned an invalid snapshot.');
     }
     if (!bytes.byteLength) throw new PreviewError('Window selection cancelled. Nothing was captured.');
+    const declared = nativePreviewPngSize(bytes);
+    if (!declared) throw new PreviewError('The host returned an invalid snapshot.');
     // Blob construction copies the bytes. Release the mutable IPC buffer
     // immediately, including while asynchronous decoding is still pending.
     const imageBlob = new Blob([bytes], { type: 'image/png' });
@@ -67,7 +70,7 @@ export async function takeNativeWindowPreview(signal: AbortSignal): ReturnType<t
       signal.throwIfAborted();
       const { width, height } = image;
       const size = previewSize(width, height);
-      if (!size || size.width !== width || size.height !== height) throw new PreviewError('The host returned an invalid snapshot size.');
+      if (width !== declared.width || height !== declared.height || !size || size.width !== width || size.height !== height) throw new PreviewError('The host returned an invalid snapshot size.');
       canvas = document.createElement('canvas');
       canvas.width = width; canvas.height = height;
       const ctx = canvas.getContext('2d', { alpha: false });
