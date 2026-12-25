@@ -454,3 +454,53 @@ test('startup preference never claims model verification when entering the works
   expect((await preferences()).onboarding_complete).toBe(false);
   expect(outside).toEqual([]);
 });
+
+test('setup discovery retains the exact saved Ollama alias only for an eligible same-endpoint catalog tag',async({page})=>{
+  const first='http://127.0.0.1:12123',second='http://127.0.0.1:12124';
+  const alias='llama3.2',latest='llama3.2:latest',different='llama3.2:3b',alternative='qwen2.5:1.5b';
+  const requests:string[]=[];let mode:'eligible'|'remote'='eligible';
+  await page.route('**/*',route=>{
+    const address=new URL(route.request().url()),method=route.request().method();
+    if(address.origin===origin)return route.continue();
+    requests.push(method+' '+address.href);
+    if(method!=='GET'||![first+'/api/tags',second+'/api/tags'].includes(address.href))return route.abort();
+    const models=address.origin===first&&mode==='remote'?
+      [{name:latest,remote_model:'synthetic-remote'},{name:alias},{name:different},{name:alternative}]:[{name:latest},{name:alternative}];
+    return route.fulfill({json:{models}});
+  });
+  const modelConfig={provider:'ollama',model:alias,baseUrl:first,maxTokens:1973,temperature:0.42};
+  await page.addInitScript(({first,modelConfig})=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:false,shownTips:[],modelConfig,providerAccessPoints:{ollama:first},fallbackProviderIds:[]}})),{first,modelConfig});
+  const preferences=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('ai-agent-settings')!).state);
+  const savedUnchanged=async()=>{
+    const state=await preferences();expect(state.modelConfig).toEqual(modelConfig);
+    expect(state.providerAccessPoints).toEqual({ollama:first});expect(state.onboarding_complete).toBe(false);
+  };
+  await page.goto(url);
+  const setup=page.getByRole('region',{name:'Starting setup'});
+  await setup.getByRole('button',{name:'Get Started',exact:true}).click();
+  const advance=setup.getByRole('button',{name:'Continue',exact:true});
+  const local=setup.getByRole('combobox',{name:'Choose a local Ollama model'});
+  const access=setup.getByLabel('API Access Point',{exact:true});
+  const find=setup.getByRole('button',{name:'Find Ollama models',exact:true});
+  await expect(access).toHaveValue(first);await expect(local).toHaveValue(alias);
+  await expect(setup.getByText(/Availability has not been checked in this setup step/)).toBeVisible();
+  expect(requests).toEqual([]);
+  await find.click();
+  await expect(setup.getByRole('status').filter({hasText:'Found 2 model tag(s)'})).toBeVisible();
+  await expect(local).toHaveValue(alias);await expect(local.locator(`option[value="${latest}"]`)).toHaveCount(1);
+  await expect(advance).toBeEnabled();await savedUnchanged();expect(requests).toEqual(['GET '+first+'/api/tags']);
+  await advance.click();await expect(setup.getByRole('heading',{name:'Permissions',exact:true})).toBeVisible();
+  await savedUnchanged();expect(requests).toEqual(Array(2).fill('GET '+first+'/api/tags'));
+  await setup.getByRole('button',{name:'Back',exact:true}).click();
+  await expect(local).toHaveValue(alias);mode='remote';await find.click();
+  await expect(setup.getByRole('status').filter({hasText:'Found 2 model tag(s)'})).toContainText('2 explicitly remote/cloud-backed tag(s) excluded');
+  await expect(local).toHaveValue('');await expect(local.locator(`option[value="${alias}"]`)).toHaveCount(0);
+  await expect(local.locator(`option[value="${latest}"]`)).toHaveCount(0);await expect(local.locator(`option[value="${different}"]`)).toHaveCount(1);
+  await expect(advance).toBeDisabled();await savedUnchanged();expect(requests).toHaveLength(3);
+  await access.fill(second);await expect(local).toHaveCount(0);await expect(advance).toBeDisabled();
+  expect(requests).toHaveLength(3);await find.click();
+  await expect(setup.getByRole('status').filter({hasText:'Found 2 model tag(s)'})).toBeVisible();
+  await expect(local).toHaveValue('');await expect(local.locator(`option[value="${latest}"]`)).toHaveCount(1);
+  await expect(advance).toBeDisabled();await savedUnchanged();
+  expect(requests).toEqual([...Array(3).fill('GET '+first+'/api/tags'),'GET '+second+'/api/tags']);
+});
