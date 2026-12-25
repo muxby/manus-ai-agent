@@ -16,6 +16,8 @@ export interface TranscriptMessage {
   conversationScope?: string;
   privateNoteTask?: true;
   privateFileTask?: true;
+  htmlVerbatimReport?: true;
+  textVerbatimReport?: true;
 }
 
 export interface TranscriptEvent {
