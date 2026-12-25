@@ -1,0 +1,190 @@
+name: Isolated public named Sub-Workflow browser acceptance
+# One explicit future owner-opened draft only. Does not run on synchronize,
+# dispatch, fork, main push, or inherited/private proof lanes.
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions:
+  contents: none
+concurrency:
+  group: named-subworkflow-browser-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.repository.owner.login == 'muxby' && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.state == 'open' && github.event.pull_request.base.sha == '503eb43587b3e4df8298e5a0924e8641c46d67ed' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-subworkflow-browser-20261225-html503-v3' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.current.outputs.head }}
+      pr: ${{ steps.current.outputs.pr }}
+    steps:
+      - name: Verify exact current owner opening and base without checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/subworkflow-browser-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-subworkflow-browser-20261225-html503-v3" > "$work/head.json" 2>"$work/api.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-subworkflow-browser-20261225-html503-v3" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed"' "$work/base.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+              def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+              def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-subworkflow-browser-20261225-html503-v3" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+              ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+              ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and exact
+             ' "$work/current.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: named Sub-Workflow scope refused.' >&2; exit 1
+          fi
+          printf 'head=%s\npr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: named Sub-Workflow exact public owner opening.'
+  browser:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.head == github.event.pull_request.head.sha && needs.scope.outputs.pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.scope.outputs.head }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, no cache
+        with:
+          node-version: '24'
+      - name: Actual local editor registry acceptance, without model or native app
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.scope.outputs.head }}
+          BASE_SHA: 503eb43587b3e4df8298e5a0924e8641c46d67ed
+          # Digest of recursive complete reviewed source with only self-reference omitted.
+          REVIEWED_TREE: a502cc81ac2bbf63318a8b46f289e5f4d2b11a9fc71e08cbca146dbc78bd2a3f
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/subworkflow-browser.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -m 700 "$work/home" "$work/tmp" "$work/browsers"
+          safe_path="$(dirname "$(command -v node)"):/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+          clean=(env -i "PATH=$safe_path" "HOME=$work/home" "TMPDIR=$work/tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=1 GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0)
+          stage_write() { printf '%s\n' "$1" > "$work/stage"; }
+          # Not inside an if condition: preserve fail-fast execution.
+          set +e
+          (
+            set -euo pipefail
+            stage_write checkout-policy
+            "${clean[@]}" python3 -I -B .github/scripts/subworkflow_browser_gate.py checkout --head "$EXPECTED_SHA" --base "$BASE_SHA" --digest "$REVIEWED_TREE" --phase initial
+            "${clean[@]}" python3 -I -B .github/scripts/test_subworkflow_browser_gate.py
+            stage_write locked-js-dependencies
+            "${clean[@]}" npm ci --ignore-scripts --no-audit --no-fund
+            "${clean[@]}" node -e 'const p=require("./node_modules/@playwright/test/package.json"); const c=require("./node_modules/playwright-core/package.json"); const b=require("./node_modules/playwright-core/browsers.json").browsers; if(p.version!=="1.59.1"||c.version!=="1.59.1"||!["chromium","chromium-headless-shell"].every(n=>b.some(x=>x.name===n&&x.revision==="1217"&&x.browserVersion==="147.0.7727.15"))) process.exit(1)'
+            stage_write locked-chromium-install
+            "${clean[@]}" "PLAYWRIGHT_BROWSERS_PATH=$work/browsers" node node_modules/@playwright/test/cli.js install --with-deps chromium
+            stage_write locked-chromium-identity
+            "${clean[@]}" "PLAYWRIGHT_BROWSERS_PATH=$work/browsers" node -e 'const fs=require("node:fs"),path=require("node:path"),root=process.env.PLAYWRIGHT_BROWSERS_PATH; if(fs.realpathSync(root)!==root)process.exit(1); const paths=[path.join(root,"chromium-1217/chrome-linux64/chrome"),path.join(root,"chromium_headless_shell-1217/chrome-headless-shell-linux64/chrome-headless-shell")]; for(const file of paths){const st=fs.lstatSync(file); if(!st.isFile()||st.isSymbolicLink()||fs.realpathSync(file)!==file||st.nlink!==1||!(st.mode&0o111))process.exit(1); } if(require("playwright").chromium.executablePath()!==paths[0])process.exit(1)'
+            stage_write before-browser-checkout
+            "${clean[@]}" python3 -I -B .github/scripts/subworkflow_browser_gate.py checkout --head "$EXPECTED_SHA" --base "$BASE_SHA" --digest "$REVIEWED_TREE" --phase after
+            # A fresh owned hosted network namespace has loopback only. Install
+            # dependencies first; do not give the fixture a provider or token.
+            stage_write namespace-entry
+            [[ "$(id -u)" != 0 && "$(id -g)" != 0 ]]
+            marker="$work/tmp/subworkflow-host-stage"
+            printf 'namespace-entry\n' > "$marker"
+            cat > "$work/dropped-check.sh" <<'DROPPED_CHECK'
+            set -euo pipefail
+            uid="$1";gid="$2";marker="$3";shift 3
+            [[ "$(id -u)" == "$uid" && "$(id -g)" == "$gid" && "$uid" != 0 && "$gid" != 0 ]]
+            [[ "$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status)" == 1 ]]
+            for key in CapInh CapPrm CapEff CapBnd CapAmb; do
+              value="$(awk -v key="$key:" '$1==key {print $2}' /proc/self/status)"
+              [[ "$value" =~ ^0+$ ]]
+            done
+            [[ "$(awk -F: 'NR>2 {gsub(/[[:space:]]/,"",$1); print $1}' /proc/self/net/dev)" == lo ]]
+            [[ -f "$marker" && ! -L "$marker" ]]
+            printf 'privilege-dropped\n' > "$marker"
+            exec "$@"
+          DROPPED_CHECK
+            sudo env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin unshare --net --fork /bin/bash --noprofile --norc -c '
+              set -euo pipefail
+              uid="$1";gid="$2";root="$3";safe="$4";marker="$5";shift 5
+              [[ -f "$marker" && ! -L "$marker" ]]
+              echo namespace-entered > "$marker"
+              /usr/sbin/ip link set lo up
+              [[ "$(awk -F: '"'"'NR>2 {gsub(/[[:space:]]/,"",$1); print $1}'"'"' /proc/self/net/dev)" == lo ]]
+              echo namespace-loopback > "$marker"
+              cd "$root"
+              echo privilege-drop > "$marker"
+              exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- /usr/bin/env -i "PATH=$safe" "$@"
+            ' _ "$(id -u)" "$(id -g)" "$PWD" "$safe_path" "$marker" "HOME=$work/home" "TMPDIR=$work/tmp" LANG=C.UTF-8 LC_ALL=C.UTF-8 CI=1 "PLAYWRIGHT_BROWSERS_PATH=$work/browsers" MANUS_SUBWORKFLOW_HOSTED=1 MANUS_TEST_BASE_URL=http://127.0.0.1:3000 "PLAYWRIGHT_JSON_OUTPUT_FILE=$work/report.json" /bin/bash "$work/dropped-check.sh" "$(id -u)" "$(id -g)" "$marker" node node_modules/@playwright/test/cli.js test --config=playwright.subworkflow-hosted.config.ts --reporter=json --output="$work/test-results" --retries=0 --workers=1
+            stage_write test-result-boundary
+            [[ "$(head -c 128 "$marker")" == privilege-dropped ]]
+            stage_write after-browser-checkout
+            "${clean[@]}" python3 -I -B .github/scripts/subworkflow_browser_gate.py checkout --head "$EXPECTED_SHA" --base "$BASE_SHA" --digest "$REVIEWED_TREE" --phase after
+            stage_write strict-receipt
+            "${clean[@]}" python3 -I -B .github/scripts/subworkflow_browser_gate.py receipt "$work/report.json" --head "$EXPECTED_SHA" > "$work/receipt.json"
+            [[ -s "$work/receipt.json" ]]
+          ) > "$work/runner.log" 2>&1
+          status=$?
+          set -e
+          if [[ "$status" == 0 ]]; then
+            cat "$work/receipt.json"
+          else
+            stage="$(head -c 128 "$work/stage" 2>/dev/null || true)"
+            case "$stage" in
+              checkout-policy|locked-js-dependencies|locked-chromium-install|locked-chromium-identity|before-browser-checkout|test-result-boundary|after-browser-checkout|strict-receipt) ;;
+              namespace-entry)
+                fixed="$(head -c 128 "$work/tmp/subworkflow-host-stage" 2>/dev/null || true)"
+                case "$fixed" in namespace-entry|namespace-entered|namespace-loopback|privilege-drop|privilege-dropped) stage="$fixed";; *) stage=namespace-entry;; esac ;;
+              *) stage=preflight;;
+            esac
+            printf 'FAIL: named Sub-Workflow browser stage %s.\n' "$stage" >&2; exit 1
+          fi
+  final-current:
+    needs: [scope, browser]
+    if: always() && needs.scope.result == 'success' && needs.scope.outputs.head == github.event.pull_request.head.sha && needs.scope.outputs.pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Revalidate exact owned current head and require passed actual browser acceptance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ needs.scope.outputs.head }}
+          EXPECTED_PR: ${{ needs.scope.outputs.pr }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/subworkflow-browser-final.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-subworkflow-browser-20261225-html503-v3" > "$work/head.json" 2>"$work/api.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-subworkflow-browser-20261225-html503-v3" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed"' "$work/base.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+              def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+              def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-subworkflow-browser-20261225-html503-v3" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+              ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+              ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and exact
+             ' "$work/current.json" >/dev/null 2>"$work/verify.err" ||
+             [[ "$BROWSER_RESULT" != success ]]; then
+            echo 'FAIL: named Sub-Workflow final current head or actual acceptance.' >&2; exit 1
+          fi
+          echo 'PASS: named Sub-Workflow exact public current head and actual browser acceptance.'
