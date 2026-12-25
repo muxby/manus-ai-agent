@@ -11,8 +11,9 @@ import { localOllamaEndpoint } from '../../providers/localOllama';
 import { localInferenceOptions } from '../../providers/localInferenceOptions';
 import { scalarSchema, type ScalarType } from '../scalarAnswer';
 import { noteDigitsSchema } from '../noteDigitsReport';
+import { htmlVerbatimSchema } from '../htmlVerbatimReport';
 
-export interface ChatOptions { stop?: string[]; signal?: AbortSignal; scalar?: ScalarType; strictScalar?: true; noteDigits?: true }
+export interface ChatOptions { stop?: string[]; signal?: AbortSignal; scalar?: ScalarType; strictScalar?: true; noteDigits?: true; htmlVerbatim?: true; textVerbatim?: true }
 
 export interface ModelProvider {
   chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk>;
@@ -99,6 +100,7 @@ export class OllamaProvider implements ModelProvider {
   }
 
   async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
+    const exactAttachment=options?.htmlVerbatim===true||options?.textVerbatim===true;
     const response = await fetch(`${this.baseUrl}/api/chat`, {
       method: 'POST',
       signal: options?.signal,
@@ -109,8 +111,14 @@ export class OllamaProvider implements ModelProvider {
         model: this.model,
         messages: messages.map(m => ({ role: m.role, content: m.content })),
         stream: true,
-        format: options?.noteDigits === true ? noteDigitsSchema() : scalarSchema(options?.scalar,options?.strictScalar===true),
-        options: { ...this.generation, stop: options?.stop }
+        format: exactAttachment ? htmlVerbatimSchema()
+          : options?.noteDigits === true ? noteDigitsSchema() : scalarSchema(options?.scalar,options?.strictScalar===true),
+        // Only an explicit verbatim report is a transcription. Repetition
+        // penalties discourage copying input tokens; ordinary chats keep the
+        // configured style, and this never increases the user's token budget.
+        options: exactAttachment
+          ? {...this.generation,temperature:0,repeat_penalty:1,stop:options?.stop}
+          : {...this.generation,stop:options?.stop}
       })
     });
 

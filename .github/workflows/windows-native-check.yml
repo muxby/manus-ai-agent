@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     if: >-
-      github.event.repository.private == true && github.ref != 'refs/heads/manus-sprint-native-html-20261224-artifact-free' && github.ref != 'refs/heads/manus-sprint-native-nonhtml-20261224-artifact-free' && (github.event_name != 'pull_request' || (github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-artifact-free' && github.event.pull_request.head.ref != 'manus-sprint-native-nonhtml-20261224-artifact-free'))
+      github.event.repository.private == true && github.ref != 'refs/heads/manus-sprint-attachment-chromium-20261225-artifact-free' && (github.event_name != 'pull_request' || github.event.pull_request.head.ref != 'manus-sprint-attachment-chromium-20261225-artifact-free') && github.ref != 'refs/heads/manus-sprint-native-html-20261224-artifact-free' && github.ref != 'refs/heads/manus-sprint-native-nonhtml-20261224-artifact-free' && (github.event_name != 'pull_request' || (github.event.pull_request.head.ref != 'manus-sprint-native-html-20261224-artifact-free' && github.event.pull_request.head.ref != 'manus-sprint-native-nonhtml-20261224-artifact-free'))
     runs-on: windows-2022
     timeout-minutes: 60
     defaults:
