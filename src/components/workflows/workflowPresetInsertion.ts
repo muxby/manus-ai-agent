@@ -1,5 +1,5 @@
 // Flatten a trusted, explicitly selected local diagram copy into visible
-// existing text-workflow nodes. This is NOT a subworkflow runtime or link.
+// existing text-workflow nodes. This is NOT the separate named composite Sub-Workflow runtime or a link.
 import {
   decodeDraft, prepareDraft, serializeDraft, nextWorkflowNodePosition,
   type WorkflowGraph,

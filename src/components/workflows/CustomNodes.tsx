@@ -115,7 +115,7 @@ export const ParallelNode: React.FC<any> = ({ data }) => (
 );
 
 export const SubWorkflowNode: React.FC<any> = ({ data }) => (
-  <BaseNode title={data?.label || 'Sub Workflow'} icon={Workflow} colorClass="border-l-slate-500" />
+  <BaseNode title={data?.subworkflow?.name ? 'Sub-Workflow: '+data.subworkflow.name : 'Sub-Workflow · Not configured'} icon={Workflow} colorClass="border-l-slate-500" />
 );
 
 export const nodeTypes = {
