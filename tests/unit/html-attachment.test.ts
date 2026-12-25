@@ -50,13 +50,25 @@ describe('bounded local HTML fragment attachment extraction',()=>{
     await expect(read()).resolves.toMatchObject({success:false,errorCode:'permission_denied',output:null});
     expect(prompt).toHaveBeenCalledOnce();expect(bytes).not.toHaveBeenCalled();
   });
+  it.each(['always','session'] as const)('malformed %s scope never grants HTML extraction or separate observation disclosure',async scope=>{
+    const selected=file(),bytes=vi.spyOn(selected,'arrayBuffer');stage(selected);
+    const first=approvals((_req,reply)=>reply({granted:true,scope}));
+    await expect(read()).resolves.toMatchObject({success:false,errorCode:'permission_denied',output:null});
+    expect(first).toHaveBeenCalledOnce();expect(bytes).not.toHaveBeenCalled();
+    permissionManager.removeAllListeners('request');
+    const second=approvals((req,reply)=>reply({granted:true,scope:req.category==='attachment:html-extract'?'once':scope}));
+    await expect(read()).resolves.toMatchObject({success:false,errorCode:'permission_denied',output:null});
+    expect(second).toHaveBeenCalledTimes(2);expect(bytes).toHaveBeenCalledOnce();
+    const logs=JSON.stringify(await auditService.getLogs());
+    expect(logs).not.toMatch(/Visible & text|RAW_URL|RAW_ATTRIBUTE|RAW_SCRIPT|REVIEW_HIDDEN_TEXT/);
+  });
   it('extracts only locally, then waits for a separate exact-preview transfer approval',async()=>{
     const selected=file();stage(selected);const bytes=vi.spyOn(selected,'arrayBuffer');
     let second!:(r:PermissionResponse)=>void;
     const prompt=approvals((req,reply)=>{
       expect(req.onceOnly).toBe(true);
       if(req.category==='attachment:html-extract'){
-        expect(bytes).not.toHaveBeenCalled();reply({granted:true,scope:'always'});
+        expect(bytes).not.toHaveBeenCalled();reply({granted:true,scope:'once'});
       }else{
         expect(req.category).toBe('attachment:html-transfer');
         expect(req.preview).toEqual({kind:'attachment',content:extracted});

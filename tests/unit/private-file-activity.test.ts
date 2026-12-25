@@ -56,9 +56,9 @@ function setup(responses:string[]) {
   const agent = new Agent(provider,globalRegistry,null,event=>events.push(event));
   permissionManager.on('request',(request,respond)=>{
     approvals.push(request);
-    // Even this over-broad simulated answer must not carry forward for
-    // attachment/note/line reads; the second request is explicitly denied.
-    respond({granted:approvals.length===1,scope:approvals.length===1?'always':'once'});
+    // Every exact one-time approval is independent for attachment/note/line
+    // reads; the second request is explicitly denied.
+    respond({granted:approvals.length===1,scope:'once'});
   });
   return {agent,messages,events,approvals,primary,fallback,attempts};
 }

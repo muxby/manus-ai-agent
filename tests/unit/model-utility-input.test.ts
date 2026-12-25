@@ -48,7 +48,7 @@ it('previews exactly the frozen parameters that run; even existing broad grants 
   function allow(req: PermissionRequest, respond: (r: PermissionResponse) => void) {
     requests.push(req);
     input.text='changed after proposal';
-    respond({granted: true, scope:'always'}); // even a faulty UI cannot remember this
+    respond({granted: true, scope:'once'}); // a strict one-time response
   }
   permissionManager.addPermission({id:'synthetic-utility-test',tool_category:'system:access', granted:true, scope:'always', granted_at:1});
   permissionManager.on('request',allow);
@@ -68,6 +68,17 @@ it('previews exactly the frozen parameters that run; even existing broad grants 
     permissionManager.off('request',allow);
     permissionManager.revokePermission('synthetic-utility-test');
   }
+});
+it.each(['always','session'] as const)('a malformed %s scope never executes the exact preview utility',async scope=>{
+  vi.spyOn(auditService,'writeLog').mockResolvedValue(undefined);
+  const run=vi.spyOn(WordCountTool,'execute');
+  const respond=(_req:PermissionRequest,reply:(response:PermissionResponse)=>void)=>reply({granted:true,scope});
+  permissionManager.on('request',respond);
+  try{
+    const result=await registry.execute(WordCountTool.name,{text:'local private fixture'},context);
+    expect(result).toMatchObject({success:false,output:null,errorCode:'permission_denied'});
+    expect(run).not.toHaveBeenCalled();
+  }finally{permissionManager.off('request',respond);run.mockRestore();}
 });
 it('rejects accessors without invoking them and accepts an exact Unicode boundary', () => {
   const read=vi.fn();

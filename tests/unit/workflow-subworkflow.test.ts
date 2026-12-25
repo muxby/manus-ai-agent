@@ -96,7 +96,7 @@ describe('named local Sub-Workflow snapshots',()=>{
     const onRequest=(req:PermissionRequest,respond:(response:PermissionResponse)=>void)=>{
       calls.push([req,respond]);expect(req.onceOnly).toBe(true);
       expect(req.actionDescription).not.toContain('local-private-workflow-canary');
-      if(mode!=='pending')respond({granted:!(mode==='deny'&&req.actionDescription.includes('Copy 3 of 3.')),scope:'always'});
+      if(mode!=='pending')respond({granted:!(mode==='deny'&&req.actionDescription.includes('Copy 3 of 3.')),scope:'once'});
     };
     permissionManager.on('request',onRequest);
     const spy=vi.spyOn(globalRegistry,'execute');
@@ -122,6 +122,18 @@ describe('named local Sub-Workflow snapshots',()=>{
       await expect(stopped.outcome).resolves.toEqual({status:'cancelled'});
       calls[0][1]({granted:true,scope:'always'});expect(calls).toHaveLength(1);
     }finally{permissionManager.off('request',onRequest);spy.mockRestore();}
+  });
+  it.each(['always','session'] as const)('a malformed %s scope stops the actual named workflow before later steps or a result',async scope=>{
+    const calls:PermissionRequest[]=[];
+    const handler=(req:PermissionRequest,respond:(r:PermissionResponse)=>void)=>{
+      calls.push(req);respond({granted:true,scope});
+    };
+    permissionManager.on('request',handler);
+    try{
+      await expect(startTextWorkflow(configured(),'local synthetic text').outcome)
+        .resolves.toEqual({status:'failed',message:'Permission denied. Nothing was run.'});
+      expect(calls.map(req=>req.toolName)).toEqual(['Workflow.trimNonblankLines']);
+    }finally{permissionManager.off('request',handler);}
   });
   it('feeds one approved text output into ordered joins and keeps expanded scheduling stable across diagram order and ID collisions',async()=>{
     const parent=chain('SubWorkflow','CreateSlug','JoinText');

@@ -20,6 +20,27 @@ export type PermissionResponse = {
   scope: PermissionScope;
 };
 
+/** Permission callbacks are input, even when supplied by a trusted UI.
+ * Validate own data descriptors once instead of invoking getters or copying
+ * a later value after validation. A malformed response is not consent. */
+function snapshotPermissionResponse(response: unknown, onceOnly: boolean): PermissionResponse | undefined {
+  if (!response || typeof response !== 'object') return;
+  const prototype=Object.getPrototypeOf(response);
+  if (prototype!==Object.prototype && prototype!==null) return;
+  if (onceOnly) {
+    const keys=Reflect.ownKeys(response);
+    if (keys.length!==2 || !keys.includes('granted') || !keys.includes('scope')) return;
+  }
+  const grantedField=Object.getOwnPropertyDescriptor(response,'granted');
+  const scopeField=Object.getOwnPropertyDescriptor(response,'scope');
+  if (!grantedField?.enumerable || !scopeField?.enumerable ||
+      !Object.hasOwn(grantedField,'value') || !Object.hasOwn(scopeField,'value')) return;
+  const granted:unknown=grantedField.value,scope:unknown=scopeField.value;
+  if (typeof granted!=='boolean' || (scope!=='once' && scope!=='session' && scope!=='always') ||
+      (onceOnly && scope!=='once')) return;
+  return {granted,scope};
+}
+
 // In-memory representation for the UI simulation
 export class PermissionManager extends EventEmitter {
   private permissions: Map<string, ToolPermission> = new Map();
@@ -62,12 +83,14 @@ export class PermissionManager extends EventEmitter {
       let dispatching = true;
       let settled = false;
       let firstResponse: PermissionResponse | undefined;
+      let inspectingResponse = false;
+      let responseReentered = false;
 
       const finish = (response: PermissionResponse) => {
         if (settled) return;
         settled = true;
         signal?.removeEventListener('abort', onAbort);
-        const { granted, scope } = signal?.aborted ? denied : response;
+        const { granted, scope } = signal?.aborted || (onceOnly && response.scope!=='once') ? denied : response;
         if (!onceOnly && (scope === 'always' || scope === 'session')) {
           const id = crypto.randomUUID();
           try {
@@ -91,15 +114,22 @@ export class PermissionManager extends EventEmitter {
       };
 
       const respond = (res: PermissionResponse) => {
-        if (settled || firstResponse) return;
-        if (
-          res &&
-          typeof res.granted === 'boolean' &&
-          (res.scope === 'always' || res.scope === 'session' || res.scope === 'once')
-        ) {
-          firstResponse = { granted: res.granted, scope: res.scope };
-        } else {
-          firstResponse = denied;
+        if (settled) return;
+        // Mark the first attempt before any structural access. A proxy trap
+        // can re-enter a callback, throw, or synchronously cancel the run.
+        // No nested response can grant consent or replace the first attempt.
+        if (inspectingResponse) { responseReentered = true; return; }
+        if (firstResponse) return;
+        firstResponse = denied;
+        inspectingResponse = true;
+        try {
+          const snapshot = snapshotPermissionResponse(res, onceOnly);
+          if (snapshot && !responseReentered) firstResponse = snapshot;
+        } catch {
+          // Malformed structural input cannot throw out of an async UI
+          // callback or leave a permission promise waiting indefinitely.
+        } finally {
+          inspectingResponse = false;
         }
         // Defer synchronous replies until the prompt was dispatched successfully.
         if (!dispatching) finish(firstResponse);
@@ -107,6 +137,7 @@ export class PermissionManager extends EventEmitter {
 
       const onAbort = () => finish(denied);
       signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) { finish(denied); return; }
 
       let presented = false;
       try {
