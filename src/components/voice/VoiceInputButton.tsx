@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Mic, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { voicePanelPlacement, type VoicePanelPlacement } from './voicePanelPlacement';
 import { MAX_SECONDS, VOICE_ORIGIN, VoiceRecorder, checkSpeechService, transcribeLocally, voiceCaptureAvailability, SpeechServiceError, voiceRecordingProblem } from '../../agent-core/voice/stt';
 
 import { useAgentStore } from '../../store/useAgentStore';
@@ -14,11 +16,14 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
   const requests = useRef(new VoiceRequestOwner());
   const recorder = useRef<VoiceRecorder | null>(null), audio = useRef<Blob | null>(null);
   const trigger = useRef<HTMLButtonElement>(null), group = useRef<HTMLDivElement>(null);
+  const panel=useRef<HTMLElement>(null), instructionBody=useRef<HTMLDivElement>(null), panelId=useId();
+  const focusedPanel=useRef(false);
+  const [placement,setPlacement]=useState<VoicePanelPlacement|null>(null);
   const discard = useCallback(() => {
     requests.current.invalidate(); owner.current=null;
     recorder.current?.cancel(); recorder.current = null; audio.current = null;
   }, []);
-  const close = useCallback(() => { discard(); setOpen(false); set('setup'); setError(''); }, [discard]);
+  const close = useCallback(() => { discard(); setOpen(false); setPlacement(null); set('setup'); setError(''); }, [discard]);
   const stillCurrent = useCallback((seq:number=requests.current.generation)=>{
     const selected=owner.current, current=useAgentStore.getState();
     return seq===requests.current.generation && !!selected &&
@@ -52,11 +57,42 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
     });
     return ()=>{off();discard();};
   },[close,discard]);
+  useLayoutEffect(()=>{
+    if(!open)return;
+    const update=()=>{
+      const anchor=trigger.current;
+      if(!anchor?.isConnected)return;
+      const next=voicePanelPlacement(anchor.getBoundingClientRect(),window.innerWidth,window.innerHeight);
+      setPlacement(previous=>previous&&previous.left===next.left&&previous.width===next.width&&
+        previous.maxHeight===next.maxHeight&&previous.top===next.top&&previous.bottom===next.bottom?previous:next);
+    };
+    update();
+    // The body portal escapes the intentionally clipped composer. Keep it
+    // bounded and anchored when the desktop window or composer resizes.
+    window.addEventListener('resize',update);
+    document.addEventListener('scroll',update,true);
+    const observer=typeof ResizeObserver==='function'?new ResizeObserver(update):undefined;
+    if(trigger.current)observer?.observe(trigger.current);
+    if(group.current?.parentElement)observer?.observe(group.current.parentElement);
+    return ()=>{window.removeEventListener('resize',update);document.removeEventListener('scroll',update,true);observer?.disconnect();};
+  },[open]);
+  useLayoutEffect(()=>{
+    if(!open){focusedPanel.current=false;return;}
+    if(panel.current&&!focusedPanel.current){focusedPanel.current=true;panel.current.focus({preventScroll:true});}
+  },[open,placement]);
+  useLayoutEffect(()=>{
+    // A new status/result must not be hidden under expanded installation help.
+    // Only the internal panel scrolls, never the workspace or task composer.
+    if(open&&instructionBody.current)instructionBody.current.scrollTop=0;
+  },[open,state,error]);
+
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) { close(); trigger.current?.focus(); } };
     const hidden = () => { if (document.hidden) close(); };
-    const outside = (e: PointerEvent) => { if (!group.current?.contains(e.target as Node)) close(); };
+    const outside = (e: PointerEvent) => {
+      if (!group.current?.contains(e.target as Node) && !panel.current?.contains(e.target as Node)) close();
+    };
     document.addEventListener('keydown', key); document.addEventListener('visibilitychange', hidden);
     document.addEventListener('pointerdown', outside, true);window.addEventListener('pagehide',close);
     return () => { document.removeEventListener('keydown', key); document.removeEventListener('visibilitychange', hidden);
@@ -71,7 +107,7 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
     const hotkey = (e: KeyboardEvent) => {
       if (isVoiceDictationShortcut(e) && useAgentStore.getState().view === 'workspace' &&
           !document.querySelector('[aria-modal="true"]')) {
-        e.preventDefault(); openPanel(); trigger.current?.focus(); // Opens controls only; never turns on a microphone.
+        e.preventDefault(); openPanel(); (panel.current??trigger.current)?.focus({preventScroll:true}); // Opens controls only; never turns on a microphone.
       }
     };
     window.addEventListener('keydown', hotkey); return () => window.removeEventListener('keydown', hotkey);
@@ -151,22 +187,40 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
   const secondary = 'rounded-lg border border-border-subtle px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover-overlay disabled:opacity-60';
   const button = 'rounded-lg bg-accent-purple/15 px-3 py-1.5 text-sm font-medium text-accent-purple disabled:opacity-60';
   return <div className="relative flex items-center" ref={group}>
-    <button type="button" ref={trigger} aria-label="Voice dictation" title={`Voice dictation (${VOICE_DICTATION_SHORTCUT_LABEL})`} aria-expanded={open}
+    <button type="button" ref={trigger} aria-label="Voice dictation" title={`Voice dictation (${VOICE_DICTATION_SHORTCUT_LABEL})`} aria-expanded={open} aria-controls={open?panelId:undefined}
       className="p-2.5 rounded-xl text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay" onClick={() => open ? close() : openPanel()}><Mic size={18}/></button>
-    {open && <section aria-label="Local voice dictation" className="absolute z-50 bottom-full right-0 mb-3 w-80 max-w-[80vw] rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-primary shadow-xl">
-      <div className="flex items-center justify-between"><strong>Local voice dictation</strong><button type="button" aria-label="Close and discard recording" onClick={() => {close(); trigger.current?.focus();}}><X size={16}/></button></div>
-      <div className="my-2 text-xs text-text-secondary" role="status">
-        {(state === 'setup' || state === 'checking') && <>Run whisper-server with a model on your computer at <code>{VOICE_ORIGIN}</code>. No key needed. Checking does not turn on your mic.
-          <details className="mt-1"><summary>How to start Local Whisper</summary><p>With whisper.cpp installed and your model downloaded, open a terminal in their folder and run:</p><code className="break-words">whisper-server -m ggml-tiny.en-q5_1.bin --host 127.0.0.1 --port 8178</code><p>On Windows use .\whisper-server.exe. Leave it running while you dictate.</p></details></>}
-        {state === 'ready' && <>Local speech service reports the model is ready. No transcription has been tested. Record up to {MAX_SECONDS} seconds using the default microphone. You choose whether to transcribe.</>}
-        {state === 'starting' && 'Waiting for microphone access…'}
-        {state === 'recording' && 'Recording. Stop when you finish, or close to discard.'}
-        {state === 'review' && <>Mic off. Transcribe sends this recording only to {VOICE_ORIGIN} and adds the result to your draft. It will not send a task.</>}
-        {state === 'transcribing' && 'Mic off. Transcribing locally…'}
+    {open && placement && createPortal(<section id={panelId} ref={panel} tabIndex={-1} aria-label="Local voice dictation" style={placement}
+      className="fixed z-50 flex flex-col overflow-hidden rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-primary shadow-xl">
+      <div className="flex shrink-0 items-center justify-between gap-2"><strong>Local voice dictation</strong><button type="button" aria-label="Close and discard recording" onClick={() => {close(); trigger.current?.focus();}}><X size={16}/></button></div>
+      <div ref={instructionBody} tabIndex={0} role="group" aria-label="Voice instructions and status" className="my-2 min-h-0 overflow-y-auto overscroll-contain pr-1 text-xs text-text-secondary focus:outline-accent-purple/40">
+        <div role="status">
+          {state === 'setup' && <>Voice dictation uses a separate speech service, not your Ollama/Qwen chat model. No API key is needed. Manus does not install or download it. {error?'No current ready result; check again after resolving the issue.':<>The service at <code>{VOICE_ORIGIN}</code> has not been checked.</>}</>}
+          {state === 'checking' && <>Checking the fixed local speech service at <code>{VOICE_ORIGIN}</code>. This does not open your microphone, download a model, or run transcription.</>}
+          {state === 'ready' && <>Last local speech service check reported the model ready. No transcription has been tested. This check does not verify your microphone or the service's model identity. Record up to {MAX_SECONDS} seconds using the default microphone. You choose whether to transcribe.</>}
+          {state === 'starting' && 'Waiting for microphone access…'}
+          {state === 'recording' && 'Recording. Stop when you finish, or close to discard.'}
+          {state === 'review' && <>Mic off. Transcribe sends this recording only to {VOICE_ORIGIN} and adds the result to your draft. It will not send a task. Manus cannot verify how the separate service handles the recording.</>}
+          {state === 'transcribing' && 'Mic off. Waiting for the local speech service…'}
+        </div>
+        {availability.available===false && <p role="alert" className="mb-2 text-xs text-amber-400">{availability.reason} This check does not access your microphone.</p>}
+        {error && <p role="alert" className="mb-2 text-xs text-amber-400">{error}</p>}
+        {(state === 'setup' || state === 'checking') && <details className="my-2 space-y-2">
+          <summary className="cursor-pointer font-semibold text-accent-purple">How to start Local Whisper</summary>
+          <ol className="list-decimal space-y-2 pl-4">
+            <li>Install or build <strong>whisper.cpp</strong> including its whisper-server example yourself. Tested source version: v1.9.6.
+              <code className="block break-all">https://github.com/ggml-org/whisper.cpp/blob/v1.9.6/examples/server/README.md</code></li>
+            <li>Download a compatible GGML speech model separately. Tested English example: <code>ggml-tiny.en-q5_1.bin</code> (about 32 MB).
+              <code className="block break-all">https://huggingface.co/ggerganov/whisper.cpp/blob/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-tiny.en-q5_1.bin</code>
+              <span className="block">The tested file's SHA-256:</span><code className="block break-all">c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b</code></li>
+            <li>Open a terminal in the folder containing the server executable and model. Replace the quoted path if the model is elsewhere.
+              <strong className="mt-1 block">Windows PowerShell</strong><code className="block break-words">.\whisper-server.exe -m "ggml-tiny.en-q5_1.bin" --host 127.0.0.1 --port 8178</code>
+              <strong className="mt-1 block">Linux / macOS</strong><code className="block break-words">./whisper-server -m "ggml-tiny.en-q5_1.bin" --host 127.0.0.1 --port 8178</code></li>
+            <li>Keep your own trusted server running, then choose Check local model. If it is loading, wait and check again. If it is unavailable, verify the exact loopback address, the loaded model and the app's local-network permissions. Do not bind to a non-loopback address or disable browser security. Stop the server when you finish.</li>
+          </ol>
+          <p>These are manual setup instructions, not download or installation controls. Manus only contacts the fixed local endpoint after you choose Check or Transcribe. It cannot verify the process or its downstream handling.</p>
+        </details>}
       </div>
-      {availability.available===false && <p role="alert" className="mb-2 text-xs text-amber-400">{availability.reason} This check does not access your microphone.</p>}
-      {error && <p role="alert" className="mb-2 text-xs text-amber-400">{error}</p>}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex shrink-0 flex-wrap gap-2">
         {(state === 'setup' || state === 'checking') && <button type="button" className={button} disabled={state === 'checking' || !availability.available} onClick={() => run('check')}>Check local model</button>}
         {state === 'checking' && <button type="button" className={secondary} onClick={() => cancelRequest('check')}>Cancel model check</button>}
         {state === 'ready' && <>
@@ -182,6 +236,6 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
         {state === 'review' && <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>}
         {state === 'transcribing' && <button type="button" className={secondary} onClick={() => cancelRequest('transcribe')}>Cancel transcription</button>}
       </div>
-    </section>}
+    </section>,document.body)}
   </div>;
 }

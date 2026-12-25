@@ -40,6 +40,79 @@ test('opening dictation and checking a missing model do not touch the mic, send 
   expect(calls).toEqual(['GET /health']);
 });
 
+test('manual no-key speech setup remains passive, in bounds and keyboard-dismissable in a short workspace',async({page})=>{
+  await page.setViewportSize({width:1280,height:640});
+  await syntheticMic(page);
+  const requests:string[]=[],outside:string[]=[];
+  await page.route('**/*',route=>{
+    const target=new URL(route.request().url());
+    if(target.origin===new URL(app).origin)return route.continue();
+    outside.push(target.origin);return route.abort();
+  });
+  let releaseHealth!:()=>void;
+  const holdHealth=new Promise<void>(resolve=>{releaseHealth=resolve;});
+  try {
+    await page.route(service+'/**',async route=>{
+      const request=route.request();requests.push(request.method()+' '+new URL(request.url()).pathname);
+      await holdHealth;return route.fulfill({status:503,headers:cors,json:{status:'loading'}});
+    });
+    await open(page);
+    const panel=page.getByRole('region',{name:'Local voice dictation'});
+    const trigger=page.getByRole('button',{name:'Voice dictation',exact:true});
+    const close=panel.getByRole('button',{name:'Close and discard recording'});
+    const check=panel.getByRole('button',{name:'Check local model',exact:true});
+    const body=panel.getByRole('group',{name:'Voice instructions and status'});
+    await expect(panel).toBeFocused();
+    await expect(panel).toContainText('not your Ollama/Qwen chat model');
+    await expect(panel).toContainText('No API key is needed');
+    await expect(panel).toContainText('Manus does not install or download it');
+    const hitTargets=async()=>{
+      await expect.poll(()=>panel.evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return r.left>=0&&r.top>=0&&r.right<=window.innerWidth&&r.bottom<=window.innerHeight;
+      })).toBe(true);
+      // Verify real clickable hit targets before Playwright can auto-scroll.
+      for(const control of [close,check])await expect.poll(()=>control.evaluate(el=>{
+        const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+        return r.width>0&&r.height>0&&r.top>=0&&r.bottom<=window.innerHeight&&!!hit&&el.contains(hit);
+      })).toBe(true);
+    };
+    await hitTargets();
+    await panel.getByText('How to start Local Whisper',{exact:true}).click();
+    await expect(panel.getByText('Windows PowerShell',{exact:true})).toBeVisible();
+    await expect(panel.getByText('Linux / macOS',{exact:true})).toBeVisible();
+    await expect(panel.getByText(String.raw`.\whisper-server.exe -m "ggml-tiny.en-q5_1.bin" --host 127.0.0.1 --port 8178`,{exact:true})).toBeVisible();
+    await expect(panel.getByText('./whisper-server -m "ggml-tiny.en-q5_1.bin" --host 127.0.0.1 --port 8178',{exact:true})).toBeVisible();
+    await expect(panel.locator('a')).toHaveCount(0); // text guidance cannot initiate an external navigation
+    expect(requests).toEqual([]);expect(outside).toEqual([]);
+    expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
+    await page.setViewportSize({width:1280,height:460});
+    await hitTargets();
+    await expect.poll(()=>body.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
+    await body.focus();await page.keyboard.press('End');
+    await expect.poll(()=>body.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+    await hitTargets();
+    await check.click();
+    await expect(panel.getByRole('status')).toContainText('Checking the fixed local speech service');
+    await expect.poll(()=>body.evaluate(el=>el.scrollTop)).toBe(0);
+    await expect(panel.getByRole('status')).toBeInViewport();
+    await expect.poll(()=>requests).toEqual(['GET /health']);
+    expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
+    releaseHealth();
+    await expect(panel.getByRole('alert')).toContainText('speech model is still loading');
+    await expect(panel.getByRole('alert')).toBeInViewport();
+    await expect(panel.getByRole('button',{name:'Record microphone'})).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);await expect(trigger).toBeFocused();
+    const draft=page.getByPlaceholder('Describe your next objective...');
+    await expect(draft).toHaveValue('Typed first.');
+    await trigger.click();await expect(panel).toBeVisible();
+    await draft.click();await expect(panel).toHaveCount(0);await expect(draft).toBeFocused();
+    expect(requests).toEqual(['GET /health']);expect(outside).toEqual([]);
+    expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
+  } finally {releaseHealth();}
+});
+
 test('mic denial leaves the draft unchanged and never sends audio', async ({ page }) => {
   await syntheticMic(page, true);
   let posts = 0;
