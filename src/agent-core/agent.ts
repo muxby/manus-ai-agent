@@ -15,7 +15,7 @@ import { checkReport, reportMessages, utilityReport, type ReportValue } from './
 import { answerDirectScalar, directArithmeticScalar } from './directScalar';
 import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, noteDigitsUnavailable, requestedLocalNoteDigitsField, verifiedLocalNoteDigits, type NoteDigitsReport } from './noteDigitsReport';
 import { captureWorkspaceObservationCheck, getWorkspace, workspaceObservationUnavailable, workspaceTools } from '../tools/workspace';
-import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, checkHtmlVerbatimReport,
+import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, textVerbatimMessages, checkHtmlVerbatimReport,
   htmlVerbatimUnavailable, htmlVerbatimMismatch, requestedTextVerbatimFile, textVerbatimReport,
   textVerbatimUnavailable, textVerbatimMismatch, MAX_HTML_VERBATIM_WIRE_BYTES, type HtmlVerbatimReport } from './htmlVerbatimReport';
 import { prepareUtilityInput } from '../tools/utilityInput';
@@ -271,7 +271,7 @@ export class Agent {
       let responseText = '';
       try {
         const stream = verbatimReport
-          ? this.provider.chat(htmlVerbatimMessages(verbatimReport),{signal:activeSignal,...(plainVerbatim?{textVerbatim:true as const}:{htmlVerbatim:true as const})})
+          ? this.provider.chat(plainVerbatim?textVerbatimMessages(verbatimReport):htmlVerbatimMessages(verbatimReport),{signal:activeSignal,...(plainVerbatim?{textVerbatim:true as const}:{htmlVerbatim:true as const})})
           : noteReport
           ? this.provider.chat(noteDigitsMessages(noteReport), { signal: activeSignal, noteDigits: true })
           : report
