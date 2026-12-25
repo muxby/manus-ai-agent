@@ -17,6 +17,7 @@ import { conflictingPrivateSelection, activeMemoryNote, bindMemoryNote, memoryNo
 import { noteDigitsMismatch, noteDigitsUnavailable, requestedLocalNoteDigitsField } from '../agent-core/noteDigitsReport';
 import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-core/types';
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
+import { captureOwnedRunStop } from '../agent-core/ownedRunStop';
 import { fileActivityError, isPrivateFileTool } from '../agent-core/privateFileActivity';
 import { workspaceObservationUnavailable } from '../tools/workspace';
 import { htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable } from '../agent-core/htmlVerbatimReport';
@@ -159,15 +160,20 @@ export function useAgentRunner() {
     }) => {
       if (disposed || !isRunScope(event.payload)) return;
       const { text: payload, sessionId, runId } = event.payload;
-      if (scopeRef.current?.runId === runId || !await agentIPC.isRunning(runId) || disposed) return;
+      const runScope = { runId, sessionId };
+      const ownerStop = captureOwnedRunStop(runScope);
+      if (ownerStop.requested() || scopeRef.current?.runId === runId ||
+        !await agentIPC.isRunning(runId) || disposed || ownerStop.requested()) return;
       // A native abort releases the run lock immediately. Superseded
       // callbacks must never publish terminal events for a newer session.
       cleanupRun();
       const ac = new AbortController();
       acRef.current = ac;
-      const runScope = { runId, sessionId };
       scopeRef.current = runScope;
-      const isCurrent = () => !disposed && acRef.current === ac && !ac.signal.aborted;
+      // Exact user Stop synchronously cancels this renderer's provider and
+      // pending consent; native RunGate still owns terminal acknowledgement.
+      const releaseOwnerStop=ownerStop.subscribe(()=>ac.abort());
+      const isCurrent = () => !disposed && acRef.current === ac && !ac.signal.aborted && !ownerStop.requested();
       let delivery = Promise.resolve();
       let noteScopedRun = false;
       let fileScopedRun = false;
@@ -464,6 +470,7 @@ export function useAgentRunner() {
           timestamp: Date.now(),
         });
       } finally {
+        releaseOwnerStop();
         rustAbortUnlisten?.();
         if(attachmentTaskId)releaseAttachmentRun(sessionId,attachmentTaskId,runId);
         if (acRef.current === ac) cleanupRun();

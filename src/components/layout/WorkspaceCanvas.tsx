@@ -77,6 +77,7 @@ import { composerTextOnly } from '../../agent-core/textOnly';
 import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
 import { showHtmlVerbatimPlainText } from '../../agent-core/htmlVerbatimReport';
 import { useAgentStream } from '../../hooks/useAgentStream';
+import { matchingQueuedTask, nextReadyQueuedTask } from '../../agent-core/queueDispatch';
 import { useSession } from '../../hooks/useDatabase';
 import { visibleSessionTitle } from '../../lib/sessionPresentation';
 import { VoiceInputButton } from '../voice/VoiceInputButton';
@@ -366,7 +367,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     pinnedBy: string;
   }>>([]);
   const { session, messages: persistedMessages } = useSession(currentSessionId || '');
-  const { events, currentThought, status: agentStatus, isRunning, executeTask, abort } = useAgentStream();
+  const { events, currentThought, status: agentStatus, isRunning, streamReady, canStart, executeTask, abort } = useAgentStream();
   // File references belong to the selected File objects, not to the persisted, editable draft.
   const objective = inputValue.trim() || (selectedNote ? 'Review the selected memory note.' : attachedFiles.length ? 'Review the attached file references.' : '');
   const wordCount = inputValue.trim() ? inputValue.trim().split(/\s+/).length : 0;
@@ -639,31 +640,36 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
   };
 
-  const runQueuedTask = useCallback((task: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload'>) => {
-     if (isRunning || activeTaskId || activeTaskPayloadRef.current) return;
+  const runQueuedTask = useCallback((requested: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload'>) => {
+     if (isRunning || activeTaskId || activeTaskPayloadRef.current || !canStart() || !useAgentRuntimeStore.getState().ready) return;
+     const liveQueue = useTaskQueueStore.getState();
+     const task = liveQueue.runnerEnabled ? matchingQueuedTask(liveQueue.tasks, requested) : undefined;
+     if (!task) return;
      if (!useAgentStore.getState().sessions.some(session => session.id === task.sessionId)) {
        failTask(task.id, 'The task’s original session no longer exists.');
        return;
      }
 
-     activeTaskPayloadRef.current = task.payload;
-     setCurrentSession(task.sessionId);
-     updateSession(task.sessionId, { status: 'running', timestamp: Date.now() });
-     setActiveRunSessionId(task.sessionId);
-     setActiveTaskId(task.id);
-     startTask(task.id);
-     addEvent(task.sessionId, {
-       id: `event_${Date.now()}_queue_runner_${task.id}`,
-       sessionId: task.sessionId,
-       type: 'orchestrator_event',
-       label: 'Queue Runner',
-       detail: `Started queued task: ${task.title}`,
-       timestamp: Date.now(),
-       success: true,
+     void executeTask(encodeQueuedRun(task.id, task.payload), task.sessionId, () => {
+       activeTaskPayloadRef.current = task.payload;
+       setCurrentSession(task.sessionId);
+       updateSession(task.sessionId, { status: 'running', timestamp: Date.now() });
+       setActiveRunSessionId(task.sessionId);
+       setActiveTaskId(task.id);
+       startTask(task.id);
+       addEvent(task.sessionId, {
+         id: `event_${Date.now()}_queue_runner_${task.id}`,
+         sessionId: task.sessionId,
+         type: 'orchestrator_event',
+         label: 'Queue Runner',
+         detail: `Started queued task: ${task.title}`,
+         timestamp: Date.now(),
+         success: true,
+       });
      });
-     executeTask(encodeQueuedRun(task.id, task.payload), task.sessionId);
   }, [
     activeTaskId,
+    canStart,
     addEvent,
     executeTask,
     failTask,
@@ -674,16 +680,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   ]);
 
   useEffect(() => {
-    if (!runnerEnabled || isRunning || activeTaskId) return;
-
-    const nextTask = tasks
-      .filter((task) => task.status === 'queued')
-      .sort((a, b) => a.createdAt - b.createdAt)[0];
-
-    if (nextTask) {
-      runQueuedTask(nextTask);
-    }
-  }, [activeTaskId, isRunning, runQueuedTask, runnerEnabled, runnerReady, tasks]);
+    const nextTask = nextReadyQueuedTask(tasks, { runnerEnabled, runnerReady, streamReady, isRunning,
+      hasActiveTask: !!activeTaskId || !!activeTaskPayloadRef.current });
+    if (nextTask) runQueuedTask(nextTask);
+  }, [activeTaskId, isRunning, runQueuedTask, runnerEnabled, runnerReady, streamReady, tasks]);
 
   useEffect(() => {
     const registered = useAgentStore.getState().sessions;
@@ -732,20 +732,20 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      const taskPayload = textOnlyTask ?? encodeComposerBrief(buildTaskBrief());
      const attachmentCount = !textOnlyTask && attachedFiles.length ? attachedFiles.length : undefined;
      const taskTitle = noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
-     const shouldRunImmediately = runnerReady && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current;
+     const shouldRunImmediately = runnerReady && streamReady && canStart() && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current
+       && !useTaskQueueStore.getState().tasks.some(task => task.status === 'queued');
 
      if (!currentSessionId) {
        addSession({
          id: sessionId,
          title: taskTitle,
-         status: shouldRunImmediately ? 'running' : 'idle',
+         status: 'idle',
          timestamp: Date.now(),
          tags: [selectedMode.label, activeProfile?.name || 'Auto Pilot'],
        });
        // Keep the original new-session draft selected until staging succeeds.
      } else {
        updateSession(sessionId, {
-         ...(shouldRunImmediately ? { status: 'running' as const } : {}),
          timestamp: Date.now(),
        });
      }
@@ -796,7 +796,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
          type: 'orchestrator_event',
          label: 'Queue Runner',
          detail: !runnerEnabled ? `Queued while auto-run is off: ${taskTitle}` :
-           runnerReady ? `Queued behind the active run: ${taskTitle}` : `Queued while the agent starts: ${taskTitle}`,
+           runnerReady && streamReady ? `Queued behind earlier work: ${taskTitle}` : `Queued while the agent starts: ${taskTitle}`,
          timestamp: Date.now(),
        });
      }
