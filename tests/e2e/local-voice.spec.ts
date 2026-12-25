@@ -290,12 +290,13 @@ test('same-session local transcript is appended only after explicit transcriptio
 });
 
 // Inert capability/ownership fixture: no real MediaStream, AudioContext,
-// audio frames, playback, speech generation or inference request. It only
-// exposes the track lifecycle and the setup methods the recorder calls.
+// playback, speech generation or real inference. Explicit new test cases
+// may inject a fixed in-memory PCM fixture into the inert worklet port;
+// no sound is played or captured and no fixture file is saved.
 async function inertVoiceCapture(page:Page, pendingPermission=false) {
   await page.route('**/*',route=>new URL(route.request().url()).origin===new URL(app).origin?route.continue():route.abort());
   await page.addInitScript(pending=>{
-    const state={micCalls:0,stops:0,contextsClosed:0,modulesLoaded:0,worklets:0,release:()=>{},end:()=>{}};
+    const state={micCalls:0,stops:0,contextsClosed:0,modulesLoaded:0,worklets:0,release:()=>{},end:()=>{},pushFixture:()=>{}};
     class InertTrack extends EventTarget {
       readyState='live';
       stop(){this.readyState='ended';state.stops++;}
@@ -317,7 +318,13 @@ async function inertVoiceCapture(page:Page, pendingPermission=false) {
     }
     class InertWorklet {
       port={onmessage:null,close:()=>{}};
-      constructor(){state.worklets++;}
+      constructor(){
+        state.worklets++;
+        state.pushFixture=()=>{
+          const frames=new Float32Array(4096);frames[0]=0.5;
+          (this.port.onmessage as null|((event:{data:Float32Array})=>void))?.({data:frames});
+        };
+      }
       connect(){}
       disconnect(){}
     }
@@ -418,4 +425,180 @@ test('inert voice: cancel pending model check and its late ready reply cannot ov
     expect(calls).toEqual(['GET /health','GET /health']);
     await draftAndQueueUnchanged(page);
   }finally{release();}
+});
+
+// Exact same-session consumption fixtures. Use only inert frame injection
+// and a deferred synthetic loopback response, never a real device/model.
+const voiceConsumptionSession='voice_consumption';
+async function setupDeferredDictation(page:Page){
+  await inertVoiceCapture(page);
+  const outside:string[]=[];
+  await page.route('**/*',route=>{
+    const origin=new URL(route.request().url()).origin;
+    if(origin===new URL(app).origin)return route.continue();
+    outside.push(origin);return route.abort();
+  });
+  await page.addInitScript(id=>{
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+      onboarding_complete:true,shownTips:['tip1','tip2','tip3'],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'voice-consumption-fixture',baseUrl:'http://127.0.0.1:11988',maxTokens:128,temperature:0},
+      providerAccessPoints:{ollama:'http://127.0.0.1:11988'},
+    }}));
+    localStorage.setItem('manus-agent-store',JSON.stringify({version:0,state:{currentSessionId:id,
+      sessions:[{id,title:'Synthetic voice ownership fixture',status:'idle',timestamp:1}]}}));
+    localStorage.setItem('manus-task-queue-store',JSON.stringify({version:0,state:{runnerEnabled:false,tasks:[]}}));
+    const fake={health:0,posts:0,aborted:false,released:false,release:()=>{}};
+    (window as any).__voiceConsumption=fake;
+    const original=window.fetch.bind(window);
+    window.fetch=(input,init)=>{
+      const url=new URL(input instanceof Request?input.url:String(input),location.href);
+      if(url.origin!=='http://127.0.0.1:8178')return original(input,init);
+      if(url.pathname==='/health'&&init?.method==='GET'){
+        fake.health++;return Promise.resolve(Response.json({status:'ok'}));
+      }
+      const file=init?.body instanceof FormData?init.body.get('file'):null;
+      if(url.pathname!=='/inference'||init?.method!=='POST'||fake.posts!==0||
+        !(file instanceof File)||file.name!=='dictation.wav'||file.type!=='audio/wav'||file.size!==44+4096*2||
+        !(init.body instanceof FormData)||init.body.get('response_format')!=='json'||
+        init.redirect!=='error'||init.credentials!=='omit'||!init.signal)
+        throw Error('Unexpected synthetic speech fixture request');
+      fake.posts++;
+      init.signal.addEventListener('abort',()=>{fake.aborted=true;},{once:true});
+      // Ignore abort deliberately; a reply delivered after explicit draft
+      // consumption must still be unable to update the next draft.
+      return new Promise<Response>(resolve=>{
+        fake.release=()=>{fake.released=true;resolve(Response.json({text:'OLD_TRANSCRIPT'}));};
+      });
+    };
+  },voiceConsumptionSession);
+  await page.goto(app);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await expect(editor).toBeVisible();await editor.fill('Typed first.');
+  const panel=page.getByRole('region',{name:'Local voice dictation'});
+  const read=()=>page.evaluate(()=>{
+    const q=JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state;
+    const a=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+    const t=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+    const {health,posts,aborted,released}=(window as any).__voiceConsumption;
+    return {health,posts,aborted,released,id:a?.currentSessionId,runnerEnabled:q?.runnerEnabled,
+      tasks:(q?.tasks??[]).map((item:{status:string;sessionId:string;attachmentCount?:number;error?:string;payload:string})=>
+        ({status:item.status,sessionId:item.sessionId,attachmentCount:item.attachmentCount,error:item.error,
+          original:item.payload.includes('Typed first.'),oldTranscript:item.payload.includes('OLD_TRANSCRIPT')})),
+      userMessages:(t?.messagesBySession?.[a?.currentSessionId]??[]).filter((m:{role:string})=>m.role==='user').length,
+    };
+  });
+  const release=()=>page.evaluate(async()=>{
+    (window as any).__voiceConsumption.release();
+    await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+  });
+  const start=async()=>{
+    await page.getByRole('button',{name:'Voice dictation',exact:true}).click();
+    await expect(panel).toBeVisible();
+    expect(await read()).toMatchObject({health:0,posts:0,aborted:false,runnerEnabled:false,id:voiceConsumptionSession,tasks:[],userMessages:0});
+    await panel.getByRole('button',{name:'Check local model',exact:true}).click();
+    await panel.getByRole('button',{name:'Record microphone',exact:true}).click();
+    await expect(panel.getByRole('button',{name:'Stop recording',exact:true})).toBeVisible();
+    await page.evaluate(()=>(window as any).__inertVoice.pushFixture());
+    await panel.getByRole('button',{name:'Stop recording',exact:true}).click();
+    expect(await read()).toMatchObject({health:1,posts:0,aborted:false,tasks:[]});
+    await panel.getByRole('button',{name:'Transcribe to draft',exact:true}).click();
+    await expect.poll(async()=>(await read()).posts).toBe(1);
+    await expect(panel.getByRole('status')).toContainText('Waiting for the local speech service');
+    expect(await read()).toMatchObject({health:1,posts:1,aborted:false,released:false,tasks:[],userMessages:0});
+  };
+  return {editor,panel,read,release,start,outside};
+}
+test.describe('same-session explicit draft consumption and deferred dictation',()=>{
+  test.use({serviceWorkers:'block'});
+  test('successful keyboard Send discards the pending reply before a fresh draft can receive it',async({page})=>{
+    const fixture=await setupDeferredDictation(page);
+    const {editor,panel,read,release,start,outside}=fixture;
+    try{
+      await start();
+      // No pointer click or session change: outside dismissal cannot make
+      // this regression pass instead of the explicit successful Send hook.
+      await editor.focus();await editor.press('Enter');
+      await expect(editor).toHaveValue('');
+      await expect(panel).toHaveCount(0);
+      expect(await read()).toMatchObject({health:1,posts:1,aborted:true,released:false,id:voiceConsumptionSession,
+        tasks:[{status:'queued',sessionId:voiceConsumptionSession,original:true,oldTranscript:false}],userMessages:1});
+      await editor.fill('Fresh draft.');
+      await release();
+      await expect(editor).toHaveValue('Fresh draft.');
+      expect(await read()).toMatchObject({health:1,posts:1,aborted:true,released:true,id:voiceConsumptionSession,
+        tasks:[{status:'queued',sessionId:voiceConsumptionSession,original:true,oldTranscript:false}],userMessages:1});
+      expect(outside).toEqual([]);
+    }finally{if(!page.isClosed())await release();}
+  });
+
+  test('keyboard Clear discards the pending reply without submitting or restoring the cleared draft',async({page})=>{
+    const {editor,panel,read,release,start,outside}=await setupDeferredDictation(page);
+    // Open the ordinary composer options before opening the voice panel.
+    const options=page.getByRole('button',{name:'Options',exact:true});
+    if(await options.getAttribute('aria-expanded')!=='true')await options.click();
+    const clear=page.getByRole('button',{name:'Clear',exact:true});
+    await expect(clear).toBeEnabled();
+    try{
+      await start();
+      await clear.focus();await clear.press('Enter');
+      await expect(editor).toHaveValue('');
+      await expect(panel).toHaveCount(0);
+      expect(await read()).toMatchObject({posts:1,aborted:true,released:false,id:voiceConsumptionSession,tasks:[],userMessages:0});
+      await editor.fill('Fresh after clear.');
+      await release();
+      await expect(editor).toHaveValue('Fresh after clear.');
+      expect(await read()).toMatchObject({health:1,posts:1,aborted:true,released:true,id:voiceConsumptionSession,tasks:[],userMessages:0});
+      expect(outside).toEqual([]);
+    }finally{if(!page.isClosed())await release();}
+  });
+
+  test('actual attachment staging failure and ordinary typing do not discard the still-owned pending dictation',async({page})=>{
+    const {editor,panel,read,release,start,outside}=await setupDeferredDictation(page);
+    const capacityOwner='voice_fixture_capacity';
+    try{
+      // Fill the real bounded in-memory attachment grant capacity, in a
+      // disposable synthetic owner and only with one-byte File objects.
+      // This makes actual stageAttachmentFiles refuse, not UI preflight.
+      await page.evaluate(async owner=>{
+        const moduleUrl='/src/tools/attachments/index.ts';
+        const {stageAttachmentFiles}=await import(moduleUrl);
+        for(let i=0;i<100;i++){
+          if(!stageAttachmentFiles(owner,'voice-cap-'+i,[new File(['x'],'capacity-test.txt',{type:'text/plain'})]))
+            throw Error('Could not create exact synthetic capacity fixture');
+        }
+      },capacityOwner);
+      await page.getByLabel('Attach text files',{exact:true}).setInputFiles({
+        name:'voice-stage.txt',mimeType:'text/plain',buffer:Buffer.from('synthetic stage fixture'),
+      });
+      await expect(page.getByRole('button',{name:'voice-stage.txt',exact:true})).toBeVisible();
+      await expect(page.getByRole('button',{name:'Send objective',exact:true})).toBeEnabled();
+      await start();
+      await editor.focus();await editor.press('Enter');
+      await expect.poll(async()=>(await read()).tasks[0]?.status).toBe('failed');
+      await expect(editor).toHaveValue('Typed first.');
+      await expect(panel).toBeVisible();
+      expect(await read()).toMatchObject({health:1,posts:1,aborted:false,released:false,id:voiceConsumptionSession,
+        tasks:[{status:'failed',sessionId:voiceConsumptionSession,attachmentCount:1,
+          error:'The original attachment selection is no longer available for this task. Select the files again and submit a new task.',
+          original:true,oldTranscript:false}],userMessages:0});
+      // Ordinary editing within the same still-owned draft remains allowed;
+      // it must not revoke a separately approved pending transcription.
+      await editor.focus();await editor.fill('Edited original draft.');
+      await expect(panel).toBeVisible();
+      expect(await read()).toMatchObject({posts:1,aborted:false,released:false});
+      await release();
+      await expect(editor).toHaveValue('Edited original draft. OLD_TRANSCRIPT');
+      await expect(panel).toHaveCount(0);
+      expect(await read()).toMatchObject({health:1,posts:1,released:true,id:voiceConsumptionSession,
+        tasks:[{status:'failed',sessionId:voiceConsumptionSession,attachmentCount:1,original:true,oldTranscript:false}],userMessages:0});
+      expect(outside).toEqual([]);
+    }finally{
+      if(!page.isClosed()){
+        await release();
+        await page.evaluate(async owner=>{
+          const moduleUrl='/src/tools/attachments/index.ts';const {revokeSessionAttachments}=await import(moduleUrl);revokeSessionAttachments(owner);
+        },capacityOwner);
+      }
+    }
+  });
 });

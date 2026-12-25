@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 import { Mic, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { voicePanelPlacement, type VoicePanelPlacement } from './voicePanelPlacement';
@@ -9,7 +9,10 @@ import { VoiceRequestOwner } from '../../agent-core/voice/requestOwner';
 import { isVoiceDictationShortcut, VOICE_DICTATION_SHORTCUT_LABEL } from '../../lib/appShortcuts';
 
 type State = 'setup' | 'checking' | 'ready' | 'starting' | 'recording' | 'review' | 'transcribing';
-export function VoiceInputButton({ onTranscription }: { onTranscription: (text: string) => void }) {
+// The owning composer may retire its own dictation on explicit consumption.
+// This handle cannot start a microphone, check a service or send speech.
+export interface VoiceInputHandle { readonly discard: () => void }
+export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (text: string) => void; ref?:Ref<VoiceInputHandle> }) {
   const [open, setOpen] = useState(false), [state, set] = useState<State>('setup'), [error, setError] = useState('');
   const [availability,setAvailability] = useState(voiceCaptureAvailability);
   const owner = useRef<{sessionId:string|null;view:string} | null>(null);
@@ -24,6 +27,7 @@ export function VoiceInputButton({ onTranscription }: { onTranscription: (text: 
     recorder.current?.cancel(); recorder.current = null; audio.current = null;
   }, []);
   const close = useCallback(() => { discard(); setOpen(false); setPlacement(null); set('setup'); setError(''); }, [discard]);
+  useImperativeHandle(ref,()=>Object.freeze({discard:close}),[close]);
   const stillCurrent = useCallback((seq:number=requests.current.generation)=>{
     const selected=owner.current, current=useAgentStore.getState();
     return seq===requests.current.generation && !!selected &&
