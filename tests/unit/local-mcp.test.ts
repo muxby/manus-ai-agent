@@ -6,14 +6,14 @@ import { LOCAL_MCP_STORAGE_KEY, MAX_LOCAL_MCP_STORAGE_BYTES, MAX_LOCAL_MCP_ENDPO
 describe('bounded local MCP discovery', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each(['https://remote.invalid/mcp','http://192.168.0.7/mcp','http://user:pass@localhost/mcp','http://localhost/mcp?token=x','http://localhost/mcp#secret','file:///tmp/mcp','npx mcp-server'])('rejects %s before making a request', async endpoint => {
+  it.each(['https://remote.invalid/mcp','http://192.168.0.7/mcp','http://user:pass@localhost/mcp','http://localhost/mcp?token=x','http://localhost/mcp#secret','file:///tmp/mcp','npx mcp-server','http://localhost:8765/mcp','http://127.1:8765/mcp','http://2130706433:8765/mcp','http://[0:0:0:0:0:0:0:1]:8765/mcp','http://127.0.0.1/mcp','http://127.0.0.1:80/mcp','http://127.0.0.1:08765/mcp','http://127.0.0.1:8765','http://127.0.0.1:8765/a/../mcp','http://127.0.0.1:8765/%6dcp','http://127.0.0.1:8765//mcp','http://127.0.0.1:8765/mcp?'])('rejects %s before making a request', async endpoint => {
     const fetch = vi.fn(); vi.stubGlobal('fetch',fetch);
     await expect(discoverLocalMCP(endpoint)).rejects.toThrow();
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('normalizes supported loopback forms', () => {
-    expect(localMCPEndpoint('http://localhost:8765/mcp')).toBe('http://localhost:8765/mcp');
+  it('accepts only exact loopback forms', () => {
+    expect(localMCPEndpoint('http://127.0.0.1:8765/mcp')).toBe('http://127.0.0.1:8765/mcp');
     expect(localMCPEndpoint('http://[::1]:8765/mcp')).toBe('http://[::1]:8765/mcp');
   });
 
@@ -59,6 +59,30 @@ describe('bounded local MCP discovery', () => {
     ]);
   });
 
+  it('ignores protocol-standard empty priming SSE events, without another request',async()=>{
+    const response=new Response('id: prime-1\r\ndata:\r\n\r\ndata: '+JSON.stringify({jsonrpc:'2.0',id:2,result:{tools:[{name:'sample',inputSchema:{type:'object'}}]}})+'\r\n\r\n',
+      {headers:{'Content-Type':'text/event-stream'}});
+    const fetch=vi.fn().mockResolvedValueOnce(Response.json({jsonrpc:'2.0',id:1,result:{
+      protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Fixture',version:'1'},
+    }})).mockResolvedValueOnce(new Response(null,{status:202})).mockResolvedValueOnce(response);
+    vi.stubGlobal('fetch',fetch);
+    expect((await discoverLocalMCP('http://127.0.0.1:8765/mcp')).tools).toMatchObject([{name:'sample'}]);
+    expect(fetch.mock.calls.map(([,init])=>JSON.parse(init.body).method)).toEqual(['initialize','notifications/initialized','tools/list']);
+  });
+
+  it('checks a selected endpoint before the first and every subsequent POST and final preview',async()=>{
+    const address='http://127.0.0.1:8765/mcp';
+    for(const stopAt of [1,2,3,4]){
+      const fetch=toolList([{name:'sample',inputSchema:{type:'object'}}]);
+      let checks=0;
+      await expect(discoverLocalMCP(address,undefined,()=>++checks<stopAt)).rejects.toThrow('Saved MCP endpoints changed');
+      expect(fetch).toHaveBeenCalledTimes(stopAt-1);
+    }
+    const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
+    await expect(discoverLocalMCP(address,undefined,()=>{throw Error('private-check-canary');})).rejects.toThrow('Saved MCP endpoints changed');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('omits oversized or deeply nested schemas without hiding benign tool metadata', async () => {
     let nested: object = {};
     for (let i=0;i<32;i++) nested = {properties:{child:nested}};
@@ -93,8 +117,8 @@ describe('bounded local MCP endpoint metadata storage', () => {
     const opened=loadLocalMcpInventory(storage);
     expect(opened).toEqual({raw:null,entries:[]});
     expect(storage.setItem).not.toHaveBeenCalled();
-    const saved=saveLocalMcpInventory(storage,opened,[validateLocalMcpMetadata('  اردو 👩‍💻 ','http://LOCALHOST:8765/mcp'),two]);
-    expect(saved.entries).toEqual([{name:'اردو 👩‍💻',endpoint:'http://localhost:8765/mcp'},two]);
+    const saved=saveLocalMcpInventory(storage,opened,[validateLocalMcpMetadata('  اردو 👩‍💻 ','http://127.0.0.1:8765/mcp'),two]);
+    expect(saved.entries).toEqual([{name:'اردو 👩‍💻',endpoint:'http://127.0.0.1:8765/mcp'},two]);
     expect(JSON.parse(storage.getItem(LOCAL_MCP_STORAGE_KEY)!)).toEqual(saved.entries);
     expect(loadLocalMcpInventory(storage)).toEqual(saved);
     expect(Object.isFrozen(saved.entries)).toBe(true);
@@ -145,10 +169,26 @@ describe('bounded local MCP endpoint metadata storage', () => {
 
   it('rejects normalized overlong addresses and invisible direction controls before saving; no endpoint is contacted',()=>{
     const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
-    expect(()=>validateLocalMcpMetadata('Name','http://127.0.0.1:8765/'+ 'ا'.repeat(200))).toThrow('normalized local MCP endpoint is too long');
+    expect(()=>validateLocalMcpMetadata('Name','http://127.0.0.1:8765/'+ 'ا'.repeat(200))).toThrow('Only loopback HTTP');
     for(const control of ['\u061c','\u200e','\u200f','\u202a','\u202b','\u202c','\u202d','\u202e','\u2066','\u2067','\u2068','\u2069']){
       expect(()=>validateLocalMcpMetadata('a'+control+'b',one.endpoint)).toThrow('server label');
     }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('preserves previously saved legacy entries but no new legacy target or live discovery',async()=>{
+    const legacy={name:'Legacy',endpoint:'http://localhost:8765/mcp'};
+    const raw=JSON.stringify([legacy]);const storage=store(raw);
+    const observed=loadLocalMcpInventory(storage);
+    expect(observed.entries).toEqual([legacy]);expect(storage.setItem).not.toHaveBeenCalled();
+    expect(()=>validateLocalMcpMetadata('New legacy',legacy.endpoint)).toThrow('Only loopback HTTP');
+    expect(()=>saveLocalMcpInventory(storage,observed,[legacy,{name:'Legacy two',endpoint:'http://localhost:8766/mcp'}])).toThrow('Only loopback HTTP');
+    expect(()=>saveLocalMcpInventory(storage,observed,[legacy,{name:'Alias',endpoint:'http://127.1:8766/mcp'}])).toThrow('Only loopback HTTP');
+    expect(storage.getItem(LOCAL_MCP_STORAGE_KEY)).toBe(raw);
+    const fetch=vi.fn();vi.stubGlobal('fetch',fetch);
+    await expect(discoverLocalMCP(legacy.endpoint)).rejects.toThrow('Only loopback HTTP');
+    const added=saveLocalMcpInventory(storage,observed,[legacy,two]);expect(added.entries).toEqual([legacy,two]);
+    expect(saveLocalMcpInventory(storage,added,[two]).entries).toEqual([two]);
     expect(fetch).not.toHaveBeenCalled();
   });
 

@@ -74,9 +74,8 @@ describe('manual local MCP execution',()=>{
   });
   it('never authorizes a fabricated or normalized-alias manual proposal',async()=>{
     const calls=fixture();
-    const discovery=await discoverLocalMCP('http://localhost:8765/mcp');
-    expect(discovery.tools[0].manual).toBeUndefined();
+    await expect(discoverLocalMCP('http://localhost:8765/mcp')).rejects.toThrow('Only loopback HTTP');
     await expect(executeManualMCP({manifest:{endpoint:'http://127.0.0.1:8765/mcp'}} as never)).rejects.toThrow();
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(0);
   });
 });

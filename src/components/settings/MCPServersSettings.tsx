@@ -4,7 +4,7 @@ import { SettingsSection, useSettingsFilter } from './SharedUI';
 import { ManualMCPCall } from './ManualMCPCall';
 import type {ManualManifest} from '../../agent-core/mcp/ManualToolContract';
 import type { CommitManualMcpDraft } from '../../lib/manualMcpComposerDraft';
-import { discoverLocalMCP, type MCPDiscovery, type MCPSchemaPreview } from '../../agent-core/mcp';
+import { discoverLocalMCP, localMCPEndpoint, type MCPDiscovery, type MCPSchemaPreview } from '../../agent-core/mcp';
 import {
   LOCAL_MCP_STORAGE_KEY as storageKey, MAX_LOCAL_MCP_ENDPOINTS as maxSaved, loadLocalMcpInventory,
   saveLocalMcpInventory, validateLocalMcpMetadata, type SavedServer, type LocalMcpInventory,
@@ -27,6 +27,10 @@ function SchemaPreview({ title, schema }: { title:string; schema?:MCPSchemaPrevi
 
 type InventoryView = { inventory: LocalMcpInventory; storageError: '' }
   | { inventory: null; storageError: string };
+
+function canDiscover(address:string): boolean {
+  try { return localMCPEndpoint(address)===address; } catch { return false; }
+}
 
 function readSaved(): InventoryView {
   try { return { inventory: loadLocalMcpInventory(localStorage), storageError: '' }; }
@@ -118,20 +122,33 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     setFormError('');
     persist(saved.filter(server => server.endpoint !== address));
   }
+  function discoveryInventoryCurrent(observed:LocalMcpInventory,address:string,refresh=false): boolean {
+    const latest=readSaved();
+    if (latest.inventory?.raw===observed.raw && latest.inventory.entries.some(row=>row.endpoint===address)) return true;
+    if (refresh) {
+      resetDiscoveryForStorageChange();setInventoryView(latest);
+      setFormError('Saved MCP endpoints changed. Review the latest list before discovering again.');
+    }
+    return false;
+  }
   async function discover(address: string) {
-    if (pending.current) return;
+    if (pending.current || !canDiscover(address)) return;
+    const observed=inventoryView.inventory;
+    if (!observed || !discoveryInventoryCurrent(observed,address,true)) return;
+    setFormError('');
     selectManual();
     const controller = new AbortController();
     pending.current = controller;
     setRunning(address);
     setResults(old => {const next=new Map(old);next.delete(address);return next;});
     try {
-      const result = await discoverLocalMCP(address, controller.signal);
-      if (!controller.signal.aborted) {
+      const result = await discoverLocalMCP(address, controller.signal,
+        ()=>discoveryInventoryCurrent(observed,address));
+      if (!controller.signal.aborted && pending.current===controller && discoveryInventoryCurrent(observed,address,true)) {
         setResults(old => new Map(old).set(address,{endpoint:address,result}));
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && pending.current===controller && discoveryInventoryCurrent(observed,address,true)) {
         setResults(old => new Map(old).set(address,{endpoint:address,error:
           error instanceof Error && error.name !== 'TimeoutError' && error.name !== 'TypeError'
             ? error.message : 'The local MCP discovery failed or timed out.'}));
@@ -152,7 +169,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
   return (
     <SettingsSection title="MCP Servers" isVisible={visible}>
       <div className="rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-secondary">
-        Discover tools and inspect their schemas from a local Streamable HTTP MCP server you already started. Saving a server does not contact it.
+        Discover tools and inspect their schemas from a local Streamable HTTP MCP server you already started. Use literal 127.0.0.1 or [::1], a port from 1024–65535, and a clean path. Saving a server does not contact it.
         Discovery does not run tools or make them available to the agent. Qualifying contracts can be prepared for a separate, explicitly approved manual call. Remote servers, authentication and command-line servers are not supported here.
       </div>
       <div className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
@@ -161,6 +178,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
           {saved.map(server => {
             const outcome = results.get(server.endpoint);
             const report = outcome?.result;
+            const supported = canDiscover(server.endpoint);
             return <li key={server.endpoint} className="space-y-2 px-4 py-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -168,7 +186,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
                   <p className="mt-1 break-all font-mono text-xs text-text-tertiary">{server.endpoint}</p>
                 </div>
                 <div className="flex gap-2">
-                  <button type="button" className={actionClass} disabled={!!running} onClick={() => void discover(server.endpoint)} aria-label={`Test and discover ${server.name}`}>
+                  <button type="button" className={actionClass} disabled={!!running || !supported} onClick={() => void discover(server.endpoint)} aria-label={`Test and discover ${server.name}`}>
                     Test &amp; discover
                   </button>
                   {running === server.endpoint && <button type="button" className={actionClass} onClick={cancel}>Cancel discovery</button>}
@@ -176,7 +194,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
                 </div>
               </div>
               <p role="status" className={`text-xs ${outcome?.error ? 'text-red-400' : report ? 'text-accent-teal' : 'text-text-tertiary'}`}>
-                {running === server.endpoint ? 'Checking local endpoint…' : outcome?.error || (report
+                {!supported ? 'Saved legacy endpoint. Remove it and add an exact loopback IP, port and path before discovery.' : running === server.endpoint ? 'Checking local endpoint…' : outcome?.error || (report
                   ? (report.advertisesTools ? `Discovery succeeded: ${report.tools.length} tool(s) shown.` : 'Discovery succeeded: server does not advertise tools.')
                   : 'Not checked in this view.')}
               </p>

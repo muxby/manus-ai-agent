@@ -84,7 +84,9 @@ function schemaPreview(value: unknown): MCPSchemaPreview {
   return new TextEncoder().encode(json).length > maxSchemaBytes ? { unavailable:'size' } : { json };
 }
 
-export function localMCPEndpoint(value: string): string {
+/** Retain historic saved metadata for inspection/removal only. Never use
+ * this permissive URL normalizer as a transport destination. */
+export function storedLocalMCPEndpoint(value: string): string {
   const raw = value.trim();
   let url: URL;
   try {
@@ -98,6 +100,13 @@ export function localMCPEndpoint(value: string): string {
     throw Error('Only loopback HTTP is supported. Do not include credentials, a query, or a fragment.');
   }
   return url.href;
+}
+
+/** The actual discovery recipient must already be an exact IP literal. No
+ * hostname lookup, noncanonical IP/port/path, query, auth or redirect. */
+export function localMCPEndpoint(value: string): string {
+  try { return manualMCPEndpoint(value.trim()); }
+  catch { throw Error('Only loopback HTTP is supported: use literal 127.0.0.1 or [::1], port 1024–65535, and an explicit clean path such as /mcp.'); }
 }
 
 async function rpcBody(response: Response, id: number): Promise<ObjectValue> {
@@ -151,6 +160,9 @@ async function rpcBody(response: Response, id: number): Promise<ObjectValue> {
           if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
           if (line || !dataLines.length) continue;
           const raw = dataLines.splice(0).join('\n');
+          // MCP 2025-11-25 recommends an empty SSE priming event. It is not
+          // a JSON-RPC message and must not fail the one-shot discovery.
+          if (!raw) continue;
           let value: unknown;
           try { value = JSON.parse(raw); } catch { throw Error('MCP returned invalid JSON in an SSE event.'); }
           if (object(value)?.id === id) return parse(raw);
@@ -167,8 +179,8 @@ async function rpcBody(response: Response, id: number): Promise<ObjectValue> {
   }
 }
 
-export async function discoverLocalMCP(value: string, signal?: AbortSignal): Promise<MCPDiscovery> {
-  const result=await exchangeLocalMCP(value,signal);
+export async function discoverLocalMCP(value: string, signal?: AbortSignal, stillSelected?: () => boolean): Promise<MCPDiscovery> {
+  const result=await exchangeLocalMCP(value,signal,undefined,stillSelected);
   if(!('tools' in result))throw Error('Invalid discovery result.');
   return result;
 }
@@ -187,18 +199,27 @@ export async function executeManualMCP(proposal:ManualProposal,signal?:AbortSign
   return result;
 }
 
-async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:ManualProposal):Promise<MCPDiscovery|MCPManualResult> {
+async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:ManualProposal,stillSelected?:()=>boolean):Promise<MCPDiscovery|MCPManualResult> {
   const endpoint = proposal ? manualMCPEndpoint(value) : localMCPEndpoint(value);
   const deadline = AbortSignal.timeout(8000);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let version = '';
   let session: string | undefined;
   let dispatched = false;
+  function verifySelection() {
+    if (!stillSelected) return;
+    let valid=false;
+    try { valid=stillSelected()===true; } catch { /* no longer verified */ }
+    if (!valid) throw Error('Saved MCP endpoints changed. Review the latest list before discovering again.');
+  }
   async function post(method: 'initialize' | 'notifications/initialized' | 'tools/list' | 'tools/call', body: ObjectValue) {
     const headers = new Headers({Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json'});
     if (version) headers.set('MCP-Protocol-Version', version);
     if (session) headers.set('MCP-Session-Id', session);
     let response: Response;
+    // A same-view storage update has no storage event. Recheck the explicit
+    // discovery selection before every network request, not just initial UI.
+    verifySelection();
     try {
       requestSignal.throwIfAborted();
       if(method==='tools/call')dispatched=true;
@@ -223,7 +244,9 @@ async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:Manua
   }
 
   try {
-    return await runDiscovery();
+    const result = await runDiscovery();
+    verifySelection();
+    return result;
   } catch (error) {
     if(dispatched)throw Error('No confirmed tool result. The server may already have run the call; no retry was sent.');
     signal?.throwIfAborted();

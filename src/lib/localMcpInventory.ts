@@ -1,6 +1,6 @@
 // Local descriptive settings only. These functions never discover or call a
 // server, start a process, or save command/credential fields.
-import { localMCPEndpoint } from '../agent-core/mcp/MCPClient';
+import { localMCPEndpoint, storedLocalMCPEndpoint } from '../agent-core/mcp/MCPClient';
 
 export const LOCAL_MCP_STORAGE_KEY = 'manus-local-mcp-v1';
 export const MAX_LOCAL_MCP_ENDPOINTS = 8;
@@ -12,27 +12,37 @@ const unreadable = 'Saved MCP endpoints could not be read. Existing storage was 
 const unavailable = 'Local MCP settings storage is unavailable. Existing settings were not changed.';
 const conflict = 'Saved MCP endpoints changed. Review the latest list before trying again.';
 
-export function validateLocalMcpMetadata(name: unknown, endpoint: unknown): SavedServer {
+function validateMetadata(name: unknown, endpoint: unknown, legacy: boolean): SavedServer {
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 60 ||
       /[\u0000-\u001f\u007f-\u009f\u061c\u200e-\u200f\u2028-\u202e\u2066-\u2069]/u.test(name)) {
     throw Error('Enter a server label of 1–60 characters without control characters.');
   }
   if (typeof endpoint !== 'string') throw Error('Enter a local MCP endpoint.');
-  const address = localMCPEndpoint(endpoint);
+  const address = legacy ? storedLocalMCPEndpoint(endpoint) : localMCPEndpoint(endpoint);
   // URL normalization can expand non-ASCII path characters. Do not save an
   // address that would fail the same 512-character validator when reopened.
   if (address.length > 512) throw Error('The normalized local MCP endpoint is too long.');
   return Object.freeze({ name: name.trim(), endpoint: address });
 }
 
-function validateList(value: unknown): readonly SavedServer[] {
+export function validateLocalMcpMetadata(name: unknown, endpoint: unknown): SavedServer {
+  return validateMetadata(name,endpoint,false);
+}
+
+function validateList(value: unknown, retained?: readonly SavedServer[]): readonly SavedServer[] {
   if (!Array.isArray(value) || value.length > MAX_LOCAL_MCP_ENDPOINTS) throw Error(unreadable);
   const seen = new Set<string>();
   const entries: SavedServer[] = [];
   for (const row of value) {
     if (!row || typeof row !== 'object' || Array.isArray(row) ||
         Object.keys(row).length !== 2 || !Object.hasOwn(row, 'name') || !Object.hasOwn(row, 'endpoint')) throw Error(unreadable);
-    const entry = validateLocalMcpMetadata(row.name, row.endpoint);
+    // Keep previously saved legacy metadata visible and removable, but do
+    // not allow a new discovery target via permissive URL normalization.
+    const name = row.name, endpoint = row.endpoint;
+    const entry = validateMetadata(name,endpoint,true);
+    if (retained && !retained.some(prior=>prior.endpoint===entry.endpoint && prior.name===entry.name)) {
+      validateLocalMcpMetadata(name,endpoint);
+    }
     if (seen.has(entry.endpoint)) throw Error(unreadable);
     seen.add(entry.endpoint);
     entries.push(entry);
@@ -68,11 +78,12 @@ export function loadLocalMcpInventory(storage: Pick<Storage, 'getItem'>): LocalM
 export function saveLocalMcpInventory(
   storage: Pick<Storage, 'getItem' | 'setItem'>, observed: LocalMcpInventory, entries: readonly SavedServer[],
 ): LocalMcpInventory {
-  const next = validateList(entries);
-  const raw = JSON.stringify(next);
-  if (!withinLimit(raw)) throw Error('MCP settings exceed the local storage limit.');
   const current = loadLocalMcpInventory(storage);
   if (current.raw !== observed.raw) throw Error(conflict);
+  const next = validateList(entries,current.entries);
+  const raw = JSON.stringify(next);
+  if (!withinLimit(raw)) throw Error('MCP settings exceed the local storage limit.');
+  if (loadLocalMcpInventory(storage).raw !== observed.raw) throw Error(conflict);
   try { storage.setItem(LOCAL_MCP_STORAGE_KEY, raw); }
   catch { throw Error('Could not save MCP settings. No changes were saved.'); }
   return Object.freeze({ raw, entries: next });
