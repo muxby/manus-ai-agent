@@ -181,7 +181,11 @@ interface Tool {
 }
 ```
 
-### Default Tools
+### Legacy tool implementations (not available as default agent tools)
+
+The table below describes retained legacy code, not the current agent tool catalog or permission list. In the app, the **Default agent tools** catalog lists the scoped tools and their access requirements.
+
+A selected input workspace provides read-only snapshots of eligible text files. Separately choose a desktop output folder to create a new `.txt` file (up to 4 KiB) with `Workspace.createText` after exact in-app preview and native confirmation. Existing files cannot be overwritten, edited, or deleted. A failed write after allocating a new file can leave it incomplete, and Stop does not undo a file already created. Check the selected output folder before retrying. Browser workspace access remains read-only. See [Workspace access](docs/workspace-access.md).
 
 | Tool | Category | Confirm? | Destructive? | Backend |
 |---|---|---|---|---|

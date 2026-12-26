@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getWorkspace, revokeWorkspace, selectWorkspace, workspaceTools } from '../../src/tools/workspace';
+import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace, workspaceTools } from '../../src/tools/workspace';
 import { globalRegistry } from '../../src/tools/registry';
 import { auditService } from '../../src/agent-core/security/audit';
 import { permissionManager, type PermissionRequest } from '../../src/agent-core/security/permissions';
@@ -25,6 +25,71 @@ afterEach(() => {
 });
 
 describe('explicit read-only workspace capability', () => {
+  it('returns the exact committed selection when a synchronous listener revokes the very same owner',()=>{
+    const off=subscribeWorkspace(()=>{off();revokeWorkspace('workspace-a');});
+    const selected=selectWorkspace('workspace-a',[picked('original/first.txt')]);
+    expect(selected).toBeDefined();
+    expect(selected.label).toBe('original');
+    expect(getWorkspace('workspace-a')).toBeUndefined();
+  });
+  it('never returns a newer same-owner grant installed by a synchronous selection listener',()=>{
+    let replacement:ReturnType<typeof selectWorkspace>|undefined;
+    const off=subscribeWorkspace(()=>{off();replacement=selectWorkspace('workspace-a',[picked('newer/second.txt')]);});
+    const selected=selectWorkspace('workspace-a',[picked('original/first.txt')]);
+    expect(selected).not.toBe(replacement);
+    expect(selected.label).toBe('original');
+    expect(replacement?.label).toBe('newer');
+    expect(getWorkspace('workspace-a')).toBe(replacement);
+  });
+  it('fails closed before assignment when metadata access invalidates the consumed picker guard',()=>{
+    const before=selectWorkspace('workspace-b',[picked('existing/b.txt')]);
+    let active=true,newer:ReturnType<typeof selectWorkspace>|undefined;
+    const reentrant=new Blob(['SYNTHETIC']) as File;
+    Object.defineProperties(reentrant,{
+      name:{value:'a.txt'},
+      webkitRelativePath:{get(){
+        active=false;
+        newer=selectWorkspace('workspace-b',[picked('newer/b.txt')]);
+        return 'late/a.txt';
+      }},
+    });
+    expect(()=>selectWorkspace('workspace-a',[reentrant],()=>active)).toThrow('The workspace folder selection changed.');
+    expect(newer).toBeDefined();expect(newer).not.toBe(before);
+    expect(getWorkspace('workspace-b')).toBe(newer);
+    expect(getWorkspace('workspace-a')).toBeUndefined();
+  });
+  it.each(['path','name','size'] as const)('stops immediately after a reentrant %s getter; no later metadata fields or new grant',phase=>{
+    const before=selectWorkspace('workspace-b',[picked('existing/b.txt')]);
+    let active=true;
+    const accesses:string[]=[];
+    const read=(field:typeof phase,value:string|number)=>{
+      accesses.push(field);
+      if(field===phase)active=false;
+      return value;
+    };
+    const file=new Blob(['SYNTHETIC']) as File;
+    Object.defineProperties(file,{
+      webkitRelativePath:{get:()=>read('path','selected/a.txt')},
+      name:{get:()=>read('name','a.txt')},
+      size:{get:()=>read('size',9)},
+    });
+    expect(()=>selectWorkspace('workspace-a',[file],()=>active)).toThrow('The workspace folder selection changed.');
+    expect(accesses).toEqual(phase==='path'?['path']:phase==='name'?['path','name']:['path','name','size']);
+    expect(getWorkspace('workspace-a')).toBeUndefined();
+    expect(getWorkspace('workspace-b')).toBe(before);
+  });
+  it('rechecks the final picker guard after constructing the exact selection ID',()=>{
+    const before=selectWorkspace('workspace-b',[picked('existing/b.txt')]);
+    let current=true;
+    vi.spyOn(crypto,'randomUUID').mockImplementationOnce(()=>{
+      current=false;
+      return '00000000-0000-4000-8000-000000000123';
+    });
+    expect(()=>selectWorkspace('workspace-a',[picked('late/a.txt')],()=>current)).toThrow('The workspace folder selection changed.');
+    expect(getWorkspace('workspace-a')).toBeUndefined();
+    expect(getWorkspace('workspace-b')).toBe(before);
+  });
+
   it('lists sorted relative file names and only reads exact selected text files', async () => {
     selectWorkspace('workspace-a', [
       picked('demo/x/one.md', 'amber river'), picked('demo/a.txt', 'apple'),

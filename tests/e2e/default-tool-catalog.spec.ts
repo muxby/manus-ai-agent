@@ -1,3 +1,4 @@
+import {pickWorkspaceFolder} from './workspace-folder-picker';
 import { expect, test, type Page } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -35,7 +36,7 @@ test('tool catalog mirrors registered defaults and tracks read-only workspace se
   await expect(list.getByText(/Browser\.search|Python\.execute|FileSystem\.read|CaptureScreenshot/)).toHaveCount(0);
   await expect(list.getByRole('button')).toHaveCount(0);
 
-  await page.getByLabel('Select workspace folder').setInputFiles(folder);
+  await pickWorkspaceFolder(page,folder);
   await expect(list.getByText('Workspace selected', { exact: true })).toHaveCount(2);
   await expect(list.getByText(/Approval is scoped to the file/)).toBeVisible();
   await page.getByRole('button', { name: 'Disconnect folder', exact: true }).click();

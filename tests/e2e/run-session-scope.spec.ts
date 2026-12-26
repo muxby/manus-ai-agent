@@ -100,3 +100,56 @@ test('an interrupted persisted run is reported as failed and is not replayed', a
   await expect(page.getByText(/Task interrupted before this app session started/)).toBeVisible();
   expect(external).toEqual([]);
 });
+
+
+test('private memory-note retries show fresh selection guidance without replaying expired access', async ({page})=>{
+  const prohibited:string[]=[];
+  await page.route('**/*',route=>{
+    const r=route.request(),address=new URL(r.url());
+    if(address.origin===origin&&['GET','HEAD'].includes(r.method()))return route.continue();
+    prohibited.push(r.method()+' '+address.origin);return route.abort();
+  });
+  await page.addInitScript(()=>{
+    const now=Date.now(),sessionId='note-retry-session';
+    const fixtures=[
+      {id:'note-failed',title:'Private note failed fixture',status:'failed',requiresLocalNote:true},
+      {id:'note-paused',title:'Private note paused fixture',status:'paused',requiresLocalNote:true},
+      {id:'note-cancelled',title:'Private note cancelled fixture',status:'cancelled',requiresLocalNote:true},
+      {id:'file-failed',title:'Private file failed fixture',status:'failed',attachmentCount:1},
+      {id:'ordinary-failed',title:'Ordinary failed fixture',status:'failed'},
+    ];
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true}}));
+    localStorage.setItem('manus-agent-store',JSON.stringify({version:0,state:{
+      currentSessionId:sessionId,sessions:[{id:sessionId,title:'Retry presentation fixture',timestamp:now,status:'failed'}],
+    }}));
+    localStorage.setItem('manus-task-queue-store',JSON.stringify({version:0,state:{runnerEnabled:false,tasks:fixtures.map(f=>({
+      ...f,sessionId,payload:'Synthetic objective, no private note content.',createdAt:now,updatedAt:now,attempts:1,
+    }))}}));
+  });
+  const tasks=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')!).state.tasks);
+  await page.goto(url);
+  await expect(page.getByRole('button',{name:'Auto-run Off'})).toBeVisible();
+  await expect(page.getByText('Select note again',{exact:true})).toHaveCount(3);
+  await expect(page.getByText('Attach again',{exact:true})).toHaveCount(1);
+  await expect(page.getByTitle('Resume task')).toHaveCount(0);
+  const rerun=page.getByTitle('Mark ready to rerun');
+  await expect(rerun).toHaveCount(1);
+  // The expired paused private selection is already failed by the existing
+  // reader. Only the ordinary retry action remains available in the panel.
+  const before=await tasks();
+  // Persist may write the hydration-time expiration on the next store
+  // update. Compare the preserved objective/identity and attempts separately
+  // from that expected paused-to-failed transition.
+  const noteMetadata=(rows:Array<{id:string;sessionId:string;title:string;payload:string;requiresLocalNote?:boolean;attempts:number}>)=>
+    rows.filter(t=>t.requiresLocalNote).map(({id,sessionId,title,payload,requiresLocalNote,attempts})=>({id,sessionId,title,payload,requiresLocalNote,attempts}));
+  await rerun.click(); // auto-run remains off; this is only a local queue update
+  await expect.poll(async()=> (await tasks()).find((t:{id:string})=>t.id==='ordinary-failed').status).toBe('queued');
+  const after=await tasks();
+  expect(noteMetadata(after)).toEqual(noteMetadata(before));
+  expect(after.find((t:{id:string})=>t.id==='note-failed').status).toBe('failed');
+  expect(after.find((t:{id:string})=>t.id==='note-cancelled').status).toBe('cancelled');
+  expect(after.find((t:{id:string})=>t.id==='note-paused')).toMatchObject({status:'failed',requiresLocalNote:true});
+  expect(after.find((t:{id:string})=>t.id==='file-failed')).toMatchObject({status:'failed',attachmentCount:1});
+  expect(after.every((t:Record<string,unknown>)=>!Object.hasOwn(t,'noteId')&&!Object.hasOwn(t,'noteTitle')&&!Object.hasOwn(t,'noteText'))).toBe(true);
+  expect(prohibited).toEqual([]);
+});

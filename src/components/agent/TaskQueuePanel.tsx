@@ -16,6 +16,41 @@ const STATUS_CLASS: Record<TaskQueueItem['status'], string> = {
   cancelled: 'text-text-tertiary border-border-subtle bg-bg-secondary',
 };
 
+// Presentation only: the queue store owns retry/lease decisions. Both private
+// selections must be made again in a new objective, not reused by these controls.
+export function TaskQueueRetryControls({ task, resumeTask, requeueTask }: {
+  task: TaskQueueItem;
+  resumeTask: (id: string) => void;
+  requeueTask: (id: string) => void;
+}) {
+  if (!['paused','failed','cancelled'].includes(task.status)) return null;
+  // Match the store's note-before-attachment refusal precedence.
+  if (task.requiresLocalNote) {
+    return <span className="text-xs text-text-tertiary" title="Select a memory note again and submit a new objective. Previous note access is not reused.">Select note again</span>;
+  }
+  if (taskRequiresAttachmentSelection(task)) {
+    return <span className="text-xs text-text-tertiary" title="Select the files again and submit a new objective">Attach again</span>;
+  }
+  if (task.status === 'paused') {
+    return <button
+      onClick={() => resumeTask(task.id)}
+      className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-teal"
+      title="Resume task"
+      type="button"
+    >
+      <Play size={13} />
+    </button>;
+  }
+  return <button
+    onClick={() => requeueTask(task.id)}
+    className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-purple"
+    title="Mark ready to rerun"
+    type="button"
+  >
+    <RotateCcw size={13} />
+  </button>;
+}
+
 export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId, onCancelRunningTask }) => {
   const {
     tasks,
@@ -93,29 +128,7 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
                 </div>
 
                 <div className="flex items-center gap-1">
-                  {task.status === 'paused' && !taskRequiresAttachmentSelection(task) && (
-                    <button
-                      onClick={() => resumeTask(task.id)}
-                      className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-teal"
-                      title="Resume task"
-                      type="button"
-                    >
-                      <Play size={13} />
-                    </button>
-                  )}
-                  {(task.status === 'failed' || task.status === 'cancelled') && !taskRequiresAttachmentSelection(task) && (
-                    <button
-                      onClick={() => requeueTask(task.id)}
-                      className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-purple"
-                      title="Mark ready to rerun"
-                      type="button"
-                    >
-                      <RotateCcw size={13} />
-                    </button>
-                  )}
-                  {['failed','cancelled','paused'].includes(task.status) && taskRequiresAttachmentSelection(task) && (
-                    <span className="text-xs text-text-tertiary" title="Select the files again and submit a new objective">Attach again</span>
-                  )}
+                  <TaskQueueRetryControls task={task} resumeTask={resumeTask} requeueTask={requeueTask} />
                   {(task.status === 'queued' || task.status === 'running' || task.status === 'paused') && (
                     <button
                       onClick={() => handleCancel(task)}

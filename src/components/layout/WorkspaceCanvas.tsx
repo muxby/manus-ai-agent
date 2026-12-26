@@ -1,7 +1,8 @@
 
 
 
-import React, { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useSyncExternalStore, useLayoutEffect } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Send,
   Paperclip,
@@ -46,7 +47,8 @@ import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, at
 import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
 import { exactAttachmentDraftRequest } from '../../lib/exactAttachmentDraft';
-import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
+import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, uniqueDraftOwner, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
+import { WorkspaceFolderPickerScope, folderPickerOwnerCurrent, sameDisplayedFolderGrant, type FolderPickerLocation } from '../../lib/workspaceFolderPickerScope';
 import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
@@ -234,6 +236,13 @@ function createSessionTitle(text: string): string {
 }
 
 
+// Read live store and exact unique composer scope, not the last React render.
+function currentFolderPickerLocation():FolderPickerLocation {
+  const state=useAgentStore.getState(),scope=composerDrafts.getScope();
+  return {owner:state.currentSessionId,view:state.view,
+    scope:composerDrafts.isCurrent(scope)&&scope.owner===uniqueDraftOwner(state.currentSessionId,state.sessions)?scope:undefined};
+}
+
 export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   composerFocus,
   onShowActivity,
@@ -376,6 +385,28 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [folderFeedback, setFolderFeedback] = useState('');
+  const [folderPicker]=useState(()=>new WorkspaceFolderPickerScope<HTMLInputElement>());
+  const [folderPickerGeneration,setFolderPickerGeneration]=useState(folderPicker.generation);
+  const retireFolderPicker=useCallback((locationChanged=false)=>{
+    setFolderPickerGeneration(folderPicker.invalidate(locationChanged));
+  },[folderPicker]);
+  useLayoutEffect(()=>{
+    // App hides rather than unmounts the workspace. Invalidate synchronously
+    // on actual owner/view changes, including a same-task A→B→A transition.
+    setFolderPickerGeneration(folderPicker.generation);
+    let previous=currentFolderPickerLocation();
+    const offOwner=useAgentStore.subscribe((state,prior)=>{
+      const next=currentFolderPickerLocation();
+      if(state.currentSessionId!==prior.currentSessionId||state.view!==prior.view
+        ||uniqueDraftOwner(state.currentSessionId,state.sessions)!==uniqueDraftOwner(prior.currentSessionId,prior.sessions)
+        ||next.owner!==previous.owner||next.view!==previous.view||next.scope!==previous.scope){
+        retireFolderPicker(true);setFolderFeedback('');
+      }
+      previous=next;
+    });
+    const offGrant=subscribeWorkspace(()=>retireFolderPicker());
+    return ()=>{offOwner();offGrant();folderPicker.invalidate(true);};
+  },[folderPicker,retireFolderPicker]);
   const [, refreshFolder] = useState(0);
   // React to the live grant, including revocation outside this composer.
   const folder = useSyncExternalStore(subscribeWorkspace,()=>getWorkspace(currentSessionId));
@@ -420,27 +451,96 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     catch { setOutputNotice('Output access ended in this view. Reopen the app to clear the desktop selection.'); }
     finally { refreshFolder(n => n + 1); }
   };
-  const chooseFolder = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = event.target.files;
-    if (!files?.length) return;
-    const id = currentSessionId || crypto.randomUUID();
-    try {
-      selectWorkspace(id, files);
-      if (!currentSessionId) {
-        addSession({ id, title: 'Workspace session', status: 'idle', timestamp: Date.now() });
-        setCurrentSession(id);
-      }
-      setEnabledContext(prev => prev.includes('workspace') ? prev : [...prev, 'workspace']);
-      setFolderFeedback('');
-      refreshFolder(n => n + 1);
-    } catch (error) {
-      setFolderFeedback(error instanceof Error ? error.message : 'Could not select folder.');
-    } finally { event.target.value = ''; }
+  const openFolderPicker = () => {
+    const priorInput=folderInputRef.current, live=currentFolderPickerLocation();
+    if(!priorInput?.isConnected||draftScope.owner!==currentSessionId||!folderPickerOwnerCurrent(draftScope,live)
+      ||folderPickerGeneration!==folderPicker.generation)return;
+    // Each launch uses a new input identity, even if a prior native picker
+    // failed to deliver a cancel event. Remount inside the user's click.
+    let generation=folderPicker.generation;
+    flushSync(()=>{generation=folderPicker.invalidate();setFolderPickerGeneration(generation);});
+    const input=folderInputRef.current,afterRemount=currentFolderPickerLocation();
+    if(!input||input===priorInput||afterRemount.owner!==currentSessionId
+      ||!folderPicker.begin(generation,input,folderInputRef.current,draftScope,afterRemount)){
+      if(folderPicker.generation===generation)retireFolderPicker();return;
+    }
+    input.addEventListener('cancel',()=>{
+      if(folderPicker.consume(input,folderInputRef.current,currentFolderPickerLocation()))retireFolderPicker();
+    },{once:true});
+    try { input.click(); }
+    catch {
+      const receipt=folderPicker.consume(input,folderInputRef.current,currentFolderPickerLocation());
+      if(receipt){retireFolderPicker();setFolderFeedback('Could not open the folder picker.');}
+    }
   };
-  const forgetFolder = () => {
-    if (currentSessionId) revokeWorkspace(currentSessionId);
+  const chooseFolder = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input=event.currentTarget;
+    const receipt=folderPicker.consume(input,folderInputRef.current,currentFolderPickerLocation());
+    // Do not inspect even File metadata before validating the one-shot lease.
+    if(!receipt){input.value='';return;}
+    let selected:ReturnType<typeof selectWorkspace>|undefined;
+    let id:string|undefined;
+    const owner=receipt.scope.owner;
+    const locationStillCurrent=()=>folderPicker.locationCurrent(receipt.scope,receipt.locationGeneration,currentFolderPickerLocation());
+    try {
+      const files=input.files;
+      if(!folderPicker.beforeCommit(receipt,folderInputRef.current,currentFolderPickerLocation())||!files?.length
+        ||!folderPicker.beforeCommit(receipt,folderInputRef.current,currentFolderPickerLocation()))return;
+      id=owner??crypto.randomUUID();
+      if(owner===null&&useAgentStore.getState().sessions.some(session=>session.id===id))return;
+      selected=selectWorkspace(id,files,()=>folderPicker.beforeCommit(receipt,folderInputRef.current,currentFolderPickerLocation()));
+      // Our own synchronous grant notification retires the picker epoch.
+      // Check location and exact committed selection, not that retired epoch.
+      if(!selected||!locationStillCurrent()||getWorkspace(id)!==selected){
+        if(selected&&owner===null&&getWorkspace(id)===selected&&!useAgentStore.getState().sessions.some(session=>session.id===id))revokeWorkspace(id);
+        return;
+      }
+      if(owner===null){
+        addSession({id,title:'Workspace session',status:'idle',timestamp:Date.now()});
+        if(!locationStillCurrent()||getWorkspace(id)!==selected)return;
+        const locationGeneration=folderPicker.locationGeneration;
+        setCurrentSession(id);
+        const next=currentFolderPickerLocation();
+        if(next.owner!==id||!folderPickerOwnerCurrent(next.scope,next)
+          ||folderPicker.locationGeneration!==locationGeneration+1||getWorkspace(id)!==selected)return;
+      }
+      const publish=currentFolderPickerLocation(),publishEpoch=folderPicker.locationGeneration;
+      if(publish.owner!==id||!folderPickerOwnerCurrent(publish.scope,publish)||getWorkspace(id)!==selected)return;
+      setEnabledContext(prev=>folderPicker.locationCurrent(publish.scope,publishEpoch,currentFolderPickerLocation())&&getWorkspace(id!)===selected
+        ?prev.includes('workspace')?prev:[...prev,'workspace']:prev);
+      setFolderFeedback('');
+      refreshFolder(n=>n+1);
+    } catch(error) {
+      if(!selected&&locationStillCurrent()&&folderPicker.generation===receipt.generation)
+        setFolderFeedback(error instanceof Error?error.message:'Could not select folder.');
+    } finally {
+      input.value='';
+      if(folderPicker.generation===receipt.generation)retireFolderPicker();
+    }
+  };
+  const forgetFolder = (displayedOnly=false):boolean => {
+    const locationGeneration=folderPicker.locationGeneration;
+    const stillOwner=()=>draftScope.owner===currentSessionId
+      &&folderPicker.locationCurrent(draftScope,locationGeneration,currentFolderPickerLocation());
+    if(!stillOwner())return false;
+    // Stale explicit Disconnect protects the exact displayed grant. But
+    // disabling workspace context/profile must disconnect the current
+    // owner's actual grant, including a same-owner replacement not rendered.
+    if(displayedOnly&&!sameDisplayedFolderGrant(folder,getWorkspace(currentSessionId)))return false;
+    retireFolderPicker();
+    if(!stillOwner())return false;
+    const actual=getWorkspace(currentSessionId);
+    if(currentSessionId&&actual&&(!displayedOnly||sameDisplayedFolderGrant(folder,actual)))revokeWorkspace(currentSessionId);
+    if(!stillOwner())return false;
+    // A synchronous revoke listener may install another valid grant.
+    // Leave that newer grant alone and don't mark the context as off.
+    if(!displayedOnly&&getWorkspace(currentSessionId)){
+      setFolderFeedback('The read folder changed. Review the new selection before disabling workspace context.');
+      return false;
+    }
     setFolderFeedback('');
-    refreshFolder(n => n + 1);
+    refreshFolder(n=>n+1);
+    return true;
   };
   const processedEventCountRef = useRef(0);
   const processedRunRef = useRef<string | null>(null);
@@ -817,7 +917,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const applyAgentProfile = (profile: AgentProfile) => {
     if (profile.defaultContext.length && !profile.defaultContext.includes('workspace')) {
-      forgetFolder();
+      if(!forgetFolder())return;
       void forgetOutput();
     }
     setActiveMode(profile.defaultMode);
@@ -826,7 +926,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const toggleContext = (id: string) => {
     if (id === 'workspace' && enabledContext.includes(id) && enabledContext.length > 1) {
-      forgetFolder();
+      if(!forgetFolder())return;
       void forgetOutput();
     }
     setEnabledContext(prev => {
@@ -1349,16 +1449,16 @@ ${objective}` +
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               <WindowPreview key={currentSessionId ?? "no-session"} />
-              <input ref={folderInputRef} aria-label="Select workspace folder" type="file" multiple
+              <input key={folderPickerGeneration} ref={folderInputRef} aria-label="Select workspace folder" type="file" multiple
                 {...{ webkitdirectory: '' }} className="hidden" onChange={chooseFolder} />
               <button type="button" className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary"
-                onClick={() => folderInputRef.current?.click()}
+                onClick={openFolderPicker}
                 title="Select one folder for read-only access in this session. Approved reads may send file text to your configured model.">
                 <FolderOpen size={14} />{folder ? 'Change workspace folder' : 'Choose workspace folder'}
               </button>
               {folder && <>
                 <span>{folder.label} · {folder.files.size} eligible text {folder.files.size === 1 ? 'file' : 'files'} · read only</span>
-                <button type="button" className="underline" onClick={forgetFolder}>Disconnect folder</button>
+                <button type="button" className="underline" onClick={()=>forgetFolder(true)}>Disconnect folder</button>
                 {/* Only bounded relative path keys, not File objects or text.
                     A fresh grant or another session unmounts the local filter. */}
                 <WorkspaceEligibleFiles key={folder.id} paths={[...folder.files.keys()]} />

@@ -1,3 +1,4 @@
+import {pickWorkspaceFolder} from './workspace-folder-picker';
 import {expect,test} from '@playwright/test';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -30,7 +31,7 @@ for(const allow of [true,false])test('selected workspace line read: '+(allow?'al
     }}));
   },provider);
   await page.goto(app);
-  await page.getByLabel('Select workspace folder').setInputFiles(folder);
+  await pickWorkspaceFolder(page,folder);
   await expect(page.getByText(/line-fixture · 2 eligible text files/)).toBeVisible();
   const editor=page.getByPlaceholder('Describe your next objective...');
   await editor.fill('Use Workspace.readLines on sample.txt, lines 2 through 3. Return how many lines you read.');
@@ -124,7 +125,7 @@ test('synthetic model wire: named workspace integer report validates exact autho
       JSON.stringify({done:false,message:{content:reply}})+'\n'+JSON.stringify({done:true})+'\n'});
   });
   await page.goto(app);
-  await page.getByLabel('Select workspace folder').setInputFiles(folder);
+  await pickWorkspaceFolder(page,folder);
   await expect(page.getByText(/integer-fixture · 3 eligible text files/)).toBeVisible();
   const editor=page.getByPlaceholder('Describe your next objective...');
   const dialog=page.getByRole('dialog',{name:'Permission Required'});
