@@ -79,6 +79,18 @@ describe('onboarding model draft', () => {
     expect(usableLocalModel(choice,second)).toBe('');
     expect(usableLocalModel(choice,undefined)).toBe('');
   });
+  it('retains the exact prior alias for an equivalent eligible tag on the same endpoint only',()=>{
+    const previous=wizardModelDraft({...saved,model:'llama3.2'},{}).localChoice;
+    const tagged=wizardModelDraft({...saved,model:'llama3.2:latest'},{}).localChoice;
+    const discovered={name:'llama3.2',endpoint:first,kind:'discovered'};
+    expect(discoveredSelection(['llama3.2:latest','other'],first,previous)).toEqual(discovered);
+    expect(discoveredSelection(['llama3.2:latest'],first,previous)).toEqual(discovered);
+    expect(discoveredSelection(['llama3.2','other'],first,tagged)).toEqual({...discovered,name:'llama3.2:latest'});
+    expect(discoveredSelection(['llama3.2:3b','other'],first,previous)).toBeUndefined();
+    expect(discoveredSelection(['llama3.2:latest','other'],second,previous)).toBeUndefined();
+    expect(discoveredSelection(['llama3.2:latest'],second,previous)).toEqual({name:'llama3.2:latest',endpoint:second,kind:'discovered'});
+    expect(discoveredSelection(['other'],first,previous)).toEqual({name:'other',endpoint:first,kind:'discovered'});
+  });
   it('selects exactly the current choice when still installed, otherwise requires an explicit multi-model selection',()=>{
     const previous=wizardModelDraft(saved,{}).localChoice;
     expect(discoveredSelection(['other',saved.model],first,previous))
