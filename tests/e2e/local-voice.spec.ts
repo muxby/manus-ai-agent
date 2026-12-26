@@ -230,6 +230,151 @@ test('leaving the session stops and revokes actual local recording playback with
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
 });
 
+// Direct playback lifetime controls. Real Chromium media element and generated
+// oscillator input only; the speech server is a health-only fixture. A paused
+// queue ensures an explicit keyboard Send never reaches a model.
+async function setupPlaybackLifecycle(page:Page){
+  await syntheticMic(page);await observeLocalPlayback(page);
+  const calls:string[]=[],outside:string[]=[];
+  const appOrigin=new URL(app).origin;
+  await page.route('**/*',route=>{
+    const request=route.request(), target=new URL(request.url());
+    if(target.origin===appOrigin&&(request.method()==='GET'||request.method()==='HEAD'))return route.continue();
+    if(target.protocol==='http:'||target.protocol==='https:')outside.push(request.method()+' '+target.origin);
+    return route.abort();
+  });
+  await page.route(service+'/**',route=>{
+    const request=route.request(), target=new URL(request.url());
+    calls.push(request.method()+' '+target.pathname);
+    if(request.method()==='GET'&&target.pathname==='/health'&&!target.search)
+      return route.fulfill({headers:cors,json:{status:'ok'}});
+    return route.abort();
+  });
+  const id='voice_playback_lifecycle';
+  await page.addInitScript(sessionId=>{
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+      onboarding_complete:true,shownTips:['tip1','tip2','tip3'],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'local-playback-fixture',baseUrl:'http://127.0.0.1:11988',maxTokens:128,temperature:0},
+      providerAccessPoints:{ollama:'http://127.0.0.1:11988'},
+    }}));
+    localStorage.setItem('manus-agent-store',JSON.stringify({version:0,state:{currentSessionId:sessionId,
+      sessions:[{id:sessionId,title:'Synthetic playback fixture',status:'idle',timestamp:1}]}}));
+    localStorage.setItem('manus-task-queue-store',JSON.stringify({version:0,state:{runnerEnabled:false,tasks:[]}}));
+  },id);
+  await page.goto(app);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await expect(editor).toBeVisible();await editor.fill('Typed first.');
+  const panel=page.getByRole('region',{name:'Local voice dictation'}),
+    trigger=page.getByRole('button',{name:'Voice dictation',exact:true});
+  const readQueue=()=>page.evaluate(()=>{
+    const q=JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state;
+    const a=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+    const t=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+    const prefix='Manus composer payload: agent-brief/v1\n';
+    return {id:a?.currentSessionId,runnerEnabled:q?.runnerEnabled,
+      tasks:(q?.tasks??[]).map((item:{status:string;sessionId:string;payload:string})=>({
+        status:item.status,id:item.sessionId,
+        objective:item.payload.startsWith(prefix)?JSON.parse(item.payload.slice(prefix.length)).objective:null,
+      })),
+      userMessages:(t?.messagesBySession?.[a?.currentSessionId]??[])
+        .filter((m:{role:string})=>m.role==='user').map((m:{content:string})=>m.content)};
+  });
+  const recordAndPlay=async(expected:number)=>{
+    if(!await panel.isVisible()){
+      await trigger.click();
+      await panel.getByRole('button',{name:'Check local model',exact:true}).click();
+    }
+    await panel.getByRole('button',{name:'Record microphone',exact:true}).click();
+    await expect(panel.getByRole('button',{name:'Stop recording',exact:true})).toBeVisible();
+    await page.waitForTimeout(1800);
+    await panel.getByRole('button',{name:'Stop recording',exact:true}).click();
+    await expect(panel.getByRole('button',{name:'Play recording',exact:true})).toBeVisible();
+    expect(await playbackStatus(page)).toMatchObject({created:expected-1,revoked:expected-1,plays:expected-1,micCalls:expected});
+    expect(await page.evaluate(()=>(window as any).__testTrack.readyState)).toBe('ended');
+    await panel.getByRole('button',{name:'Play recording',exact:true}).click();
+    await expect.poll(()=>playbackStatus(page)).toMatchObject({created:expected,revoked:expected-1,plays:expected,playing:true,micCalls:expected});
+    await expect(panel.getByRole('button',{name:'Stop playback',exact:true})).toBeVisible();
+  };
+  const released=async(expected:number)=>await expect.poll(()=>playbackStatus(page)).toMatchObject({
+    created:expected,revoked:expected,plays:expected,playing:false,detached:true,micCalls:expected,
+  });
+  expect(await readQueue()).toEqual({id,runnerEnabled:false,tasks:[],userMessages:[]});
+  return {id,editor,panel,trigger,readQueue,recordAndPlay,released,calls,outside};
+}
+test.describe('direct local voice playback retirement',()=>{
+  test.use({serviceWorkers:'block'});
+  test('discard and Escape retire playing recordings without uploading or changing the draft',async({page})=>{
+    const f=await setupPlaybackLifecycle(page);
+    await f.recordAndPlay(1);
+    await f.panel.getByRole('button',{name:'Discard recording',exact:true}).click();
+    await f.released(1);
+    await expect(f.panel.getByRole('button',{name:'Record microphone',exact:true})).toBeVisible();
+    await expect(f.panel.getByRole('button',{name:'Play recording',exact:true})).toHaveCount(0);
+    expect(f.calls).toEqual(['GET /health']);
+    await f.recordAndPlay(2);
+    await page.keyboard.press('Escape');
+    await expect(f.panel).toHaveCount(0);await expect(f.trigger).toBeFocused();
+    await f.released(2);
+    await f.trigger.click();
+    await expect(f.panel.getByRole('button',{name:'Check local model',exact:true})).toBeVisible();
+    await expect(f.panel.getByRole('button',{name:'Play recording',exact:true})).toHaveCount(0);
+    await expect(f.editor).toHaveValue('Typed first.');
+    expect(await f.readQueue()).toEqual({id:f.id,runnerEnabled:false,tasks:[],userMessages:[]});
+    expect(f.calls).toEqual(['GET /health']);expect(f.outside).toEqual([]);
+  });
+
+  test('keyboard Send and Clear retire local playback without incidental outside dismissal or inference',async({page})=>{
+    const f=await setupPlaybackLifecycle(page);
+    const options=page.getByRole('button',{name:'Options',exact:true});
+    if(await options.getAttribute('aria-expanded')!=='true')await options.click();
+    await f.recordAndPlay(1);
+    // Keyboard submit in the same live session. The explicit Send hook, not
+    // a pointer event outside the dialog, must retire the active recording.
+    await f.editor.focus();
+    await expect(f.editor).toBeFocused();await expect(f.panel).toBeVisible();
+    // A focus-triggered dismissal must not make this direct Send test pass.
+    expect(await playbackStatus(page)).toMatchObject({created:1,revoked:0,plays:1,playing:true,detached:false});
+    await f.editor.press('Enter');
+    await expect(f.editor).toHaveValue('');await expect(f.panel).toHaveCount(0);
+    await f.released(1);
+    const queued={id:f.id,runnerEnabled:false,tasks:[{status:'queued',id:f.id,objective:'Typed first.'}],userMessages:['Typed first.']};
+    expect(await f.readQueue()).toEqual(queued);
+    await f.editor.fill('Fresh after send.');
+    if(await options.getAttribute('aria-expanded')!=='true')await options.click();
+    const clear=page.getByRole('button',{name:'Clear',exact:true});await expect(clear).toBeEnabled();
+    await f.recordAndPlay(2);
+    await clear.focus();
+    await expect(clear).toBeFocused();await expect(f.panel).toBeVisible();
+    expect(await playbackStatus(page)).toMatchObject({created:2,revoked:1,plays:2,playing:true,detached:false});
+    await clear.press('Enter'); // no outside pointer click
+    await expect(f.editor).toHaveValue('');await expect(f.panel).toHaveCount(0);
+    await f.released(2);
+    expect(await f.readQueue()).toEqual(queued);
+    await f.trigger.click();await expect(f.panel.getByRole('button',{name:'Check local model',exact:true})).toBeVisible();
+    await expect(f.panel.getByRole('button',{name:'Play recording',exact:true})).toHaveCount(0);
+    expect(f.calls).toEqual(['GET /health','GET /health']);expect(f.outside).toEqual([]);
+  });
+
+  test('synthetic hidden event releases current local playback and cannot restore the clip',async({page})=>{
+    const f=await setupPlaybackLifecycle(page);await f.recordAndPlay(1);
+    // Exercise the app's visibility listener explicitly in this disposable
+    // fixture, without claiming a real OS window hide/minimize operation.
+    await page.evaluate(()=>{
+      const own=Object.getOwnPropertyDescriptor(document,'hidden');
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+      try{document.dispatchEvent(new Event('visibilitychange'));}
+      finally{if(own)Object.defineProperty(document,'hidden',own);else Reflect.deleteProperty(document,'hidden');}
+    });
+    await expect(f.panel).toHaveCount(0);await f.released(1);
+    await f.trigger.click();
+    await expect(f.panel.getByRole('button',{name:'Check local model',exact:true})).toBeVisible();
+    await expect(f.panel.getByRole('button',{name:'Play recording',exact:true})).toHaveCount(0);
+    await expect(f.editor).toHaveValue('Typed first.');
+    expect(await f.readQueue()).toEqual({id:f.id,runnerEnabled:false,tasks:[],userMessages:[]});
+    expect(f.calls).toEqual(['GET /health']);expect(f.outside).toEqual([]);
+  });
+});
+
 test('a redirect cannot forward recorded audio to a different service', async ({ page }) => {
   await syntheticMic(page); let redirected = 0;
   await page.route('http://127.0.0.1:8179/**', route => { redirected++; return route.abort(); });

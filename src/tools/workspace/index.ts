@@ -51,28 +51,48 @@ export function revokeWorkspace(sessionId: string) {
   grant = undefined;
   workspaceChanges.dispatchEvent(new Event('change'));
 }
-export function selectWorkspace(sessionId: string, selection: ArrayLike<File>) {
-  if (!sessionId || !selection.length) throw Error('Select a folder containing a small text file.');
-  if (selection.length > MAX_INPUTS) throw Error('Select a smaller folder (up to 4,096 files).');
+export function selectWorkspace(sessionId: string, selection: ArrayLike<File>, canCommit?:()=>boolean) {
+  // The UI may supply its already-consumed directory-picker lease. Keep
+  // validating it across metadata access, including the final assignment.
+  const assertCurrent=()=>{if(canCommit&&!canCommit())throw Error('The workspace folder selection changed. Choose the folder again.');};
+  assertCurrent();
+  if (!sessionId) throw Error('Select a folder containing a small text file.');
+  const count=selection.length;
+  assertCurrent();
+  if (!count) throw Error('Select a folder containing a small text file.');
+  if (count > MAX_INPUTS) throw Error('Select a smaller folder (up to 4,096 files).');
   const files = new Map<string, File>();
   let label = '';
+  assertCurrent();
   for (const file of Array.from(selection)) {
-    const parts = file.webkitRelativePath.split('/');
+    assertCurrent();
+    const relativePath=file.webkitRelativePath;
+    assertCurrent();
+    const parts = relativePath.split('/');
     const root = parts.shift()!;
     if (!validPart(root)) throw Error('Choose a visible workspace folder with a valid Unicode name and no control or directional formatting characters.');
     if (!parts.length || (label && root !== label)) throw Error('Select one folder with the folder picker.');
     label = root;
     const path = parts.join('/');
-    if (parts.length > 20 || path.length > 512 || !parts.every(validPart) || parts.at(-1) !== file.name ||
-        !textFile.test(file.name) || file.size > MAX_FILE) continue;
+    if (parts.length > 20 || path.length > 512 || !parts.every(validPart)) continue;
+    const name=file.name;
+    assertCurrent();
+    if(parts.at(-1)!==name||!textFile.test(name))continue;
+    const size=file.size;
+    assertCurrent();
+    if(size>MAX_FILE)continue;
     if (files.has(path)) throw Error('Duplicate relative file names in selection.');
     files.set(path, file);
     if (files.size > MAX_FILES) throw Error('Choose a folder with no more than 512 eligible text files.');
   }
   if (!files.size) throw Error('No eligible text files (up to 64 KiB each) in this folder.');
-  grant = { id: crypto.randomUUID(), sessionId, label, files };
+  const selected:Grant={id:crypto.randomUUID(),sessionId,label,files};
+  assertCurrent();
+  grant=selected;
   workspaceChanges.dispatchEvent(new Event('change'));
-  return grant;
+  // Listeners may revoke or replace the global grant synchronously. Return
+  // only the identity this invocation committed, never the newer grant.
+  return selected;
 }
 const boundedOffset = (n: unknown, ceiling: number) => {
   if (n === undefined) return 0;

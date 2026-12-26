@@ -1,3 +1,4 @@
+import {pickWorkspaceFolder} from './workspace-folder-picker';
 import { expect,test } from '@playwright/test';
 import { mkdir,writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,7 +15,7 @@ test('Privacy & Security disconnects the actual current read folder and forgets 
   const folder=info.outputPath('privacy-fixture');
   await mkdir(folder,{recursive:true});await writeFile(join(folder,'note.txt'),'Synthetic private note; do not read.');
   // Use the actual chooser, never grant access to any user's real folder.
-  await page.getByLabel('Select workspace folder').setInputFiles(folder);
+  await pickWorkspaceFolder(page,folder);
   await expect(page.getByRole('button',{name:'Disconnect folder'})).toBeVisible();
   await page.evaluate(async()=>{
     const url='/src/agent-core/security/permissions.ts';
