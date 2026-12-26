@@ -272,6 +272,106 @@ for (const clearMode of ['close','discard'] as const) test(`${clearMode} during 
   await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__windowTest.calls)).toBe(1);
 });
+test('cancel reading retains the exact still, releases OCR resources, and cannot publish an old result into a deliberate retry', async ({ page }) => {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    const trace = { started: 0, terminated: 0, created: [] as string[], revoked: [] as string[],
+      deliver: [] as ((text: string) => void)[] };
+    (window as any).__cancelReadTest = trace;
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (object: Blob | MediaSource) => {
+      const url = create(object);
+      if (object instanceof Blob && ['text/javascript', 'application/octet-stream'].includes(object.type)) trace.created.push(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url: string) => {
+      if (trace.created.includes(url)) trace.revoked.push(url);
+      revoke(url);
+    };
+    window.Worker = class extends NativeWorker {
+      private isOcr = false;
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.isOcr = String(url).includes('windowOcrWorker');
+        if (this.isOcr) trace.started++;
+      }
+      postMessage(data: unknown, options?: StructuredSerializeOptions | Transferable[]) {
+        if (this.isOcr) {
+          trace.deliver.push(text => this.dispatchEvent(new MessageEvent('message', { data: { text, truncated: false } })));
+          return;
+        }
+        if (Array.isArray(options)) super.postMessage(data, options);
+        else super.postMessage(data, options);
+      }
+      terminate() {
+        if (this.isOcr) trace.terminated++;
+        super.terminate();
+      }
+    };
+  });
+  const preview = await open(page, { surface: 'window' });
+  const nonLocal: string[] = [], uploads: string[] = [];
+  const origin = new URL(page.url()).origin;
+  page.on('request', r => {
+    const url = new URL(r.url());
+    if (url.protocol.startsWith('http') && url.origin !== origin) nonLocal.push(url.hostname);
+    if (!['GET', 'HEAD'].includes(r.method())) uploads.push(r.method());
+  });
+  await preview.getByRole('button', { name: 'Choose a window' }).click();
+  const frame = preview.getByRole('img', { name: 'Local snapshot of the chosen window' });
+  await expect(frame).toBeVisible();
+  const original = (await frame.elementHandle())!;
+  await frame.click({ position: { x: 40, y: 45 } });
+  await expect(preview.getByText(/Frame position: 40, 45/)).toBeVisible();
+  const read = preview.getByRole('button', { name: 'Read English text locally' });
+  const cancel = preview.getByRole('button', { name: 'Cancel reading (keep snapshot)' });
+  const recognized = preview.getByLabel('Recognized window text');
+  const workerCounts = () => page.evaluate(() => {
+    const t = (window as any).__cancelReadTest;
+    return [t.started, t.terminated, t.deliver.length, t.created.length, t.revoked.length,
+      t.created.every((url: string) => t.revoked.includes(url))];
+  });
+  const captureCounts = () => page.evaluate(() => [(window as any).__windowTest.calls, (window as any).__windowTest.stopped]);
+  await read.click();
+  await expect.poll(workerCounts).toEqual([1, 0, 1, 3, 0, false]);
+  await cancel.click();
+  await expect(preview.getByRole('status')).toHaveText('Text reading cancelled. Snapshot kept. No new window was requested.');
+  await expect(read).toBeEnabled();
+  await expect(read).toBeFocused();
+  await expect(cancel).toHaveCount(0);
+  await expect(recognized).toHaveCount(0);
+  await expect.poll(workerCounts).toEqual([1, 1, 1, 3, 3, true]);
+  await expect(frame).toBeVisible();
+  await expect(preview.getByText(/Frame position: 40, 45/)).toBeVisible();
+  expect(await original.evaluate(el => {
+    const canvas = el as HTMLCanvasElement;
+    return [canvas.isConnected, canvas.width, canvas.height];
+  })).toEqual([true, 320, 180]);
+  expect(await captureCounts()).toEqual([1, 1]);
+
+  // The retry is a separate explicit local read of the same still, not a
+  // new picker, and a late response from the old worker remains invalid.
+  await read.click();
+  await expect.poll(workerCounts).toEqual([2, 1, 2, 6, 3, false]);
+  await page.evaluate(() => (window as any).__cancelReadTest.deliver[0]('OLD CANCELLED SYNTHETIC OCR'));
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(recognized).toHaveCount(0);
+  await page.evaluate(() => (window as any).__cancelReadTest.deliver[1]('NEW LOCAL SYNTHETIC OCR'));
+  await expect(recognized).toHaveValue('NEW LOCAL SYNTHETIC OCR');
+  await expect.poll(workerCounts).toEqual([2, 2, 2, 6, 6, true]);
+  await expect(preview.getByRole('status')).toHaveText('Text read locally. Nothing was sent to your chat or model.');
+  await expect(preview.getByText(/Frame position: 40, 45/)).toBeVisible();
+  expect(await captureCounts()).toEqual([1, 1]);
+  await preview.getByRole('button', { name: 'Discard snapshot' }).click();
+  await expect(recognized).toHaveCount(0);
+  await expect(frame).toHaveCount(0);
+  await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
+  expect(await original.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([0, 0]);
+  expect(await captureCounts()).toEqual([1, 1]);
+  expect(nonLocal).toEqual([]);
+  expect(uploads).toEqual([]);
+});
+
 test('closing and reopening the panel does not open a second pending system picker', async ({ page }) => {
   const preview = await open(page, { surface: 'window', delay: true });
   const choose = preview.getByRole('button', { name: 'Choose a window' });

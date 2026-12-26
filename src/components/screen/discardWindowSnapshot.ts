@@ -15,6 +15,22 @@ export function isCurrentWindowWork(slot: Slot<AbortController>, controller: Abo
   return slot.current === controller && !controller.signal.aborted;
 }
 
+// Cancel just the in-progress local extraction. The aborted signal prevents
+// any late result from being published, but its slot remains occupied until
+// the old recognition promise finishes worker/object URL cleanup.
+export function cancelWindowTextExtraction(slot: Slot<AbortController>): boolean {
+  const owner = slot.current;
+  if (!owner || owner.signal.aborted) return false;
+  owner.abort();
+  return true;
+}
+
+export function finishWindowTextExtraction(slot: Slot<AbortController>, owner: AbortController): boolean {
+  if (slot.current !== owner) return false;
+  slot.current = null;
+  return true;
+}
+
 export function discardWindowSnapshot<T extends { canvas: Pick<HTMLCanvasElement, 'width' | 'height'> }>(
   { request, extraction, frame, host }: Lifetime<T>,
 ) {

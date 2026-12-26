@@ -261,6 +261,7 @@ const Editor = () => {
   const [presetOpen, setPresetOpen] = useState(false);
   const modalOpen = transferOpen || connectOpen || presetOpen;
   const [removalGeneration, setRemovalGeneration] = useState(0);
+  const transferButton = useRef<HTMLButtonElement>(null);
   const connectButton = useRef<HTMLButtonElement>(null);
   const presetButton = useRef<HTMLButtonElement>(null);
   const [fitAfterLayoutChange, setFitAfterLayoutChange] = useState(false);
@@ -538,7 +539,7 @@ const Editor = () => {
              <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Undo" aria-label="Undo" disabled={running || modalOpen || !past.length} onClick={() => editWhileIdle({ type: 'undo' })}><Undo2 size={16}/></button>
              <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Redo" aria-label="Redo" disabled={running || modalOpen || !future.length} onClick={() => editWhileIdle({ type: 'redo' })}><Redo2 size={16}/></button>
              <div className="w-px h-6 bg-border-subtle mx-1" />
-             <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary text-xs font-semibold disabled:opacity-50"
+             <button ref={transferButton} className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary text-xs font-semibold disabled:opacity-50"
                disabled={running || modalOpen} onClick={() => { if (!activeRun.current && !modalOpen) setTransferOpen(true); }}>Transfer diagram</button>
              <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm disabled:opacity-50" disabled={running || modalOpen || incompatibleDraft} title={incompatibleDraft ? 'Reload a compatible saved version before saving' : undefined} onClick={save}>
                 <Save size={14}/> Save
@@ -745,7 +746,11 @@ const Editor = () => {
        </div>
        {connectOpen && <ConnectionDialog graph={present} onConnect={addManualConnection} onClose={() => setConnectOpen(false)}
          returnFocus={() => connectButton.current?.focus()} />}
-       {transferOpen && <WorkflowTransferDialog graph={present} onImport={graph=>replaceOpenDiagram(graph,'transfer')} onClose={() => setTransferOpen(false)} />}
+       {transferOpen && <WorkflowTransferDialog graph={present} onImport={graph=>replaceOpenDiagram(graph,'transfer')} onClose={() => setTransferOpen(false)}
+         returnFocus={() => {
+           const trigger = transferButton.current;
+           if (trigger?.isConnected && !trigger.disabled) trigger.focus({preventScroll:true});
+         }} />}
        {presetOpen && <WorkflowPresetsDialog graph={present} onLoad={graph=>replaceOpenDiagram(graph,'preset')} onInsert={insertPreset}
          onClose={()=>setPresetOpen(false)} returnFocus={()=>presetButton.current?.focus()} />}
     </div>

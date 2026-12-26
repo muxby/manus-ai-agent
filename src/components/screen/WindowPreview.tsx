@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppWindow } from 'lucide-react';
 import { browserWindowPreviewOffer, framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
-import { discardWindowSnapshot, isCurrentWindowWork } from './discardWindowSnapshot';
+import { cancelWindowTextExtraction, discardWindowSnapshot, finishWindowTextExtraction, isCurrentWindowWork } from './discardWindowSnapshot';
 import type { WindowOcrText } from './windowOcrText';
 import {
   CAPTURE_RESTART_MESSAGE, isWindowsNativePreviewHost, nativePreviewNotice,
@@ -22,6 +22,9 @@ export function WindowPreview() {
   const host = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const readButton = useRef<HTMLButtonElement>(null);
+  const cancelReadButton = useRef<HTMLButtonElement>(null);
+  const restoreReadFocus = useRef(false);
   const request = useRef<AbortController | null>(null);
   const frame = useRef<Frame | null>(null);
   const nativeWindows = isWindowsNativePreviewHost();
@@ -33,6 +36,7 @@ export function WindowPreview() {
   const supported = browserOffer.offered;
 
   const clear = useCallback(() => {
+    restoreReadFocus.current = false;
     discardWindowSnapshot({ request, extraction, frame, host });
   }, []);
   const close = useCallback(() => {
@@ -100,6 +104,17 @@ export function WindowPreview() {
     }
   }
 
+  function cancelRead() {
+    if (!cancelWindowTextExtraction(extraction)) return;
+    setWindowText(null);
+    setStatus('Cancelling local text reading…');
+  }
+  useLayoutEffect(() => {
+    if (reading || !restoreReadFocus.current) return;
+    restoreReadFocus.current = false;
+    readButton.current?.focus({ preventScroll: true });
+  }, [reading]);
+
   async function readText() {
     const currentFrame = frame.current;
     if (!currentFrame || reading || extraction.current) return;
@@ -122,8 +137,14 @@ export function WindowPreview() {
         setStatus(error instanceof WindowOcrError ? error.message : 'Local text extraction could not run in this host.');
       }
     } finally {
-      if (extraction.current === controller) {
-        extraction.current = null;
+      if (finishWindowTextExtraction(extraction, controller)) {
+        if (controller.signal.aborted) {
+          // Close/Discard invalidate the slot before abort, so only the
+          // explicit Cancel reading action can take this keep-snapshot path.
+          restoreReadFocus.current = document.activeElement === cancelReadButton.current;
+          setWindowText(null);
+          setStatus('Text reading cancelled. Snapshot kept. No new window was requested.');
+        }
         setReading(false);
       }
     }
@@ -151,9 +172,13 @@ export function WindowPreview() {
         if (f && event.target === f.canvas) setPoint(framePoint(event.clientX, event.clientY, f.canvas.getBoundingClientRect(), f.width, f.height));
       }}></div>
       {frame.current && <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" className={button} onClick={readText} disabled={reading}>
+        <button type="button" ref={readButton} className={button} onClick={readText} disabled={reading}>
           {reading ? 'Reading text…' : 'Read English text locally'}
         </button>
+        {reading && <button type="button" ref={cancelReadButton} className={button + ' aria-disabled:opacity-50'}
+          onClick={cancelRead} aria-disabled={extraction.current?.signal.aborted || undefined}>
+          {extraction.current?.signal.aborted ? 'Cancelling reading…' : 'Cancel reading (keep snapshot)'}
+        </button>}
         <button type="button" className={button} onClick={discard}>Discard snapshot</button>
       </div>}
       {windowText !== null && <textarea readOnly spellCheck={false} rows={4} value={windowText.text} aria-label="Recognized window text"

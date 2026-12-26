@@ -38,7 +38,8 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { WindowPreview } from '../screen/WindowPreview';
-import { getWorkspace, revokeWorkspace, selectWorkspace } from '../../tools/workspace';
+import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } from '../../tools/workspace';
+import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, isHtmlAttachment, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
@@ -376,7 +377,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [folderFeedback, setFolderFeedback] = useState('');
   const [, refreshFolder] = useState(0);
-  const folder = getWorkspace(currentSessionId);
+  // React to the live grant, including revocation outside this composer.
+  const folder = useSyncExternalStore(subscribeWorkspace,()=>getWorkspace(currentSessionId));
   const outputFolder = getOutputFolder(currentSessionId);
   const desktopOutput = isTauri();
   const [outputNotice, setOutputNotice] = useState('');
@@ -1357,6 +1359,9 @@ ${objective}` +
               {folder && <>
                 <span>{folder.label} · {folder.files.size} eligible text {folder.files.size === 1 ? 'file' : 'files'} · read only</span>
                 <button type="button" className="underline" onClick={forgetFolder}>Disconnect folder</button>
+                {/* Only bounded relative path keys, not File objects or text.
+                    A fresh grant or another session unmounts the local filter. */}
+                <WorkspaceEligibleFiles key={folder.id} paths={[...folder.files.keys()]} />
               </>}
               {folderFeedback && <span role="status">{folderFeedback}</span>}
             </div>
