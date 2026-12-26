@@ -1233,7 +1233,7 @@ ${objective}` +
       />
 
       {activeSessionId && (transcriptEvents.length > 0 || currentSummary) && (
-        <RunTimeline events={transcriptEvents} summary={currentSummary} />
+        <RunTimeline key={activeSessionId} events={transcriptEvents} summary={currentSummary} />
       )}
 
       </div>

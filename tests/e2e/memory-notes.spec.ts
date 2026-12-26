@@ -318,3 +318,53 @@ for (const decision of ['allow','deny'] as const) {
     for(const hidden of ['MEMORY-PRIVATE-FIXTURE',noteTitle,storedId,reference,'**Memory.readNote**'])expect(JSON.stringify(requests[2])).not.toContain(hidden);
   });
 }
+
+
+test.describe('local search result excerpts',()=>{
+  test.use({serviceWorkers:'block'});
+  test('Operations Center shows the actual memory body match without model traffic or storage changes',async({page})=>{
+    const title='T'.repeat(100);
+    const canary='LOCAL-BODY-CANARY';
+    const content=canary+' '+ 'x'.repeat(240);
+    const records=[{id:'memory:search-fixture',source:'memory',title,content,updatedAt:1}];
+    const blocked:string[]=[];
+    await page.route('**/*',route=>{
+      const request=route.request(),target=new URL(request.url()),method=request.method();
+      if(target.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+      blocked.push(method+' '+target.origin+target.pathname);return route.abort();
+    });
+    await page.addInitScript(({provider,records})=>{
+      localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+        onboarding_complete:true,shownTips:['tip1','tip2','tip3'],fallbackProviderIds:[],
+        modelConfig:{provider:'ollama',model:'memory-fixture',baseUrl:provider,maxTokens:256,temperature:0},
+        providerAccessPoints:{ollama:provider},
+      }}));
+      localStorage.setItem('manus-workspace-index',JSON.stringify({version:0,state:{documents:records}}));
+      localStorage.setItem('manus-task-queue-store',JSON.stringify({version:0,state:{runnerEnabled:false,tasks:[]}}));
+    },{provider,records});
+    await page.goto(url);
+    const readIndex=()=>page.evaluate(()=>localStorage.getItem('manus-workspace-index'));
+    const before=await readIndex();
+    expect(JSON.parse(before!).state.documents).toEqual(records);
+    await page.getByRole('button',{name:'Ops',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Operations Center',exact:true})).toBeVisible();
+    const search=page.getByPlaceholder('Search all transcripts and indexed workspace memory...');
+    await search.fill(canary.toLowerCase());
+    const row=page.getByRole('button').filter({has:page.getByText(title,{exact:true})});
+    await expect(row).toHaveCount(1);
+    await expect(row.locator('p')).toBeVisible();
+    await expect(row.locator('p')).toHaveText(content.slice(0,canary.length+120));
+    await row.scrollIntoViewIfNeeded();
+    await expect(row).toBeInViewport();
+    await search.fill('unmatched-fixture');
+    await expect(row).toHaveCount(0);
+    await expect(page.getByText('No matching indexed files, sessions, or memory notes.',{exact:true})).toBeVisible();
+    await search.fill(canary);
+    await expect(row.locator('p')).toHaveText(content.slice(0,canary.length+120));
+    expect(await readIndex()).toBe(before);
+    await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('');
+    await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')!).state.tasks)).toEqual([]);
+    expect(blocked).toEqual([]);
+  });
+});

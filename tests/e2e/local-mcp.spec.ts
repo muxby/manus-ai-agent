@@ -243,3 +243,144 @@ test('MCP discovery blocks legacy and stale same-view selections before subseque
     expect(blocked).toEqual([]);
   } finally {release();fixture.closeAllConnections();await new Promise<void>(resolve=>fixture.close(()=>resolve()));}
 });
+
+test('cancelling the exact local MCP discovery reports cancellation and rejects its late reply until a fresh explicit check', async ({page}) => {
+  const app = new URL(process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000');
+  const recorded: Array<{method:string;attempt:number;credential:boolean}> = [];
+  let attempt = 0, lateHandlerSettled = false;
+  let releaseLate: () => void = () => {}, releaseFresh: () => void = () => {};
+  const late = new Promise<void>(resolve => { releaseLate = resolve; });
+  const fresh = new Promise<void>(resolve => { releaseFresh = resolve; });
+  const fixture = createServer(async (req,res) => {
+    if (req.headers.origin !== app.origin) return res.writeHead(403).end();
+    res.setHeader('Access-Control-Allow-Origin',app.origin);
+    res.setHeader('Access-Control-Allow-Methods','POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers','Content-Type, MCP-Session-Id, MCP-Protocol-Version');
+    res.setHeader('Access-Control-Expose-Headers','MCP-Session-Id');
+    if (req.method === 'OPTIONS') return res.writeHead(204).end();
+    if (req.method !== 'POST' || req.url !== '/mcp') return res.writeHead(405).end();
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const rpc = JSON.parse(raw);
+    const current = rpc.method === 'initialize' ? ++attempt : Number(String(req.headers['mcp-session-id']).replace('cancel-discovery-fixture-',''));
+    recorded.push({method:rpc.method,attempt:current,credential:!!(req.headers.authorization || req.headers.cookie)});
+    const reply = (value:unknown) => res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result:value}));
+    if (rpc.method === 'initialize') {
+      if (current === 2) {
+        await late;
+        lateHandlerSettled = true;
+        // An aborted genuine HTTP request may have closed its response. In
+        // either case release this old handler before the explicit retry.
+        if (res.destroyed) return;
+      } else if (current === 3) {
+        await fresh;
+        if (res.destroyed) return;
+      }
+      res.setHeader('MCP-Session-Id','cancel-discovery-fixture-'+current);
+      return reply({protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cancellation fixture',version:'1'}});
+    }
+    if (![1,2,3].includes(current) || req.headers['mcp-protocol-version'] !== '2025-11-25') return res.writeHead(400).end();
+    if (rpc.method === 'notifications/initialized') return res.writeHead(202).end();
+    if (rpc.method === 'tools/list') return reply({tools:[{
+      name:current===1?'previous_fixture_tool':current===2?'cancelled_fixture_tool':'fresh_fixture_tool',
+      annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
+      inputSchema:{type:'object',properties:{text:{type:'string',maxLength:60}},required:['text'],additionalProperties:false},
+    }]});
+    // In particular, no actual tool call is allowed by this fixture.
+    return res.writeHead(405).end();
+  });
+  await new Promise<void>(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+  const endpoint = 'http://127.0.0.1:'+(fixture.address() as AddressInfo).port+'/mcp';
+  const blocked: string[] = [];
+  await page.route('**/*',route=>{
+    const request=route.request();
+    const target=new URL(request.url());
+    if (target.origin===app.origin && ['GET','HEAD'].includes(request.method()) && !/^\/api(?:\/|$)/.test(target.pathname)) return route.continue();
+    if (target.href===endpoint && ['OPTIONS','POST'].includes(request.method())) return route.continue();
+    blocked.push(request.method()+' '+target.origin);return route.abort();
+  });
+  const localRecords=()=>page.evaluate(()=>({
+    metadata:localStorage.getItem('manus-local-mcp-v1'),
+    drafts:Object.entries(localStorage).filter(([key])=>key.startsWith('manus-composer-draft-v2:')).sort(([a],[b])=>a.localeCompare(b)),
+  }));
+  const sequence=(number:number)=>['initialize','notifications/initialized','tools/list'].map(method=>({method,attempt:number,credential:false}));
+  const held={method:'initialize',attempt:2,credential:false};
+  const retryStarted={method:'initialize',attempt:3,credential:false};
+  const cancelled='Discovery cancelled locally. No current report. Test again to check the endpoint.';
+  try {
+    await page.goto(app.href);
+    await page.getByRole('button',{name:'Skip Setup'}).click();
+    const editor = page.getByPlaceholder('Describe your next objective...');
+    await editor.fill('composer-draft-cancellation-fixture');
+    await expect(editor).toHaveValue('composer-draft-cancellation-fixture');
+    await page.getByRole('button',{name:'Application settings'}).click();
+    await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+    await page.getByRole('button',{name:'Add MCP endpoint'}).click();
+    await page.getByLabel('Server label').fill('Cancellation test');
+    await page.getByLabel('Local MCP endpoint').fill(endpoint);
+    await page.getByRole('button',{name:'Save MCP endpoint'}).click();
+    const before=await localRecords();
+    expect(JSON.parse(before.metadata!)).toEqual([{name:'Cancellation test',endpoint}]);
+    expect(before.drafts.some(([,value])=>value==='composer-draft-cancellation-fixture')).toBe(true);
+    const discover=page.getByRole('button',{name:'Test and discover Cancellation test'});
+    const panel=page.getByRole('group',{name:'Manual local MCP tool'});
+    const prepare=page.getByRole('button',{name:'Prepare manual call',exact:true});
+    await discover.click();
+    await expect(page.getByText('previous_fixture_tool',{exact:true})).toBeVisible();
+    await expect(prepare).toBeEnabled();
+    await prepare.click();
+    await expect(panel).toBeVisible();
+    expect(recorded).toEqual(sequence(1));
+
+    // Refresh drops the old report and manual selection, then genuinely
+    // contacts the server and waits for the second initialize response.
+    await discover.click();
+    await expect.poll(()=>recorded).toEqual([...sequence(1),held]);
+    await expect(page.getByRole('status').filter({hasText:'Checking local endpoint…'})).toBeVisible();
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByText('previous_fixture_tool',{exact:true})).toHaveCount(0);
+    await page.getByRole('button',{name:'Cancel discovery',exact:true}).click();
+    await expect(page.getByRole('status').filter({hasText:cancelled})).toHaveText(cancelled);
+    await expect(discover).toBeEnabled();
+    await expect(page.getByRole('button',{name:'Cancel discovery',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('status').filter({hasText:'Not checked in this view.'})).toHaveCount(0);
+    await expect(prepare).toHaveCount(0);
+    await expect(page.getByText('Inspect schemas',{exact:true})).toHaveCount(0);
+    await expect(panel).toHaveCount(0);
+    expect(recorded).toEqual([...sequence(1),held]);
+    expect(await localRecords()).toEqual(before);
+
+    // A fresh explicit action alone can replace the cancellation status.
+    // Hold its initialize while releasing the retired attempt, so even a
+    // delayed old handler cannot publish a report or clear the newer lease.
+    await discover.click();
+    await expect.poll(()=>recorded).toEqual([...sequence(1),held,retryStarted]);
+    await expect(page.getByRole('status').filter({hasText:'Checking local endpoint…'})).toBeVisible();
+    releaseLate();
+    await expect.poll(()=>lateHandlerSettled).toBe(true);
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    await expect(page.getByRole('status').filter({hasText:'Checking local endpoint…'})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Cancel discovery',exact:true})).toBeVisible();
+    await expect(discover).toBeDisabled();
+    await expect(page.getByText('cancelled_fixture_tool',{exact:true})).toHaveCount(0);
+    await expect(prepare).toHaveCount(0);
+    expect(recorded).toEqual([...sequence(1),held,retryStarted]);
+    expect(await localRecords()).toEqual(before);
+    releaseFresh();
+    // Completed retry provides a request barrier for the old delayed reply.
+    await expect(page.getByText('fresh_fixture_tool',{exact:true})).toBeVisible();
+    await expect(page.getByRole('status').filter({hasText:'Discovery succeeded:'})).toHaveText('Discovery succeeded: 1 tool(s) shown.');
+    await expect(page.getByText(cancelled,{exact:true})).toHaveCount(0);
+    await expect(page.getByText('previous_fixture_tool',{exact:true})).toHaveCount(0);
+    await expect(page.getByText('cancelled_fixture_tool',{exact:true})).toHaveCount(0);
+    await expect(prepare).toBeEnabled();
+    await expect(panel).toHaveCount(0);
+    expect(recorded).toEqual([...sequence(1),held,...sequence(3)]);
+    expect(await localRecords()).toEqual(before);
+    await page.getByRole('button',{name:'Back to workspace'}).click();
+    await expect(editor).toHaveValue('composer-draft-cancellation-fixture');
+    expect(blocked).toEqual([]);
+  } finally {
+    releaseLate();releaseFresh();fixture.closeAllConnections();
+    await new Promise<void>(resolve=>fixture.close(()=>resolve()));
+  }
+});

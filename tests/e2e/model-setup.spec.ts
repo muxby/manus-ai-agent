@@ -521,3 +521,104 @@ test('a saved bare Ollama alias stays enabled only for an eligible equivalent li
   await expect(available).toBeVisible();await expect(selectedOption).toBeEnabled();await expect(primaryOption).toBeEnabled();
   await confirmSelection();expect(calls).toEqual(Array(5).fill('GET '+endpoint+'/api/tags'));
 });
+
+
+test('settings scan settlement restores only its disappearing Cancel focus',async({page})=>{
+  test.setTimeout(60_000);
+  const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(app).origin;
+  const endpoint='http://127.0.0.1:12127';
+  const calls:string[]=[];
+  let models:Array<{name:string}>=[];
+  await page.route('**/*',route=>{
+    const req=route.request(),url=new URL(req.url()),method=req.method();
+    if(url.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(url.pathname))return route.continue();
+    calls.push(method+' '+url.href);
+    if(method==='GET'&&url.href===endpoint+'/api/tags')return route.fulfill({json:{models}});
+    return route.abort();
+  });
+  await page.addInitScript(endpoint=>{
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[],
+      modelConfig:{provider:'anthropic',model:'claude-3-5-sonnet-20241022',baseUrl:'https://api.anthropic.com',maxTokens:256,temperature:0},
+      providerAccessPoints:{ollama:endpoint,anthropic:'https://api.anthropic.com'},fallbackProviderIds:[]}}));
+    // Hold only the response to an explicitly triggered synthetic scan.
+    // Deliberately deliver its bytes after abort as well, so late settlement
+    // must not revive the removed focus lease. No real server/model is used.
+    const original=window.fetch.bind(window);
+    const fixture={holdNext:false,held:false,delivered:0,signal:undefined as AbortSignal|undefined,release:undefined as (()=>void)|undefined};
+    Object.defineProperty(window,'__settingsScanFocusFixture',{value:fixture});
+    window.fetch=async(input,init)=>{
+      const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.href);
+      if(url.href!==endpoint+'/api/tags'||!fixture.holdNext)return original(input,init);
+      fixture.holdNext=false;fixture.signal=init?.signal??undefined;
+      const response=await original(input,init);
+      const heldResponse=new Response(await response.arrayBuffer(),{status:response.status,headers:response.headers});
+      return await new Promise<Response>(resolve=>{
+        fixture.held=true;fixture.release=()=>{
+          fixture.held=false;fixture.delivered++;fixture.release=undefined;resolve(heldResponse);
+        };
+      });
+    };
+  },endpoint);
+  const observed=()=>page.evaluate(()=>{
+    const f=Reflect.get(window,'__settingsScanFocusFixture');
+    return {held:f.held,aborted:f.signal?.aborted??false,delivered:f.delivered};
+  });
+  const hold=()=>page.evaluate(()=>{Reflect.get(window,'__settingsScanFocusFixture').holdNext=true;});
+  const release=()=>page.evaluate(()=>Reflect.get(window,'__settingsScanFocusFixture')?.release?.());
+  const stored=()=>page.evaluate(()=>{
+    const state=JSON.parse(localStorage.getItem('ai-agent-settings')!).state;
+    return {modelConfig:state.modelConfig,providerAccessPoints:state.providerAccessPoints,fallbackProviderIds:state.fallbackProviderIds};
+  });
+  const frameBarrier=()=>page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  const expectedCalls=(count:number)=>Array(count).fill('GET '+endpoint+'/api/tags');
+  try{
+    await page.goto(app);await page.getByRole('button',{name:'Application settings',exact:true}).click();
+    await page.getByRole('button',{name:'AI Models',exact:true}).click();
+    const find=page.getByRole('button',{name:'Find Ollama models',exact:true});
+    const cancel=page.getByRole('button',{name:'Cancel scan',exact:true});
+    const help=page.getByText('Ollama setup and Windows troubleshooting',{exact:true});
+    const before=await stored();expect(calls).toEqual([]);
+    const startScan=async(index:number,returned:Array<{name:string}>)=>{
+      models=returned;await hold();await find.press('Enter');
+      await expect(cancel).toBeVisible();await expect.poll(observed).toEqual({held:true,aborted:false,delivered:index-1});
+      expect(calls).toEqual(expectedCalls(index));
+    };
+    const keyboardFocusCancel=async()=>{
+      // When a scan is pending the Find control is disabled and the local
+      // picker is empty for this cloud-primary setup. Shift+Tab from the
+      // stable help summary goes to Cancel without invoking it.
+      await help.focus();await page.keyboard.press('Shift+Tab');await expect(cancel).toBeFocused();
+    };
+    await startScan(1,[{name:'first-focus-fixture'}]);
+    await keyboardFocusCancel();await release();
+    await expect(page.getByRole('status').filter({hasText:'Found 1 model tag(s)'})).toBeVisible();
+    await expect(cancel).toHaveCount(0);await expect(find).toBeFocused();
+    expect(calls).toEqual(expectedCalls(1));expect(await stored()).toEqual(before);
+
+    // Natural empty settlement must not steal focus from the help control.
+    await startScan(2,[]);await keyboardFocusCancel();await page.keyboard.press('Tab');await expect(help).toBeFocused();await release();
+    await expect(page.getByRole('status').filter({hasText:'no eligible model tags were listed'})).toBeVisible();
+    await expect(cancel).toHaveCount(0);await expect(help).toBeFocused();
+    expect(calls).toEqual(expectedCalls(2));expect(await stored()).toEqual(before);
+
+    // Explicit keyboard cancellation returns focus to Find. Its retired
+    // response cannot steal focus again when delivered after abort.
+    await startScan(3,[{name:'retired-focus-fixture'}]);await keyboardFocusCancel();await cancel.press('Enter');
+    await expect(page.getByRole('status').filter({hasText:'Scan cancelled. No new model list was verified.'})).toBeVisible();
+    await expect(cancel).toHaveCount(0);await expect(find).toBeFocused();
+    expect(await observed()).toEqual({held:true,aborted:true,delivered:2});
+    await help.focus();await release();await expect.poll(observed).toEqual({held:false,aborted:true,delivered:3});await frameBarrier();
+    await expect(help).toBeFocused();await expect(page.getByRole('combobox',{name:'Choose a local Ollama model'})).toHaveCount(0);
+    expect(calls).toEqual(expectedCalls(3));expect(await stored()).toEqual(before);
+
+    // Leaving the Settings category revokes the exact in-flight scan and
+    // removes its controls. Late delivery must not focus the hidden row.
+    await startScan(4,[{name:'unmounted-focus-fixture'}]);await keyboardFocusCancel();
+    await page.getByRole('button',{name:'General',exact:true}).click();
+    const heading=page.getByRole('heading',{name:'General',exact:true});await expect(heading).toBeFocused();
+    await expect(cancel).toHaveCount(0);await expect.poll(observed).toEqual({held:true,aborted:true,delivered:3});
+    await release();await expect.poll(observed).toEqual({held:false,aborted:true,delivered:4});await frameBarrier();
+    await expect(heading).toBeFocused();await expect(find).toHaveCount(0);
+    expect(calls).toEqual(expectedCalls(4));expect(await stored()).toEqual(before);
+  }finally{await release();}
+});
