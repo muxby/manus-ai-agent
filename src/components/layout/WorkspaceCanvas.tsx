@@ -44,6 +44,7 @@ import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFold
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, isHtmlAttachment, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
+import { exactAttachmentDraftRequest } from '../../lib/exactAttachmentDraft';
 import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
 import { encodeQueuedRun } from '../../agent-core/sessionHistory';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -873,6 +874,26 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
   const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask);
+  // The helper is an explicit editable draft action, never a file read,
+  // task submission, approval, or transfer. Preserve even whitespace drafts.
+  const exactDraftRequest = draftScope.owner===currentSessionId && !textOnlyTask
+    ? exactAttachmentDraftRequest(attachedFiles, scopedDraft, modelConfig.provider, !!selectedNote, selectedMode.label)
+    : undefined;
+  const draftExactAttachment = (button: HTMLButtonElement) => {
+    if(!exactDraftRequest || !button.isConnected || draftScope.owner!==currentSessionId
+      || useAgentStore.getState().currentSessionId!==currentSessionId
+      || !composerDrafts.isCurrent(draftScope) || composerDrafts.snapshot(draftScope)!==scopedDraft) return;
+    if(exactAttachmentDraftRequest(attachedFiles, scopedDraft, useSettingsStore.getState().modelConfig.provider,
+      !!noteDraftRef.current || !!noteSelectRef.current?.value, selectedMode.label)!==exactDraftRequest) return;
+    // Compare the stored empty draft too, so a newer saved draft or failed
+    // storage write cannot erase the user's words. No File capability is used.
+    const result = composerDrafts.appendReviewed(draftScope, scopedDraft, exactDraftRequest, new AbortController().signal);
+    if(result==='applied') requestAnimationFrame(()=>focusComposer(draftScope));
+    else if(composerDrafts.isCurrent(draftScope) && useAgentStore.getState().currentSessionId===currentSessionId) {
+      setAttachmentDraft(previous=>previous.owner===currentSessionId
+        ? {...previous, notice:'The draft changed or could not be saved. No exact-text request was inserted.'} : previous);
+    }
+  };
   const currentBrief = !objective ? '' : textOnlyTask
     ? `Text-only request (tools disabled)
 User objective:
@@ -1393,6 +1414,13 @@ ${objective}` +
                     (attachedFiles.some(isHtmlAttachment) ? 'HTML fragments require local extraction and a separate exact-text transfer approval. ' : '') +
                     'Each read requires approval for the configured loopback Ollama recipient. ' + LOOPBACK_READ_DISCLOSURE)}
                 </span>
+                {exactDraftRequest && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button type="button" className="rounded-lg border border-border-subtle bg-bg-primary/70 px-2.5 py-1 text-xs text-text-secondary transition-colors hover:text-text-primary"
+                      onClick={event=>draftExactAttachment(event.currentTarget)}>Draft exact-text request</button>
+                    <span className="text-xs text-text-tertiary">Only fills the empty draft. Send and read approvals are separate.</span>
+                  </div>
+                )}
                 {attachedFiles.map((file, index) => (
                   <button
                     key={`${file.name}-${index}`}
