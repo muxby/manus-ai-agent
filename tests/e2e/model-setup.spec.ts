@@ -3,17 +3,20 @@ import { expect, test } from '@playwright/test';
 test('AI Models checks configuration offline and only discovers local models on request', async ({ page }) => {
   const appUrl = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
   let discoveryCalls = 0;
+  let unexpectedCalls = 0;
   const providerCalls: string[] = [];
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
-    if (url.origin === new URL(appUrl).origin) return route.continue();
-    if (url.href === 'http://localhost:11434/api/tags') {
+    const method=route.request().method();
+    if (url.origin === new URL(appUrl).origin && ['GET','HEAD'].includes(method) && !/^\/api(?:\/|$)/.test(url.pathname)) return route.continue();
+    if (url.href === 'http://localhost:11434/api/tags' && method==='GET') {
       discoveryCalls += 1;
       return route.fulfill({ json: { models: [{ name: 'test-local' }] } });
     }
     if (['api.openai.com', 'api.anthropic.com', 'generativelanguage.googleapis.com'].includes(url.hostname)) {
       providerCalls.push(url.hostname);
     }
+    unexpectedCalls += 1;
     return route.abort();
   });
   await page.addInitScript(() => localStorage.setItem('ai-agent-settings', JSON.stringify({
@@ -27,6 +30,33 @@ test('AI Models checks configuration offline and only discovers local models on 
   await page.goto(appUrl);
   await page.getByRole('button', { name: /^settings/i }).click();
   await page.getByRole('button', { name: /AI Models/i }).click();
+  const primary=page.getByRole('combobox',{name:'Primary reasoning model'});
+  const notice=page.getByText('Model choice only. The default agent uses text chat and its own approved tool flow, not provider-native vision or function calling. Context limits, provider availability, and account/model access have not been verified.',{exact:true});
+  const expectCloudNotice=async()=>{
+    await expect(notice).toBeVisible();
+    await expect(primary).toHaveAttribute('aria-describedby','primary-model-choice-notice');
+    for(const badge of ['Vision','Function Calling','Extended Context']) {
+      await expect(page.getByText(badge,{exact:true})).toHaveCount(0);
+    }
+    await expect(page.getByText(/^ctx:/)).toHaveCount(0);
+  };
+  await expect(primary).toHaveValue('claude-3-5-sonnet-20241022');
+  expect(await primary.locator('optgroup option').evaluateAll(options=>options.map(option=>(option as HTMLOptionElement).value)))
+    .toEqual(['claude-3-5-sonnet-20241022','claude-3-opus','gpt-4o','gpt-4-turbo','gemini-1.5-pro']);
+  await expectCloudNotice();
+  for(const [model,provider] of [
+    ['gpt-4o','openai'],['gemini-1.5-pro','google'],['claude-3-5-sonnet-20241022','anthropic'],
+  ]) {
+    await primary.selectOption(model);
+    await expect(primary).toHaveValue(model);
+    await expectCloudNotice();
+    const settings=await page.evaluate(()=>JSON.parse(localStorage.getItem('ai-agent-settings')!).state);
+    expect(settings.modelConfig).toMatchObject({provider,model});
+    expect(settings.providerAccessPoints).toEqual({anthropic:'https://old.invalid'});
+    expect(settings.fallbackProviderIds).toEqual([]);
+  }
+  expect(discoveryCalls).toBe(0);
+  expect(unexpectedCalls).toBe(0);
   const check = page.getByRole('button', { name: 'Check local configuration' });
   await check.click();
   await expect(page.getByRole('status').filter({hasText:'Saved cloud API keys can only be used at the official provider access point.'})).toBeVisible();
@@ -37,8 +67,11 @@ test('AI Models checks configuration offline and only discovers local models on 
   await expect(page.getByText('Saved cloud API keys can only be used at the official provider access point.',{exact:false})).toHaveCount(0);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('ai-agent-settings')!).state.modelConfig.baseUrl)).toBeUndefined();
   await expect(page.getByRole('status').filter({hasText:'Ollama is reachable and lists model tag test-local.'})).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await expect(primary).not.toHaveAttribute('aria-describedby','primary-model-choice-notice');
   expect(discoveryCalls).toBe(2);
   expect(providerCalls).toEqual([]);
+  expect(unexpectedCalls).toBe(0);
 });
 
 test('local setup surfaces connection errors and Manage Endpoints preserves a custom local access point', async ({ page }) => {

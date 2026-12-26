@@ -1,6 +1,11 @@
 import { resolveCloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint';
 import type { CredentialActivity, KeyPresence } from '../../store/useSettingsStore';
 
+// The model menu is a saved preference, not a capability or service probe.
+export function modelChoiceNotice(provider:string):string|undefined {
+  return provider==='ollama'?undefined:'Model choice only. The default agent uses text chat and its own approved tool flow, not provider-native vision or function calling. Context limits, provider availability, and account/model access have not been verified.';
+}
+
 export interface ModelSetupEndpoint {
   bound?:unknown;
   legacy?:unknown;

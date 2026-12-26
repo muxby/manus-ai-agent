@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import { checkModelSetup } from '../../src/components/settings/checkModelSetup';
+import { checkModelSetup, modelChoiceNotice } from '../../src/components/settings/checkModelSetup';
 import { resolveCloudCredentialEndpoint } from '../../src/providers/cloudCredentialEndpoint';
+
+describe('model selection disclosure', () => {
+  it.each(['anthropic','openai','google','saved-unsupported-provider'])('does not infer capability from a cloud or saved provider (%s)', provider => {
+    expect(modelChoiceNotice(provider)).toBe('Model choice only. The default agent uses text chat and its own approved tool flow, not provider-native vision or function calling. Context limits, provider availability, and account/model access have not been verified.');
+  });
+  it('leaves the existing Ollama catalog and selected-tag status separate', () => {
+    expect(modelChoiceNotice('ollama')).toBeUndefined();
+  });
+});
 
 describe('offline primary model configuration checks', () => {
   it('distinguishes a stored key from access to a model or a working connection', async () => {

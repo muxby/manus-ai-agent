@@ -4,6 +4,7 @@ import { browserWindowPreviewOffer, framePoint, PreviewError, takeWindowPreview 
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
 import { cancelWindowTextExtraction, discardWindowSnapshot, finishWindowTextExtraction, isCurrentWindowWork } from './discardWindowSnapshot';
 import type { WindowOcrText } from './windowOcrText';
+import { claimNativePreviewStatus, finishNativePreviewStatus, type NativePreviewStatusLease } from './nativePreviewStatusLease';
 import { useAgentStore } from '../../store/useAgentStore';
 import {
   CAPTURE_RESTART_MESSAGE, isWindowsNativePreviewHost, nativePreviewNotice,
@@ -12,12 +13,22 @@ import {
 
 type Frame = Awaited<ReturnType<typeof takeWindowPreview>>;
 type ReadFocusRestore = { review: symbol; frame: Frame; dialog: HTMLDialogElement; button: HTMLButtonElement };
+type NativeStatusFocusRestore = { lease: NativePreviewStatusLease; dialog: HTMLDialogElement; button: HTMLButtonElement };
+function statusScope(review: symbol | null) {
+  const state = useAgentStore.getState();
+  return { review, sessionId: state.currentSessionId, workspace: state.view === 'workspace' };
+}
 export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | null }) {
   const [opened, setOpened] = useState<symbol | null>(null);
   // The ref covers opening as well as the committed dialog. An ABA store
   // transition must retire the local review even before React renders it.
   const previewActive = useRef<symbol | null>(null);
   const [nativeState, setNativeState] = useState<NativePreviewState>('checking');
+  const liveNativeState = useRef<NativePreviewState>('checking');
+  const [retryingNativeStatus, setRetryingNativeStatus] = useState(false);
+  const nativeStatusAttempt = useRef<NativePreviewStatusLease | null>(null);
+  const retryNativeStatusButton = useRef<HTMLButtonElement>(null);
+  const restoreNativeStatusFocus = useRef<NativeStatusFocusRestore | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [reading, setReading] = useState(false);
@@ -46,6 +57,9 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   }, []);
   const close = useCallback(() => {
     previewActive.current = null;
+    nativeStatusAttempt.current = null;
+    restoreNativeStatusFocus.current = null;
+    setRetryingNativeStatus(false);
     clear();
     dialog.current?.close();
     setPoint(null); setStatus(''); setBusy(false); setOpened(null);
@@ -66,7 +80,10 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     const off = useAgentStore.subscribe((next, previous) => {
       if (previewActive.current && (next.view !== previous.view || next.currentSessionId !== previous.currentSessionId)) close();
     });
-    return () => { off(); previewActive.current = null; clear(); };
+    return () => {
+      off(); previewActive.current = null; nativeStatusAttempt.current = null;
+      restoreNativeStatusFocus.current = null; clear();
+    };
   }, [close, clear]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) close(); };
@@ -78,21 +95,52 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     };
   }, [close]);
   useEffect(() => { if (opened && previewActive.current === opened) dialog.current?.showModal(); }, [opened]);
+  // Only the existing read-only latch query. A manual recheck never opens
+  // either picker, and it cannot clear a restart-required/unavailable latch.
+  const checkNativeStatus = useCallback(async (review: symbol, sessionId: string | null, retry: boolean) => {
+    if (liveNativeState.current !== (retry ? 'active' : 'checking')) return;
+    const lease = claimNativePreviewStatus(nativeStatusAttempt, review, sessionId, retry, statusScope(previewActive.current));
+    if (!lease) return;
+    if (retry) setRetryingNativeStatus(true);
+    const state = await readNativeWindowPreviewState();
+    if (!finishNativePreviewStatus(nativeStatusAttempt, lease, statusScope(previewActive.current))) return;
+    const button = retryNativeStatusButton.current;
+    const currentDialog = dialog.current;
+    restoreNativeStatusFocus.current = retry && state !== 'active' && currentDialog?.open && button &&
+      currentDialog.contains(button) && document.activeElement === button
+      ? { lease, dialog: currentDialog, button } : null;
+    // Update the live gate before React commits, so a stale active button
+    // cannot start another check after the ready/blocked response.
+    liveNativeState.current = state;
+    setNativeState(state);
+    setRetryingNativeStatus(false);
+  }, []);
   useEffect(() => {
-    if (!opened || previewActive.current !== opened || !nativeWindows) return;
-    let current = true;
-    void readNativeWindowPreviewState().then(state => {
-      if (current && previewActive.current === opened) setNativeState(state);
-    });
-    return () => { current = false; };
-  }, [opened, nativeWindows]);
+    if (opened && nativeWindows) void checkNativeStatus(opened, ownerSessionId, false);
+  }, [opened, nativeWindows, ownerSessionId, checkNativeStatus]);
+  useLayoutEffect(() => {
+    if (retryingNativeStatus) return;
+    const pending = restoreNativeStatusFocus.current;
+    restoreNativeStatusFocus.current = null;
+    const scope = statusScope(previewActive.current);
+    if (!pending || !scope.workspace || scope.review !== pending.lease.review || scope.sessionId !== pending.lease.sessionId ||
+      dialog.current !== pending.dialog || !pending.dialog.open) return;
+    const focused = document.activeElement;
+    if (focused !== pending.button && focused !== pending.dialog &&
+      focused !== document.body && focused !== document.documentElement) return;
+    // The retry button has disappeared. Return to a stable local control,
+    // not a capture button or the OS picker, without stealing other focus.
+    const target = closeButton.current;
+    if (target && pending.dialog.contains(target)) target.focus({ preventScroll: true });
+  }, [nativeState, retryingNativeStatus]);
 
   function openPreview() {
     const current = useAgentStore.getState();
     if (current.view !== 'workspace' || current.currentSessionId !== ownerSessionId || previewActive.current) return;
     const review = Symbol();
     previewActive.current = review;
-    setNativeState('checking'); setOpened(review);
+    liveNativeState.current = 'checking';
+    setNativeState('checking'); setRetryingNativeStatus(false); setOpened(review);
   }
 
   async function capture(native = false) {
@@ -114,6 +162,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     } catch (err) {
       if (isCurrentWindowWork(request, controller)) {
         if (native && err instanceof PreviewError && err.message === CAPTURE_RESTART_MESSAGE) {
+          liveNativeState.current = 'restart-required';
           setNativeState('restart-required');
         }
         const denied = err instanceof DOMException && ['NotAllowedError', 'AbortError'].includes(err.name);
@@ -204,7 +253,12 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
           aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>{browserOffer.label}</button>}
       </div>
       {browserOffer.notice && <p id="window-preview-picker-note" className="mt-2 text-sm text-text-secondary">{browserOffer.notice}</p>}
-      <p role="status" className="my-2 text-sm text-text-secondary">{blocked ? nativePreviewNotice(nativeState) : status}</p>
+      <p role="status" id="window-preview-status" className="my-2 text-sm text-text-secondary">{blocked ? nativePreviewNotice(retryingNativeStatus ? 'checking' : nativeState) : status}</p>
+      {nativeWindows && nativeState === 'active' && <button type="button" ref={retryNativeStatusButton}
+        className={button + ' aria-disabled:opacity-50'} aria-disabled={retryingNativeStatus || undefined}
+        aria-describedby="window-preview-status" onClick={() => {
+          if (opened && dialog.current?.open) void checkNativeStatus(opened, ownerSessionId, true);
+        }}>{retryingNativeStatus ? 'Checking capture status…' : 'Check capture status again'}</button>}
       <div className="w-fit max-w-full" ref={host} onClick={event => {
         const f = frame.current;
         if (f && event.target === f.canvas) setPoint(framePoint(event.clientX, event.clientY, f.canvas.getBoundingClientRect(), f.width, f.height));

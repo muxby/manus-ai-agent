@@ -17,6 +17,7 @@ import { WorkflowPresetsDialog } from './WorkflowPresetsDialog';
 import { WorkflowRunPreflight } from './WorkflowRunPreflight';
 import { WorkflowFinalTextResult } from './WorkflowFinalTextResult';
 import { clearStalePointerError, type WorkflowEditorError } from './workflowEditorStatus';
+import { workflowPasteExceedsLimit } from './workflowPasteGuard';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
 import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus, Filter, Eye } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -257,6 +258,13 @@ const Editor = () => {
   const rejectedDraft = observedDraft.kind === 'unreadable';
   const incompatibleDraft = observedDraft.kind === 'incompatible';
   const [textInput, setTextInput] = useState('');
+  const [pasteBlocked, setPasteBlocked] = useState(false);
+  const pasteBlockedRef = useRef(false);
+  const workflowInput = useRef<HTMLTextAreaElement>(null);
+  const setPasteGuard = (blocked: boolean) => {
+    pasteBlockedRef.current = blocked;
+    setPasteBlocked(blocked);
+  };
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
@@ -320,7 +328,7 @@ const Editor = () => {
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
   const operationPlan = useMemo(() => previewTextWorkflow(present), [present]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
-  const canRun = !running && !modalOpen && !graphProblem && Boolean(textInput.trim());
+  const canRun = !running && !modalOpen && !graphProblem && !pasteBlocked && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
   const status = clearStalePointerError(editorError, serialized).message || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
 
@@ -468,13 +476,14 @@ const Editor = () => {
     setDraftConflict(false);
     setError('');
     setTextInput('');
+    setPasteGuard(false);
     setLastRun(null);
     setProgress(null);
     setFitAfterLayoutChange(true);
   };
 
   const run = async () => {
-    if (activeRun.current || modalOpen || !canRun) return;
+    if (activeRun.current || modalOpen || pasteBlockedRef.current || !canRun) return;
     setLastRun(null);
     setStopping(false);
     stopRequested.current = null;
@@ -506,6 +515,7 @@ const Editor = () => {
     dispatch({ type: 'replace', graph });
     setRemovalGeneration(value => value + 1);
     setTextInput('');
+    setPasteGuard(false);
     setLastRun(null);
     setProgress(null);
     setError('');
@@ -635,7 +645,8 @@ const Editor = () => {
                      className="mb-1 rounded border border-border-subtle bg-bg-primary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50">Workflow presets</button>
                    <RemovalControl key={removalGeneration} graph={present} diagram={serialized} disabled={running || modalOpen} onRemove={removeManualItem} />
                    <WorkflowRunPreflight problem={graphProblem} running={running} modalOpen={modalOpen}
-                     hasInput={Boolean(textInput.trim())} plan={operationPlan} showOrdinaryPlan={!subflowNodes.length} maxSteps={MAX_WORKFLOW_STEPS} />
+                     hasInput={Boolean(textInput.trim())} inputProblem={pasteBlocked ? 'Resolve the refused paste before running.' : undefined}
+                     plan={operationPlan} showOrdinaryPlan={!subflowNodes.length} maxSteps={MAX_WORKFLOW_STEPS} />
                    <details className="text-[10px] text-text-tertiary">
                      <summary className="cursor-pointer">Line cleanup steps</summary>
                      <p>Trim nonblank lines trims each line and removes blank lines. Remove duplicate lines keeps the first exact occurrence in original order; case and spaces matter. Both use LF line breaks.</p>
@@ -708,13 +719,41 @@ const Editor = () => {
                    <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>
                    <textarea
                      id="workflow-run-text"
+                     ref={workflowInput}
                      className="nodrag nowheel min-h-16 w-full resize-y rounded border border-border-subtle bg-bg-primary p-2"
                      value={textInput}
                      placeholder="Enter text for this run"
                      maxLength={MAX_WORKFLOW_INPUT}
-                     onChange={event => { if (!activeRun.current && !modalOpen) { setTextInput(event.target.value); setLastRun(null); } }}
+                     aria-describedby={pasteBlocked ? 'workflow-paste-notice' : undefined}
+                     onPaste={event => {
+                       if (activeRun.current || modalOpen) { event.preventDefault(); return; }
+                       const input = event.currentTarget;
+                       const text = event.clipboardData.getData('text/plain');
+                       if (workflowPasteExceedsLimit(input.value.length, input.selectionStart, input.selectionEnd, text, MAX_WORKFLOW_INPUT)) {
+                         event.preventDefault();
+                         setPasteGuard(true);
+                       }
+                     }}
+                     onChange={event => {
+                       if (!activeRun.current && !modalOpen) {
+                         const next = event.target.value;
+                         if (next !== textInput && next.length <= MAX_WORKFLOW_INPUT) setPasteGuard(false);
+                         setTextInput(next);
+                         setLastRun(null);
+                       }
+                     }}
                      disabled={running || modalOpen}
                    />
+                   {pasteBlocked && <div className="space-y-1 rounded border border-border-subtle p-2 text-[10px]">
+                     <p id="workflow-paste-notice" role="status" className="text-amber-300">Paste exceeds {MAX_WORKFLOW_INPUT.toLocaleString('en-US')} characters. Nothing was inserted. Edit the input or keep the existing text before running.</p>
+                     <button type="button" disabled={running || modalOpen}
+                       className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
+                       onClick={() => {
+                         if (activeRun.current || modalOpen) return;
+                         setPasteGuard(false);
+                         workflowInput.current?.focus({ preventScroll: true });
+                       }}>Keep existing text</button>
+                   </div>}
                    <p role="status" className="break-words text-[10px]">
                      {stopping ? 'Stopping workflow…' : running ? (progress ? `${progress.expanded ? (progress.conditional ? 'Planned operation' : 'Operation') : progress.conditional ? 'Graph step' : 'Step'} ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.${progress.conditional ? ' Unselected branch steps are skipped.' : ''}` : 'Preparing workflow…') :
                        result?.status === 'done' ? `Word count: ${result.words}` :

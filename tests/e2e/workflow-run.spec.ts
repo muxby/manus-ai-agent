@@ -89,6 +89,98 @@ test('a manual local workflow counts real words only after its scoped approval',
   await expect(page.getByText('Word count: 3')).toHaveCount(0);
 });
 
+test('oversized explicit workflow paste preserves the existing input and requires resolution before running', async ({ page }) => {
+  const blocked: string[] = [];
+  const appOrigin = new URL(url).origin;
+  await page.route('**/*', route => {
+    const request=route.request(), target=new URL(request.url());
+    if (target.origin===appOrigin && ['GET','HEAD'].includes(request.method()) && !/^\/api(?:\/|$)/.test(target.pathname)) return route.continue();
+    blocked.push(request.method()+' '+target.origin);return route.abort();
+  });
+  await page.goto(url);
+  await page.getByRole('button',{name:/skip setup/i}).click();
+  const open=()=>page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await open();
+  const input=page.getByLabel('Input text',{exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const approval=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const notice=page.locator('#workflow-paste-notice');
+  const keep=page.getByRole('button',{name:'Keep existing text',exact:true});
+  const before=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'));
+  const original='keep these words';
+  await input.fill(original);
+  await run.click();
+  await expect(approval).toBeVisible();
+  await approval.getByRole('button',{name:/^Allow once/}).click();
+  await expect(page.getByText('Word count: 3',{exact:true})).toBeVisible();
+  await expect(approval).toHaveCount(0);
+
+  // A synthetic DOM ClipboardEvent exercises the actual textarea handler
+  // without accessing the OS clipboard or claiming default browser insertion.
+  const paste=async(text:string,start:number,end:number)=>input.evaluate((element,{text,start,end})=>{
+    const textarea=element as HTMLTextAreaElement;
+    textarea.setSelectionRange(start,end);
+    const data=new DataTransfer();data.setData('text/plain',text);
+    const event=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data});
+    const allowed=textarea.dispatchEvent(event);
+    return {allowed,prevented:event.defaultPrevented,value:textarea.value};
+  },{text,start,end});
+  const available=8192-(original.length-4);
+  expect(await paste('x'.repeat(available+1),0,4)).toEqual({allowed:false,prevented:true,value:original});
+  await expect(input).toHaveValue(original);
+  await expect(notice).toContainText('Paste exceeds 8,192 characters. Nothing was inserted.');
+  await expect(input).toHaveAttribute('aria-describedby','workflow-paste-notice');
+  await expect(page.getByText('Resolve the refused paste before running.',{exact:true})).toBeVisible();
+  await expect(run).toBeDisabled();
+  await expect(approval).toHaveCount(0);
+  await expect(page.getByText('Word count: 3',{exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBe(before);
+
+  // This fits the normalized textarea capacity exactly when replacing four
+  // code units. The synthetic allowed event inserts nothing; it must not
+  // silently acknowledge the earlier refusal absent an actual valid edit.
+  expect(await paste('x'.repeat(available-1)+'\r\n',0,4)).toEqual({allowed:true,prevented:false,value:original});
+  await expect(notice).toBeVisible();
+  await expect(run).toBeDisabled();
+  await expect(input).toHaveValue(original);
+  await keep.press('Enter');
+  await expect(notice).toHaveCount(0);
+  await expect(input).toBeFocused();
+  await expect(run).toBeEnabled();
+  await run.click();
+  await expect(approval).toBeVisible();
+  await expect(page.getByText('Word count: 3',{exact:true})).toHaveCount(0);
+  await approval.getByRole('button',{name:/^Allow once/}).click();
+  await expect(page.getByText('Word count: 3',{exact:true})).toBeVisible();
+  await expect(approval).toHaveCount(0);
+
+  expect(await paste('x'.repeat(8193),0,original.length)).toEqual({allowed:false,prevented:true,value:original});
+  await expect(run).toBeDisabled();
+  await input.fill('two words');
+  await expect(notice).toHaveCount(0);
+  await expect(run).toBeEnabled();
+  await expect(page.getByText('Word count: 3',{exact:true})).toHaveCount(0);
+  await expect(approval).toHaveCount(0);
+  expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBe(before);
+
+  // Saving only the diagram is not an input acknowledgment or reset.
+  expect(await paste('x'.repeat(8193),0,9)).toEqual({allowed:false,prevented:true,value:'two words'});
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(notice).toBeVisible();
+  await expect(run).toBeDisabled();
+  const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'));
+  expect(saved).not.toBeNull();
+  expect(saved).not.toContain('two words');
+  expect(saved).not.toContain('keep these words');
+  await page.getByRole('button',{name:'Close',exact:true}).click();
+  await open();
+  await expect(input).toHaveValue('');
+  await expect(notice).toHaveCount(0);
+  await expect(run).toBeDisabled();
+  await expect(approval).toHaveCount(0);
+  expect(blocked).toEqual([]);
+});
+
 test('an unsupported step is visible but prevents execution before permission is requested', async ({ page }) => {
   await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort());
   await page.goto(url);

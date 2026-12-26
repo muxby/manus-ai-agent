@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { takeNativeWindowPreview } from '../../src/components/screen/captureNativeWindowFrame';
+import { nativePreviewNotice, readNativeWindowPreviewState, takeNativeWindowPreview } from '../../src/components/screen/captureNativeWindowFrame';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
@@ -33,6 +33,31 @@ beforeEach(() => {
   vi.stubGlobal('createImageBitmap', decode);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+describe('native status-only recheck adapter (isolated IPC fixture)', () => {
+  it('only queries the known native status command and refuses unknown or failed responses', async () => {
+    for (const state of ['ready', 'active', 'restart-required'] as const) {
+      invoke.mockResolvedValueOnce(state);
+      await expect(readNativeWindowPreviewState()).resolves.toBe(state);
+    }
+    for (const state of ['checking', 'unavailable', 'READY', null, { state: 'ready' }]) {
+      invoke.mockResolvedValueOnce(state);
+      await expect(readNativeWindowPreviewState()).resolves.toBe('unavailable');
+    }
+    invoke.mockRejectedValueOnce(new Error('unknown IPC'));
+    await expect(readNativeWindowPreviewState()).resolves.toBe('unavailable');
+    expect(invoke.mock.calls).toEqual(Array.from({ length: 9 }, () => ['native_window_preview_state']));
+    expect(nativePreviewNotice('active')).toContain('check capture status again');
+    expect(nativePreviewNotice('restart-required')).toContain('Close and reopen Manus');
+    expect(decode).not.toHaveBeenCalled();
+    expect(createCanvas).not.toHaveBeenCalled();
+  });
+  it('does not query a non-Windows host', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Linux synthetic fixture' });
+    await expect(readNativeWindowPreviewState()).resolves.toBe('unavailable');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
 
 describe('native preview renderer retention (isolated IPC/canvas fixture)', () => {
   it('does not invoke capture after a prior abort', async () => {
