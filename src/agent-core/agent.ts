@@ -14,7 +14,9 @@ import { parseReactStep, type ParsedReactStep } from './reactStep';
 import { checkReport, reportMessages, utilityReport, type ReportValue } from './utilityReport';
 import { answerDirectScalar, directArithmeticScalar } from './directScalar';
 import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, noteDigitsUnavailable, requestedLocalNoteDigitsField, verifiedLocalNoteDigits, type NoteDigitsReport } from './noteDigitsReport';
-import { captureWorkspaceObservationCheck, getWorkspace, workspaceObservationUnavailable, workspaceTools } from '../tools/workspace';
+import { captureWorkspaceObservationCheck, getWorkspace, workspaceLineRecipient, workspaceObservationUnavailable, workspaceTools } from '../tools/workspace';
+import { requestedWorkspaceIntegerPath, matchesWorkspaceIntegerInput, workspaceIntegerReport, workspaceIntegerMessages, checkWorkspaceIntegerResponse,
+  workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerMismatch, workspaceIntegerAbstained, WORKSPACE_INTEGER_WIRE_LIMIT, type WorkspaceIntegerReport } from './workspaceIntegerReport';
 import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, textVerbatimMessages, checkHtmlVerbatimReport,
   htmlVerbatimUnavailable, htmlVerbatimMismatch, requestedTextVerbatimFile, textVerbatimReport,
   textVerbatimUnavailable, textVerbatimMismatch, MAX_HTML_VERBATIM_WIRE_BYTES, type HtmlVerbatimReport } from './htmlVerbatimReport';
@@ -151,6 +153,11 @@ export class Agent {
       }
     };
     checkAttachmentScope();
+    const workspaceIntegerPath = !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId
+      ? requestedWorkspaceIntegerPath(objective) : undefined;
+    const workspaceIntegerSelectionId = workspaceIntegerPath ? getWorkspace(toolContext.sessionId)?.id : undefined;
+    if (workspaceIntegerPath && (!workspaceIntegerSelectionId ||
+      !getWorkspace(toolContext.sessionId)?.files.has(workspaceIntegerPath))) throw Error(workspaceIntegerUnavailable);
     // Explicit note requests may not fall through to unrelated ordinary tools
     // when the composer did not bind a selected note for this task.
     if (!toolContext.memoryNoteTaskId && requestsMemoryNote(objective)) throw Error(memoryNoteSelectionRequired);
@@ -200,6 +207,12 @@ export class Agent {
       : verbatimFile ? byName.get(ReadAttachmentTool.name)
       : explicitName ? byName.get(explicitName) : undefined;
     if(verbatimFile&&firstTool!==ReadAttachmentTool)throw Error(verbatimUnavailable);
+    if(workspaceIntegerPath&&(!firstTool||firstTool.name!=='Workspace.readText'||!workspaceTools.includes(firstTool))){
+      // This preflight can finish before fileScopeActive takes ownership of
+      // cleanup. Clear only the controller installed by this exact run.
+      if(this._abortCtrl?.controller===internalCtrl)this._abortCtrl=null;
+      throw Error(workspaceIntegerUnavailable);
+    }
     // A complete literal JSON argument object is a precise request, not model-
     // inferred data. Clearly malformed explicit JSON fails before any provider/tool request.
     let literalArgs: ReturnType<typeof literalUtilityArguments>;
@@ -213,6 +226,7 @@ export class Agent {
     let report: ReportValue | undefined;
     let noteReport: NoteDigitsReport | undefined;
     let verbatimReport:HtmlVerbatimReport|undefined;
+    let integerReport:WorkspaceIntegerReport|undefined;
     let approvedNoteRecipient: string | undefined;
     let consecutiveFailures = 0;
     let rejectedSteps = 0;
@@ -270,7 +284,9 @@ export class Agent {
       this.assertWorkspaceObservationCurrent();
       let responseText = '';
       try {
-        const stream = verbatimReport
+        const stream = integerReport
+          ? this.provider.chat(workspaceIntegerMessages(integerReport),{signal:activeSignal,scalar:'integer'})
+          : verbatimReport
           ? this.provider.chat(plainVerbatim?textVerbatimMessages(verbatimReport):htmlVerbatimMessages(verbatimReport),{signal:activeSignal,...(plainVerbatim?{textVerbatim:true as const}:{htmlVerbatim:true as const})})
           : noteReport
           ? this.provider.chat(noteDigitsMessages(noteReport), { signal: activeSignal, noteDigits: true })
@@ -283,6 +299,7 @@ export class Agent {
             if (verbatimReport&&responseText.length+chunk.text.length>MAX_HTML_VERBATIM_WIRE_BYTES)throw Error(verbatimMismatch);
             if (noteReport && responseText.length + chunk.text.length > 256) throw Error(noteDigitsMismatch);
             if (report && responseText.length + chunk.text.length > 256) throw Error('The model exceeded the scalar report size limit. No verified final answer was produced.');
+            if (integerReport && responseText.length + chunk.text.length > WORKSPACE_INTEGER_WIRE_LIMIT) throw Error(workspaceIntegerMismatch);
             responseText += chunk.text;
             // Do not publish unvalidated tool directives or proposed answers.
           }
@@ -308,7 +325,21 @@ export class Agent {
       }
       let step: ParsedReactStep;
       let verifiedVerbatimFinal=false;
-      if(verbatimReport){
+      if(integerReport){
+        const verdict=checkWorkspaceIntegerResponse(integerReport,responseText);
+        if(verdict.kind==='finish'){
+          step={kind:'final',thought:'',finalAnswer:verdict.answer};
+          integerReport=undefined;
+        }else{
+          if(verdict.kind==='abstain')throw Error(workspaceIntegerAbstained);
+          if(integerReport.retry||iteration+1>=maxIterations)throw Error(workspaceIntegerMismatch);
+          // No action protocol or new tool is reachable from a report repair.
+          // Only reuse the same approved observation at the pinned recipient.
+          integerReport.retry=true;
+          this.emit({type:'self_correction',originalError:'Invalid workspace integer response discarded.',iteration});
+          continue;
+        }
+      }else if(verbatimReport){
         const actual=checkHtmlVerbatimReport(verbatimReport,responseText);
         if(actual!==undefined){
           step={kind:'final',thought:'',finalAnswer:actual};
@@ -378,7 +409,10 @@ export class Agent {
         && !sameLiteralArgs(literalArgs, preview.input);
       const verbatimInputMismatch=!!verbatimFile&&step.kind==='action'&&offered===ReadAttachmentTool&&
         findAttachment(step.actionInput,toolContext)!==verbatimFile;
-      const inputError = preview && 'error' in preview ? preview.error
+      const workspaceIntegerInputMismatch=!!workspaceIntegerPath&&step.kind==='action'&&step.action==='Workspace.readText'
+        && !matchesWorkspaceIntegerInput(workspaceIntegerPath,step.actionInput);
+      const inputError = workspaceIntegerInputMismatch ? 'Read only the exact named workspace file, from its beginning. No file was read.'
+        : preview && 'error' in preview ? preview.error
         : literalMismatch ? 'The proposed arguments differ from the exact JSON supplied in the user objective. Preserve every supplied field and value. The tool did not run.'
         : verbatimInputMismatch ? (plainVerbatim?'Use the exact single selected .txt filename supplied by the user. No file was read.':'Use the exact single selected HTML filename supplied by the user. No file was read.') : undefined;
       if (step.kind === 'invalid' || unavailable || inputError || (repairRequiresAction && step.kind !== 'action')) {
@@ -436,6 +470,27 @@ export class Agent {
       }
 
       if (step.kind === 'action') {
+        let integerWorkspaceCheck:(()=>void)|undefined;
+        if(workspaceIntegerPath){
+          // The actual provider has now responded, so its recipient is known.
+          // Freeze the initial selected grant and that exact local recipient
+          // before any synchronous observer can rebind either capability.
+          try {
+            const recipient=workspaceLineRecipient(toolContext);
+            if(!recipient||step.action!=='Workspace.readText')throw Error(workspaceIntegerRecipientRequired);
+            const check=captureWorkspaceObservationCheck(toolContext);
+            if(!check)throw Error(workspaceObservationUnavailable);
+            integerWorkspaceCheck=()=>{
+              check();
+              if(getWorkspace(toolContext.sessionId)?.id!==workspaceIntegerSelectionId||
+                workspaceLineRecipient(toolContext)!==recipient)throw Error(workspaceObservationUnavailable);
+            };
+            integerWorkspaceCheck();
+          } catch(error) {
+            if(this._abortCtrl?.controller===internalCtrl)this._abortCtrl=null;
+            throw error;
+          }
+        }
         const key=pureCallKey(this.registry.getByName?.(step.action),step.actionInput);
         if (key !== undefined && key === lastPureKey) {
           // Reject before emitting a tool call or invoking the permission system.
@@ -466,7 +521,11 @@ export class Agent {
         checkAttachmentScope();
         this.assertWorkspaceObservationCurrent();
         const readsWorkspace = !!offered && workspaceTools.includes(offered);
-        const candidateWorkspaceCheck = readsWorkspace ? captureWorkspaceObservationCheck(toolContext) : undefined;
+        // Recheck the pre-event capture, never silently capture a replacement
+        // selected by a tool/status observer. The same check owns dispatch.
+        integerWorkspaceCheck?.();
+        const candidateWorkspaceCheck = readsWorkspace
+          ? integerWorkspaceCheck ?? captureWorkspaceObservationCheck(toolContext) : undefined;
         const recipientBeforeRead = step.action === ReadMemoryNoteTool.name ? memoryNoteRecipient(toolContext) : undefined;
         let result: ToolResult;
         try {
@@ -528,6 +587,8 @@ export class Agent {
           return message;
         }
 
+        if(workspaceIntegerPath&&!result.success)throw Error(workspaceIntegerUnavailable);
+
         // A revocation triggered during result delivery must not send the
         // approved bytes to another model request or a guessed final.
         checkAttachmentScope();
@@ -572,7 +633,13 @@ export class Agent {
             // after the approved, still-live note read has actually succeeded.
             noteReport = noteDigitsReport(objective, result.output);
           }
-          report = noteReport||verbatimReport ? undefined : utilityReport(firstTool, result.output, objective);
+          if(workspaceIntegerPath){
+            // The normal registry permission and workspace scope checks
+            // already succeeded. Reuse only that bounded observation.
+            this.assertWorkspaceObservationCurrent();
+            integerReport=workspaceIntegerReport(workspaceIntegerPath,result.output);
+          }
+          report = noteReport||verbatimReport||integerReport ? undefined : utilityReport(firstTool, result.output, objective);
           firstTool = undefined;
           literalArgs = undefined;
         }
