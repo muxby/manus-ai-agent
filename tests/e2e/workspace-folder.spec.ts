@@ -443,8 +443,13 @@ test('directory chooser one-shot ownership rejects late selections across sessio
   // actual freshly launched, still-current directory input instead.
   const beforeEmpty=await grant(created);
   const cancel=await openWorkspaceFolderChooser(page);
-  const emptyReads=await cancel.element().evaluate(element=>{
+  // Chromium FileChooser handles live in Playwright's utility world.
+  // Adopt this exact element into the app's main world so React reads the
+  // temporary JS property installed for this synthetic empty-change event.
+  const emptyReads=await page.evaluate(element=>{
     const input=element as HTMLInputElement;
+    if(!input.isConnected||input!==document.querySelector('input[aria-label="Select workspace folder"]'))
+      throw Error('Expected the exact current launched directory input.');
     const empty=new DataTransfer().files;
     if(empty.length!==0||input.files?.length!==0)throw Error('Expected a fresh empty directory input.');
     const prior=Object.getOwnPropertyDescriptor(input,'files');
@@ -453,7 +458,7 @@ test('directory chooser one-shot ownership rejects late selections across sessio
     try{input.dispatchEvent(new Event('change',{bubbles:true}));}
     finally{if(prior)Object.defineProperty(input,'files',prior);else Reflect.deleteProperty(input,'files');}
     return reads;
-  });
+  },cancel.element());
   expect(emptyReads).toBe(1);
   await expect.poll(()=>cancel.element().evaluate(el=>el.isConnected)).toBe(false);
   expect(await grant(created)).toEqual(beforeEmpty);
