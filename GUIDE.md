@@ -7,78 +7,61 @@ A Tauri-based desktop AI agent modeled after Manus. The normal tool-enabled ReAc
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                    React Frontend                        │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────────────┐   │
-│  │ Onboard  │  │ Message  │  │ Workspace / Settings │   │
-│  │  Flow    │  │  Feed    │  │  / History / etc.    │   │
-│  └────┬─────┘  └────▲─────┘  └──────────▲───────────┘   │
-│       │             │                    │              │
-│       └─────────────┼────────────────────┘              │
-│                     ▼                                   │
-│  ┌──────────────────────────────────────────────────┐   │
-│  │              Zustand State Stores                 │   │
-│  │   useAgentStore  │  useSettingsStore  │ UIStore  │   │
-│  └────────────────────────┬───────────────────────────┘   │
-│                           │ Tauri IPC (invoke)             │
-├───────────────────────────┼───────────────────────────────┤
-│                     Rust Backend                          │
-│  ┌──────────────┐  ┌──────────────┐  ┌───────────────┐   │
-│  │ agent_start  │  │ File System  │  │   Vault       │   │
-│  │ agent_abort  │  │ read/write/  │  │ (keyring)     │   │
-│  │ emit events  │  │ list command │  │ store API keys│   │
-│  └──────┬───────┘  └──────────────┘  └───────────────┘   │
-│         │                                                │
-│         ▼                                                │
-│  ┌──────────────────────────────────────────────────┐   │
-│  │          TypeScript Agent (in WebView)            │   │
-│  │  ┌─────────┐  ┌───────────┐  ┌────────────────┐  │   │
-│  │  │ Agent   │  │ ToolRegis │  │ WorkingMemory  │  │   │
-│  │  │ (ReAct) │──│ try       │  │ (per agent)     │  │   │
-│  │  └─────────┘  └───────────┘  └────────────────┘  │   │
-│  │       │                                                   │
-│  │       ▼                                                   │
-│  │  ┌──────────────────────────────────────────────────┐  │
-│  │  │ Providers: OpenAI │ Anthropic │ Ollama │ Google │  │
-│  │  └──────────────────────────────────────────────────┘  │
-│  └─────────────────────────────────────────────────────────┘
-└─────────────────────────────────────────────────────────┘
+React / TypeScript in the Tauri WebView
+  Workspace and FIFO task queue → useAgentRunner
+    → one Agent + scoped ToolRegistry, or explicit text-only request
+    → selected streaming model adapter
+    → optional bounded same-model text reviewers and synthesis
+  Zustand local stores ← run-scoped events, drafts, transcript and results
+  Manual panels → their own limited local operations
+
+                  restricted Tauri IPC
+                           ↕
+Rust native process
+  Run lifecycle and scoped events | OS keychain | selected output creation
+  Supported Windows native one-window preview | version/memory | URL opener
 ```
 
-**Key design**: The React frontend runs in the Tauri WebView. Rust exposes OS-level capabilities (file I/O, keychain, shell execution) via IPC. The TypeScript agent runs entirely in the frontend process and calls Rust for privileged operations.
+The normal TypeScript agent executes in the WebView, not a spawned Node agent server. Rust exposes only the [explicit native command boundary](docs/native-ipc-boundary.md), not general filesystem, shell, browser or desktop-input access. The frontend approval manager is an application-level control, not an OS sandbox. See [current and historical architecture](docs/architecture.md) for implementation limits and the earlier design proposal.
 
 ---
 
 ## Project Structure
 
+Selected paths include retained scaffolding; inclusion here does not make a feature available to the default agent.
+
 ```
 src/
 ├── agent-core/          # Core agent logic
 │   ├── agent.ts         # ReAct loop — the main agent
-│   ├── orchestrator.ts  # Multi-agent decomposition
+│   ├── orchestrator.ts  # Legacy specialist decomposition (not default flow)
+│   ├── reviewTeam.ts    # Active task-sized text reviewers
 │   ├── types.ts         # TypeScript types (AgentEvent, Tool, etc.)
 │   ├── prompts/system.ts # System prompt builder
 │   ├── memory/
 │   │   ├── working.ts   # In-memory message buffer
 │   │   └── vector.ts    # Optional vector-memory scaffolding (not in default flow)
-│   ├── providers/       # AI model provider (OpenAI, Anthropic, Ollama)
-│   │   └── os/index.ts
+│   ├── os/index.ts     # Active streaming provider adapters
 │   ├── security/        # Permission manager, audit logging
-│   ├── mcp/             # Model Context Protocol client
-│   └── workflows/       # Workflow runner
+│   ├── mcp/             # Manual local MCP discovery/calls
+│   └── workflows/       # Retained workflow scaffolding
 │
 ├── tools/               # Tool registry and implementations
 │   ├── registry.ts      # ToolRegistry — registration + execution
 │   ├── types.ts         # Tool, ToolContext, ToolResult interfaces
-│   ├── filesystem/      # readFile, writeFile, listDirectory, searchFiles
-│   ├── code/            # executePython, executeNode, executeBash
-│   ├── knowledge/       # webSearch, fetchDocument, knowledge.search
-│   └── computer_use/    # Mouse, keyboard, OCR (partially stubbed)
+│   ├── filesystem/      # Legacy raw-file implementation (not default)
+│   ├── code/            # Legacy code execution (not default)
+│   ├── knowledge/       # Legacy search/fetch (not default)
+│   ├── workspace/       # Selected read-only files / new text output
+│   └── computer_use/    # Legacy input/control scaffolding (not exposed)
 │
 ├── components/          # React UI components
 │   ├── layout/          # RootLayout, WorkspaceLayout, Sidebar, Titlebar
-│   ├── MessageFeed/     # Chat messages, thought process, artifacts
-│   ├── Browser/         # Browser automation panels (stubbed)
+│   ├── MessageFeed/     # Chat messages and inert output rendering
+│   ├── Browser/         # Manual reference viewer, not automation
+│   ├── screen/          # Local selected-window preview and OCR
+│   ├── voice/           # Explicit local dictation controls
+│   ├── workflows/       # Active manual text workflow editor/runner
 │   ├── settings/        # Settings panels (API keys, models, permissions)
 │   ├── onboarding/      # Onboarding wizard (5 steps)
 │   └── ...
@@ -89,10 +72,10 @@ src/
 │
 ├── store/               # Zustand state stores
 │   ├── useAgentStore.ts # Sessions, current session, view routing
-│   ├── useSettingsStore.ts # API keys, model config, onboarding
+│   ├── useSettingsStore.ts # Key presence, model config, onboarding
 │   └── useUIStore.ts    # Panel sizes, visibility
 │
-├── db/                  # SQLite persistence (via Rust backend)
+├── db/                  # Retained DB/provider/schema/repository scaffolding
 │   ├── sqlite.ts        # SQLiteDatabase singleton
 │   ├── schema.ts        # SQL schema definitions
 │   └── repositories/    # Session, Message, ToolCall, Artifact repos
@@ -119,7 +102,7 @@ src-tauri/
 The `Agent` class runs a **Reasoning + Acting** loop:
 
 ```
-run(task) → up to 50 iterations:
+run(task) → bounded by the configured step limit (default 50):
   1. Emit status: 'thinking'
   2. Build messages: system_prompt + working_memory
   3. Include eligible, bounded same-session chat context when supplied; no automatic vector recall
@@ -127,18 +110,18 @@ run(task) → up to 50 iterations:
   5. Parse response for:
      - Thought + Action + Action Input → execute tool → emit result → continue
      - Final Answer → emit the answer and retain it in working memory for the current agent → return
-     - Unparseable → treat as final answer if no tool pattern found
-  6. On abort signal → return early
-  7. Max iterations → return summary fallback
+     - Invalid or ambiguous proposal → reject without running it; bounded protocol repair
+  6. On abort signal → stop; no fabricated result
+  7. Step limit → report an error, not a summary or final answer
 ```
 
 **Tool execution flow**:
 ```
 Agent → registry.execute(name, input, context)
-  → permission check (PermissionManager)
-  → audit log write (start)
-  → tool.execute(input, context)
-  → audit log write (end)
+  → validate input, current selection and recipient
+  → record bounded start metadata and check the required approval
+  → recheck the active run and selection before executing
+  → record bounded outcome metadata
   → return ToolResult
 ```
 
@@ -147,19 +130,19 @@ Agent → registry.execute(name, input, context)
 | Event | Fields | Description |
 |---|---|---|
 | `status_change` | `status`, `message?` | Agent status: idle/thinking/acting/waiting/failed/completed |
-| `thought` | `content` | LLM reasoning text |
+| `thought` | `content` | Model-reported thought field where available; private task activity is redacted |
 | `tool_call` | `toolName`, `input` | Agent decided to call a tool |
 | `tool_result` | `toolName`, `output`, `success`, `durationMs` | Tool execution result |
 | `final_answer` | `content` | Task completed |
 | `error` | `message`, `recoverable?` | Error occurred |
 | `stream_text` | `text` | Streaming token from LLM |
 | `self_correction` | `originalError` | Tool failed, agent self-corrected |
-| `token_usage` | `prompt?`, `completion?` | Token usage (defined but not emitted yet) |
-| `breakpoint_hit` | `actionDescription`, `breakpointType` | Orchestrator paused at breakpoint |
+| `token_usage` | `prompt?`, `completion?`, `total?` and provenance | Verified provider-reported usage when supplied; missing usage may be labeled as a task/answer estimate separately |
+| `breakpoint_hit` | `actionDescription`, `breakpointType` | Retained breakpoint event type; not a default execution/debugger guarantee |
 
-### Orchestrator Agent (`src/agent-core/orchestrator.ts`)
+### Task-sized review teams
 
-Wraps the base `Agent` for multi-agent task decomposition. Splits a user task into subtasks and assigns each to a specialized sub-agent (`@researcher`, `@coder`, `@designer`, `@analyst`, `@writer`). Sub-agents share a **blackboard** (`src/agent-core/blackboard.ts`) — a pub/sub key-value store for inter-agent communication.
+The normal [runner](src/hooks/useAgentRunner.ts) creates one primary Agent for tool-enabled tasks. [Review teams](docs/review-teams.md) select zero, one, or two additional independent text reviewers using deterministic request/mode rules (or explicit team directives). They use the same selected model sequentially and synthesize text. Reviewers cannot run tools, read additional files, create agents or receive private file/note observations; a failed tool attempt skips extra review. The older [specialist orchestrator](src/agent-core/orchestrator.ts) and shared blackboard remain development scaffolding outside the default path, not active tool-enabled multi-agent decomposition.
 
 ---
 
@@ -180,6 +163,10 @@ interface Tool {
   execute(input: unknown, context: ToolContext): Promise<ToolResult>;
 }
 ```
+
+### Default agent tools
+
+The [default registry](src/tools/registry.ts) has 22 scoped tools. The [bounded local utilities](src/tools/utilityInput.ts) are `Utility.wordCount`, `Utility.slugify`, `Utility.prettyJson`, `Utility.validateJson`, `Utility.jsonSchemaValidate`, `Utility.base64Encode`, `Utility.base64Decode`, `Utility.textHash`, `Utility.textDiff`, `Utility.textTruncate`, `Utility.htmlToText`, `Utility.numberBaseConvert`, `Utility.colorConvert`, `Utility.urlParse`, `Utility.generateRandomInt` and `Utility.generateRandomFloat`. The remaining six are `Workspace.listFiles`, `Workspace.readText`, `Workspace.readLines`, `Workspace.createText`, `Attachments.readText` and `Memory.readNote`. Their exact selection, input, recipient and consent rules differ; see the in-app catalog, [workspace access](docs/workspace-access.md) and [manual memory notes](docs/local-memory-notes.md). Text-only tasks use none of them.
 
 ### Legacy tool implementations (not available as default agent tools)
 
@@ -295,11 +282,13 @@ Optional vector-memory scaffolding, not connected to the normal agent run. The r
 
 ---
 
-## Database
+## Database and local records
 
-SQLite via `rusqlite` in Rust, accessed via IPC from frontend. DB path: `%APPDATA%/manus/manus.db` (Windows), `~/.manus/manus.db` (Linux/macOS).
+Normal chat, session metadata, drafts, queue, local index and non-secret settings use app-profile local storage through Zustand and the respective local stores. The [audit service](src/agent-core/security/audit.ts) keeps bounded redacted activity metadata in memory for the current app run, not an immutable or exhaustive SQLite record. Cloud keys use the supported native OS keychain. Local notes and chat are not encrypted by Manus.
 
-### Tables
+SQLite/Rust database source and renderer DB providers/repositories are retained for legacy code; they are not proof of native SQL access or durable audit integration in the default runner. Raw SQL IPC is not exposed by the current native command boundary.
+
+### Retained schema tables
 
 | Table | Purpose |
 |---|---|
@@ -324,8 +313,8 @@ SQLite via `rusqlite` in Rust, accessed via IPC from frontend. DB path: `%APPDAT
 ### Key Components
 
 - **`WorkspaceLayout`** — Three-panel resizable layout (AgentSidebar | WorkspaceCanvas | ToolOutputPanel)
-- **`MessageFeed`** — Renders all agent events: streaming text, tool calls with result cards, thought process
-- **`TaskInputBar`** — Bottom input bar; submits task via `useAgentStream.executeTask()`
+- **`MessageFeed`** — Displays recorded conversation messages with inert Markdown or verified literal rendering; scoped events and sanitized status appear in the run/activity panels.
+- **`WorkspaceCanvas`** — Session-owned composer, submitted task queue, tool approval and task results.
 - **`OnboardingView`** — 5-step wizard: Welcome → Model → Permissions → First Task → Done; choose a model in the Model step, where optional cloud-key entry is also available. Skip Setup is available.
 - **`SettingsView`** — Tabbed settings: General, AI Models, API Keys, MCP Servers, Memory Storage, Permissions, Keyboard Shortcuts
 
@@ -397,34 +386,34 @@ The Playwright config starts a local test server. The browser cannot exercise a 
 
 ## Current Status
 
-### Working ✅
+### Implemented in the normal agent flow
 
-- ReAct agent loop with streaming
-- Default tool registry and execution: bounded local utilities with fresh exact-input approval, and scoped [workspace/attachment](docs/workspace-access.md) and [memory-note](docs/local-memory-notes.md) operations under their own selection, model, and consent requirements. General code execution, web search, and OS-wide access remain outside the default agent catalog.
-- OpenAI, Anthropic, Ollama and Google Gemini streaming adapters (live cloud model/account access is not established by configuration checks)
-- Per-run working memory, bounded recipient-scoped session context, and manual local memory notes/search
-- SQLite persistence (sessions, messages, tool calls, audit logs)
-- Native OS-keychain cloud credential storage; availability depends on the installed host and keychain
-- Full UI: message feed, settings, onboarding, resizable panels
-- Zustand state management
+- Session-owned composer and queue, scoped run lifecycle, streaming validated ReAct proposals, truthful result/error delivery, Stop and exact tool approvals.
+- [22 default tools](#default-agent-tools), with bounded utilities and explicit [workspace/attachment](docs/workspace-access.md) and [note](docs/local-memory-notes.md) selection/recipient requirements. No general code execution, web search, arbitrary disk access or OS-wide input.
+- OpenAI, Anthropic, Ollama and Google Gemini streaming adapters. Ollama setup, discovery and selected-tag pre-task check work without an API key; no automatic installation or startup. Cloud keys are stored through supported native OS keychains; configuration checks do not verify live paid-provider access or an available account.
+- Deterministic [zero/one/two text-review helpers](docs/review-teams.md) and synthesis with the same model; not autonomous tool-enabled delegation.
+- Per-run working memory, bounded recipient-scoped session context, local sessions/drafts/transcript/search and manual notes. Local records are not encrypted by Manus; the audit log is bounded and in-memory. Provider-reported usage is recorded when valid; unavailable metrics use labeled estimates where supported, not fabricated billing.
+- React workspace, onboarding/Settings, scoped results rendered inertly, and local session organization and deliberate exports. Browser tests do not establish individual native runtime behavior.
 
-### Stubbed / Incomplete ⚠️
+### Explicit manual functions, not default agent tools
 
-| Feature | Status |
+| Feature | Implemented scope and remaining limits |
 |---|---|
-| Browser automation (`src/tools/browser/`) | Empty stub — no CDP/Puppeteer |
-| Computer use | Native movement and keyboard wrappers exist; [local one-window preview](docs/window-preview.md) can take a user-selected still on supported hosts. Screen recognition and Find and Click remain disabled. |
-| MCP client (stdio transport) | Stubbed — no real process spawning |
-| MCP client (HTTP/SSE transport) | Stubbed |
-| Live cloud model/account availability | Configuration checks verify local key presence and supported endpoints only; the implemented adapters still require an authorized, available provider. |
-| Automatic vector memory and summarization | Optional vector-store and summary helpers exist but are not wired into the normal run. Session follow-ups use bounded exact-recipient history; manual notes require explicit selection and approval. |
-| Voice input / STT | Skeleton not wired |
-| Plugin system | [Local manifest inventory](docs/local-plugin-inventory.md): choose, preview, save, or forget metadata. No installation, execution, marketplace or agent tools. |
-| WorkerPool | Imported but never used |
-| Token usage events | Defined in types but never emitted |
-| Arbitrary custom cloud proxies | Not supported. **Manage Endpoints** opens the working provider access-point settings; only official cloud bases and confirmed Ollama loopback URLs are accepted. |
-| Permission persistence | DB table exists but permissions not loaded on startup |
-| Automatic Ollama installation/startup | Not bundled or started by Manus. Install and run Ollama separately; discovery, selected-tag checks, and the pre-task check report availability. |
+| [Local workflows](README.md#local-text-workflows) | Explicit approved bounded text workflows, including Review, Split, Condition, fixed Repeat, ordered Join and a copied named Sub-Workflow snapshot. Parallel remains diagram-only; no arbitrary loops, schedules, webhooks, dynamic subflow links or model/network/shell execution. |
+| [MCP local HTTP](docs/local-mcp.md) | User-triggered Streamable HTTP discovery and schema inspection, and supported one-time manual scalar calls in Settings. No default agent/workflow registry, stdio spawning, remote or credentialed MCP servers. |
+| [Window preview / OCR](docs/window-preview.md) | Explicit selected-window still and local English OCR; supported native Windows 11 24H2+ path or separate supported window-share picker. No agent vision, coordinate-to-desktop action, Find and Click, unattended/global input, or native macOS/Linux capture backend. |
+| [Voice dictation](docs/local-voice.md) | Explicit microphone recording, local playback and optional transcription through a separately installed local Whisper service into an editable draft. No automatic Send, wake word, speech synthesis or bundled model. Physical microphone/runtime behavior needs its own test. |
+| [Manual browser references](docs/local-browser-references.md) | Local image references and explicit packaged-system-browser opener, not in-app browsing or agent automation. |
+| [Local plugin inventory](docs/local-plugin-inventory.md) | Manifest metadata preview/save/forget/transfer only. No plugin installation, execution, marketplace or agent tools. |
+
+### Retained, unavailable, or incomplete
+
+- The older specialist orchestrator/blackboard, WorkerPool, browser automation, raw filesystem/code/network/Enigo control and executable plugin implementations are not the default agent flow. No OS sandbox is established.
+- Optional vector database and summary helpers are not wired into automatic recall or summarization. Manual notes are explicit local records, not a vector-memory system.
+- No general artifact publishing via the default agent panel. Desktop new-text-file creation is the separate, scoped output capability.
+- Remembered tool decisions are revocable within the application run; the legacy permission database does not establish persisted startup grants.
+- Arbitrary custom cloud proxies with separate credentials, automatic Ollama/Whisper installation, and automatic app updates are not implemented.
+- Native packages, installed runtime launches, selected-window capture, microphone permissions, and real model tasks must be verified separately on the exact revision/platform. A browser or packaging pass is not proof of native desktop behavior.
 
 ---
 
@@ -452,6 +441,6 @@ The Playwright config starts a local test server. The browser cannot exercise a 
 
 Check the selected workspace, the requested path, the OS user’s permissions, and the approval dialog. Native commands run with your OS permissions: the existence of a UI prompt or a path setting does not establish complete native confinement.
 
-### Database locked
+### Legacy database code
 
-The SQLite DB is accessed via the Rust backend. If you see a "database locked" error, ensure only one instance of the app is running.
+Older SQLite/Rust database code remains in the source tree, but raw SQL IPC is not exposed in the current app and normal chat uses local stores. A legacy "database locked" error is not evidence of an active SQLite backend for the default agent.
