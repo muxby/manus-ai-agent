@@ -438,8 +438,26 @@ test('directory chooser one-shot ownership rejects late selections across sessio
   await nativeCancel.element().evaluate(el=>el.dispatchEvent(new Event('cancel')));
   await late(nativeCancel,one);
   expect((await grant(created))?.paths).toEqual(['second.txt']);
+  // Playwright's webkitdirectory chooser rejects setFiles([]) before an
+  // event reaches the app. Exercise the distinct empty-change path on the
+  // actual freshly launched, still-current directory input instead.
+  const beforeEmpty=await grant(created);
   const cancel=await openWorkspaceFolderChooser(page);
-  await cancel.setFiles([]); // empty/cancel preserves this valid selection
+  const emptyReads=await cancel.element().evaluate(element=>{
+    const input=element as HTMLInputElement;
+    const empty=new DataTransfer().files;
+    if(empty.length!==0||input.files?.length!==0)throw Error('Expected a fresh empty directory input.');
+    const prior=Object.getOwnPropertyDescriptor(input,'files');
+    let reads=0;
+    Object.defineProperty(input,'files',{configurable:true,get(){reads++;return empty;}});
+    try{input.dispatchEvent(new Event('change',{bubbles:true}));}
+    finally{if(prior)Object.defineProperty(input,'files',prior);else Reflect.deleteProperty(input,'files');}
+    return reads;
+  });
+  expect(emptyReads).toBe(1);
+  await expect.poll(()=>cancel.element().evaluate(el=>el.isConnected)).toBe(false);
+  expect(await grant(created)).toEqual(beforeEmpty);
+  await late(cancel,one);
   expect((await grant(created))?.paths).toEqual(['second.txt']);
   await pickWorkspaceFolder(page,one);
   expect((await grant(created))?.paths).toEqual(['first.txt']);
