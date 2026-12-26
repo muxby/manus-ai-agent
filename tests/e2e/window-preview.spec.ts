@@ -1,9 +1,11 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
+const PREVIEW_A = 'fixture-preview-owner-a', PREVIEW_B = 'fixture-preview-owner-b';
+const PREVIEW_DIALOG = 'dialog[aria-labelledby="window-preview-heading"]';
 type Fixture = { surface: string | null; reject?: boolean; delay?: boolean; unavailable?: boolean; audio?: boolean; ocrText?: string };
 // The picker itself is substituted, never the app. Only a locally drawn test
 // card enters Chromium's real media-stream -> video -> canvas pipeline.
-async function open(page: import('@playwright/test').Page, fixture: Fixture) {
+async function open(page: Page, fixture: Fixture, seedOwners = false) {
   await page.addInitScript((fixture: Fixture) => {
     const state = { calls: 0, stopped: 0, resolve: () => {}, args: {} as DisplayMediaStreamOptions };
     (window as any).__windowTest = state;
@@ -41,6 +43,18 @@ async function open(page: import('@playwright/test').Page, fixture: Fixture) {
   await page.route('**/*', r => new URL(r.request().url()).origin === origin ? r.continue() : r.abort());
   await page.goto(base);
   await page.getByRole('button', { name: /skip setup/i }).click();
+  if (seedOwners) {
+    await page.evaluate(async ({ a, b }) => {
+      const path = '/src/store/useAgentStore.ts';
+      const { useAgentStore } = await import(path);
+      const store = useAgentStore.getState();
+      store.addSession({ id: a, title: 'Preview owner A', status: 'idle', timestamp: 1 });
+      store.addSession({ id: b, title: 'Preview owner B', status: 'idle', timestamp: 2 });
+      store.setCurrentSession(a);
+    }, { a: PREVIEW_A, b: PREVIEW_B });
+    // Wait for the keyed owner to be rendered before the explicit open.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  }
   await page.getByRole('button', { name: 'Window preview' }).click();
   expect(await page.evaluate(() => (window as any).__windowTest.calls)).toBe(0);
   return page.getByRole('dialog', { name: 'Window preview' });
@@ -397,4 +411,226 @@ test('closing and reopening the panel does not open a second pending system pick
     const fixture = (window as any).__windowTest;
     return { calls: fixture.calls, stopped: fixture.stopped };
   })).toEqual({ calls: 2, stopped: 2 });
+});
+
+// Scope fixtures only simulate app-store transitions and local OCR replies;
+// the existing synthetic stream still goes through the real still pipeline.
+async function holdPreviewOcr(page: Page) {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    const trace = { started: 0, terminated: 0, created: [] as string[], revoked: [] as string[],
+      deliver: undefined as ((text: string) => void) | undefined };
+    (window as any).__ownerOcrTest = trace;
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (object: Blob | MediaSource) => {
+      const url = create(object);
+      if (object instanceof Blob && ['text/javascript', 'application/octet-stream'].includes(object.type)) trace.created.push(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url: string) => {
+      if (trace.created.includes(url)) trace.revoked.push(url);
+      revoke(url);
+    };
+    window.Worker = class extends NativeWorker {
+      private isOcr = false;
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.isOcr = String(url).includes('windowOcrWorker');
+        if (this.isOcr) trace.started++;
+      }
+      postMessage(data: unknown, options?: StructuredSerializeOptions | Transferable[]) {
+        if (this.isOcr) {
+          trace.deliver = text => this.dispatchEvent(new MessageEvent('message', { data: { text, truncated: false } }));
+          return;
+        }
+        if (Array.isArray(options)) super.postMessage(data, options);
+        else super.postMessage(data, options);
+      }
+      terminate() {
+        if (this.isOcr) trace.terminated++;
+        super.terminate();
+      }
+    };
+  });
+}
+const ownerOcrCounts = (page: Page) => page.evaluate(() => {
+  const t = (window as any).__ownerOcrTest;
+  return [t.started, t.terminated, typeof t.deliver === 'function', t.created.length, t.revoked.length,
+    t.created.every((url: string) => t.revoked.includes(url))];
+});
+const pickerCounts = (page: Page) => page.evaluate(() => {
+  const t = (window as any).__windowTest;
+  return [t.calls, t.stopped];
+});
+async function previewNetworkProbe(page: Page) {
+  const origin = new URL(page.url()).origin;
+  const attempted: string[] = [];
+  // Count attempts, not successes, and block any nonlocal HTTP or upload.
+  page.context().on('request', request => {
+    const url = new URL(request.url());
+    if (!['GET', 'HEAD'].includes(request.method()) || (url.protocol.startsWith('http') && url.origin !== origin)) {
+      attempted.push(request.method());
+    }
+  });
+  await page.route('**/*', route => {
+    const request = route.request();
+    return new URL(request.url()).origin === origin && ['GET', 'HEAD'].includes(request.method())
+      ? route.continue() : route.abort();
+  });
+  return attempted;
+}
+async function transitionPreviewOwner(page: Page, mode: 'view' | 'session') {
+  return page.evaluate(async ({ mode, a, b, selector }) => {
+    const path = '/src/store/useAgentStore.ts';
+    const { useAgentStore } = await import(path);
+    const store = useAgentStore.getState();
+    const dialog = document.querySelector<HTMLDialogElement>(selector)!;
+    const canvas = dialog.querySelector('canvas');
+    const trigger = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Window preview')!;
+    const choose = Array.from(dialog.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Choose a window')!;
+    const snapshot = () => ({ open: dialog.open, size: canvas ? [canvas.width, canvas.height] : null });
+    const before = snapshot();
+    if (mode === 'view') store.setView('settings');
+    else store.setCurrentSession(b);
+    const retired = snapshot();
+    // These already-rendered controls belong to the retired workspace/owner.
+    // Neither may reopen its old dialog or invoke another picker.
+    trigger.click();
+    choose.click();
+    if (mode === 'view') store.setView('workspace');
+    else store.setCurrentSession(a);
+    return { before, retired, after: snapshot(), current: useAgentStore.getState().currentSessionId };
+  }, { mode, a: PREVIEW_A, b: PREVIEW_B, selector: PREVIEW_DIALOG });
+}
+async function reopenEmptyPreview(page: Page) {
+  await expect(page.locator(PREVIEW_DIALOG)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Window preview' }).click();
+  const preview = page.getByRole('dialog', { name: 'Window preview' });
+  await expect(preview).toBeVisible();
+  await expect(preview.getByRole('img')).toHaveCount(0);
+  await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
+  await expect(preview.getByRole('note')).toHaveCount(0);
+  await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
+  await expect(preview.getByRole('button', { name: 'Read English text locally' })).toHaveCount(0);
+  return preview;
+}
+
+for (const mode of ['view', 'session'] as const) test(`${mode} ABA synchronously retires the local still and OCR but benign updates keep the review`, async ({ page }) => {
+  await holdPreviewOcr(page);
+  const preview = await open(page, { surface: 'window' }, true);
+  const attempted = await previewNetworkProbe(page);
+  await preview.getByRole('button', { name: 'Choose a window' }).click();
+  const frame = preview.getByRole('img', { name: 'Local snapshot of the chosen window' });
+  await expect(frame).toBeVisible();
+  const oldCanvas = (await frame.elementHandle())!;
+  await frame.click({ position: { x: 40, y: 45 } });
+  await expect(preview.getByText(/Frame position: 40, 45/)).toBeVisible();
+  await preview.getByRole('button', { name: 'Read English text locally' }).click();
+  await expect.poll(() => ownerOcrCounts(page)).toEqual([1, 0, true, 3, 0, false]);
+  await page.evaluate(() => (window as any).__ownerOcrTest.deliver('OWNER A LOCAL OCR'));
+  const recognized = preview.getByLabel('Recognized window text');
+  await expect(recognized).toHaveValue('OWNER A LOCAL OCR');
+  await expect.poll(() => ownerOcrCounts(page)).toEqual([1, 1, true, 3, 3, true]);
+
+  // Same owner/view store notifications and a title update are not a change
+  // of review owner: the exact image and text must remain available.
+  await page.evaluate(async a => {
+    const path = '/src/store/useAgentStore.ts';
+    const { useAgentStore } = await import(path);
+    const store = useAgentStore.getState();
+    store.updateSession(a, { title: 'Updated preview owner A' });
+    store.setCurrentSession(a);
+    store.setView('workspace');
+  }, PREVIEW_A);
+  await expect(preview).toBeVisible();
+  await expect(recognized).toHaveValue('OWNER A LOCAL OCR');
+  expect(await oldCanvas.evaluate(el => {
+    const canvas = el as HTMLCanvasElement;
+    return [canvas.isConnected, canvas.width, canvas.height];
+  })).toEqual([true, 320, 180]);
+
+  expect(await transitionPreviewOwner(page, mode)).toEqual({
+    before: { open: true, size: [320, 180] },
+    retired: { open: false, size: [0, 0] },
+    after: { open: false, size: [0, 0] },
+    current: PREVIEW_A,
+  });
+  await reopenEmptyPreview(page);
+  expect(await oldCanvas.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([0, 0]);
+  expect(await pickerCounts(page)).toEqual([1, 1]);
+  expect(await ownerOcrCounts(page)).toEqual([1, 1, true, 3, 3, true]);
+  expect(attempted).toEqual([]);
+});
+
+test('a same-task owner transition retires an explicitly opening dialog before it can appear', async ({ page }) => {
+  const preview = await open(page, { surface: 'window' }, true);
+  const attempted = await previewNetworkProbe(page);
+  await preview.getByRole('button', { name: 'Close preview' }).click();
+  await expect(page.locator(PREVIEW_DIALOG)).toHaveCount(0);
+  for (const mode of ['view', 'session'] as const) {
+    await page.evaluate(async ({ mode, a, b }) => {
+      const path = '/src/store/useAgentStore.ts';
+      const { useAgentStore } = await import(path);
+      const store = useAgentStore.getState();
+      const trigger = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Window preview')!;
+      trigger.click();
+      if (mode === 'view') {
+        store.setView('settings'); trigger.click(); store.setView('workspace');
+      } else {
+        store.setCurrentSession(b); trigger.click(); store.setCurrentSession(a);
+      }
+    }, { mode, a: PREVIEW_A, b: PREVIEW_B });
+    // Check after the React commit opportunity, not only while the dialog
+    // is still absent before the opening update can render.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(page.locator(PREVIEW_DIALOG)).toHaveCount(0);
+  }
+  await reopenEmptyPreview(page);
+  expect(await pickerCounts(page)).toEqual([0, 0]);
+  expect(attempted).toEqual([]);
+});
+
+test('late picker resolution after a same-task view ABA stops the old stream without restoring a preview', async ({ page }) => {
+  const preview = await open(page, { surface: 'window', delay: true }, true);
+  const attempted = await previewNetworkProbe(page);
+  await preview.getByRole('button', { name: 'Choose a window' }).click();
+  expect(await pickerCounts(page)).toEqual([1, 0]);
+  expect(await transitionPreviewOwner(page, 'view')).toEqual({
+    before: { open: true, size: null }, retired: { open: false, size: null },
+    after: { open: false, size: null }, current: PREVIEW_A,
+  });
+  await reopenEmptyPreview(page);
+  expect(await pickerCounts(page)).toEqual([1, 0]);
+  await page.evaluate(() => (window as any).__windowTest.resolve());
+  await expect.poll(() => pickerCounts(page)).toEqual([1, 1]);
+  await expect(preview.getByRole('img')).toHaveCount(0);
+  await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
+  await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
+  expect(attempted).toEqual([]);
+});
+
+test('pending OCR retires on session ABA and its terminated worker cannot publish into a fresh explicit review', async ({ page }) => {
+  await holdPreviewOcr(page);
+  const preview = await open(page, { surface: 'window' }, true);
+  const attempted = await previewNetworkProbe(page);
+  await preview.getByRole('button', { name: 'Choose a window' }).click();
+  await expect(preview.getByRole('img')).toBeVisible();
+  await preview.getByRole('button', { name: 'Read English text locally' }).click();
+  await expect.poll(() => ownerOcrCounts(page)).toEqual([1, 0, true, 3, 0, false]);
+  expect(await transitionPreviewOwner(page, 'session')).toEqual({
+    before: { open: true, size: [320, 180] },
+    retired: { open: false, size: [0, 0] },
+    after: { open: false, size: [0, 0] },
+    current: PREVIEW_A,
+  });
+  await expect.poll(() => ownerOcrCounts(page)).toEqual([1, 1, true, 3, 3, true]);
+  await reopenEmptyPreview(page);
+  await page.evaluate(() => (window as any).__ownerOcrTest.deliver('STALE SESSION A OCR'));
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
+  await expect(preview.getByRole('img')).toHaveCount(0);
+  await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([1, 1]);
+  expect(await ownerOcrCounts(page)).toEqual([1, 1, true, 3, 3, true]);
+  expect(attempted).toEqual([]);
 });
