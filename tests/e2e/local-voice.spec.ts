@@ -144,6 +144,92 @@ test('record/discard never sends; failed local transcription never inserts or su
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length || 0)).toBe(0);
 });
 
+// Probe actual browser audio playback, not a mocked play result. Retain only
+// synthetic fixture element references/boolean counters and no real speech.
+async function observeLocalPlayback(page:Page) {
+  await page.addInitScript(()=>{
+    const probe={created:0,revoked:0,plays:0,latest:null as HTMLMediaElement|null};
+    const urls=new Set<string>();
+    const create=URL.createObjectURL, revoke=URL.revokeObjectURL, play=HTMLMediaElement.prototype.play;
+    URL.createObjectURL=function(blob){const url=create.call(URL,blob);if(blob instanceof Blob&&blob.type==='audio/wav'){urls.add(url);probe.created++;}return url;};
+    URL.revokeObjectURL=function(url){if(urls.delete(url))probe.revoked++;return revoke.call(URL,url);};
+    HTMLMediaElement.prototype.play=function(){
+      if(urls.has(this.src)){probe.latest=this;probe.plays++;}
+      return play.call(this);
+    };
+    (window as any).__voicePlaybackProbe=probe;
+  });
+}
+async function playbackStatus(page:Page) {
+  return page.evaluate(()=>{
+    const p=(window as any).__voicePlaybackProbe, player=p.latest as HTMLMediaElement|null;
+    return {created:p.created,revoked:p.revoked,plays:p.plays,
+      playing:!!player&&!player.paused&&player.currentTime>0,
+      detached:!player||player.paused&&!player.hasAttribute('src'),
+      micCalls:(window as any).__micCalls};
+  });
+}
+
+test('voice review plays the actual synthetic recording locally and revokes playback before separate transcription',async({page})=>{
+  await syntheticMic(page);await observeLocalPlayback(page);
+  const calls:string[]=[];let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  await page.route(service+'/**',async route=>{
+    const method=route.request().method();calls.push(method+' '+new URL(route.request().url()).pathname);
+    if(method==='POST'){await gate;try{await route.fulfill({headers:cors,json:{text:'fixture speech words'}});}catch{/* test closed */}}
+    else await route.fulfill({headers:cors,json:{status:'ok'}});
+  });
+  try{
+    await open(page);await page.getByRole('button',{name:'Check local model'}).click();
+    await page.getByRole('button',{name:'Record microphone'}).click();
+    await expect(page.getByRole('button',{name:'Stop recording'})).toBeVisible();
+    await page.waitForTimeout(1800);
+    await page.getByRole('button',{name:'Stop recording'}).click();
+    expect(await page.evaluate(()=>(window as any).__testTrack.readyState)).toBe('ended');
+    expect(await playbackStatus(page)).toEqual({created:0,revoked:0,plays:0,playing:false,detached:true,micCalls:1});
+    const play=page.getByRole('button',{name:'Play recording'}),stop=page.getByRole('button',{name:'Stop playback'});
+    await play.click();
+    await expect.poll(async()=> (await playbackStatus(page)).playing).toBe(true);
+    await expect(stop).toBeVisible();
+    expect(calls).toEqual(['GET /health']);await draftAndQueueUnchanged(page);
+    await stop.click();
+    await expect.poll(()=>playbackStatus(page)).toMatchObject({created:1,revoked:1,plays:1,playing:false,detached:true,micCalls:1});
+    await expect(play).toBeVisible();expect(calls).toEqual(['GET /health']);
+    await play.click();await expect.poll(async()=> (await playbackStatus(page)).playing).toBe(true);
+    // Transcription is still the separately requested, normal speech transfer.
+    await page.getByRole('button',{name:'Transcribe to draft'}).click();
+    await expect.poll(()=>calls).toEqual(['GET /health','POST /inference']);
+    await expect.poll(()=>playbackStatus(page)).toMatchObject({created:2,revoked:2,plays:2,playing:false,detached:true,micCalls:1});
+    await draftAndQueueUnchanged(page);release();
+    await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('Typed first. fixture speech words');
+    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+  }finally{release();}
+});
+
+test('leaving the session stops and revokes actual local recording playback without uploading',async({page})=>{
+  await syntheticMic(page);await observeLocalPlayback(page);const calls:string[]=[];
+  await page.route(service+'/**',route=>{
+    calls.push(route.request().method()+' '+new URL(route.request().url()).pathname);
+    return route.fulfill({headers:cors,json:{status:'ok'}});
+  });
+  await open(page);await page.getByRole('button',{name:'Check local model'}).click();
+  await page.getByRole('button',{name:'Record microphone'}).click();
+  await expect(page.getByRole('button',{name:'Stop recording'})).toBeVisible();await page.waitForTimeout(1800);
+  await page.getByRole('button',{name:'Stop recording'}).click();
+  await page.getByRole('button',{name:'Play recording'}).click();
+  await expect.poll(async()=> (await playbackStatus(page)).playing).toBe(true);
+  const session=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state?.currentSessionId??null);
+  const previous=await session();
+  await page.keyboard.press('Control+n');
+  await expect.poll(session).not.toBe(previous);
+  await expect(page.getByRole('region',{name:'Local voice dictation'})).toHaveCount(0);
+  await expect.poll(()=>playbackStatus(page)).toMatchObject({created:1,revoked:1,plays:1,playing:false,detached:true,micCalls:1});
+  await page.getByRole('button',{name:'Voice dictation'}).click();
+  await expect(page.getByRole('button',{name:'Play recording'})).toHaveCount(0);
+  expect(calls).toEqual(['GET /health']);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+});
+
 test('a redirect cannot forward recorded audio to a different service', async ({ page }) => {
   await syntheticMic(page); let redirected = 0;
   await page.route('http://127.0.0.1:8179/**', route => { redirected++; return route.abort(); });

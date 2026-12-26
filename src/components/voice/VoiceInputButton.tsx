@@ -6,6 +6,7 @@ import { MAX_SECONDS, VOICE_ORIGIN, VoiceRecorder, checkSpeechService, transcrib
 
 import { useAgentStore } from '../../store/useAgentStore';
 import { VoiceRequestOwner } from '../../agent-core/voice/requestOwner';
+import { VoicePlayback, type VoicePlaybackStatus } from '../../agent-core/voice/playback';
 import { isVoiceDictationShortcut, VOICE_DICTATION_SHORTCUT_LABEL } from '../../lib/appShortcuts';
 
 type State = 'setup' | 'checking' | 'ready' | 'starting' | 'recording' | 'review' | 'transcribing';
@@ -15,6 +16,8 @@ export interface VoiceInputHandle { readonly discard: () => void }
 export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (text: string) => void; ref?:Ref<VoiceInputHandle> }) {
   const [open, setOpen] = useState(false), [state, set] = useState<State>('setup'), [error, setError] = useState('');
   const [availability,setAvailability] = useState(voiceCaptureAvailability);
+  const [playbackStatus,setPlaybackStatus] = useState<VoicePlaybackStatus>('idle'), [playbackIssue,setPlaybackIssue] = useState('');
+  const playback = useRef(new VoicePlayback());
   const owner = useRef<{sessionId:string|null;view:string} | null>(null);
   const requests = useRef(new VoiceRequestOwner());
   const recorder = useRef<VoiceRecorder | null>(null), audio = useRef<Blob | null>(null);
@@ -24,9 +27,15 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
   const [placement,setPlacement]=useState<VoicePanelPlacement|null>(null);
   const discard = useCallback(() => {
     requests.current.invalidate(); owner.current=null;
+    playback.current.stop();
     recorder.current?.cancel(); recorder.current = null; audio.current = null;
   }, []);
-  const close = useCallback(() => { discard(); setOpen(false); setPlacement(null); set('setup'); setError(''); }, [discard]);
+  const stopPlayback=useCallback(()=>{
+    playback.current.stop();
+    setPlaybackStatus('idle');setPlaybackIssue('');
+  },[]);
+  const close = useCallback(() => { discard(); setOpen(false); setPlacement(null); set('setup'); setError('');
+    setPlaybackStatus('idle');setPlaybackIssue(''); }, [discard]);
   useImperativeHandle(ref,()=>Object.freeze({discard:close}),[close]);
   const stillCurrent = useCallback((seq:number=requests.current.generation)=>{
     const selected=owner.current, current=useAgentStore.getState();
@@ -40,7 +49,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
       discard();
       owner.current={sessionId:current.currentSessionId,view:current.view};
       setAvailability(voiceCaptureAvailability());
-      set('setup');setError('');
+      set('setup');setError('');setPlaybackStatus('idle');setPlaybackIssue('');
     }
     setOpen(true);
   },[discard,stillCurrent]);
@@ -127,6 +136,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     const ticket = requests.current.begin();
     if (!ticket) return;
     const { generation: seq, controller: ctrl } = ticket;
+    if (kind === 'transcribe') stopPlayback();
     const ownsRequest = () => stillCurrent(seq) && requests.current.owns(ticket);
     const timeout = window.setTimeout(() => ctrl.abort(), kind === 'check' ? 5000 : 90000);
     setError(''); set(kind === 'check' ? 'checking' : 'transcribing');
@@ -178,6 +188,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
   }
   function discardCapture() {
     if (!stillCurrent()) return;
+    stopPlayback();
     requests.current.invalidate();
     const active = recorder.current;
     recorder.current = null;
@@ -187,6 +198,16 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     setError(state === 'starting' ?
       'Microphone request cancelled. Dismiss any open system prompt; a late granted track will be stopped.' :
       'Recording discarded. Your draft is unchanged.');
+  }
+  function playRecording() {
+    const clip=audio.current, seq=requests.current.generation;
+    if(state!=='review' || !clip || !stillCurrent(seq) || requests.current.pending || recorder.current
+      || playbackStatus!=='idle')return;
+    const current=()=>stillCurrent(seq)&&audio.current===clip&&!requests.current.pending;
+    setPlaybackIssue('');
+    playback.current.play(clip,current,(status,issue)=>{
+      if(current()){setPlaybackStatus(status);setPlaybackIssue(issue??'');}
+    });
   }
   const secondary = 'rounded-lg border border-border-subtle px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover-overlay disabled:opacity-60';
   const button = 'rounded-lg bg-accent-purple/15 px-3 py-1.5 text-sm font-medium text-accent-purple disabled:opacity-60';
@@ -203,11 +224,12 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
           {state === 'ready' && <>Last local speech service check reported the model ready. No transcription has been tested. This check does not verify your microphone or the service's model identity. Record up to {MAX_SECONDS} seconds using the default microphone. You choose whether to transcribe.</>}
           {state === 'starting' && 'Waiting for microphone access…'}
           {state === 'recording' && 'Recording. Stop when you finish, or close to discard.'}
-          {state === 'review' && <>Mic off. Transcribe sends this recording only to {VOICE_ORIGIN} and adds the result to your draft. It will not send a task. Manus cannot verify how the separate service handles the recording.</>}
+          {state === 'review' && <>Mic off. Transcribe sends this recording only to {VOICE_ORIGIN} and adds the result to your draft. It will not send a task. Manus cannot verify how the separate service handles the recording. You can play it locally first without sending audio. {playbackStatus==='starting'?'Starting local playback…':playbackStatus==='playing'?'Playing local recording…':''}</>}
           {state === 'transcribing' && 'Mic off. Waiting for the local speech service…'}
         </div>
         {availability.available===false && <p role="alert" className="mb-2 text-xs text-amber-400">{availability.reason} This check does not access your microphone.</p>}
         {error && <p role="alert" className="mb-2 text-xs text-amber-400">{error}</p>}
+        {state==='review'&&playbackIssue&&<p role="alert" className="mb-2 text-xs text-amber-400">{playbackIssue}</p>}
         {(state === 'setup' || state === 'checking') && <details className="my-2 space-y-2">
           <summary className="cursor-pointer font-semibold text-accent-purple">How to start Local Whisper</summary>
           <ol className="list-decimal space-y-2 pl-4">
@@ -237,7 +259,11 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
           <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>
         </>}
         {(state === 'review' || state === 'transcribing') && <button type="button" className={button} disabled={state === 'transcribing'} onClick={() => run('transcribe')}>Transcribe to draft</button>}
-        {state === 'review' && <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>}
+        {state === 'review' && <>
+          {playbackStatus==='idle' ? <button type="button" className={secondary} onClick={playRecording}>Play recording</button>
+            : <button type="button" className={secondary} onClick={stopPlayback}>Stop playback</button>}
+          <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>
+        </>}
         {state === 'transcribing' && <button type="button" className={secondary} onClick={() => cancelRequest('transcribe')}>Cancel transcription</button>}
       </div>
     </section>,document.body)}
