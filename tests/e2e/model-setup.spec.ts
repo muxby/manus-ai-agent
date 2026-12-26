@@ -42,6 +42,7 @@ test('AI Models checks configuration offline and only discovers local models on 
 });
 
 test('local setup surfaces connection errors and Manage Endpoints preserves a custom local access point', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 560 });
   const appUrl = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
   const original = 'http://localhost:11434/api/tags';
   const configured = 'http://127.0.0.1:12011/api/tags';
@@ -57,27 +58,47 @@ test('local setup surfaces connection errors and Manage Endpoints preserves a cu
   });
   const settings = async () => {
     await page.getByRole('button', {name: /^settings/i}).click();
-    await page.getByRole('button', {name: 'AI Models', exact: true}).click();
+    await page.getByRole('button', {name: 'Models', exact: true}).click();
   };
   await page.goto(appUrl);
   await page.getByRole('button', {name: /skip setup/i}).click();
   await settings();
+  const modelsHeading = page.getByRole('heading', { name: 'AI Models', exact: true });
+  const area = page.locator('#settings-content-area');
+  const scrollTop = () => area.evaluate(el => el.scrollTop);
+  await expect(modelsHeading).toBeFocused();
+  expect(await scrollTop()).toBe(0);
   const scan = page.getByRole('button', {name: 'Find Ollama models'});
   await expect(scan).toBeInViewport();
+  await page.keyboard.press('Tab');
+  await expect(scan).toBeFocused();
   await scan.click();
   await expect(page.getByRole('status').filter({hasText: /Could not reach Ollama/})).toBeVisible();
   await expect(page.getByText('ollama pull qwen2.5:1.5b', {exact: true})).toBeVisible();
   await page.getByRole('button', {name: 'Manage Endpoints'}).click();
-  await expect(page.getByText('API Keys & Access Points', {exact: true})).toBeVisible();
+  await expect(page.getByRole('heading', {name:'API Keys & Access Points', exact:true})).toBeFocused();
+  expect(await scrollTop()).toBe(0);
   const local = page.getByRole('textbox', {name: 'Ollama Local API access point'});
   const save = page.getByRole('button', {name: 'Save Ollama Local access point'});
+  await local.scrollIntoViewIfNeeded();
+  expect(await scrollTop()).toBeGreaterThan(0);
   await local.fill('https://other-service.invalid');
+  await expect(local).toBeFocused();
+  expect(await scrollTop()).toBeGreaterThan(0);
   await save.click();
   await expect(page.getByRole('status').filter({hasText: /Ollama requires a loopback URL/})).toBeVisible();
   await local.fill('http://127.0.0.1:12011/');
   await save.click();
   await expect(page.getByRole('status').filter({hasText: 'Saved access point.'})).toBeVisible();
+  // The source has sufficient scroll range to keep the discovery control
+  // outside the viewport on the next category if navigation does not reset.
+  await area.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  expect(await scrollTop()).toBeGreaterThan(0);
   await page.getByRole('button', {name: 'AI Models', exact: true}).click();
+  await expect(modelsHeading).toBeFocused();
+  expect(await scrollTop()).toBe(0);
+  await expect(scan).toBeInViewport();
+  expect(calls).toEqual([original]);
   await scan.click();
   await page.getByRole('combobox', {name: 'Choose a local Ollama model'}).selectOption('qwen2.5:1.5b');
   await expect(page.getByText('Primary model: qwen2.5:1.5b (loopback, no Manus API key)')).toBeVisible();
@@ -90,6 +111,15 @@ test('local setup surfaces connection errors and Manage Endpoints preserves a cu
     modelConfig: {provider: 'ollama', model: 'qwen2.5:1.5b', baseUrl: 'http://127.0.0.1:12011'},
     providerAccessPoints: {ollama: 'http://127.0.0.1:12011'},
   });
+  const search=page.getByPlaceholder('Search settings...');
+  await search.fill('keyboard shortcut');
+  await expect(page.getByRole('heading',{name:'Keyboard Shortcuts',exact:true})).toBeVisible();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('keyboard shortcut');
+  await page.getByRole('button',{name:'AI Models',exact:true}).click();
+  await expect(search).toHaveValue('');
+  await expect(modelsHeading).toBeFocused();
+  expect(await scrollTop()).toBe(0);
 });
 
 test('a missing or disconnected primary Ollama model cannot start inference or reach a cloud fallback', async ({ page }) => {
