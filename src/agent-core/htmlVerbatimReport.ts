@@ -9,19 +9,38 @@ export function requestedHtmlVerbatimFile(objective:string):string|undefined {
   return match&&/\.(?:html|htm)$/i.test(match[1]) ? match[1] : undefined;
 }
 
-// A separate explicit ordinary .txt transcription contract. Do not reinterpret
-// an HTML-style "exact extracted plain text" objective, a summary, another
-// extension, or a multi-file task as this closed text request.
-export function requestedTextVerbatimFile(objective:string):string|undefined {
+// This is an exact-report extension check, not file eligibility or permission.
+// All listed formats are already eligible plain-text attachment types.
+export function supportsPlainTextVerbatimName(name:string):boolean {
+  return /\.(?:txt|md|markdown|csv)$/i.test(name);
+}
+
+// A separate explicit ordinary UTF-8 transcription contract. Do not reinterpret
+// an HTML-style "exact extracted plain text" objective, a summary, unsupported
+// exact-report extension, or a multi-file task as this closed text request.
+function requestedPlainVerbatimName(objective:string):string|undefined {
   const match=/^\s*(?:\/(?:solo|review|panel)[ \t\r\n]+)?(?:please[ \t]+)?(?:use|call|run)[ \t]+Attachments\.readText[ \t]+on[ \t]+the[ \t]+selected[ \t]+file[ \t]+([\p{L}\p{N}_-][\p{L}\p{N}_ .()-]{0,119})\.[ \t\r\n]+(?:please[ \t]+)?(?:reply|answer|respond)[ \t]+with[ \t]+only[ \t]+the[ \t]+exact[ \t]+(?:(?:UTF-8|plain)[ \t]+)?text[.!]?\s*$/iu.exec(objective);
-  return match&&/\.txt$/i.test(match[1]) ? match[1] : undefined;
+  return match?.[1];
+}
+export function requestedTextVerbatimFile(objective:string):string|undefined {
+  const name=requestedPlainVerbatimName(objective);
+  return name&&supportsPlainTextVerbatimName(name) ? name : undefined;
+}
+
+// JSON is still an ordinary selected-text attachment. Refuse this exact
+// closed request before model/tool dispatch rather than silently treating
+// its explicit exact-report objective as an ordinary summary.
+export function requestsUnavailableJsonVerbatim(objective:string):boolean {
+  const name=requestedPlainVerbatimName(objective);
+  return !!name&&/\.json$/i.test(name);
 }
 
 const encoder=new TextEncoder();
 const EXACT_TEXT_BYTES=4096;
 export const MAX_HTML_VERBATIM_WIRE_BYTES=6*EXACT_TEXT_BYTES+256;
 export const htmlVerbatimUnavailable='Select exactly the named supported HTML fragment and approve both read phases for an exact extracted-text report. No verified answer was produced.';
-export const textVerbatimUnavailable='Select exactly the named nonempty UTF-8 .txt attachment and approve its read for an exact text report. No verified answer was produced.';
+export const textVerbatimUnavailable='Select exactly the named nonempty UTF-8 .txt, .md, .markdown or .csv attachment and approve its read for an exact text report. No verified answer was produced.';
+export const jsonVerbatimUnavailable='Exact JSON attachment-text reporting is not available. You can still request an ordinary approved read or summary. No file was read and no verified answer was produced.';
 export const textVerbatimMismatch='The model did not produce an exact verbatim report of the approved text attachment. No exact answer was produced.';
 export const htmlVerbatimMismatch='The model did not produce an exact verbatim report of the approved extracted HTML text. No exact answer was produced.';
 export type HtmlVerbatimReport={

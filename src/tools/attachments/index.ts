@@ -90,7 +90,7 @@ export function attachmentSelectionNotice(summary:Pick<AttachmentSelectionSummar
   if(!summary.refused)return '';
   const counts=(Object.keys(refusalLabels) as AttachmentRefusal[]).filter(reason=>summary.reasons[reason]>0)
     .map(reason=>refusalLabels[reason]+': '+summary.reasons[reason]);
-  return `${summary.refused} file${summary.refused===1?' was':'s were'} not attached. Reasons: ${counts.join('; ')}. Choose up to four supported UTF-8 text files or balanced HTML fragments (4 KiB each; HTML requires text/html). PDF, Word, spreadsheets, images, hidden and credential files are not supported.`;
+  return `${summary.refused} file${summary.refused===1?' was':'s were'} not attached. Reasons: ${counts.join('; ')}. Choose up to four supported UTF-8 text files (including Markdown, CSV and JSON) or balanced HTML fragments (4 KiB each; HTML requires text/html). PDF, Word, spreadsheet workbooks, images, hidden and credential files are not supported.`;
 }
 
 export function stageAttachmentFiles(sessionId: string, taskId: string, selection: readonly File[]): boolean {

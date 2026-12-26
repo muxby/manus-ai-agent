@@ -9,7 +9,8 @@ import {useAgentStream} from '../../src/hooks/useAgentStream';
 import {permissionManager} from '../../src/agent-core/security/permissions';
 import {encodeComposerBrief} from '../../src/agent-core/composerBrief';
 import {encodeQueuedRun} from '../../src/agent-core/sessionHistory';
-import {stageAttachmentFiles,revokeSessionAttachments} from '../../src/tools/attachments';
+import {stageAttachmentFiles,revokeSessionAttachments,attachmentFiles,attachmentUnavailable} from '../../src/tools/attachments';
+import {jsonVerbatimUnavailable} from '../../src/agent-core/htmlVerbatimReport';
 import {useTaskQueueStore} from '../../src/store/useTaskQueueStore';
 import {WordCountTool} from '../../src/tools/utilities';
 import {normalizeAgentEvent} from '../../src/store/useTranscriptStore';
@@ -382,6 +383,36 @@ describe('owned Stop racing with asynchronous native startup acknowledgement',()
         expect(mock.events.filter(e=>e.type==='tool_result')).toEqual([]);
         expect(execute).not.toHaveBeenCalled();expect(fetch).not.toHaveBeenCalled();
       }finally{rejectGate.open();execute.mockRestore();useTaskQueueStore.setState({tasks:[]});}
+    });
+
+  it.each(['bound-selection','expired-selection'] as const)(
+    'refuses closed exact JSON before any provider availability check and releases the bound run: %s',async(mode)=>{
+      const sessionId='json-refusal-runner-session',taskId='json-refusal-runner-task',name='selected.json';
+      const marker='SYNTHETIC_JSON_RUNNER_REFUSAL_7610';
+      const objective='Use Attachments.readText on the selected file '+name+'. Reply with only the exact UTF-8 text.';
+      const file=new File([JSON.stringify({marker})],name,{type:'application/json'}),bytes=vi.spyOn(file,'arrayBuffer');
+      const payload=encodeComposerBrief({objective,context:'Attached references: '+name,attachmentCount:1});
+      if(mode==='bound-selection')expect(stageAttachmentFiles(sessionId,taskId,[file])).toBe(true);
+      useTaskQueueStore.setState({tasks:[{id:taskId,sessionId,title:'Selected file task',payload,status:'running',
+        attachmentCount:1,attempts:1,createdAt:0,updatedAt:0}]});
+      vi.stubGlobal('localStorage',{getItem:(key:string)=>key==='ai-agent-settings'?JSON.stringify({state:{
+        modelConfig:{provider:'ollama',model:'fixture'},providerAccessPoints:{ollama:'http://localhost:11434'},fallbackProviderIds:['openai'],
+      }}):null,setItem:()=>{},removeItem:()=>{}});
+      const unexpectedTransport=vi.fn(async()=>{throw Error('Synthetic Ollama offline; should not be contacted');});
+      vi.stubGlobal('fetch',unexpectedTransport);
+      const consent=vi.fn((_request,respond)=>respond({granted:false,scope:'once'}));
+      permissionManager.on('request',consent);
+      try{
+        const plan=planned(),start=stream.executeTask(encodeQueuedRun(taskId,payload),sessionId);
+        plan.accept.open();await plan.accepted.promise;plan.ack.open();await start;await plan.runner;
+        released();
+        expect(terminals(plan.scope!.runId)).toMatchObject([{type:'error',
+          message:mode==='bound-selection'?jsonVerbatimUnavailable:attachmentUnavailable}]);
+        noModel();expect(unexpectedTransport).not.toHaveBeenCalled();expect(consent).not.toHaveBeenCalled();expect(bytes).not.toHaveBeenCalled();
+        expect(mock.events.filter(event=>event.type==='tool_call'||event.type==='tool_result'||event.type==='final_answer')).toEqual([]);
+        expect(JSON.stringify(mock.events)).not.toContain(marker);
+        expect(attachmentFiles(sessionId,taskId)).toEqual([]);
+      }finally{revokeSessionAttachments(sessionId);useTaskQueueStore.setState({tasks:[]});}
     });
 
   it.each(['allow','stop-before-extraction','stop-before-transfer','stop-during-report'] as const)(

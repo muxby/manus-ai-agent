@@ -89,7 +89,7 @@ test('removing an attachment never changes the draft or sends a stale file refer
 test('draft exact-text helper uses only selected metadata, preserves draft/session, and never submits',async({page})=>{
   const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000';
   const provider='http://127.0.0.1:11986';
-  const inferenceRequests:string[]=[];
+  const blockedRequests:string[]=[];
   await page.addInitScript(endpoint=>{
     if(sessionStorage.getItem('exact-attachment-draft-fixture'))return;
     sessionStorage.setItem('exact-attachment-draft-fixture','yes');
@@ -105,9 +105,9 @@ test('draft exact-text helper uses only selected metadata, preserves draft/sessi
     ],currentSessionId:'draft_fixture_a'}}));
   },provider);
   await page.route('**/*',route=>{
-    const dest=new URL(route.request().url());
-    if(dest.origin===new URL(url).origin)return route.continue();
-    if(route.request().method()==='POST')inferenceRequests.push(dest.origin+dest.pathname);
+    const request=route.request(),dest=new URL(request.url()),method=request.method();
+    if(dest.origin===new URL(url).origin && ['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(dest.pathname))return route.continue();
+    blockedRequests.push(method+' '+dest.origin+dest.pathname);
     return route.abort();
   });
   await page.goto(url);
@@ -136,13 +136,27 @@ test('draft exact-text helper uses only selected metadata, preserves draft/sessi
   await button('report.txt').click();
   await expect(editor).toHaveValue(txt); // Removing a file does not rewrite the draft.
   await editor.fill('');
-  await picker.setInputFiles(file('unsupported.md'));
-  await expect(button('unsupported.md')).toBeVisible();
+  await picker.setInputFiles(file('table.csv','text/csv'));
+  await expect(action).toBeVisible();
+  await action.click();
+  const csv='Use Attachments.readText on the selected file table.csv. Reply with only the exact UTF-8 text.';
+  await expect(editor).toHaveValue(csv);
+  await expect(button('table.csv')).toBeVisible();
+  await button('table.csv').click();
+  await expect(editor).toHaveValue(csv);
+  await editor.fill('');
+  await picker.setInputFiles(file('ordinary-only.json','application/json'));
+  await expect(button('ordinary-only.json')).toBeVisible();
+  await expect(action).toHaveCount(0);
+  await expect(editor).toHaveValue('');
+  await button('ordinary-only.json').click();
+  await picker.setInputFiles(file('ordinary-only.yaml'));
+  await expect(button('ordinary-only.yaml')).toBeVisible();
   await expect(action).toHaveCount(0);
   await picker.setInputFiles(file('fragment.htm','text/html'));
   await expect(button('fragment.htm')).toBeVisible();
   await expect(action).toHaveCount(0); // Two selected files.
-  await button('unsupported.md').click();
+  await button('ordinary-only.yaml').click();
   await expect(action).toBeVisible();
   await action.click();
   await expect(editor).toHaveValue(html);
@@ -166,7 +180,8 @@ test('draft exact-text helper uses only selected metadata, preserves draft/sessi
   await select('draft_fixture_b');
   await expect(editor).toHaveValue('Draft B private words');
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks||[])).toEqual([]);
-  expect(inferenceRequests).toEqual([]);
+  expect(blockedRequests).toEqual([]);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-approval-store')||'{}').state?.requests||[])).toEqual([]);
 });
 
 

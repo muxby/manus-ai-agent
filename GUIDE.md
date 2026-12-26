@@ -1,6 +1,6 @@
 # Manus AI Clone — Project Guide
 
-A Tauri-based desktop AI agent modeled after Manus. The app takes a natural-language task, reasons about it using a ReAct (Reasoning + Acting) loop, uses tools (file system, code execution, web search, etc.), and returns results. Built with React 19, TypeScript, and a Rust backend.
+A Tauri-based desktop AI agent modeled after Manus. The normal tool-enabled ReAct (Reasoning + Acting) loop offers bounded local utilities and explicitly selected workspace, attachment, and note capabilities, subject to the current task, model, recipient, and approvals. General-purpose code or shell execution, web search, browser automation, and OS-wide file or desktop control are not default agent tools. See **Settings → Tool Permissions → Default agent tools** for the current catalog ([catalog implementation](src/components/agent/AgentToolCatalog.tsx)). Built with React 19, TypeScript, and a Rust backend.
 
 ---
 
@@ -202,9 +202,9 @@ A selected input workspace provides read-only snapshots of eligible text files. 
 | `System.writeBlackboard` | System | No | No | In-memory |
 | `System.readBlackboard` | System | No | No | In-memory |
 
-### How to Add a Custom Tool
+### Custom tool source example (inactive developer scaffolding)
 
-**Step 1**: Create the tool file in `src/tools/your-category/`:
+The following hypothetical implementation illustrates the `Tool` interface. It is not registered, installed, or available in the normal app. A sample source file might be named `src/tools/mytools/HelloTool.ts`:
 
 ```typescript
 // src/tools/mytools/HelloTool.ts
@@ -236,15 +236,7 @@ export const HelloTool: Tool = {
 };
 ```
 
-**Step 2**: Register it in the registry:
-
-```typescript
-// src/tools/registry.ts — add to constructor:
-import { HelloTool } from './mytools/HelloTool';
-this.register(HelloTool);
-```
-
-**Step 3**: The agent will automatically see the tool in its system prompt and can call it by name.
+This example is not an invitation to add arbitrary implementations to the default registry. Registration alone is not a safe integration: a new default tool requires explicit bounded input validation, appropriate approval and access boundaries, cancellation handling, and dedicated tests. It would require a deliberate product source change and review. The normal agent does not automatically discover or execute custom plugin tools; [local plugin inventory](docs/local-plugin-inventory.md) stores metadata only.
 
 ---
 
@@ -408,7 +400,7 @@ The Playwright config starts a local test server. The browser cannot exercise a 
 ### Working ✅
 
 - ReAct agent loop with streaming
-- Tool registry and execution (FileSystem, Code, Knowledge)
+- Default tool registry and execution: bounded local utilities with fresh exact-input approval, and scoped [workspace/attachment](docs/workspace-access.md) and [memory-note](docs/local-memory-notes.md) operations under their own selection, model, and consent requirements. General code execution, web search, and OS-wide access remain outside the default agent catalog.
 - OpenAI, Anthropic, Ollama and Google Gemini streaming adapters (live cloud model/account access is not established by configuration checks)
 - Per-run working memory, bounded recipient-scoped session context, and manual local memory notes/search
 - SQLite persistence (sessions, messages, tool calls, audit logs)
