@@ -75,7 +75,12 @@ test('draw, undo, redo, save and reopen a local workflow through the real editor
   await dropStep('Text input');
   await expect(nodes.filter({ has: page.getByText('Text input', { exact: true }) })).toHaveCount(2);
   await draw(newNode.locator('.source'),nodes.filter({hasText:'Word count'}).locator('.target'));
-  await expect(page.getByRole('status').filter({hasText:'That input already has a connection.'})).toHaveText('That input already has a connection. Remove it before adding another.');
+  const rejected=page.getByRole('status').filter({hasText:'That input already has a connection.'});
+  await expect(rejected).toHaveText('That input already has a connection. Remove it before adding another.');
+  await expect(edges).toHaveCount(1);
+  // A selection is not a canonical diagram edit, so it retains the notice.
+  await newNode.click();
+  await expect(rejected).toHaveText('That input already has a connection. Remove it before adding another.');
   await expect(edges).toHaveCount(1);
   await expect(undo).toBeEnabled();
   await expect(redo).toBeDisabled();
@@ -84,14 +89,21 @@ test('draw, undo, redo, save and reopen a local workflow through the real editor
   await undo.click();
   await expect(nodes).toHaveCount(2);
   await expect(edges).toHaveCount(1);
+  await expect(page.getByText('Sample diagram · Not saved',{exact:true})).toBeVisible();
+  await expect(rejected).toHaveCount(0);
   await expect(undo).toBeDisabled();
   await expect(redo).toBeEnabled();
   await redo.click();
   await expect(nodes).toHaveCount(3);
   await expect(edges).toHaveCount(1);
+  await expect(page.getByText('Unsaved changes',{exact:true})).toBeVisible();
+  await expect(rejected).toHaveCount(0);
   await undo.click();
   await expect(nodes).toHaveCount(2);
   await expect(edges).toHaveCount(1);
+  await expect(page.getByText('Sample diagram · Not saved',{exact:true})).toBeVisible();
+  await expect(rejected).toHaveCount(0);
+  expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBeNull();
 
   // Draw a legitimate new fork from the original Text input's ordinary
   // output to a newly added Normalize whitespace step's unoccupied input.

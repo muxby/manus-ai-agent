@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ReactFlow,
   Background,
@@ -16,6 +16,7 @@ import { WorkflowTransferDialog } from './WorkflowTransferDialog';
 import { WorkflowPresetsDialog } from './WorkflowPresetsDialog';
 import { WorkflowRunPreflight } from './WorkflowRunPreflight';
 import { WorkflowFinalTextResult } from './WorkflowFinalTextResult';
+import { clearStalePointerError, type WorkflowEditorError } from './workflowEditorStatus';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
 import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus, Filter, Eye } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -249,7 +250,8 @@ const Editor = () => {
   const [loaded] = useState(loadDraft);
   const [{ present, past, future }, dispatch] = useReducer(workflowReducer, loaded.graph, createHistory);
   const [observedDraft, setObservedDraft] = useState(loaded.observation);
-  const [error, setError] = useState(loaded.error);
+  const [editorError, setEditorError] = useState<WorkflowEditorError>(() => ({ message: loaded.error }));
+  const setError = useCallback((message: string) => setEditorError({ message }), []);
   const [draftConflict, setDraftConflict] = useState(false);
   const saved = observedDraft.kind === 'valid' ? observedDraft.canonical : null;
   const rejectedDraft = observedDraft.kind === 'unreadable';
@@ -301,6 +303,11 @@ const Editor = () => {
     return () => cancelAnimationFrame(frame);
   }, [fitAfterLayoutChange, present, fitView]);
   const serialized = useMemo(() => serializeDraft(present), [present]);
+  // Canonical geometry/wiring changes retire a pointer rejection permanently;
+  // undo/redo must not bring it back. Selection-only changes serialize alike.
+  useLayoutEffect(() => {
+    setEditorError(previous => clearStalePointerError(previous, serialized));
+  }, [serialized]);
   // Editing a diagram invalidates previous output permanently. Undoing the
   // edit restores the diagram, not an old run result.
   useEffect(() => {
@@ -315,7 +322,7 @@ const Editor = () => {
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
   const canRun = !running && !modalOpen && !graphProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
-  const status = error || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
+  const status = clearStalePointerError(editorError, serialized).message || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
@@ -587,7 +594,7 @@ const Editor = () => {
                onConnect={connection => {
                  if (activeRun.current || modalOpen) return;
                  const checked = prepareManualConnection(present, connection.source, connection.target, connection.targetHandle, connection.sourceHandle);
-                 if (!checked.connection) { setError(checked.message); return; }
+                 if (!checked.connection) { setEditorError({ message: checked.message, pointerDiagram: serialized }); return; }
                  setError('');
                  editWhileIdle({ type: 'connect', connection: checked.connection });
                }}
