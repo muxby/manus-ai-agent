@@ -24,7 +24,7 @@ export async function readNativeWindowPreviewState(): Promise<NativePreviewState
 export function nativePreviewNotice(state: NativePreviewState) {
   switch (state) {
     case 'checking': return 'Checking the native capture state…';
-    case 'active': return 'The previous native picker or capture is still active. Wait for it to close, then reopen this preview.';
+    case 'active': return 'The previous native picker or capture is still active. Dismiss the system picker or wait for capture to finish, then check capture status again.';
     case 'restart-required': return CAPTURE_RESTART_MESSAGE;
     case 'unavailable': return 'Manus could not verify that native capture stopped. Close and reopen Manus before taking another snapshot.';
     case 'ready': return '';

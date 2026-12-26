@@ -5,7 +5,7 @@ const PREVIEW_DIALOG = 'dialog[aria-labelledby="window-preview-heading"]';
 type Fixture = { surface: string | null; reject?: boolean; delay?: boolean; unavailable?: boolean; audio?: boolean; ocrText?: string };
 // The picker itself is substituted, never the app. Only a locally drawn test
 // card enters Chromium's real media-stream -> video -> canvas pipeline.
-async function open(page: Page, fixture: Fixture, seedOwners = false) {
+async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen?: (page: Page) => Promise<void>) {
   await page.addInitScript((fixture: Fixture) => {
     const state = { calls: 0, stopped: 0, resolve: () => {}, args: {} as DisplayMediaStreamOptions };
     (window as any).__windowTest = state;
@@ -55,6 +55,7 @@ async function open(page: Page, fixture: Fixture, seedOwners = false) {
     // Wait for the keyed owner to be rendered before the explicit open.
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   }
+  await beforeOpen?.(page);
   await page.getByRole('button', { name: 'Window preview' }).click();
   expect(await page.evaluate(() => (window as any).__windowTest.calls)).toBe(0);
   return page.getByRole('dialog', { name: 'Window preview' });
@@ -706,5 +707,128 @@ test('pending OCR retires on session ABA and its terminated worker cannot publis
   await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
   expect(await pickerCounts(page)).toEqual([1, 1]);
   expect(await ownerOcrCounts(page)).toEqual([1, 1, true, 3, 3, true]);
+  expect(attempted).toEqual([]);
+});
+
+// The held status reply substitutes only the existing read-only native IPC.
+// No real native picker, screen capture, OCR or provider is invoked.
+async function installHeldNativeStatus(page: Page) {
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Windows synthetic status fixture' });
+    const calls: string[] = [], unexpected: string[] = [], pending: ((value: unknown) => void)[] = [];
+    Object.assign(window, {
+      __TAURI_INTERNALS__: {
+        invoke: (command: string, args: Record<string, unknown> = {}) => {
+          if (command !== 'native_window_preview_state' || Object.keys(args).length !== 0) {
+            unexpected.push(command); return Promise.reject(new Error('Unexpected status fixture IPC'));
+          }
+          calls.push(command);
+          return new Promise(resolve => { pending.push(resolve); });
+        },
+      },
+      manusPreviewStatusProbe: {
+        snapshot: () => ({ calls: [...calls], unexpected: [...unexpected] }),
+        settle: (ordinal: number, value: unknown) => pending[ordinal - 1](value),
+      },
+    });
+  });
+}
+const statusProbe = (page: Page) => page.evaluate(() => (window as any).manusPreviewStatusProbe.snapshot() as { calls: string[]; unexpected: string[] });
+async function settleNativeStatus(page: Page, ordinal: number, value: unknown) {
+  await page.evaluate(async ({ ordinal, value }) => {
+    (window as any).manusPreviewStatusProbe.settle(ordinal, value);
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  }, { ordinal, value });
+}
+async function expectOnlyStatusCalls(page: Page, count: number) {
+  await expect.poll(() => statusProbe(page)).toEqual({ calls: Array(count).fill('native_window_preview_state'), unexpected: [] });
+  expect(await pickerCounts(page)).toEqual([0, 0]);
+}
+const nativeChoose = (preview: ReturnType<Page['getByRole']>) => preview.getByRole('button', { name: 'Choose a Windows window (11 24H2+)' });
+const webviewChoose = (preview: ReturnType<Page['getByRole']>) => preview.getByRole('button', { name: 'Choose via WebView picker' });
+const checkStatus = (preview: ReturnType<Page['getByRole']>) => preview.getByRole('button', { name: 'Check capture status again' });
+
+test('an explicit active native status recheck waits without any capture, never polls, and restores local focus', async ({ page }) => {
+  const preview = await open(page, { surface: 'window' }, true, installHeldNativeStatus);
+  const attempted = await previewNetworkProbe(page);
+  const status = preview.getByRole('status');
+  await expectOnlyStatusCalls(page, 1);
+  await expect(status).toHaveText('Checking the native capture state…');
+  await expect(nativeChoose(preview)).toBeDisabled();
+  await expect(webviewChoose(preview)).toBeDisabled();
+  await expect(checkStatus(preview)).toHaveCount(0);
+  await settleNativeStatus(page, 1, 'active');
+  await expect(status).toContainText('still active');
+  await expect(checkStatus(preview)).toBeEnabled();
+  await expectOnlyStatusCalls(page, 1);
+  await checkStatus(preview).focus();
+  await page.keyboard.press('Enter');
+  await expectOnlyStatusCalls(page, 2);
+  const pending = preview.getByRole('button', { name: 'Checking capture status…' });
+  await expect(pending).toHaveAttribute('aria-disabled', 'true');
+  await expect(pending).toBeFocused();
+  await expect(status).toHaveText('Checking the native capture state…');
+  await expect(nativeChoose(preview)).toBeDisabled();
+  await expect(webviewChoose(preview)).toBeDisabled();
+  // Even a direct second DOM click on the same control cannot duplicate the lease.
+  await pending.evaluate(button => (button as HTMLButtonElement).click());
+  await expectOnlyStatusCalls(page, 2);
+  await settleNativeStatus(page, 2, 'active');
+  await expect(checkStatus(preview)).toBeFocused();
+  await expect(nativeChoose(preview)).toBeDisabled();
+  await expect(webviewChoose(preview)).toBeDisabled();
+  await expectOnlyStatusCalls(page, 2);
+  await page.keyboard.press('Enter');
+  await expectOnlyStatusCalls(page, 3);
+  await settleNativeStatus(page, 3, 'ready');
+  await expect(nativeChoose(preview)).toBeEnabled();
+  await expect(webviewChoose(preview)).toBeEnabled();
+  await expect(checkStatus(preview)).toHaveCount(0);
+  await expect(preview.getByRole('button', { name: 'Close preview' })).toBeFocused();
+  await expect(preview.getByRole('img')).toHaveCount(0);
+  await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
+  await expectOnlyStatusCalls(page, 3);
+  expect(attempted).toEqual([]);
+});
+
+for (const mode of ['view', 'session'] as const) test(`native status retry ignores late reply after ${mode} ABA and keeps terminal native state blocked`, async ({ page }) => {
+  const preview = await open(page, { surface: 'window' }, true, installHeldNativeStatus);
+  const attempted = await previewNetworkProbe(page);
+  await expectOnlyStatusCalls(page, 1);
+  await settleNativeStatus(page, 1, 'active');
+  await checkStatus(preview).click();
+  await expectOnlyStatusCalls(page, 2);
+  const retired = await page.evaluate(async ({ mode, a, b, selector }) => {
+    const path = '/src/store/useAgentStore.ts';
+    const { useAgentStore } = await import(path);
+    const store = useAgentStore.getState();
+    const dialog = document.querySelector<HTMLDialogElement>(selector)!;
+    const retry = Array.from(dialog.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Checking capture status…')!;
+    const before = dialog.open;
+    if (mode === 'view') { store.setView('settings'); retry.click(); store.setView('workspace'); }
+    else { store.setCurrentSession(b); retry.click(); store.setCurrentSession(a); }
+    return { before, retired: !dialog.open, current: useAgentStore.getState().currentSessionId };
+  }, { mode, a: PREVIEW_A, b: PREVIEW_B, selector: PREVIEW_DIALOG });
+  expect(retired).toEqual({ before: true, retired: true, current: PREVIEW_A });
+  await expectOnlyStatusCalls(page, 2);
+  const fresh = await reopenEmptyPreview(page);
+  await expectOnlyStatusCalls(page, 3);
+  await settleNativeStatus(page, 2, 'ready'); // late retired request must not unlock the new review
+  await expect(fresh.getByRole('status')).toHaveText('Checking the native capture state…');
+  await expect(nativeChoose(fresh)).toBeDisabled();
+  await expect(webviewChoose(fresh)).toBeDisabled();
+  await expectOnlyStatusCalls(page, 3);
+  await settleNativeStatus(page, 3, 'active');
+  await checkStatus(fresh).click();
+  await expectOnlyStatusCalls(page, 4);
+  await settleNativeStatus(page, 4, mode === 'view' ? 'restart-required' : 'not-a-known-native-state');
+  await expect(fresh.getByRole('status')).toContainText(mode === 'view' ? 'Windows did not confirm capture stopped' : 'Manus could not verify that native capture stopped');
+  await expect(nativeChoose(fresh)).toBeDisabled();
+  await expect(webviewChoose(fresh)).toBeDisabled();
+  await expect(checkStatus(fresh)).toHaveCount(0);
+  await expect(fresh.getByRole('button', { name: 'Close preview' })).toBeFocused();
+  await expect(fresh.getByRole('img')).toHaveCount(0);
+  await expect(fresh.getByLabel('Recognized window text')).toHaveCount(0);
+  await expectOnlyStatusCalls(page, 4);
   expect(attempted).toEqual([]);
 });

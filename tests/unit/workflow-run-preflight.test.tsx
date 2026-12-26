@@ -22,6 +22,16 @@ describe('manual workflow preflight presentation',()=>{
     expect(html).toContain('No run text or model is used.');
     expect(render({hasInput:true})).toContain('Ready to run locally. Each operation requires approval.');
   });
+  it('blocks readiness on a refused paste without hiding the actual diagram problem',()=>{
+    const inputProblem='Resolve the refused paste before running.';
+    const html=render({hasInput:true,inputProblem});
+    expect(html).toContain(inputProblem);
+    expect(html).not.toContain('Ready to run locally');
+    expect(html).toContain('Planned local operations (1)');
+    expect(render({hasInput:true,inputProblem,problem:'Remove unsupported steps'})).toContain('Remove unsupported steps');
+    expect(render({hasInput:true,inputProblem,running:true})).toContain('Workflow in progress.');
+    expect(render({hasInput:true,inputProblem,modalOpen:true})).toContain('Close the editor dialog');
+  });
   it('shows actual invalid diagram reason and never shows an obsolete supplied plan',()=>{
     const invalid:WorkflowGraph={...sampleGraph,nodes:[...sampleGraph.nodes,
       {id:'parallel',type:'Parallel',position:{x:0,y:0},data:{label:'pretend runnable'}}]};

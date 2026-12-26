@@ -5,6 +5,7 @@ type Props = Readonly<{
   running: boolean;
   modalOpen: boolean;
   hasInput: boolean;
+  inputProblem?: string;
   plan: readonly string[];
   showOrdinaryPlan: boolean;
   maxSteps: number;
@@ -12,10 +13,10 @@ type Props = Readonly<{
 
 // Presentation only: the editor's existing compiler and runner still own
 // validation, approval, execution and cancellation. Run text is not a prop.
-export function WorkflowRunPreflight({problem, running, modalOpen, hasInput, plan, showOrdinaryPlan, maxSteps}: Props) {
+export function WorkflowRunPreflight({problem, running, modalOpen, hasInput, inputProblem, plan, showOrdinaryPlan, maxSteps}: Props) {
   const readiness = running ? 'Workflow in progress. Wait for its result or choose Stop Run.'
     : modalOpen ? 'Close the editor dialog before running the workflow.'
-    : problem ?? (!hasInput ? 'Enter input text to run this diagram.' : 'Ready to run locally. Each operation requires approval.');
+    : problem ?? inputProblem ?? (!hasInput ? 'Enter input text to run this diagram.' : 'Ready to run locally. Each operation requires approval.');
   return <>
     <p id="workflow-run-requirements" role="status" className="text-[10px] break-words text-text-primary">{readiness}</p>
     {!problem && showOrdinaryPlan && plan.length>0 && (

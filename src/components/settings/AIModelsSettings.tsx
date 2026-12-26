@@ -7,7 +7,7 @@ import { useSettingsStore, useCredentialActivityStore } from '../../store/useSet
 import { localInferenceOptions } from '../../providers/localInferenceOptions';
 import { providerRegistry } from '../../providers/ProviderRegistry';
 import { secretManager } from '../../secrets/SecretManager';
-import { checkModelSetup, type ModelSetupResult, type ModelSetupEndpoint, type ModelSetupScope, ModelSetupCheckOwner, sameModelSetupScope } from './checkModelSetup';
+import { checkModelSetup, modelChoiceNotice, type ModelSetupResult, type ModelSetupEndpoint, type ModelSetupScope, ModelSetupCheckOwner, sameModelSetupScope } from './checkModelSetup';
 import { DEFAULT_OLLAMA_ENDPOINT, OllamaCatalogError, checkOllamaAvailability, discoverOllamaCatalog, ollamaCatalogMessage, selectedOllamaTag, resolveOllamaEndpointChoice, OllamaProbeOwner, availabilityFromCatalog, availabilityFromCatalogFailure, canonicalOllamaTag, type OllamaAvailability } from '../../providers/localOllama';
 
 // These are menu choices, not a server-discovered catalog or availability check.
@@ -34,6 +34,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   const selectedLocalModel=isLocal?(selectedOllamaTag(modelConfig.model)??''):'';
   const primaryModel=isLocal?`local:${selectedLocalModel}`:modelConfig.model;
   const primaryOption=savedCloud?'saved-current-model':primaryModel;
+  const primaryNotice=modelChoiceNotice(modelConfig.provider);
   const defaultEndpoint=providerRegistry.getProvider('ollama')?.baseUrl??DEFAULT_OLLAMA_ENDPOINT;
   const endpointChoice=resolveOllamaEndpointChoice(providerAccessPoints.ollama,isLocal?modelConfig.baseUrl:undefined,defaultEndpoint);
   const localAddress=endpointChoice.ok?endpointChoice.endpoint:'';
@@ -226,49 +227,6 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
     return ()=>{window.clearTimeout(timer);availabilityOwner.cancel();};
   },[availabilityOwner,availabilityScope]);
 
-  const models = [
-    {
-      id: 'claude-3-5-sonnet-20241022',
-      name: 'Claude 3.5 Sonnet',
-      provider: 'Anthropic',
-      context: '200K',
-      price: '$3/$15',
-      flags: ['Vision', 'Code'],
-    },
-    {
-      id: 'claude-3-opus',
-      name: 'Claude 3 Opus',
-      provider: 'Anthropic',
-      context: '200K',
-      price: '$15/$75',
-      flags: ['Vision', 'Reasoning'],
-    },
-    {
-      id: 'gpt-4o',
-      name: 'GPT-4o',
-      provider: 'OpenAI',
-      context: '128K',
-      price: '$5/$15',
-      flags: ['Vision', 'Code', 'Function Calling'],
-    },
-    {
-      id: 'gpt-4o-mini',
-      name: 'GPT-4o mini',
-      provider: 'OpenAI',
-      context: '128K',
-      price: '$0.15/$0.6',
-      flags: ['Function Calling'],
-    },
-    {
-      id: 'gemini-1.5-pro',
-      name: 'Gemini 1.5 Pro',
-      provider: 'Google',
-      context: '2M',
-      price: '$1.25/$5',
-      flags: ['Vision', 'Extended Context'],
-    },
-  ];
-
   return (
     <SettingsSection title="AI Models" isVisible={isVisible}>
       <SettingRow
@@ -346,6 +304,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
         <div className="flex flex-col gap-2 w-full">
           <select
             aria-label="Primary reasoning model"
+            aria-describedby={primaryNotice?'primary-model-choice-notice':undefined}
             value={primaryOption}
             onChange={(e) => handlePrimaryChange(e.target.value)}
             className="w-full bg-bg-tertiary border border-border-subtle rounded-lg py-1.5 px-3 text-sm text-text-primary outline-none focus:border-accent-purple/40 cursor-pointer"
@@ -373,24 +332,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
               </optgroup>
             )}
           </select>
-          {!savedCloud && models.find((m) => m.id === primaryModel) && (
-            <div className="flex items-center gap-2 mt-1">
-              {models
-                .find((m) => m.id === primaryModel)!
-                .flags.map((f) => (
-                  <span
-                    key={f}
-                    className="text-[9px] uppercase tracking-wider font-bold bg-accent-purple/10 text-accent-purple px-1.5 py-0.5 rounded"
-                  >
-                    {f}
-                  </span>
-                ))}
-              <span className="text-[10px] text-text-tertiary ml-auto font-mono">
-                ctx:{' '}
-                {models.find((m) => m.id === primaryModel)!.context}
-              </span>
-            </div>
-          )}
+          {primaryNotice && <p id="primary-model-choice-notice" className="text-xs text-text-tertiary leading-relaxed">{primaryNotice}</p>}
         </div>
       </SettingRow>
 
