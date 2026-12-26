@@ -2,7 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 const PREVIEW_A = 'fixture-preview-owner-a', PREVIEW_B = 'fixture-preview-owner-b';
 const PREVIEW_DIALOG = 'dialog[aria-labelledby="window-preview-heading"]';
-type Fixture = { surface: string | null; reject?: boolean; delay?: boolean; unavailable?: boolean; audio?: boolean; ocrText?: string };
+type Fixture = { surface: string | null; reject?: boolean; delay?: boolean; unavailable?: boolean; audio?: boolean; ocrText?: string;
+  frameSizes?: { width: number; height: number }[] };
 // The picker itself is substituted, never the app. Only a locally drawn test
 // card enters Chromium's real media-stream -> video -> canvas pipeline.
 async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen?: (page: Page) => Promise<void>) {
@@ -12,14 +13,16 @@ async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen
     const picker = async (options: DisplayMediaStreamOptions) => {
       state.calls++; state.args = options;
       if (fixture.reject) throw new DOMException('ignored', 'NotAllowedError');
-      const card = document.createElement('canvas'); card.width = 320; card.height = 180;
+      const card = document.createElement('canvas');
+      const size = fixture.frameSizes?.[state.calls - 1] ?? { width: 320, height: 180 };
+      card.width = size.width; card.height = size.height;
       const ctx = card.getContext('2d')!;
       const stream = card.captureStream(20);
       const track = stream.getVideoTracks()[0], settings = track.getSettings.bind(track);
       track.getSettings = () => ({ ...settings(), displaySurface: fixture.surface ?? undefined });
       let tick = 0;
       const interval = setInterval(() => {
-        ctx.fillStyle = '#18c254'; ctx.fillRect(0, 0, 320, 180);
+        ctx.fillStyle = '#18c254'; ctx.fillRect(0, 0, card.width, card.height);
         ctx.fillStyle = '#161820'; ctx.fillRect(tick++ % 10, 0, 2, 2);
         if (fixture.ocrText) {
           ctx.fillStyle = '#fff'; ctx.fillRect(12, 24, 296, 130);
@@ -76,6 +79,7 @@ test('opt-in local frame has actual pixels; sharing ends, coordinate stays local
   await expect(d).toHaveCount(0);
   await page.getByRole('button', { name: 'Window preview' }).click();
   await expect(d.getByRole('img')).toHaveCount(0);
+  await expect(d.getByText(/^Browser\/WebView still ·/)).toHaveCount(0);
   await expect(d.getByText(/Frame position:/)).toHaveCount(0);
   expect(posts).toEqual([]);
 });
@@ -96,12 +100,15 @@ test('discard clears a still and coordinate, keeps focus and panel, and only exp
   await expect(frame).toBeVisible();
   await frame.click({position:{x:40,y:45}});
   await expect(preview.getByText(/Frame position: 40, 45/)).toBeVisible();
+  const details = preview.getByText(/^Browser\/WebView still ·/);
+  await expect(details).toHaveText('Browser/WebView still · captured frame and local text-reading image: 320 × 180 px. Frame coordinates use the captured frame.');
   const oldCanvas = await frame.elementHandle();
   await preview.getByRole('button', {name: 'Discard snapshot'}).click();
   await expect(preview).toBeVisible();
   await expect(preview.getByRole('button', {name: 'Close preview'})).toBeFocused();
   await expect(preview.getByRole('status')).toHaveText(/Snapshot and recognized text discarded/);
   await expect(frame).toHaveCount(0);
+  await expect(details).toHaveCount(0);
   await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
   await expect(preview.getByRole('button', {name: 'Read English text locally'})).toHaveCount(0);
   expect(await oldCanvas!.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([0, 0]);
@@ -335,6 +342,9 @@ test('cancel reading retains the exact still, releases OCR resources, and cannot
   await preview.getByRole('button', { name: 'Choose a window' }).click();
   const frame = preview.getByRole('img', { name: 'Local snapshot of the chosen window' });
   await expect(frame).toBeVisible();
+  const details = preview.getByText(/^Browser\/WebView still ·/);
+  const detailsText = 'Browser/WebView still · captured frame and local text-reading image: 320 × 180 px. Frame coordinates use the captured frame.';
+  await expect(details).toHaveText(detailsText);
   const original = (await frame.elementHandle())!;
   await frame.click({ position: { x: 40, y: 45 } });
   await expect(preview.getByText(/Frame position: 40, 45/)).toBeVisible();
@@ -357,6 +367,7 @@ test('cancel reading retains the exact still, releases OCR resources, and cannot
   await expect(recognized).toHaveCount(0);
   await expect.poll(workerCounts).toEqual([1, 1, 1, 3, 3, true]);
   await expect(frame).toBeVisible();
+  await expect(details).toHaveText(detailsText);
   await expect(preview.getByText(/Frame position: 40, 45/)).toBeVisible();
   expect(await original.evaluate(el => {
     const canvas = el as HTMLCanvasElement;
@@ -375,11 +386,13 @@ test('cancel reading retains the exact still, releases OCR resources, and cannot
   await expect(recognized).toHaveValue('NEW LOCAL SYNTHETIC OCR');
   await expect.poll(workerCounts).toEqual([2, 2, 2, 6, 6, true]);
   await expect(preview.getByRole('status')).toHaveText('Text read locally. Nothing was sent to your chat or model.');
+  await expect(details).toHaveText(detailsText);
   await expect(preview.getByText(/Frame position: 40, 45/)).toBeVisible();
   expect(await captureCounts()).toEqual([1, 1]);
   await preview.getByRole('button', { name: 'Discard snapshot' }).click();
   await expect(recognized).toHaveCount(0);
   await expect(frame).toHaveCount(0);
+  await expect(details).toHaveCount(0);
   await expect(preview.getByText(/Frame position:/)).toHaveCount(0);
   expect(await original.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([0, 0]);
   expect(await captureCounts()).toEqual([1, 1]);
@@ -589,6 +602,44 @@ async function reopenEmptyPreview(page: Page) {
   await expect(preview.getByRole('button', { name: 'Read English text locally' })).toHaveCount(0);
   return preview;
 }
+
+test('snapshot details distinguish reduced and replacement local images and retire with the owner', async ({ page }) => {
+  const preview = await open(page, { surface: 'window', frameSizes: [
+    { width: 1440, height: 900 }, { width: 640, height: 360 },
+  ] }, true);
+  const attempted = await previewNetworkProbe(page);
+  const choose = preview.getByRole('button', { name: 'Choose a window' });
+  const frame = preview.getByRole('img', { name: 'Local snapshot of the chosen window' });
+  const details = preview.getByText(/^Browser\/WebView still ·/);
+  await expect(details).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([0, 0]);
+
+  await choose.click();
+  await expect(frame).toBeVisible();
+  await expect(details).toHaveText('Browser/WebView still · captured frame: 1440 × 900 px · local text-reading image: 960 × 600 px (reduced). Frame coordinates use the captured frame.');
+  const original = (await frame.elementHandle())!;
+  expect(await original.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([960, 600]);
+  expect(await pickerCounts(page)).toEqual([1, 1]);
+  await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
+
+  await choose.click();
+  await expect(frame).toBeVisible();
+  await expect(details).toHaveText('Browser/WebView still · captured frame and local text-reading image: 640 × 360 px. Frame coordinates use the captured frame.');
+  expect(await frame.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([640, 360]);
+  expect(await original.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([0, 0]);
+  expect(await pickerCounts(page)).toEqual([2, 2]);
+
+  expect(await transitionPreviewOwner(page, 'session')).toEqual({
+    before: { open: true, size: [640, 360] },
+    retired: { open: false, size: [0, 0] },
+    after: { open: false, size: [0, 0] },
+    current: PREVIEW_A,
+  });
+  const fresh = await reopenEmptyPreview(page);
+  await expect(fresh.getByText(/^Browser\/WebView still ·/)).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([2, 2]);
+  expect(attempted).toEqual([]);
+});
 
 for (const mode of ['view', 'session'] as const) test(`${mode} ABA synchronously retires the local still and OCR but benign updates keep the review`, async ({ page }) => {
   await holdPreviewOcr(page);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { exactAttachmentDraftRequest } from '../../src/lib/exactAttachmentDraft';
+import { exactAttachmentDraftRequest, exactAttachmentSelectionProblem, exactAttachmentSelectionRequired } from '../../src/lib/exactAttachmentDraft';
 import { requestedHtmlVerbatimFile, requestedTextVerbatimFile } from '../../src/agent-core/htmlVerbatimReport';
 import { COMPOSER_DRAFT_PREFIX, EMPTY_COMPOSER_DRAFT, SessionComposerDrafts } from '../../src/lib/composerDrafts';
 
@@ -71,5 +71,48 @@ describe('selected attachment exact-text objective draft helper',()=>{
     expect(store.appendReviewed(second,empty,request,signal)).toBe('storage-changed');
     expect(data.get(key)).toBe('Newer saved draft');
     expect(store.snapshot(second)).toBe(empty);
+  });
+});
+
+
+describe('composer preflight for a supported exact attachment report',()=>{
+  it.each([
+    ['report.txt','text/plain','UTF-8 text.'],
+    ['résumé (2).TXT','text/plain','UTF-8 text.'],
+    ['notes.md','text/markdown','UTF-8 text.'],
+    ['Résumé.MARKDOWN','text/markdown','UTF-8 text.'],
+    ['values.csv','text/csv','UTF-8 text.'],
+    ['اردو.htm','text/html','extracted plain text.'],
+    ['report.HTML','text/html','extracted plain text.'],
+  ])('requires the exact one named file for %s without using its bytes',(name,type,ending)=>{
+    const chosen=file(name,type),wrong=file(name+'-other.txt'),extra=file('extra.txt');
+    const spies=[chosen,wrong,extra].flatMap(f=>[vi.spyOn(f,'arrayBuffer'),vi.spyOn(f,'text'),vi.spyOn(f,'slice'),vi.spyOn(f,'stream')]);
+    const request='Use Attachments.readText on the selected file '+name+'. Reply with only the exact '+ending;
+    for(const prefix of ['','/solo ','/review\t','/PANEL\n','/solo /review ']){
+      const objective=prefix+request;
+      expect(exactAttachmentSelectionProblem([chosen],objective,false)).toBeUndefined();
+      for(const selection of [[],[wrong],[chosen,extra],[wrong,chosen]]){
+        expect(exactAttachmentSelectionProblem(selection,objective,false)).toBe(exactAttachmentSelectionRequired);
+        expect(exactAttachmentSelectionProblem(selection,objective,true)).toBeUndefined();
+      }
+    }
+    const differentCase=file(name.toLowerCase()===name?name.toUpperCase():name.toLowerCase(),type);
+    expect(exactAttachmentSelectionProblem([differentCase],request,false)).toBe(exactAttachmentSelectionRequired);
+    if(type==='text/html')expect(exactAttachmentSelectionProblem([file(name,'text/plain')],request,false)).toBe(exactAttachmentSelectionRequired);
+    expect(spies.every(spy=>spy.mock.calls.length===0)).toBe(true);
+  });
+
+  it('does not reinterpret ordinary reads, unknown formats, the separate closed JSON request, or text-only as a supported exact report',()=>{
+    const chosen=[file('other.txt'),file('another.txt')];
+    for(const request of [
+      'Use Attachments.readText to read report.txt.',
+      'Use Attachments.readText on the selected file report.txt to summarize it.',
+      'Use Attachments.readText on the selected file report.txt. Reply with only the exact extracted plain text.',
+      'Use Attachments.readText on the selected file report.html. Reply with only the exact UTF-8 text.',
+      'Use Attachments.readText on the selected file ordinary.json. Reply with only the exact UTF-8 text.',
+      'Use Attachments.readText on the selected file example.yaml. Reply with only the exact UTF-8 text.',
+      'Explain the phrase "Use Attachments.readText on the selected file report.txt. Reply with only the exact UTF-8 text."',
+      '/text Use Attachments.readText on the selected file report.txt. Reply with only the exact UTF-8 text.',
+    ])expect(exactAttachmentSelectionProblem(chosen,request,false)).toBeUndefined();
   });
 });
