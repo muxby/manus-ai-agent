@@ -6,7 +6,7 @@
 {"name":"Research Notes","version":"1.0.0","description":"Organizes notes."}
 ```
 
-The inventory stores only the name, semantic version, and single-line description in this app profile. Extra fields are ignored. No source file, path or file handle is retained, and a provider never receives these entries. You may keep up to 50 entries. To replace a saved name/version, remove its metadata first. Removing metadata does not modify the original file.
+The inventory stores only the name, semantic version, and single-line description in this app profile. Extra fields are ignored. No source file, path or file handle is retained, and a provider never receives these entries. You may keep up to 50 entries. To replace a saved name/version, remove its metadata first. Removing metadata does not modify the original file. Choose **Refresh saved manifests** to retry reading the saved inventory after a local storage error or stale edit without reopening the app; this does not change any records.
 
 This is not an installer or a trust review. The app does not load plugin code, follow links, grant permissions, add tools to agents, or connect to any marketplace.
 

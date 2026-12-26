@@ -34,30 +34,63 @@ export function requestsAttachmentRead(objective: string): boolean {
 }
 const grants = new Map<string, AttachmentGrant>();
 
+type AttachmentMetadataRefusal = 'pickerItem'|'blockedName'|'unsupportedType'|'htmlMime'|'oversized';
+type AttachmentRefusal = AttachmentMetadataRefusal|'capacity';
+type AttachmentRefusalCounts = Readonly<Record<AttachmentRefusal,number>>;
+type AttachmentSelectionSummary = {files:File[];refused:number;reasons:AttachmentRefusalCounts};
+
+// Describe the first existing metadata eligibility failure, in the same
+// order as the original predicate. Never inspect file bytes or infer that
+// eligible metadata proves the contents are valid UTF-8/HTML.
+function attachmentMetadataRefusal(file:File):AttachmentMetadataRefusal|undefined {
+  if(typeof File==='undefined'||!(file instanceof File)||file.webkitRelativePath)return 'pickerItem';
+  if(!permittedName.test(file.name)||excluded.test(file.name))return 'blockedName';
+  if(!extensions.has(file.name.slice(file.name.lastIndexOf('.')).toLowerCase()))return 'unsupportedType';
+  if(isHtmlAttachment(file)&&file.type!=='text/html')return 'htmlMime';
+  if(!(file.size<=MAX_BYTES))return 'oversized';
+}
+function eligible(file:File):boolean {
+  return attachmentMetadataRefusal(file)===undefined;
+}
+
+export function summarizeAttachmentSelection(current:readonly File[],selection:readonly File[]):AttachmentSelectionSummary {
+  const files = new Map(current.map(file=>[file.name.toLowerCase(),file]));
+  const reasons:Record<AttachmentRefusal,number>={pickerItem:0,blockedName:0,unsupportedType:0,htmlMime:0,oversized:0,capacity:0};
+  let refused=0;
+  for(const file of selection){
+    const reason=attachmentMetadataRefusal(file);
+    if(reason){reasons[reason]++;refused++;continue;}
+    if(files.size>=MAX_ATTACHMENT_FILES&&!files.has(file.name.toLowerCase())){reasons.capacity++;refused++;continue;}
+    // A fresh eligible pick of the same name replaces, never mixes with,
+    // the old File. Capacity is considered only after metadata eligibility.
+    files.set(file.name.toLowerCase(),file);
+  }
+  return {files:[...files.values()],refused,reasons};
+}
+
+// Keep the existing caller contract and exact acceptance/order behavior.
 export function mergeAttachmentSelection(
   current: readonly File[], selection: readonly File[],
 ): { files: File[]; refused: number } {
-  const files = new Map(current.map(file => [file.name.toLowerCase(), file]));
-  let refused = 0;
-  for (const file of selection) {
-    if (!eligible(file) || (files.size >= MAX_ATTACHMENT_FILES && !files.has(file.name.toLowerCase()))) {
-      refused++;
-      continue;
-    }
-    // A fresh pick of the same name replaces, never mixes with, the old File.
-    files.set(file.name.toLowerCase(), file);
-  }
-  return { files: [...files.values()], refused };
+  const {files,refused}=summarizeAttachmentSelection(current,selection);
+  return {files,refused};
 }
 
-function eligible(file: File): boolean {
-  return typeof File !== 'undefined' && file instanceof File && !file.webkitRelativePath
-    && permittedName.test(file.name) && !excluded.test(file.name)
-    && extensions.has(file.name.slice(file.name.lastIndexOf('.')).toLowerCase())
-    // HTML is deliberately a separate, recognized MIME/extension pair.
-    // Plain text attachments retain their existing UTF-8 validation.
-    && (!isHtmlAttachment(file) || file.type === 'text/html')
-    && file.size <= MAX_BYTES;
+const refusalLabels:Readonly<Record<AttachmentRefusal,string>>={
+  pickerItem:'Folder member or unsupported picker item',
+  blockedName:'Blocked or invalid filename',
+  unsupportedType:'Unsupported file type',
+  htmlMime:'HTML MIME must be text/html',
+  oversized:'Over 4 KiB',
+  capacity:'Four-file selection limit',
+};
+
+// Fixed category/count text only, never names or contents of rejected files.
+export function attachmentSelectionNotice(summary:Pick<AttachmentSelectionSummary,'refused'|'reasons'>):string {
+  if(!summary.refused)return '';
+  const counts=(Object.keys(refusalLabels) as AttachmentRefusal[]).filter(reason=>summary.reasons[reason]>0)
+    .map(reason=>refusalLabels[reason]+': '+summary.reasons[reason]);
+  return `${summary.refused} file${summary.refused===1?' was':'s were'} not attached. Reasons: ${counts.join('; ')}. Choose up to four supported UTF-8 text files or balanced HTML fragments (4 KiB each; HTML requires text/html). PDF, Word, spreadsheets, images, hidden and credential files are not supported.`;
 }
 
 export function stageAttachmentFiles(sessionId: string, taskId: string, selection: readonly File[]): boolean {

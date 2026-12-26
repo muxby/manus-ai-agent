@@ -14,6 +14,7 @@ describe('local read-only preview', () => {
     for (const nativeShell of [false, true]) {
       const offer = browserWindowPreviewOffer(nativeShell, false, true, picker);
       expect(offer.offered).toBe(true);
+      expect(offer.label).toBe('Choose a window');
       expect(offer.notice).toContain('before reading pixels');
       expect(offer.notice).toContain(nativeShell ? 'Native window capture is not available' : 'if it supports application windows');
     }
@@ -23,13 +24,28 @@ describe('local read-only preview', () => {
       for (const [secure, api] of [[false, () => {}], [true, undefined], [true, {}], [true, false]]) {
         const offer = browserWindowPreviewOffer(nativeShell, false, secure === true, api);
         expect(offer.offered).toBe(false);
+        expect(offer.label).toBe('Choose a window');
         expect(offer.notice).toContain('capture is unavailable in this host');
       }
     }
   });
-  it('leaves the Windows native latch and message to the native state path', () => {
-    expect(browserWindowPreviewOffer(true, true, false, undefined)).toEqual({ offered: false, notice: '' });
-    expect(browserWindowPreviewOffer(true, true, true, () => {})).toEqual({ offered: true, notice: '' });
+  it('distinguishes the optional Windows WebView picker without granting it or bypassing the native latch', () => {
+    const picker = () => { throw new Error('UI notice must not invoke the picker'); };
+    const available = browserWindowPreviewOffer(true, true, true, picker);
+    expect(available.offered).toBe(true);
+    expect(available.label).toBe('Choose via WebView picker');
+    expect(available.notice).toContain('separate attempt');
+    expect(available.notice).toContain('checks the chosen source before reading pixels');
+    expect(available.notice).toContain('Both picker buttons wait until native capture status reports ready');
+    expect(available.notice).toContain('no automatic fallback');
+    for (const [secure, api] of [[false, picker], [true, undefined], [true, {}]]) {
+      const unavailable = browserWindowPreviewOffer(true, true, secure === true, api);
+      expect(unavailable.offered).toBe(false);
+      expect(unavailable.label).toBe('Choose via WebView picker');
+      expect(unavailable.notice).toContain('WebView picker is unavailable in this host');
+      expect(unavailable.notice).toContain('Windows 11 24H2 or later and a supported graphics session');
+      expect(unavailable.notice).toContain('native capture status reports ready');
+    }
   });
 
   it('accepts only exactly one live window video track', () => {

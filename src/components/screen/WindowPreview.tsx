@@ -159,11 +159,12 @@ export function WindowPreview() {
         <button type="button" ref={closeButton} className={button} onClick={close}>Close preview</button></div>
       <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays here, is never sent to the agent, and cannot control your mouse. Discarding the snapshot or closing this preview clears it.</p>
       <div className="flex flex-wrap gap-2">
-        {nativeWindows && <button type="button" className={button} onClick={() => void capture(true)} disabled={busy || blocked}>
+        {nativeWindows && <button type="button" className={button} onClick={() => void capture(true)} disabled={busy || blocked}
+          aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>
           Choose a Windows window (11 24H2+)
         </button>}
         {supported && <button type="button" className={button} onClick={() => void capture()} disabled={busy || blocked}
-          aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>Choose a window</button>}
+          aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>{browserOffer.label}</button>}
       </div>
       {browserOffer.notice && <p id="window-preview-picker-note" className="mt-2 text-sm text-text-secondary">{browserOffer.notice}</p>}
       <p role="status" className="my-2 text-sm text-text-secondary">{blocked ? nativePreviewNotice(nativeState) : status}</p>

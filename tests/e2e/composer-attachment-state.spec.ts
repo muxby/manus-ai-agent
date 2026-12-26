@@ -168,3 +168,62 @@ test('draft exact-text helper uses only selected metadata, preserves draft/sessi
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks||[])).toEqual([]);
   expect(inferenceRequests).toEqual([]);
 });
+
+
+test('attachment selection explains first metadata rejection reasons without saving rejected names or content',async({page})=>{
+  const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
+  const posts:string[]=[];
+  await page.addInitScript(()=>{
+    if(sessionStorage.getItem('attachment-reasons-fixture'))return;
+    sessionStorage.setItem('attachment-reasons-fixture','yes');localStorage.clear();
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+      onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'reason-fixture',baseUrl:'http://127.0.0.1:11989',maxTokens:256,temperature:0}
+    }}));
+  });
+  await page.route('**/*',route=>{
+    const dest=new URL(route.request().url());
+    if(route.request().method()==='POST')posts.push(dest.origin+dest.pathname);
+    return dest.origin===origin?route.continue():route.abort();
+  });
+  await page.goto(url);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  const input=page.locator('input[type=file]:not([webkitdirectory])');
+  const button=(name:string)=>page.getByRole('button',{name,exact:true});
+  const status=page.getByRole('status').filter({hasText:'files were not attached.'});
+  const file=(name:string,mimeType='text/plain',buffer=Buffer.from('SYNTHETIC_REJECTED_CONTENT_DO_NOT_READ'))=>({name,mimeType,buffer});
+  const draft='Keep my existing objective unchanged.\nThen wait.';
+  await editor.fill(draft);
+  await input.setInputFiles(file('keep.txt'));
+  await expect(button('keep.txt')).toBeVisible();
+  await input.setInputFiles([
+    file('KEEP.TXT'),file('accepted-a.txt'),file('accepted-b.md'),file('accepted-c.csv'),
+    file('rejected-capacity.txt'),file('rejected-document.pdf','application/pdf'),
+    file('credentials.txt'),file('rejected-mime.html','text/plain'),file('rejected-size.txt','text/plain',Buffer.alloc(4097,120)),
+  ]);
+  await expect(status).toHaveCount(1);
+  await expect(status).toContainText('5 files were not attached.');
+  for(const label of ['Blocked or invalid filename: 1','Unsupported file type: 1','HTML MIME must be text/html: 1','Over 4 KiB: 1','Four-file selection limit: 1'])
+    await expect(status).toContainText(label);
+  await expect(status).not.toContainText('Folder member or unsupported picker item:');
+  const rejected=['rejected-capacity.txt','rejected-document.pdf','credentials.txt','rejected-mime.html','rejected-size.txt'];
+  for(const name of rejected){
+    await expect(button(name)).toHaveCount(0);
+    await expect(status).not.toContainText(name);
+  }
+  await expect(page.getByTitle('Remove attachment')).toHaveCount(4);
+  for(const name of ['KEEP.TXT','accepted-a.txt','accepted-b.md','accepted-c.csv'])await expect(button(name)).toBeVisible();
+  await expect(button('keep.txt')).toHaveCount(0);
+  await expect(editor).toHaveValue(draft);
+  await expect(status).not.toContainText('SYNTHETIC_REJECTED_CONTENT_DO_NOT_READ');
+  // An eligible same-name selection still works even at capacity and
+  // clears the prior status without appending text or submitting a task.
+  await input.setInputFiles(file('accepted-a.txt'));
+  await expect(status).toHaveCount(0);
+  await expect(page.getByTitle('Remove attachment')).toHaveCount(4);
+  await expect(editor).toHaveValue(draft);
+  const saved=await page.evaluate(()=>Array.from({length:localStorage.length},(_,i)=>localStorage.getItem(localStorage.key(i)!)).join(' '));
+  for(const value of [...rejected,'SYNTHETIC_REJECTED_CONTENT_DO_NOT_READ'])expect(saved).not.toContain(value);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks||[])).toEqual([]);
+  expect(posts).toEqual([]);
+});
