@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { Agent } from '../../src/agent-core/agent';
 import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, noteDigitsSchema,
   noteDigitsUnavailable, requestedNoteDigitsField, requestedLocalNoteDigitsField, verifiedLocalNoteDigits, hasVerifiedLocalNoteLookupSource } from '../../src/agent-core/noteDigitsReport';
@@ -43,6 +44,23 @@ afterEach(()=>{
   permissionManager.removeAllListeners('request');vi.restoreAllMocks();
 });
 describe('explicit memory-note capability',()=>{
+  it('keeps the composer count as a null-tolerant difference from the unchanged eligible selection',()=>{
+    // The new local notice must not turn a malformed persisted array slot
+    // that the existing predicate ignores into a counted note or a crash.
+    const documents=[
+      null, undefined,
+      {id:'memory:eligible',source:'memory',title:'Fixture',content:'Plain text',updatedAt:1},
+      {id:'memory:ineligible',source:'memory',title:'Fixture 2',content:'Fixture\u202e',updatedAt:1},
+      {id:'file:unrelated',source:'file',title:'File fixture',content:'Other',updatedAt:1},
+    ] as unknown as Array<Parameters<typeof eligibleMemoryNote>[0]>;
+    const availableNotes=documents.filter(eligibleMemoryNote);
+    expect(availableNotes.map(note=>note.id)).toEqual(['memory:eligible']);
+    expect(documents.filter(note=>note?.source==='memory').length-availableNotes.length).toBe(1);
+    const canvas=readFileSync(new URL('../../src/components/layout/WorkspaceCanvas.tsx',import.meta.url),'utf8');
+    expect(canvas).toContain('const availableNotes = noteDocuments.filter(eligibleMemoryNote);');
+    expect(canvas).toContain("const unavailableNoteCount = noteDocuments.filter(note => note?.source === 'memory').length - availableNotes.length;");
+  });
+
   it('will not submit a stale native picker value or another session draft',()=>{
     const {note}=stage();
     const draft={owner:sessionId,note};

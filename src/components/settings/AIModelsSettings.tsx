@@ -38,8 +38,8 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   const displayedLocalAddress=endpointChoice.ok?endpointChoice.endpoint:'Unconfirmed or invalid. Update it in Manage Endpoints.';
   // Status and catalogs below are scoped to this render's exact endpoint
   // and model choice rather than a previous answer for the same text.
-  const [scan,setScan]=useState<{scope:object;request:AbortController;names:string[];message:string;state:'pending'|'ready'|'failed'}>();
-  const [localCheck,setLocalCheck]=useState<{scope:object;request:AbortController;answer?:OllamaAvailability}>();
+  const [scan,setScan]=useState<{scope:object;request:AbortController;names:string[];message:string;state:'pending'|'ready'|'failed'|'cancelled'}>();
+  const [localCheck,setLocalCheck]=useState<{scope:object;request:AbortController;answer?:OllamaAvailability;cancelled?:true}>();
   const liveEndpointMatches=(endpoint:string,model?:string)=>{
     const live=useSettingsStore.getState();
     const choice=resolveOllamaEndpointChoice(live.providerAccessPoints.ollama,live.modelConfig.provider==='ollama'?live.modelConfig.baseUrl:undefined,providerRegistry.getProvider('ollama')?.baseUrl??DEFAULT_OLLAMA_ENDPOINT);
@@ -123,7 +123,9 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   const absentFromCatalog=(model:string)=>currentScan?.state==='ready'&&!listedLocalTags.has(canonicalOllamaTag(model));
   const isRefreshingLocal=currentScan?.state==='pending';
   const localOptions=selectedLocalModel&&!localModels.includes(selectedLocalModel)?[selectedLocalModel,...localModels]:localModels;
-  const availability=localCheck?.scope===availabilityScope?localCheck.answer:undefined;
+  const currentLocalCheck=localCheck?.scope===availabilityScope?localCheck:undefined;
+  const availability=currentLocalCheck?.answer;
+  const localCheckCancelled=currentLocalCheck?.cancelled===true;
 
   useEffect(()=>()=>scanOwner.cancel(),[scanOwner,scanScope]);
   const scanLocalModels=async()=>{
@@ -152,6 +154,20 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
         message:cause instanceof OllamaCatalogError?cause.message:`Could not reach Ollama at ${scanScope.endpoint}. Check that it is installed and running, then try again.`}:previous);
       publishSelectedCheck(availabilityFromCatalogFailure(scanScope.endpoint,cause));
     }finally{scanOwner.finish(request);}
+  };
+  const cancelLocalScan=()=>{
+    // Only the currently displayed explicit request may be cancelled. A
+    // linked selected-tag check shares that request; an independent check
+    // after a model/endpoint change is not owned by this cancel action.
+    if(currentScan?.state!=='pending'||!scanOwner.current(currentScan.request)
+      ||!liveEndpointMatches(scanScope.endpoint))return;
+    const request=currentScan.request;
+    scanOwner.cancel();
+    setScan(previous=>previous?.scope===scanScope&&previous.request===request
+      ?{scope:scanScope,request,names:[],message:'Scan cancelled. No new model list was verified.',state:'cancelled'}:previous);
+    setLocalCheck(previous=>previous?.scope===availabilityScope&&previous.request===request
+      &&liveEndpointMatches(availabilityScope.endpoint,availabilityScope.model)
+      ?{scope:availabilityScope,request,cancelled:true}:previous);
   };
   useEffect(()=>{
     if(!availabilityScope.visible||!availabilityScope.endpoint||!availabilityScope.model)return;
@@ -224,6 +240,8 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
             <Network size={14} />
             {isRefreshingLocal ? 'Looking for local models…' : 'Find Ollama models'}
           </button>
+          {isRefreshingLocal&&<button type="button" onClick={cancelLocalScan}
+            className="rounded-lg border border-border-subtle px-3 py-2 text-xs font-semibold text-text-secondary hover:bg-bg-tertiary">Cancel scan</button>}
           <span className="break-all text-xs text-text-tertiary">Access point: {displayedLocalAddress}</span>
           {endpointChoice.ok===false&&<p role="status" className="text-xs text-red-400">{endpointChoice.message}</p>}
           {currentScan&&currentScan.state!=='pending'&&<p role="status" className={`text-xs ${currentScan.state==='failed'?'text-red-400':'text-text-secondary'}`}>{currentScan.message}</p>}
@@ -253,11 +271,11 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
             </label>
             <div className="flex flex-wrap items-start justify-between gap-2">
               <p role="status" className={`text-xs ${availability?.kind === 'available' ? 'text-accent-teal' : availability ? 'text-red-400' : 'text-text-tertiary'}`}>
-                {endpointChoice.ok?(availability?.message??'Checking the selected model tag…'):'Confirm the endpoint before checking this tag.'}
+                {endpointChoice.ok?(availability?.message??(localCheckCancelled?'Selected model check cancelled. Availability was not verified. Use Check again to retry.':'Checking the selected model tag…')):'Confirm the endpoint before checking this tag.'}
               </p>
               {/* Explicit recheck reads the same catalog as Find. Replace both
                   the picker and selected-tag status from that single response. */}
-              <button type="button" onClick={scanLocalModels} disabled={!endpointChoice.ok||!availability||isRefreshingLocal}
+              <button type="button" onClick={scanLocalModels} disabled={!endpointChoice.ok||(!availability&&!localCheckCancelled)||isRefreshingLocal}
                 title="Refresh the model list and selected tag"
                 className="text-xs font-semibold text-accent-purple hover:underline disabled:opacity-50">
                 Check again

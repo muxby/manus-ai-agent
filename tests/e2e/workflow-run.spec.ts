@@ -160,7 +160,8 @@ test('a saved local text chain runs in order, stops on a denied step, and needs 
   await approve();
   await checkStep(2, 'Create slug', 'Utility.slugify');
   await approve();
-  await expect(output).toHaveText('field-notes-for-tuesday');
+  await expect(output).toBeVisible();
+  await expect(output).toHaveValue('field-notes-for-tuesday');
 
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const saved = await page.evaluate(() => localStorage.getItem('manus-workflow-draft'));
@@ -273,7 +274,7 @@ test('an explicit Join text restores named input ports and requires approval aft
       await expect(output).toHaveCount(0);
     } else {
       await expect(output).toBeVisible();
-      expect(await output.textContent()).toBe('Field notes Tuesday\nfield-notes-tuesday');
+      await expect(output).toHaveValue('Field notes Tuesday\nfield-notes-tuesday');
     }
   }
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -340,7 +341,8 @@ test('clean up a local line list with ordered approval, deny and fresh rerun', a
       await expect(page.getByText(/Step 2 \(Remove duplicate lines\) was denied/)).toBeVisible();
       await expect(output).toHaveCount(0);
     } else {
-      await expect.poll(()=>output.textContent()).toBe('Alpha\nalpha\nنقطة\n🙂');
+      await expect(output).toBeVisible();
+      await expect(output).toHaveValue('Alpha\nalpha\nنقطة\n🙂');
     }
   }
   await page.getByRole('button',{name:'Save',exact:true}).click();
@@ -398,7 +400,8 @@ test('configure a literal line filter, deny and rerun, persist only its diagram 
       await expect(page.getByText('Permission denied. Nothing was run.')).toBeVisible();
       await expect(output).toHaveCount(0);
     }else{
-      await expect.poll(()=>output.textContent()).toBe('private-run-canary [x].*  \n[x].* two');
+      await expect(output).toBeVisible();
+      await expect(output).toHaveValue('private-run-canary [x].*  \n[x].* two');
     }
   }
   await literal.fill('not a match');
@@ -504,7 +507,8 @@ test('configure and connect exclusive condition paths, approve one branch only a
     await approval.getByRole('button',{name:/^Allow once/}).click();
     await expect(approval.getByText(matched?'Workflow.normalizeWhitespace':'Utility.slugify',{exact:true})).toBeVisible();
     await approval.getByRole('button',{name:/^Allow once/}).click();
-    await expect(output).toHaveText(matched?'urgent private-branch-canary':'urgent-note');
+    await expect(output).toBeVisible();
+    await expect(output).toHaveValue(matched?'urgent private-branch-canary':'urgent-note');
     await expect(path).toHaveText('Condition chose '+(matched?'Match':'Otherwise')+'; skipped 1 graph step.');
     await expect(approval).toHaveCount(0);
   }
@@ -723,10 +727,135 @@ test('visible Split first line connects exact ports and approves both local part
   await prompt.getByRole('button',{name:/^Allow once/}).click();await expect(preview).toHaveValue(first);
   await prompt.getByRole('button',{name:/^Allow once/}).click();await expect(prompt.getByText('Workflow.joinText',{exact:true})).toBeVisible();
   await expect(output).toHaveCount(0);await expect(prompt).not.toContainText('SPLIT-CANARY');
-  await prompt.getByRole('button',{name:/^Allow once/}).click();await expect.poll(()=>output.textContent()).toBe(text);
+  await prompt.getByRole('button',{name:/^Allow once/}).click();await expect(output).toBeVisible();await expect(output).toHaveValue(text);
   await page.getByRole('button',{name:'Save',exact:true}).click();await expect(page.getByText('Saved on this device',{exact:true})).toBeVisible();
   const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
   expect(saved).toContain('"sourceHandle":"first-line"');expect(saved).toContain('"sourceHandle":"rest"');expect(saved).not.toContain('SPLIT-CANARY');
   await page.reload();await page.getByRole('button',{name:'Workflows',exact:true}).click();await expect(input).toHaveValue('');await expect(run).toBeDisabled();
   await expect(output).toHaveCount(0);await expect(prompt).toHaveCount(0);expect(posts).toEqual([]);expect(external).toEqual([]);
+});
+
+test.describe('exact manual workflow final text fields', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  test('empty filter output is distinct from literal former placeholder and never persisted', async ({ page }) => {
+    const key = 'manus-workflow-draft';
+    const raw = JSON.stringify({ version: 1, nodes: [
+      {id:'input',type:'UserMessage',position:{x:100,y:60},data:{label:'Text input'}},
+      {id:'filter',type:'FilterLines',position:{x:100,y:160},data:{label:'Keep matching lines',filterLiteral:'empty text'}},
+    ], edges: [{id:'link',source:'input',target:'filter'}] });
+    const forbidden: string[] = [];
+    await page.route('**/*', route => {
+      const request = route.request(), origin = new URL(request.url()).origin;
+      if (origin === new URL(url).origin && ['GET', 'HEAD'].includes(request.method())) return route.continue();
+      forbidden.push(request.method() + ' ' + origin); return route.abort();
+    });
+    await page.addInitScript(({ key, raw }) => { if (localStorage.getItem(key) === null) localStorage.setItem(key, raw); }, { key, raw });
+    await page.goto(url);
+    await page.getByRole('button', { name: /skip setup/i }).click();
+    await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+    const input = page.getByRole('textbox', { name: 'Input text', exact: true });
+    const run = page.getByRole('button', { name: 'Run Now', exact: true });
+    const prompt = page.getByRole('dialog', { name: 'Permission Required', exact: true });
+    // Label locators also count elements beneath the modal's inert layer.
+    const output = page.getByLabel('Final text', { exact: true });
+    const empty = page.getByText('Empty text (0 characters).', { exact: true });
+    const start = async () => {
+      await run.click();
+      await expect(prompt.getByText('Workflow.filterLines', { exact: true })).toBeVisible();
+      await expect(output).toHaveCount(0);
+      await expect(empty).toHaveCount(0);
+    };
+    await input.fill('no matching line');
+    await start();
+    await prompt.getByRole('button', { name: /^Allow once/ }).click();
+    await expect(prompt).toHaveCount(0);
+    await expect(output).toBeVisible();
+    await expect(output).toHaveValue('');
+    await expect(page.getByRole('textbox', { name: 'Final text', exact: true })).toHaveCount(1);
+    await expect(output).toHaveAccessibleDescription('Empty text (0 characters).');
+    await expect(empty).toBeVisible();
+    await expect(output).not.toBeEditable();
+    await input.focus(); await page.keyboard.press('Tab'); await expect(output).toBeFocused();
+
+    await input.fill('(empty text)');
+    await expect(output).toHaveCount(0);
+    await start();
+    await prompt.getByRole('button', { name: /^Deny/ }).click();
+    await expect(page.getByText('Permission denied. Nothing was run.', { exact: true })).toBeVisible();
+    await expect(output).toHaveCount(0);
+    await start();
+    await prompt.getByRole('button', { name: /^Allow once/ }).click();
+    await expect(output).toBeVisible();
+    await expect(output).toHaveValue('(empty text)');
+    await expect(output).not.toBeEditable();
+    await expect(output).toHaveAccessibleDescription('Read-only exact text. Scroll to review the entire result.');
+    await expect(empty).toHaveCount(0);
+    await input.focus(); await page.keyboard.press('Tab'); await expect(output).toBeFocused();
+    expect(await page.evaluate(k => localStorage.getItem(k), key)).toBe(raw);
+    await page.reload();
+    await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await expect(input).toHaveValue('');
+    await expect(output).toHaveCount(0);
+    expect(forbidden).toEqual([]);
+  });
+
+  test('whitespace-only and nonempty branches remain separate exact keyboard-accessible results', async ({ page }) => {
+    const key = 'manus-workflow-draft';
+    const nodes = [
+      {id:'input',type:'UserMessage',position:{x:100,y:60},data:{label:'Text input'}},
+      {id:'split',type:'SplitFirstLine',position:{x:100,y:160},data:{label:'Split first line'}},
+      {id:'a-first',type:'ReviewText',position:{x:60,y:260},data:{label:'Review first'}},
+      {id:'z-rest',type:'ReviewText',position:{x:250,y:260},data:{label:'Review rest'}},
+    ];
+    const edges = [
+      {id:'root',source:'input',target:'split'},
+      {id:'first',source:'split',sourceHandle:'first-line',target:'a-first'},
+      {id:'rest',source:'split',sourceHandle:'rest',target:'z-rest'},
+    ];
+    const raw = JSON.stringify({version:1,nodes,edges});
+    const forbidden: string[] = [];
+    await page.route('**/*', route => {
+      const request = route.request(), origin = new URL(request.url()).origin;
+      if (origin === new URL(url).origin && ['GET', 'HEAD'].includes(request.method())) return route.continue();
+      forbidden.push(request.method() + ' ' + origin); return route.abort();
+    });
+    await page.addInitScript(({ key, raw }) => { if (localStorage.getItem(key) === null) localStorage.setItem(key, raw); }, { key, raw });
+    await page.goto(url);
+    await page.getByRole('button', { name: /skip setup/i }).click();
+    await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+    const input = page.getByRole('textbox', { name: 'Input text', exact: true });
+    const run = page.getByRole('button', { name: 'Run Now', exact: true });
+    const prompt = page.getByRole('dialog', { name: 'Permission Required', exact: true });
+    // Assert against the DOM even while the permission modal makes it inert.
+    const results = page.getByLabel('Final branch results', { exact: true });
+    const first = results.getByRole('textbox', { name: 'Final branch text for step 2', exact: true });
+    const rest = results.getByRole('textbox', { name: 'Final branch text for step 3', exact: true });
+    const prefix = ' \t ', suffix = '  output-canary 🙂\n tail  ';
+    await input.fill(prefix + '\n' + suffix);
+    await run.click();
+    await expect(prompt.getByText('Workflow.splitFirstLine', { exact: true })).toBeVisible();
+    await expect(results).toHaveCount(0);
+    await prompt.getByRole('button', { name: /^Allow once/ }).click();
+    const review = prompt.getByRole('textbox', { name: 'Exact workflow review text', exact: true });
+    await expect(review).toHaveValue(prefix);
+    await expect(results).toHaveCount(0);
+    await prompt.getByRole('button', { name: /^Allow once/ }).click();
+    await expect(review).toHaveValue(suffix);
+    await expect(results).toHaveCount(0);
+    await prompt.getByRole('button', { name: /^Allow once/ }).click();
+    await expect(results).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Final branch results', exact: true })).toHaveCount(1);
+    await expect(results.locator('section')).toHaveCount(2);
+    await expect(results.locator('section').nth(0)).toContainText('Step 2: First line · Review text');
+    await expect(results.locator('section').nth(1)).toContainText('Step 3: Rest · Review text');
+    await expect(first).toBeVisible(); await expect(first).toHaveValue(prefix); await expect(first).not.toBeEditable();
+    await expect(rest).toBeVisible(); await expect(rest).toHaveValue(suffix); await expect(rest).not.toBeEditable();
+    await expect(results.getByText('Empty text (0 characters).', { exact: true })).toHaveCount(0);
+    await input.focus(); await page.keyboard.press('Tab'); await expect(first).toBeFocused();
+    await page.keyboard.press('Tab'); await expect(rest).toBeFocused();
+    expect(await page.evaluate(k => localStorage.getItem(k), key)).toBe(raw);
+    await input.fill('a different run'); await expect(results).toHaveCount(0);
+    expect(forbidden).toEqual([]);
+  });
 });

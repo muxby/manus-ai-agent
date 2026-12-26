@@ -369,6 +369,114 @@ test('explicit selected Ollama recheck replaces the old picker and status from o
   }finally{release?.();}
 });
 
+test('cancel explicit settings catalog scan retires its exact response and leaves independent checks alone',async({page})=>{
+  test.setTimeout(60_000);
+  const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(app).origin;
+  const endpoint='http://127.0.0.1:12123', selected='qwen2.5:1.5b', old='old-model:1b', stale='stale-model:1b', fresh='fresh-model:1b';
+  const calls:string[]=[];
+  let mode:'original'|'stale'|'fresh'='original';
+  await page.route('**/*',route=>{
+    const url=new URL(route.request().url()),method=route.request().method();
+    if(url.origin===origin&&['GET','HEAD'].includes(method))return route.continue();
+    calls.push(method+' '+url.href);
+    if(url.href!==endpoint+'/api/tags'||method!=='GET')return route.abort();
+    return route.fulfill({json:{models:[{name:selected},{name:mode==='original'?old:mode==='stale'?stale:fresh}]}});
+  });
+  await page.addInitScript(({endpoint,selected})=>{
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[],
+      modelConfig:{provider:'ollama',model:selected,baseUrl:endpoint,maxTokens:256,temperature:0},providerAccessPoints:{ollama:endpoint},fallbackProviderIds:[]}}));
+    // Hold only the chosen synthetic GET's already received response. The
+    // app's exact AbortSignal is still observable, and we deliberately let
+    // the old response settle late even after it has been cancelled.
+    const original=window.fetch.bind(window);
+    const fixture={holdNext:false,held:false,delivered:0,signal:undefined as AbortSignal|undefined,release:undefined as (()=>void)|undefined};
+    Object.defineProperty(window,'__cancelSettingsOllamaScan',{value:fixture});
+    window.fetch=async(input,init)=>{
+      const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.href);
+      if(url.href!==endpoint+'/api/tags'||!fixture.holdNext)return original(input,init);
+      fixture.holdNext=false;fixture.signal=init?.signal??undefined;
+      const response=await original(input,init);
+      // Copy only this synthetic fixture's bytes before withholding delivery.
+      const heldResponse=new Response(await response.arrayBuffer(),{status:response.status,headers:response.headers});
+      return await new Promise<Response>(resolve=>{
+        fixture.held=true;
+        fixture.release=()=>{
+          fixture.held=false;fixture.delivered++;fixture.release=undefined;resolve(heldResponse);
+        };
+      });
+    };
+  },{endpoint,selected});
+  const observed=()=>page.evaluate(()=>{
+    const f=Reflect.get(window,'__cancelSettingsOllamaScan');
+    return {held:f.held,aborted:f.signal?.aborted??false,delivered:f.delivered};
+  });
+  const hold=()=>page.evaluate(()=>{Reflect.get(window,'__cancelSettingsOllamaScan').holdNext=true;});
+  const release=()=>page.evaluate(()=>Reflect.get(window,'__cancelSettingsOllamaScan').release?.());
+  const stored=()=>page.evaluate(()=>{
+    const state=JSON.parse(localStorage.getItem('ai-agent-settings')!).state;
+    return {modelConfig:state.modelConfig,providerAccessPoints:state.providerAccessPoints};
+  });
+  try{
+    await page.goto(app);await page.getByRole('button',{name:'Application settings',exact:true}).click();
+    await page.getByRole('button',{name:'AI Models',exact:true}).click();
+    const available=(tag:string)=>page.getByRole('status').filter({hasText:'Ollama is reachable and lists model tag '+tag+'.'});
+    const scan=page.getByRole('button',{name:'Find Ollama models',exact:true});
+    const recheck=page.getByRole('button',{name:'Check again',exact:true});
+    const cancel=page.getByRole('button',{name:'Cancel scan',exact:true});
+    const picker=page.getByRole('combobox',{name:'Choose a local Ollama model'});
+    const scanCancelled=page.getByRole('status').filter({hasText:'Scan cancelled. No new model list was verified.'});
+    const checkCancelled=page.getByRole('status').filter({hasText:'Selected model check cancelled. Availability was not verified.'});
+    await expect(available(selected)).toBeVisible();expect(calls).toHaveLength(1);
+    await scan.click();await expect(picker.locator(`option[value="${old}"]`)).toHaveCount(1);
+    expect(calls).toHaveLength(2);
+    const before=await stored();
+    mode='stale';await hold();await recheck.click();
+    await expect.poll(observed).toEqual({held:true,aborted:false,delivered:0});
+    expect(calls).toHaveLength(3);await expect(available(selected)).toHaveCount(0);
+    await expect(picker.locator(`option[value="${old}"]`)).toHaveCount(0);
+    await expect(recheck).toBeDisabled();
+    await cancel.click();
+    await expect(scanCancelled).toBeVisible();await expect(checkCancelled).toBeVisible();
+    expect(await observed()).toEqual({held:true,aborted:true,delivered:0});
+    await expect(cancel).toHaveCount(0);await expect(scan).toBeEnabled();await expect(recheck).toBeEnabled();
+    await expect(available(selected)).toHaveCount(0);
+    await expect(picker).toHaveValue(selected);expect(await stored()).toEqual(before);
+    expect(calls).toHaveLength(3); // Cancel does not make another request.
+    mode='fresh';await recheck.click();
+    await expect(available(selected)).toBeVisible();
+    await expect(picker.locator(`option[value="${fresh}"]`)).toHaveCount(1);
+    expect(calls).toHaveLength(4);await expect(scanCancelled).toHaveCount(0);await expect(checkCancelled).toHaveCount(0);
+    await release();await expect.poll(observed).toEqual({held:false,aborted:true,delivered:1});
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    await expect(available(selected)).toBeVisible();
+    await expect(picker.locator(`option[value="${stale}"]`)).toHaveCount(0);
+    await expect(picker.locator(`option[value="${fresh}"]`)).toHaveCount(1);
+
+    // A separate selected-tag check owns its own request if the model
+    // preference changes while the old manual scan is still pending.
+    mode='stale';await hold();await scan.click();
+    await expect.poll(observed).toEqual({held:true,aborted:false,delivered:1});
+    expect(calls).toHaveLength(5);
+    mode='fresh';
+    await page.evaluate(async tag=>{
+      const path='/src/store/useSettingsStore.ts';const {useSettingsStore}=await import(path);
+      useSettingsStore.getState().setModelConfig({model:tag});
+    },fresh);
+    await expect(available(fresh)).toBeVisible();expect(calls).toHaveLength(6);
+    const newer=await stored();expect(newer.modelConfig.model).toBe(fresh);
+    await cancel.click();await expect(scanCancelled).toBeVisible();
+    expect(await observed()).toEqual({held:true,aborted:true,delivered:1});
+    await expect(checkCancelled).toHaveCount(0);
+    await expect(available(fresh)).toBeVisible();await expect(recheck).toBeEnabled();
+    expect(await stored()).toEqual(newer);expect(calls).toHaveLength(6);
+    await release();await expect.poll(observed).toEqual({held:false,aborted:true,delivered:2});
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    await expect(available(fresh)).toBeVisible();await expect(picker).toHaveValue(fresh);
+    await expect(picker.locator(`option[value="${stale}"]`)).toHaveCount(0);
+    expect(calls).toEqual(Array(6).fill('GET '+endpoint+'/api/tags'));
+  }finally{if(!page.isClosed())await release().catch(()=>{});}
+});
+
 test('a saved bare Ollama alias stays enabled only for an eligible equivalent listed tag',async({page})=>{
   const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',endpoint='http://127.0.0.1:12122';
   const selected='llama3.2',latest='llama3.2:latest',different='llama3.2:3b',alternative='qwen2.5:1.5b';

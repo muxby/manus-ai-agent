@@ -75,7 +75,8 @@ test('transfer only a local diagram, reject unsafe files, replace with Undo, the
   await expect(permission.getByText('Utility.slugify', { exact: true })).toBeVisible();
   await expect(page.getByLabel('Final text', { exact: true })).toHaveCount(0);
   await permission.getByRole('button', { name: /^Allow once/ }).click();
-  await expect(page.getByLabel('Final text', { exact: true })).toHaveText('local-transfer-works');
+  await expect(page.getByLabel('Final text', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Final text', { exact: true })).toHaveValue('local-transfer-works');
 
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.reload();

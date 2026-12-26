@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import { MAX_MEMORY_NOTES, MAX_MEMORY_NOTE_BYTES, MAX_MEMORY_TITLE_BYTES, memoryTextBytes, useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
+import { eligibleMemoryNote } from '../../tools/memoryNotes';
 
 const field = 'w-full min-w-0 rounded-lg border border-border-subtle bg-bg-secondary px-3 py-2 text-sm text-text-primary outline-none focus:border-accent-purple/40';
 const button = 'rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-sm text-text-secondary hover:border-accent-purple/30 disabled:opacity-40';
@@ -44,7 +45,8 @@ export const MemoryStorageSettings: React.FC<{ searchQuery: string }> = ({ searc
         <p className="text-xs text-text-tertiary leading-relaxed">
           Notes are stored in this local app or browser profile, shared across its sessions, and searchable in Operations Center.
           They are not encrypted here or included in saved chat exports unless you share their text in a task.
-          Attach a note explicitly from the composer to make it available to a selected local Ollama model after one-time approval. No automatic retrieval is enabled.
+          Attach an eligible note explicitly from the composer to make it available to a selected local Ollama model after one-time approval. No automatic retrieval is enabled.
+          A locally saved note may not meet attachment rules: the title and text must be nonempty, within the byte limits below, and free of disallowed control or formatting characters and invalid Unicode.
           Do not put passwords or other secrets here. Removing a note is not secure erasure.
         </p>
         <label className="block space-y-1 text-xs text-text-secondary">Memory title
@@ -64,6 +66,10 @@ export const MemoryStorageSettings: React.FC<{ searchQuery: string }> = ({ searc
           {notes.map(note=><article key={note.id} aria-label={note.title} className="space-y-2 rounded-lg border border-border-subtle bg-bg-secondary/50 p-3">
             <h4 className="break-words text-sm font-semibold text-text-primary">{note.title}</h4>
             <p className="whitespace-pre-wrap break-words text-xs text-text-secondary">{note.content}</p>
+            <p className="text-xs text-text-tertiary">
+              {eligibleMemoryNote(note) ? 'Eligible for task attachment (selection and approval still required).'
+                : 'Saved locally · not eligible for task attachment. Edit the title or text to meet attachment requirements.'}
+            </p>
             <div className="flex flex-wrap gap-2">
               <button type="button" className={button} onClick={()=>{setDeleting(undefined);setEditing(note.id);setTitle(note.title);setContent(note.content);setStatus('Editing selected memory note.');}}>Edit</button>
               <button type="button" className={button} onClick={()=>setDeleting(note.id)}>Remove</button>
