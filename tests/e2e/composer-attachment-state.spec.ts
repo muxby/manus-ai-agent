@@ -301,3 +301,126 @@ test('attachment selection explains first metadata rejection reasons without sav
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks||[])).toEqual([]);
   expect(posts).toEqual([]);
 });
+
+for(const newSession of [false,true]){
+  test(`full queue keeps the ${newSession?'new-session':'existing-session'} draft and selected file until a terminal record makes room`,async({page})=>{
+    const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
+    const blockedRequests:string[]=[];
+    // Explicit synthetic historical queue, not actual model runs. Auto-run
+    // is disabled before mounting; no requests are served by a provider.
+    await page.addInitScript(({newSession})=>{
+      const sessionId='capacity-fixture',now=Date.now();
+      const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+      save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+        modelConfig:{provider:'ollama',model:'capacity-fixture',baseUrl:'http://127.0.0.1:11986',maxTokens:256,temperature:0},
+        providerAccessPoints:{ollama:'http://127.0.0.1:11986'}});
+      save('manus-agent-store',{sessions:[{id:sessionId,title:'Capacity fixture',status:'idle',timestamp:now}],
+        currentSessionId:newSession?null:sessionId});
+      save('manus-task-queue-store',{runnerEnabled:false,tasks:Array.from({length:100},(_,i)=>({
+        id:'capacity-'+(99-i),sessionId,title:'Capacity task '+(99-i),payload:'Synthetic queued objective '+(99-i),
+        status:i===99?'paused':'queued',createdAt:now-i,updatedAt:now-i,attempts:0,
+      }))});
+    },{newSession});
+    await page.route('**/*',route=>{
+      const request=route.request(),dest=new URL(request.url()),method=request.method();
+      if(dest.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(dest.pathname))return route.continue();
+      blockedRequests.push(method+' '+dest.origin+dest.pathname);return route.abort();
+    });
+    await page.goto(url);
+    const button=(name:string)=>page.getByRole('button',{name,exact:true});
+    const editor=page.getByPlaceholder('Describe your next objective...');
+    const send=button('Send objective'),preview=button('Preview Brief');
+    const warning=page.getByRole('status').filter({hasText:'The task queue is full. Finish or cancel an unfinished task before sending. Your draft is unchanged.'});
+    const readState=()=>page.evaluate(()=>{
+      const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+      return {agent:read('manus-agent-store'),queue:read('manus-task-queue-store'),
+        messages:read('manus-transcript-store')?.messagesBySession||{},
+        events:read('manus-transcript-store')?.eventsBySession||{},
+        approvals:read('manus-approval-store')?.requests||[],
+        draft:localStorage.getItem('manus-composer-draft-v2:'+
+          (read('manus-agent-store').currentSessionId?'session:capacity-fixture':'new')),
+        recent:localStorage.getItem('manus-recent-objectives')};
+    });
+    await expect(button('Auto-run Off')).toBeVisible();
+    const options=button('Options');
+    if(await options.getAttribute('aria-expanded')!=='true')await options.click();
+    const draft='Use Attachments.readText on the selected file capacity-fixture.txt. Reply with its exact text.';
+    await editor.fill(draft);
+    await page.locator('input[type=file]:not([webkitdirectory])').setInputFiles({
+      name:'capacity-fixture.txt',mimeType:'text/plain',buffer:Buffer.from('SYNTHETIC_CAPACITY_FILE_BYTES_MUST_NOT_PERSIST'),
+    });
+    await expect(button('capacity-fixture.txt')).toBeVisible();
+    await expect(warning).toHaveCount(1);
+    await expect(send).toBeDisabled();
+    await expect(preview).toBeEnabled();
+    const initial=await readState();
+    expect(initial.queue.tasks).toHaveLength(100);
+    expect(initial.queue.tasks.at(-1)).toMatchObject({id:'capacity-0',status:'paused'});
+    expect(initial.agent.currentSessionId).toBe(newSession?null:'capacity-fixture');
+    expect(initial.draft).toBe(draft);
+    expect(initial.messages).toEqual({});
+    expect(initial.approvals).toEqual([]);
+    // A real keyboard submission reaches the handler even when the button
+    // is disabled; it must not mutate any of these persisted records.
+    await editor.press('Enter');
+    await expect(editor).toHaveValue(draft);
+    expect(await readState()).toEqual(initial);
+    await preview.click();
+    await expect(button('Run Brief')).toBeDisabled();
+    await expect(warning.last()).toBeVisible();
+    await expect(page.locator('pre').last()).toContainText('capacity-fixture.txt');
+    await button('Continue Editing').click();
+    await expect(button('Run Brief')).toHaveCount(0);
+    expect(await readState()).toEqual(initial);
+    await expect(button('capacity-fixture.txt')).toBeVisible();
+    await expect(button('Revoke capacity-fixture.txt')).toHaveCount(0);
+    await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+    expect(blockedRequests).toEqual([]);
+
+    // Cancel a visible *existing* task deliberately (not via the cap).
+    // The oldest paused task and every other accepted task remain queued.
+    const queue=page.getByRole('region',{name:'Run details'}).locator('section')
+      .filter({has:page.getByRole('heading',{name:'Task Queue',exact:true})});
+    await expect(queue).toHaveCount(1);
+    await expect(queue.getByText('Capacity task 99',{exact:true})).toBeVisible();
+    await queue.getByTitle('Cancel task').first().click();
+    await expect.poll(async()=>(await readState()).queue.tasks[0].status).toBe('cancelled');
+    const relieved=await readState();
+    expect(relieved.queue.tasks[0].id).toBe('capacity-99');
+    expect(relieved.queue.tasks.slice(1)).toEqual(initial.queue.tasks.slice(1));
+    await expect(warning).toHaveCount(0);
+    await expect(send).toBeEnabled();
+    await expect(editor).toHaveValue(draft);
+    await expect(button('capacity-fixture.txt')).toBeVisible();
+    // Freeing capacity does not auto-submit. Only this explicit subsequent
+    // Send consumes the original draft and stages the selected file.
+    await send.click();
+    await expect(editor).toHaveValue('');
+    await expect(button('Revoke capacity-fixture.txt')).toBeVisible();
+    const after=await readState();
+    const row=after.queue.tasks[0];
+    expect(row.status).toBe('queued');
+    expect(row.attempts).toBe(0);
+    expect(row.attachmentCount).toBe(1);
+    expect(row.id).not.toBe('capacity-99');
+    expect(after.queue.runnerEnabled).toBe(false);
+    expect(after.queue.tasks).toHaveLength(100);
+    expect(after.queue.tasks.slice(1)).toEqual(initial.queue.tasks.slice(1));
+    expect(after.queue.tasks.at(-1)).toMatchObject({id:'capacity-0',status:'paused'});
+    expect(after.agent.sessions).toHaveLength(newSession?2:1);
+    expect(after.agent.currentSessionId).toBe(row.sessionId);
+    expect(newSession?row.sessionId!=='capacity-fixture':row.sessionId==='capacity-fixture').toBe(true);
+    const prefix='Manus composer payload: agent-brief/v1\n';
+    expect(row.payload.startsWith(prefix)).toBe(true);
+    const brief=JSON.parse(row.payload.slice(prefix.length));
+    expect(brief.objective).toBe(draft);
+    expect(brief.attachmentCount).toBe(1);
+    expect(brief.context).toContain('capacity-fixture.txt');
+    expect(after.messages[row.sessionId]).toHaveLength(1);
+    expect(after.messages[row.sessionId][0]).toMatchObject({role:'user',content:draft,taskId:row.id,privateFileTask:true});
+    expect(await page.evaluate(({newSession})=>localStorage.getItem('manus-composer-draft-v2:'+(newSession?'new':'session:capacity-fixture')),{newSession})).toBeNull();
+    expect(after.approvals).toEqual([]);
+    expect(JSON.stringify(after)).not.toContain('SYNTHETIC_CAPACITY_FILE_BYTES_MUST_NOT_PERSIST');
+    expect(blockedRequests).toEqual([]);
+  });
+}

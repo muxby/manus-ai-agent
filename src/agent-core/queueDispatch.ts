@@ -1,5 +1,43 @@
 import type { TaskQueueItem } from '../store/useTaskQueueStore';
 
+export const MAX_QUEUE_RECORDS = 100;
+export const queueCapacityMessage = 'The task queue is full. Finish or cancel an unfinished task before sending. Your draft is unchanged.';
+
+export class QueueSubmissionRefusal extends Error {
+  readonly reason: 'capacity' | 'duplicate';
+  constructor(reason: 'capacity' | 'duplicate') {
+    super(reason === 'capacity' ? queueCapacityMessage : 'This task identity already exists. Your draft is unchanged; try sending again.');
+    this.reason = reason;
+  }
+}
+
+function isFinishedQueueRecord(task: TaskQueueItem): boolean {
+  return task?.status === 'completed' || task?.status === 'failed' || task?.status === 'cancelled';
+}
+
+/** Unknown persisted states are protected too: only known terminal history
+ * may be evicted under the existing total-record limit. */
+export function queueHasSubmissionRoom(tasks: readonly TaskQueueItem[]): boolean {
+  let protectedCount = 0;
+  for (const task of tasks) {
+    if (!isFinishedQueueRecord(task) && ++protectedCount >= MAX_QUEUE_RECORDS) return false;
+  }
+  return true;
+}
+
+/** Insert one new task at the front without dropping accepted work or
+ * changing the relative insertion order of any retained records. Throw
+ * before mutating/persisting the store, not after a task has been accepted. */
+export function insertQueuedTask(tasks: readonly TaskQueueItem[], task: TaskQueueItem): TaskQueueItem[] {
+  if (tasks.some(existing => existing?.id === task.id)) throw new QueueSubmissionRefusal('duplicate');
+  if (!queueHasSubmissionRoom(tasks)) throw new QueueSubmissionRefusal('capacity');
+  const kept = tasks.slice();
+  for (let index = kept.length - 1; index >= 0 && kept.length >= MAX_QUEUE_RECORDS; index--) {
+    if (isFinishedQueueRecord(kept[index])) kept.splice(index, 1);
+  }
+  return [task, ...kept];
+}
+
 export type QueueTaskIdentity = Pick<TaskQueueItem,'id'|'sessionId'|'payload'>;
 export type QueueDispatchState = Readonly<{
   runnerEnabled:boolean; runnerReady:boolean; streamReady:boolean;
