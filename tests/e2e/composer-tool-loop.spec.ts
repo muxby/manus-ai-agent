@@ -87,11 +87,26 @@ for (const consent of ['allow', 'deny', 'repair', 'stop'] as const) {
     if (consent === 'stop') {
       await page.getByRole('dialog', { name: 'Permission Required' }).getByRole('button', { name: /^Stop task/ }).click();
       await expect(page.getByRole('dialog', { name: 'Permission Required' })).toBeHidden();
-      await expect(page.getByText('cancelled', { exact: true })).toBeVisible();
+      // The Task Queue and Coordination graph both truthfully show the
+      // terminal receipt. Require each outcome independently, rather than
+      // accepting a matching label anywhere in the page.
+      const queue = page.getByRole('region',{name:'Run details'}).locator('section').filter({
+        has:page.getByRole('heading',{name:'Task Queue',exact:true}),
+      });
+      await expect(queue).toHaveCount(1);
+      await expect(queue.getByText('cancelled',{exact:true})).toBeVisible();
+      await expect.poll(()=>page.evaluate(()=>{
+        const state=JSON.parse(localStorage.getItem('manus-task-queue-store')!).state;
+        return state.tasks.map((item:{status:string})=>item.status);
+      })).toEqual(['cancelled']);
+      const graph=page.getByRole('region',{name:'Agent coordination'});
+      await expect(graph.locator('[data-coordination-agent="@orchestrator"]').getByText('cancelled',{exact:true})).toBeVisible();
+      await expect(graph.locator('[data-coordination-activity]')).toHaveCount(0);
       expect(messages).toHaveLength(1);
       const session = await page.evaluate(() => JSON.parse(localStorage.getItem('manus-transcript-store')!));
-      const events: Array<{type: string}> = Object.values(session.state.eventsBySession).flat() as Array<{type: string}>;
+      const events=Object.values(session.state.eventsBySession).flat() as Array<{type:string,detail:string}>;
       expect(events.some(event => event.type === 'tool_result' || event.type === 'final_answer')).toBe(false);
+      expect(events.filter(event=>event.type==='error').map(event=>event.detail)).toContain('Agent was aborted by user.');
     } else if (consent === 'deny') {
       await page.getByRole('button', { name: /^Deny/ }).click();
       const diagnostic = 'Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.';
