@@ -8,10 +8,17 @@ export function browserWindowPreviewOffer(
   nativeShell: boolean, nativeWindows: boolean, secureContext: boolean, displayMedia: unknown,
 ) {
   const offered = secureContext === true && typeof displayMedia === 'function';
-  if (nativeWindows) return { offered, notice: '' };
+  if (nativeWindows) return {
+    offered,
+    label: 'Choose via WebView picker',
+    notice: offered
+      ? 'The WebView picker is a separate attempt, if this host supports application windows. Manus checks the chosen source before reading pixels. Both picker buttons wait until native capture status reports ready; there is no automatic fallback.'
+      : 'The WebView picker is unavailable in this host. The native picker requires Windows 11 24H2 or later and a supported graphics session; it waits until native capture status reports ready.',
+  };
   if (nativeShell) {
     return {
       offered,
+      label: 'Choose a window',
       notice: offered
         ? 'Native window capture is not available in this installed app. Its WebView sharing picker may support application windows; Manus checks the chosen source before reading pixels.'
         : 'Native window capture is not available on this platform, and single-window capture is unavailable in this host. Try a supported desktop browser on localhost or HTTPS.',
@@ -19,6 +26,7 @@ export function browserWindowPreviewOffer(
   }
   return {
     offered,
+    label: 'Choose a window',
     notice: offered
       ? 'Use the browser sharing picker, if it supports application windows. Manus checks the chosen source before reading pixels.'
       : 'Single-window capture is unavailable in this host. Try a supported desktop browser on localhost or HTTPS.',

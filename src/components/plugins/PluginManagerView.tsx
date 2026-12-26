@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, FileJson, Package, Pencil, Trash2, Upload } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 import { PluginInventoryTransferDialog } from './PluginInventoryTransferDialog';
@@ -24,15 +24,27 @@ export function PluginManagerView() {
   const [storageError, setStorageError] = useState('');
   const [transferOpen,setTransferOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null), operation = useRef(0);
-  useEffect(() => {
-    const reload = () => {
-      try { setEntries(loadInventory(window.localStorage)); setStorageError(''); }
-      catch (e) { setEntries([]); setStorageError(explain(e)); }
-    };
-    const changed = (e: StorageEvent) => { if (e.storageArea === window.localStorage && (!e.key || e.key === PLUGIN_INVENTORY_KEY)) reload(); };
-    reload(); window.addEventListener('storage', changed);
-    return () => { operation.current++; window.removeEventListener('storage', changed); };
+  const reloadInventory = useCallback((explicit=false) => {
+    if (explicit) { setError(''); setNotice(''); }
+    try {
+      setEntries(loadInventory(window.localStorage)); setStorageError('');
+      if (explicit) setNotice('Saved manifests refreshed from local storage. No metadata was changed.');
+    } catch (e) {
+      setEntries([]); setNotice('');
+      setStorageError(e instanceof DOMException ? 'Local storage is unavailable. Saved inventory was not changed.' : explain(e));
+    }
   }, []);
+  useEffect(() => {
+    const changed = (e: StorageEvent) => { if (e.storageArea === window.localStorage && (!e.key || e.key === PLUGIN_INVENTORY_KEY)) reloadInventory(); };
+    reloadInventory(); window.addEventListener('storage', changed);
+    return () => { operation.current++; window.removeEventListener('storage', changed); };
+  }, [reloadInventory]);
+  const inventoryBusy = !!edit || !!preview || reading || transferOpen;
+  const refreshSaved = () => {
+    // This retries the existing local inventory read only. Do not discard an
+    // active review/edit/transfer or modify any saved entry to refresh the UI.
+    if (!inventoryBusy) reloadInventory(true);
+  };
   async function choose(file?: File) {
     if (edit) return;
     const seq = ++operation.current; setPreview(null); setError(''); setNotice('');
@@ -99,7 +111,10 @@ export function PluginManagerView() {
       {(storageError || error) && <p role="alert" className="text-sm text-amber-400">{storageError || error}</p>}
       {notice && <p role="status" className="text-sm text-accent-teal">{notice}</p>}
       <section className={panel} aria-labelledby="plugin-saved-title"><div className="flex flex-wrap items-center justify-between gap-2"><h2 id="plugin-saved-title" className="text-lg font-bold">Saved manifests</h2>
-        <button type="button" className={subtle+' disabled:opacity-40'} disabled={!!edit||!!preview||reading||Boolean(storageError)} onClick={()=>setTransferOpen(true)}>Transfer inventory</button></div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={subtle+' disabled:opacity-40'} disabled={inventoryBusy} onClick={refreshSaved}>Refresh saved manifests</button>
+          <button type="button" className={subtle+' disabled:opacity-40'} disabled={inventoryBusy||Boolean(storageError)} onClick={()=>setTransferOpen(true)}>Transfer inventory</button>
+        </div></div>
         {edit && <form onSubmit={commitEdit} aria-label="Edit saved metadata" className="mt-4 space-y-3 rounded-lg border border-accent-purple/40 bg-bg-tertiary p-4">
           <h3 className="text-sm font-bold text-accent-purple">Edit local metadata</h3>
           <p className="text-xs text-text-secondary">Change the saved reference only. This does not modify the source manifest or configure or install a plugin.</p>

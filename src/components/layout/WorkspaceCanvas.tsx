@@ -43,7 +43,7 @@ import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } fr
 import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
-import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, isHtmlAttachment, mergeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
+import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, attachmentSelectionNotice, isHtmlAttachment, summarizeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
 import { exactAttachmentDraftRequest } from '../../lib/exactAttachmentDraft';
@@ -319,9 +319,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     setAttachmentDraft(previous => {
       if (useAgentStore.getState().currentSessionId !== currentSessionId) return previous;
       const current = previous.owner === currentSessionId ? previous.files : [];
-      const { files, refused } = mergeAttachmentSelection(current, selection);
-      return { owner: currentSessionId, files, notice: refused
-        ? `${refused} file${refused === 1 ? ' was' : 's were'} not attached. Choose up to four supported UTF-8 text files or balanced HTML fragments (4 KiB each; HTML requires text/html). PDF, Word, spreadsheets, images, hidden and credential files are not supported.` : '' };
+      const summary=summarizeAttachmentSelection(current,selection);
+      return {owner:currentSessionId,files:summary.files,notice:attachmentSelectionNotice(summary)};
     });
   }, [currentSessionId]);
   useEffect(() => {
