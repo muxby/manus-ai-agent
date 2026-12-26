@@ -429,6 +429,120 @@ test('configure a literal line filter, deny and rerun, persist only its diagram 
 });
 
 
+test('pointer connections share the named condition port rules without editing on refusal', async ({ page }) => {
+  const blocked: string[] = [];
+  await page.route('**/*', route => {
+    const request = route.request();
+    if (new URL(request.url()).origin === new URL(url).origin && ['GET', 'HEAD'].includes(request.method())) return route.continue();
+    blocked.push(`${request.method()} ${new URL(request.url()).origin}`);
+    return route.abort();
+  });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.addInitScript(() => {
+    if (localStorage.getItem('manus-workflow-draft') !== null) return;
+    localStorage.setItem('manus-workflow-draft', JSON.stringify({ version: 1, nodes: [
+      { id: 'input', type: 'UserMessage', position: { x: 230, y: 50 }, data: { label: 'Text input' } },
+      { id: 'if', type: 'Condition', position: { x: 230, y: 180 }, data: { label: 'If text contains', conditionLiteral: 'urgent' } },
+      { id: 'matched', type: 'NormalizeWhitespace', position: { x: 25, y: 370 }, data: { label: 'Normalize whitespace' } },
+      { id: 'other', type: 'CreateSlug', position: { x: 320, y: 370 }, data: { label: 'Create slug' } },
+    ], edges: [
+      { id: 'to-condition', source: 'input', target: 'if' },
+      { id: 'match-edge', source: 'if', sourceHandle: 'match', target: 'matched' },
+    ] }));
+  });
+  await page.goto(url);
+  await page.getByRole('button', { name: /skip setup/i }).click();
+  await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+  const input = page.getByLabel('Input text', { exact: true });
+  const run = page.getByRole('button', { name: 'Run Now', exact: true });
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  const redo = page.getByRole('button', { name: 'Redo', exact: true });
+  const edges = page.locator('.react-flow__edge');
+  const approval = page.getByRole('dialog', { name: 'Permission Required', exact: true });
+  const status = page.getByRole('status').filter({ hasText: /Saved on this device|condition output already|Unsaved changes/ });
+  const storedBefore = await page.evaluate(() => localStorage.getItem('manus-workflow-draft'));
+  expect(storedBefore).not.toBeNull();
+  await input.fill('urgent pointer fixture');
+  await expect(edges).toHaveCount(2);
+  await expect(status).toHaveText('Saved on this device');
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+  await expect(run).toBeDisabled();
+
+  // Exercise XYFlow's real mouse-down/move/up path, not its callback or a
+  // direct reducer dispatch. The occupied Match port and free Otherwise port
+  // both point at the same currently unconnected target.
+  const target = page.locator('.react-flow__node[data-id="other"] .react-flow__handle.target');
+  const dragFrom = async (port: 'match' | 'otherwise') => {
+    const source = page.locator(`.react-flow__node[data-id="if"] .react-flow__handle.source[data-handleid="${port}"]`);
+    await expect(source).toBeVisible();
+    await expect(target).toBeVisible();
+    // A bounding box under the manual-workflow panel is not a reachable
+    // handle. XYFlow can snap to a nearby handle even when the pointer hits
+    // something else, so require both exact DOM hits at stable centers.
+    const stableHandleCenters = () => page.evaluate(async output => {
+      const from = document.querySelector(`.react-flow__node[data-id="if"] .react-flow__handle.source[data-handleid="${output}"]`);
+      const to = document.querySelector('.react-flow__node[data-id="other"] .react-flow__handle.target');
+      if (!from || !to) return null;
+      const center = (element: Element) => {
+        const rect = element.getBoundingClientRect();
+        const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+        return { x, y, hit: document.elementFromPoint(x, y) === element };
+      };
+      const firstFrom = center(from), firstTo = center(to);
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const nextFrom = center(from), nextTo = center(to);
+      if (!firstFrom.hit || !firstTo.hit || !nextFrom.hit || !nextTo.hit ||
+          firstFrom.x !== nextFrom.x || firstFrom.y !== nextFrom.y ||
+          firstTo.x !== nextTo.x || firstTo.y !== nextTo.y) return null;
+      return { sx: nextFrom.x, sy: nextFrom.y, tx: nextTo.x, ty: nextTo.y };
+    }, port);
+    await expect.poll(stableHandleCenters).not.toBeNull();
+    const points = await stableHandleCenters();
+    if (!points) throw Error('Expected both exact condition and target handles under the pointer');
+    const { sx, sy, tx, ty } = points;
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    await page.mouse.move(tx, ty, { steps: 16 });
+    await page.mouse.up();
+  };
+  await dragFrom('match');
+  await expect(status).toHaveText('That condition output already has a connection. Remove it before adding another.');
+  await expect(edges).toHaveCount(2);
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+  await expect(run).toBeDisabled();
+  await expect(input).toHaveValue('urgent pointer fixture');
+  await expect(approval).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft'))).toBe(storedBefore);
+
+  await dragFrom('otherwise');
+  await expect(edges).toHaveCount(3);
+  await expect(status).toHaveText('Unsaved changes');
+  await expect(undo).toBeEnabled();
+  await expect(run).toBeEnabled();
+  await expect(input).toHaveValue('urgent pointer fixture');
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft'))).toBe(storedBefore);
+  await undo.click();
+  await expect(edges).toHaveCount(2);
+  await expect(run).toBeDisabled();
+  await expect(redo).toBeEnabled();
+  await redo.click();
+  await expect(edges).toHaveCount(3);
+  await expect(run).toBeEnabled();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(status).toHaveText('Saved on this device');
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('manus-workflow-draft')!));
+  expect(saved.edges).toHaveLength(3);
+  expect(saved.edges.filter((edge: { source: string }) => edge.source === 'if')).toEqual([
+    expect.objectContaining({ sourceHandle: 'match', target: 'matched', targetHandle: null }),
+    expect.objectContaining({ sourceHandle: 'otherwise', target: 'other', targetHandle: null }),
+  ]);
+  expect(JSON.stringify(saved)).not.toContain('urgent pointer fixture');
+  await expect(approval).toHaveCount(0);
+  expect(blocked).toEqual([]);
+});
+
 test('configure and connect exclusive condition paths, approve one branch only and save without run data', async ({ page }) => {
   const posts:string[]=[];
   page.on('request',req=>{if(req.method()==='POST')posts.push(req.url())});

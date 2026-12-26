@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { selectedOllamaTag } from '../../src/providers/localOllama';
 import { defaultWizardAccessPoint, discoveredSelection, SetupScanOwner, usableLocalModel, wizardEndpoint, wizardModelDraft } from '../../src/components/onboarding/modelSetupDraft';
 
 const first = 'http://127.0.0.1:12011';
@@ -70,8 +71,17 @@ describe('onboarding model draft', () => {
     expect(draft.baseUrl).toBe(first);expect(draft.localChoice).toEqual({name:saved.model,endpoint:first,kind:'saved'});
     expect(draft.requiresExplicitEndpoint).toBeUndefined();
   });
-  it.each(['',' ', 'local:', 'qwen\u200b', 'qwen\u202e', 'qwen\u0000', 'x'.repeat(257)])('rejects malformed saved model %j',model=>{
-    expect(wizardModelDraft({...saved,model},{}).localChoice).toBeUndefined();
+  it.each(['',' ', 'local:', 'local:local:qwen2.5:1.5b', 'local: local:qwen2.5:1.5b',
+    'qwen\u00ad', 'qwen\u200b', 'qwen\u202e', 'qwen\u0000', 'x'.repeat(257), 'qwen'+' '.repeat(253)])
+    ('does not preselect a saved tag rejected by the runtime validator %j',model=>{
+      expect(selectedOllamaTag(model)).toBeUndefined();
+      for(const points of [{},{ollama:first}])
+        expect(wizardModelDraft({...saved,model},points)).toEqual({provider:'ollama',baseUrl:first,cloudModel:'',localChoice:undefined});
+    });
+  it.each(['qwen\u2028name','qwen\u2029name'])('preserves the wizard display rejection for a runtime-accepted separator tag %j',model=>{
+    expect(selectedOllamaTag(model)).toBe(model);
+    for(const points of [{},{ollama:first}])
+      expect(wizardModelDraft({...saved,model},points).localChoice).toBeUndefined();
   });
   it('normalizes the existing local model marker without inheriting another endpoint',()=>{
     const choice=wizardModelDraft({...saved,model:' local:qwen2.5:1.5b '},{}).localChoice;

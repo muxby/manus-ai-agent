@@ -4,83 +4,18 @@
 import React, { useMemo, useEffect, useState, useRef } from 'react';
 import * as d3 from 'd3-hierarchy';
 import { motion, AnimatePresence } from 'motion/react';
-import { AgentEvent } from '../../agent-core/types';
-
-interface AgentNode {
-  id: string;
-  name: string;
-  task?: string;
-  status: string;
-  children?: AgentNode[];
-}
+import type { ScopedAgentEvent } from '../../agent-core/runScope';
+import { coordinationPresentation, type AgentNode } from './coordinationPresentation';
 
 interface AgentCoordinationPanelProps {
-  events: AgentEvent[]; // Used to build the tree state
+  events: ScopedAgentEvent[]; // The current session's observed run.
 }
 
 const NodeWidth = 180;
 const NodeHeight = 80;
 
 export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ events }) => {
-  const [treeData, setTreeData] = useState<AgentNode>({
-    id: 'orchestrator',
-    name: '@orchestrator',
-    status: 'idle',
-    task: 'Main Objective',
-    children: []
-  });
-
-  // Reconstruct tree state from events
-  useEffect(() => {
-    const newTree: AgentNode = {
-      id: 'orchestrator',
-      name: '@orchestrator',
-      status: 'idle',
-      task: 'Main Objective',
-      children: []
-    };
-
-    const agentsMap = new Map<string, AgentNode>();
-    agentsMap.set('orchestrator', newTree);
-
-    // Track active subagents
-    for (const event of events) {
-      if (event.type === 'orchestrator_event') {
-        if (event.eventType === 'sub_agent_spawned' && event.agentId) {
-          const newAgent: AgentNode = {
-            id: event.agentId + '_' + Date.now(), // simple unique id, ideally UUID
-            name: event.agentId,
-            status: 'thinking',
-            task: event.task,
-            children: []
-          };
-          agentsMap.set(event.agentId, newAgent);
-          newTree.children!.push(newAgent);
-        } else if (event.eventType === 'sub_agent_completed' && event.agentId) {
-          const agent = agentsMap.get(event.agentId);
-          if (agent) agent.status = 'completed';
-        } else if (event.eventType === 'sub_agent_failed' && event.agentId) {
-          const agent = agentsMap.get(event.agentId);
-          if (agent) agent.status = 'failed';
-        } else if (event.eventType === 'synthesis_started') {
-           newTree.status = 'acting';
-        } else if (event.eventType === 'synthesis_complete') {
-           newTree.status = 'completed';
-        }
-      } else if (event.type === 'status_change') {
-         if ((event as any).name) {
-           // Sub-agent status
-           const agent = agentsMap.get((event as any).name);
-           if (agent) agent.status = event.status;
-         } else {
-           // Orchestrator status
-           newTree.status = event.status;
-         }
-      }
-    }
-
-    setTreeData({ ...newTree }); // force reference change
-  }, [events]);
+  const treeData = useMemo(() => coordinationPresentation(events), [events]);
 
   const resizeRef = useRef<HTMLDivElement>(null);
   const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
@@ -107,7 +42,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
   }, [treeData, dimensions]);
 
   return (
-    <div className="w-full h-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden relative" ref={resizeRef}>
+    <div role="region" aria-label="Agent coordination" className="w-full h-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden relative" ref={resizeRef}>
       <svg width="100%" height="100%">
         <g transform="translate(50, 50)">
           {/* Render Links */}
@@ -130,6 +65,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
                   {/* Moving dot on active execution */}
                   {['thinking', 'acting'].includes(link.target.data.status) && (
                      <motion.circle
+                       data-coordination-activity="link"
                        r={4}
                        fill="#8b5cf6"
                        initial={{ offsetDistance: "0%" }}
@@ -161,6 +97,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
                return (
                   <motion.g
                     key={node.data.id}
+                    data-coordination-agent={node.data.name}
                     initial={{ opacity: 0, scale: 0.8 }}
                     animate={{ opacity: 1, scale: 1, x: node.x - NodeWidth / 2, y: node.y }}
                     exit={{ opacity: 0, scale: 0.8 }}
@@ -187,7 +124,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
 
                      {/* Mini progress indicator if active */}
                      {['thinking', 'acting'].includes(node.data.status) && (
-                        <g transform={`translate(${NodeWidth - 25}, 65)`}>
+                        <g data-coordination-activity="node" transform={`translate(${NodeWidth - 25}, 65)`}>
                            <circle cx="0" cy="0" r="4" fill={statusColor}>
                              <animate attributeName="opacity" values="1;0;1" dur="1s" repeatCount="indefinite" />
                            </circle>
