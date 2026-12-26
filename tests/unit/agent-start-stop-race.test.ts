@@ -11,6 +11,8 @@ import {encodeComposerBrief} from '../../src/agent-core/composerBrief';
 import {encodeQueuedRun} from '../../src/agent-core/sessionHistory';
 import {stageAttachmentFiles,revokeSessionAttachments} from '../../src/tools/attachments';
 import {useTaskQueueStore} from '../../src/store/useTaskQueueStore';
+import {WordCountTool} from '../../src/tools/utilities';
+import {normalizeAgentEvent} from '../../src/store/useTranscriptStore';
 
 type Handler=(event:{payload:any})=>any;
 type Latch={open:()=>void;promise:Promise<void>};
@@ -65,6 +67,7 @@ const noModel=()=>{
 
 describe('owned Stop racing with asynchronous native startup acknowledgement',()=>{
   let stream:ReturnType<typeof useAgentStream>;
+  let runner:ReturnType<typeof useAgentRunner>;
   beforeEach(async()=>{
     vi.resetAllMocks();
     mock.state.length=0;mock.cleanups.length=0;mock.listeners.clear();mock.events.length=0;
@@ -106,7 +109,7 @@ describe('owned Stop racing with asynchronous native startup acknowledgement',()
       if(event.type==='error'||event.type==='final_answer')mock.active=null;
       emit({...event,...owner});
     });
-    useAgentRunner();stream=useAgentStream();
+    runner=useAgentRunner();stream=useAgentStream();
     await Promise.resolve();
     expect(stream.canStart()).toBe(true);
   });
@@ -277,6 +280,109 @@ describe('owned Stop racing with asynchronous native startup acknowledgement',()
     await stream.abort();released();
     expect(terminals(plan.scope!.runId)).toMatchObject([{type:'error',message:'Agent was aborted by user.'}]);
   });
+
+  const modalWarning='Could not confirm cancellation. Try Stop again.';
+  const streamEvents=()=>mock.state[0] as ScopedAgentEvent[];
+  const warnings=()=>streamEvents().filter(event=>event.type==='status_change'&&event.message===modalWarning);
+  async function openQueuedWordCountModal(ackBefore:boolean){
+    const sessionId='modal-stop-session',taskId='modal-stop-task';
+    const payload=encodeComposerBrief({objective:'Use Utility.wordCount with {"text":"synthetic words"}',context:''});
+    const queued={id:taskId,sessionId,title:'Synthetic word count',payload,status:'running' as const,attempts:1,createdAt:0,updatedAt:0};
+    const next={...queued,id:'modal-next',title:'Next synthetic task',status:'queued' as const,attempts:0,createdAt:1};
+    useTaskQueueStore.setState({tasks:[queued,next]});
+    mock.chat.mockImplementation(async function*(){yield {type:'text',text:'Action: Utility.wordCount\nAction Input: {"text":"synthetic words"}'};});
+    const waiting=latch();let signal!:AbortSignal,allow!:()=>void;
+    const consent=vi.fn((request,respond)=>{
+      expect(request.toolName).toBe('Utility.wordCount');expect(request.onceOnly).toBe(true);
+      expect(JSON.parse(request.preview.content)).toEqual({text:'synthetic words'});
+      signal=request.signal;allow=()=>respond({granted:true,scope:'once'});waiting.open();
+    });
+    permissionManager.on('request',consent);
+    const plan=planned(),start=stream.executeTask(encodeQueuedRun(taskId,payload),sessionId);
+    plan.accept.open();await plan.accepted.promise;
+    if(ackBefore){plan.ack.open();await start;}
+    await Promise.race([waiting.promise,plan.runner!.then(()=>{throw Error('Synthetic runner finished before its permission prompt.');})]);
+    expect(consent).toHaveBeenCalledOnce();expect(runner.canStopForPermission(signal)).toBe(true);
+    expect(runner.stopForPermission(new AbortController().signal)).toBeUndefined();expect(mock.abort).not.toHaveBeenCalled();
+    expect(signal.aborted).toBe(false);
+    return{plan,start,signal,allow,queued,next};
+  }
+  it.each(['reject-before-release','reject-after-release'] as const)(
+    'shows a truthful modal Stop warning without executing or releasing the queue: %s',async(mode)=>{
+      const execute=vi.spyOn(WordCountTool,'execute');
+      try{
+        const {plan,start,signal,allow,queued,next}=await openQueuedWordCountModal(mode==='reject-after-release');
+        const probes=mock.isRunning.mock.calls.length;
+        if(mode==='reject-before-release')mock.abortFailures=1;else mock.loseAbortEmission=true;
+        const stopped=runner.stopForPermission(signal);
+        expect(signal.aborted).toBe(true);expect(runner.canStopForPermission(signal)).toBe(false);
+        await stopped;await plan.runner;allow();await Promise.resolve();
+        if(mode==='reject-before-release'){plan.ack.open();await start;}
+        held();expect(stream.canStart()).toBe(false);
+        expect(mock.abort).toHaveBeenCalledExactlyOnceWith(plan.scope!.runId);
+        expect(mock.isRunning).toHaveBeenCalledTimes(probes); // rejection is not an authoritative inactive receipt
+        expect(mock.active).toEqual(mode==='reject-before-release'?plan.scope:null);
+        expect(warnings()).toEqual([expect.objectContaining({type:'status_change',status:'acting',message:modalWarning,...plan.scope})]);
+        expect(normalizeAgentEvent(warnings()[0],queued.sessionId).detail).toBe(modalWarning);
+        expect(useTaskQueueStore.getState().tasks).toEqual([queued,next]);
+        const reserve=vi.fn();expect(await stream.executeTask(next.payload,next.sessionId,reserve)).toBe(false);
+        expect(reserve).not.toHaveBeenCalled();expect(mock.start).toHaveBeenCalledOnce();
+        expect(execute).not.toHaveBeenCalled();expect(mock.chat).toHaveBeenCalledOnce();expect(mock.provider).toHaveBeenCalledOnce();
+        expect(mock.events.filter(e=>e.type==='tool_result'||e.type==='final_answer')).toEqual([]);
+        expect(terminals(plan.scope!.runId)).toEqual([]);expect(streamEvents().some(e=>e.type==='error')).toBe(false);
+        expect(JSON.stringify(streamEvents())).not.toMatch(/Synthetic bridge abort failure|Synthetic native emit failed/);
+        // Only a subsequent explicit composer Stop can acknowledge a real
+        // abort or the existing app-local unknown outcome when the terminal was lost.
+        await stream.abort();released();expect(stream.canStart()).toBe(true);
+        expect(mock.abort.mock.calls).toEqual([[plan.scope!.runId],[plan.scope!.runId]]);
+        if(mode==='reject-before-release'){
+          expect(terminals(plan.scope!.runId)).toMatchObject([{type:'error',message:'Agent was aborted by user.'}]);
+        }else{
+          expect(terminals(plan.scope!.runId)).toEqual([]);
+          expect(streamEvents().at(-1)).toMatchObject({type:'error',message:expect.stringContaining('outcome is unknown'),...plan.scope});
+        }
+        expect(execute).not.toHaveBeenCalled();expect(fetch).not.toHaveBeenCalled();
+        expect(mock.chat).toHaveBeenCalledOnce();expect(mock.provider).toHaveBeenCalledOnce();
+      }finally{execute.mockRestore();useTaskQueueStore.setState({tasks:[]});}
+    });
+  it.each(['newer-unconfirmed-stop','next-owned-run'] as const)(
+    'discards an older delayed modal rejection after %s',async(mode)=>{
+      const execute=vi.spyOn(WordCountTool,'execute');
+      const rejectGate=latch();
+      try{
+        const {plan,signal,allow}=await openQueuedWordCountModal(true);
+        mock.abort.mockImplementationOnce(async(id:string)=>{
+          expect(id).toBe(plan.scope!.runId);await rejectGate.promise;throw Error('SYNTHETIC_MODAL_REJECTION');
+        });
+        const stopped=runner.stopForPermission(signal);expect(signal.aborted).toBe(true);
+        await plan.runner;held();allow();expect(mock.abort).toHaveBeenCalledExactlyOnceWith(plan.scope!.runId);
+        expect(warnings()).toEqual([]);expect(execute).not.toHaveBeenCalled();
+        let fresh:StartPlan|undefined,freshStart:Promise<boolean|undefined>|undefined;
+        if(mode==='newer-unconfirmed-stop'){
+          mock.abortFailures=1;await stream.abort();held();expect(warnings()).toHaveLength(1);
+        }else{
+          await stream.abort();released();expect(terminals(plan.scope!.runId)).toMatchObject([{type:'error',message:'Agent was aborted by user.'}]);
+          mock.chat.mockImplementation(async function*(){yield {type:'text',text:'Final Answer: synthetic fresh'};});
+          fresh=planned();freshStart=stream.executeTask('Fresh synthetic objective','fresh-session');held();
+          expect(streamEvents()).toEqual([]);
+        }
+        rejectGate.open();await stopped;
+        expect(mock.abort.mock.calls).toEqual([[plan.scope!.runId],[plan.scope!.runId]]);
+        expect(mock.chat).toHaveBeenCalledOnce();expect(mock.provider).toHaveBeenCalledOnce();expect(execute).not.toHaveBeenCalled();
+        expect(warnings()).toHaveLength(mode==='newer-unconfirmed-stop'?1:0);
+        expect(JSON.stringify(streamEvents())).not.toContain('SYNTHETIC_MODAL_REJECTION');
+        if(fresh){
+          expect(streamEvents()).toEqual([]);held();fresh.accept.open();await fresh.accepted.promise;await fresh.runner;fresh.ack.open();await freshStart;
+          released();expect(terminals(fresh.scope!.runId)).toMatchObject([{type:'final_answer',content:'synthetic fresh'}]);
+          expect(warnings()).toEqual([]);expect(mock.chat).toHaveBeenCalledTimes(2);expect(mock.provider).toHaveBeenCalledTimes(2);
+        }else{
+          await stream.abort();released();expect(mock.abort.mock.calls).toEqual(Array(3).fill([plan.scope!.runId]));
+          expect(terminals(plan.scope!.runId)).toMatchObject([{type:'error',message:'Agent was aborted by user.'}]);
+        }
+        expect(mock.events.filter(e=>e.type==='tool_result')).toEqual([]);
+        expect(execute).not.toHaveBeenCalled();expect(fetch).not.toHaveBeenCalled();
+      }finally{rejectGate.open();execute.mockRestore();useTaskQueueStore.setState({tasks:[]});}
+    });
 
   it.each(['allow','stop-before-extraction','stop-before-transfer','stop-during-report'] as const)(
     'composes exact HTML two-stage consent and owned Stop: %s',async(mode)=>{

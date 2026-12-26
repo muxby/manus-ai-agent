@@ -78,6 +78,13 @@ export function useAgentStream(observerSessionId?: string | null) {
   const currentToolCall = observed.findLast(event => event.type === 'tool_call');
   const lastAnswer = observed.findLast(event => event.type === 'final_answer')?.content;
 
+  const reportCancellationUnconfirmed = useCallback((owned:RunScope,stillOwned:()=>boolean) => {
+    if (!stillOwned()) return;
+    const event:ScopedAgentEvent={ type:'status_change',status:'acting',
+      message:cancellationUnconfirmed,timestamp:Date.now(),...owned };
+    setEvents(prev=>stillOwned()?[...prev,event]:prev);
+  }, []);
+
   const abortOwned = useCallback(async (owned: RunScope) => {
     const entry=lifecycle.current;
     if (!entry || !matchesRun(scope.current,owned) || !matchesRun(entry.scope,owned)) return;
@@ -87,10 +94,7 @@ export function useAgentStream(observerSessionId?: string | null) {
     const acceptedAtRequest=entry.startAcknowledged;
     const stillOwned=()=>lifecycle.current===entry && matchesRun(scope.current,owned)
       && entry.stopAttempt===attempt;
-    const unconfirmed=()=>{
-      if(stillOwned())setEvents(prev => [...prev, { type:'status_change',status:'acting',
-        message:cancellationUnconfirmed,timestamp:Date.now(),...owned }]);
-    };
+    const unconfirmed=()=>reportCancellationUnconfirmed(owned,stillOwned);
     try {
       await agentIPC.abort(owned.runId);
     } catch {
@@ -116,7 +120,7 @@ export function useAgentStream(observerSessionId?: string | null) {
     setEvents(prev => [...prev, { type:'error',message:terminalUnavailable,recoverable:true,
       timestamp:Date.now(),...owned }]);
     setIsRunning(false);
-  }, []);
+  }, [reportCancellationUnconfirmed]);
 
   const abort = useCallback(async () => {
     const owned = scope.current;
@@ -134,7 +138,15 @@ export function useAgentStream(observerSessionId?: string | null) {
     scope.current = owned;
     const entry:OwnedLifecycle={scope:owned,startAcknowledged:false,stopAttempt:0};
     lifecycle.current=entry;
-    beginOwnedRunStop(owned);
+    beginOwnedRunStop(owned,stillCurrent=>{
+      // A modal Stop uses the runner's existing abort invocation; do not
+      // issue an extra native command, modify the stop bit, or release FIFO.
+      // A later explicit Stop, matching terminal, or owner replacement
+      // invalidates a delayed failure from this modal attempt.
+      const attempt=entry.stopAttempt;
+      return ()=>reportCancellationUnconfirmed(owned,()=>stillCurrent()&&lifecycle.current===entry
+        && matchesRun(scope.current,owned) && entry.stopAttempt===attempt);
+    });
     const stop = captureOwnedRunStop(owned);
     setEvents([]);
     setIsRunning(true);
@@ -163,7 +175,7 @@ export function useAgentStream(observerSessionId?: string | null) {
       setIsRunning(false);
     }
     return true;
-  }, [canStart,abortOwned]);
+  }, [canStart,abortOwned,reportCancellationUnconfirmed]);
 
   return {
     events: observed, tokensUsed, currentThought, currentToolCall,
