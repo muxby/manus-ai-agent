@@ -323,11 +323,11 @@ export class ToolRegistry {
           ? ` Matching literal: ${JSON.stringify((input as { literal: string }).literal)}.` : '';
         const repeatDetail = tool.name === 'Workflow.appendRepeatCopy'
           ? ` Copy ${(input as { copy: number }).copy} of ${(input as { totalCopies: number }).totalCopies}.` : '';
-        // The explicit Review checkpoint alone shows its already frozen
+        // Review and Split show their already frozen
         // local text in the current prompt. It is not an audit payload or a
         // model observation, and no approval is remembered.
-        if (tool.name === 'Workflow.reviewText') {
-          const reviewPreview = Object.freeze({kind:'workflow-review' as const,content:(input as {text:string}).text});
+        if (tool.name === 'Workflow.reviewText' || tool.name === 'Workflow.splitFirstLine') {
+          const reviewPreview = Object.freeze({kind:tool.name === 'Workflow.reviewText' ? 'workflow-review' as const : 'workflow-split' as const,content:(input as {text:string}).text});
           isGranted = await permissionManager.checkPermission(tool.name, workflow.permission,
             `${workflow.action}.${literalDetail}${repeatDetail} No text is sent to a model.`, context.signal, true, reviewPreview);
         } else {

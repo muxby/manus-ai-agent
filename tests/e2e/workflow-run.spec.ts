@@ -670,3 +670,63 @@ test('visible Review checkpoint previews exact local text, denies or stops downs
   expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).not.toContain('REVIEW-CANARY');
   expect(posts).toEqual([]);expect(external).toEqual([]);
 });
+
+test('visible Split first line connects exact ports and approves both local parts before their separate downstream steps',async({page})=>{
+  const posts:string[]=[];const external:string[]=[];
+  page.on('request',request=>{if(request.method()==='POST')posts.push(request.url());});
+  await page.route('**/*',route=>{if(new URL(route.request().url()).origin===new URL(url).origin)return route.continue();external.push(route.request().url());return route.abort();});
+  await page.goto(url);await page.getByRole('button',{name:/skip setup/i}).click();
+  await page.evaluate(()=>localStorage.setItem('manus-workflow-draft',JSON.stringify({version:1,nodes:[
+    {id:'root',type:'UserMessage',position:{x:100,y:0},data:{label:'Input'}},
+    {id:'split',type:'SplitFirstLine',position:{x:100,y:100},data:{label:'Split'}},
+    {id:'z-first',type:'ReviewText',position:{x:0,y:250},data:{label:'First review'}},
+    {id:'a-rest',type:'ReviewText',position:{x:250,y:250},data:{label:'Rest review'}},
+    {id:'join',type:'JoinText',position:{x:100,y:400},data:{label:'Join'}},
+  ],edges:[{id:'root',source:'root',target:'split'},{id:'first',source:'z-first',target:'join',targetHandle:'first'},
+    {id:'second',source:'a-rest',target:'join',targetHandle:'second'}]})));
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  const add=page.getByRole('button',{name:'Add Split first line',exact:true});await expect(add).toBeVisible();
+  const split=page.locator('.react-flow__node').filter({hasText:'Split first line'});
+  await expect(split.getByText('First line',{exact:true})).toBeVisible();await expect(split.getByText('Rest',{exact:true})).toBeVisible();
+  const input=page.getByLabel('Input text',{exact:true}),run=page.getByRole('button',{name:'Run Now',exact:true});
+  const first='  SPLIT-CANARY first  ',rest='  rest line\n tail  ',text=first+'\n'+rest;
+  await input.fill(text);await expect(run).toBeDisabled();await expect(page.locator('#workflow-run-requirements')).toContainText('First line output');
+  const connect=page.getByRole('button',{name:'Connect steps',exact:true});
+  const dialog=page.getByRole('dialog',{name:'Connect steps',exact:true});
+  const from=dialog.getByRole('combobox',{name:'From step',exact:true}),to=dialog.getByRole('combobox',{name:'To step',exact:true});
+  const port=dialog.getByRole('combobox',{name:'Split output',exact:true}),submit=dialog.getByRole('button',{name:'Add connection',exact:true});
+  await connect.click();await from.selectOption('split');await to.selectOption('z-first');await expect(submit).toBeDisabled();
+  await port.selectOption('first-line');await submit.click();await expect(dialog).toHaveCount(0);await expect(run).toBeDisabled();
+  await connect.click();await from.selectOption('split');await to.selectOption('a-rest');await port.selectOption('first-line');
+  await expect(dialog.getByText(/Each split output needs its own distinct step/)).toBeVisible();await expect(submit).toBeDisabled();
+  await port.selectOption('rest');await submit.click();await expect(dialog).toHaveCount(0);await expect(run).toBeEnabled();
+  await page.getByText('Planned local operations (4)',{exact:true}).click();
+  const plan=page.getByRole('list',{name:'Planned local operation plan',exact:true});
+  await expect(plan.getByRole('listitem')).toHaveText(['Split first line','Rest · Review text','First line · Review text','Mixed inputs · Join text']);
+  await expect(plan).not.toContainText('SPLIT-CANARY');
+  const prompt=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const firstBox=prompt.getByRole('textbox',{name:'Exact split first line',exact:true}),restBox=prompt.getByRole('textbox',{name:'Exact split rest',exact:true});
+  const preview=prompt.getByRole('textbox',{name:'Exact workflow review text',exact:true});
+  const output=page.getByLabel('Final text',{exact:true});
+  const openSplit=async()=>{await run.click();await expect(prompt.getByText('Workflow.splitFirstLine',{exact:true})).toBeVisible();
+    await expect(firstBox).toHaveValue(first);await expect(restBox).toHaveValue(rest);
+    expect(await firstBox.evaluate(el=>(el as HTMLTextAreaElement).readOnly)).toBe(true);
+    expect(await restBox.evaluate(el=>(el as HTMLTextAreaElement).readOnly)).toBe(true);
+    await expect(prompt.getByText(/First delimiter to remove: LF/)).toBeVisible();
+    await expect(prompt.getByRole('button',{name:/^Allow always|^Allow this session/})).toHaveCount(0);await expect(output).toHaveCount(0);};
+  await openSplit();await prompt.getByRole('button',{name:/^Deny/}).click();await expect(page.getByText('Permission denied. Nothing was run.',{exact:true})).toBeVisible();
+  await openSplit();await prompt.getByRole('button',{name:/^Stop workflow/}).click();await expect(page.getByText('Workflow cancelled. No final result was returned.',{exact:true})).toBeVisible();
+  await openSplit();await prompt.getByRole('button',{name:/^Allow once/}).click();await expect(preview).toHaveValue(rest);
+  await expect(firstBox).toHaveCount(0);await prompt.getByRole('button',{name:/^Allow once/}).click();await expect(preview).toHaveValue(first);
+  await expect(output).toHaveCount(0);await prompt.getByRole('button',{name:/^Deny/}).click();await expect(page.getByText(/First line · Review text.* was denied/)).toBeVisible();
+  await openSplit();await prompt.getByRole('button',{name:/^Allow once/}).click();await expect(preview).toHaveValue(rest);
+  await prompt.getByRole('button',{name:/^Allow once/}).click();await expect(preview).toHaveValue(first);
+  await prompt.getByRole('button',{name:/^Allow once/}).click();await expect(prompt.getByText('Workflow.joinText',{exact:true})).toBeVisible();
+  await expect(output).toHaveCount(0);await expect(prompt).not.toContainText('SPLIT-CANARY');
+  await prompt.getByRole('button',{name:/^Allow once/}).click();await expect.poll(()=>output.textContent()).toBe(text);
+  await page.getByRole('button',{name:'Save',exact:true}).click();await expect(page.getByText('Saved on this device',{exact:true})).toBeVisible();
+  const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
+  expect(saved).toContain('"sourceHandle":"first-line"');expect(saved).toContain('"sourceHandle":"rest"');expect(saved).not.toContain('SPLIT-CANARY');
+  await page.reload();await page.getByRole('button',{name:'Workflows',exact:true}).click();await expect(input).toHaveValue('');await expect(run).toBeDisabled();
+  await expect(output).toHaveCount(0);await expect(prompt).toHaveCount(0);expect(posts).toEqual([]);expect(external).toEqual([]);
+});

@@ -20,7 +20,7 @@ const anchors: Readonly<Partial<Record<string,string>>> = {
   Loop:'Repeat text (fixed count)', JoinText:'Join text',
 };
 const problem=(message:string):Problem=>({ok:false,message});
-const unsupported='Insert steps requires a single linear text preset. Conditional, joined, forked and diagram-only presets can only be loaded as diagrams.';
+const unsupported='Insert steps requires a single linear text preset. Conditional, joined, split, forked and diagram-only presets can only be loaded as diagrams.';
 
 function copyDiagram(graph:WorkflowGraph):WorkflowGraph|null {
   const prepared=prepareDraft(graph);
