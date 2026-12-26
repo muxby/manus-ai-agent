@@ -3,6 +3,7 @@ import { getWorkflowTextTool, MAX_WORKFLOW_INPUT } from '../../tools/workflowTex
 import type { WorkflowGraph } from './workflowDraft';
 import { keepWorkflowMatchingLines, MAX_WORKFLOW_LITERAL, validWorkflowLiteral } from '../../lib/workflowLiteral';
 import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies, repeatedTextLength } from '../../lib/workflowRepeat';
+import { validateWorkflowSplitOutput, type WorkflowSplitPort, type WorkflowSplitParts } from '../../lib/workflowSplit';
 import type { ToolResult } from '../../tools/types';
 import { readSubworkflow, MAX_SUBWORKFLOW_OPERATIONS } from './workflowSubworkflow';
 
@@ -14,6 +15,7 @@ const toolNames = {
   TrimNonblankLines: 'Workflow.trimNonblankLines',
   DeduplicateLines: 'Workflow.deduplicateLines',
   ReviewText: 'Workflow.reviewText',
+  SplitFirstLine: 'Workflow.splitFirstLine',
   FilterLines: 'Workflow.filterLines',
   Condition: 'Workflow.containsLiteral',
   CreateSlug: 'Utility.slugify',
@@ -24,7 +26,8 @@ const toolNames = {
 
 type TransformKind = keyof typeof toolNames;
 type ConditionPath = 'match' | 'otherwise';
-type Step = { id: string; parents: readonly string[]; name: (typeof toolNames)[TransformKind]; label: string; literal?: string; repeatCount?: number; when?: ConditionPath };
+type ParentRef = Readonly<{ nodeId: string; output: 'text' | WorkflowSplitPort }>;
+type Step = { id: string; parents: readonly ParentRef[]; name: (typeof toolNames)[TransformKind]; label: string; literal?: string; repeatCount?: number; when?: ConditionPath };
 type Plan = { root: string; steps: readonly Step[]; leaves: readonly string[]; conditional: boolean; operationCount: number; hasRepeat: boolean; expanded?: boolean; problem?: never }
   | { steps?: never; problem: string };
 
@@ -34,13 +37,14 @@ function isTransform(kind: unknown): kind is TransformKind {
 
 const wiringProblem = 'Connect every step from Text input: exactly one parent per ordinary step, one arrow per input, and no cycles. Join text needs distinct First and Second parents.';
 const conditionWiringProblem = 'If text contains needs one Match output and one Otherwise output, connected to distinct steps.';
+const splitWiringProblem = 'Split first line needs one First line output and one Rest output, connected to distinct steps. Use a separate visible step before joining them.';
 
 function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
   if (graph.nodes.length > MAX_WORKFLOW_STEPS + 1) {
     return { problem: 'Use at most ' + MAX_WORKFLOW_STEPS + ' steps after Text input.' };
   }
   if (graph.nodes.some(node => node.type !== 'UserMessage' && !isTransform(node.type))) {
-    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Review text, Keep matching lines, If text contains, Repeat text (fixed count), Create slug, Join text, and Word count can run.' };
+    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Review text, Split first line, Keep matching lines, If text contains, Repeat text (fixed count), Create slug, Join text, and Word count can run.' };
   }
   if (graph.nodes.some(node => node.type !== 'FilterLines' && node.data && Object.hasOwn(node.data, 'filterLiteral'))) {
     return { problem: 'A matching literal belongs only to a Keep matching lines step.' };
@@ -57,6 +61,10 @@ function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
     return { problem: `Configure If text contains with a nonempty single-line literal of at most ${MAX_WORKFLOW_LITERAL} characters.` };
   }
   const conditionId = conditions[0]?.id;
+  const splits = graph.nodes.filter(node => node.type === 'SplitFirstLine');
+  if (splits.length > 1) return { problem: 'Use at most one Split first line step in a workflow.' };
+  const splitId = splits[0]?.id;
+  if (splits.length && conditions.length) return { problem: 'Split first line cannot be combined with If text contains. Use separate workflows.' };
   if (graph.nodes.some(node => node.type !== 'Loop' && node.data && Object.hasOwn(node.data, 'repeatCount'))) {
     return { problem: 'A copy count belongs only to a Repeat text (fixed count) step.' };
   }
@@ -80,20 +88,29 @@ function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
   const joinCount = graph.nodes.filter(node => node.type === 'JoinText').length;
   if (conditionId && joinCount) return { problem: 'Conditional workflows cannot include Join text. Use exclusive branches or a separate Join-only workflow.' };
-  if (byId.size !== graph.nodes.length || graph.edges.length !== graph.nodes.length - 1 + joinCount) return { problem: wiringProblem };
-  const parents = new Map<string, Map<string, string>>();
+  if (byId.size !== graph.nodes.length || graph.edges.length !== graph.nodes.length - 1 + joinCount)
+    return { problem: splitId ? wiringProblem + ' ' + splitWiringProblem : wiringProblem };
+  const parents = new Map<string, Map<string, ParentRef>>();
   const children = new Map<string, string[]>();
   const edgeIds = new Set<string>();
   const conditionOutputs = new Map<ConditionPath, string>();
+  const splitOutputs = new Map<WorkflowSplitPort, string>();
   for (const edge of graph.edges) {
     if (typeof edge.id !== 'string' || !edge.id || edge.id.length > 128 || edgeIds.has(edge.id) ||
         !byId.has(edge.source) || !byId.has(edge.target) || edge.target === start.id ||
         edge.source === edge.target) return { problem: wiringProblem };
+    let parentOutput: ParentRef['output'] = 'text';
     if (byId.get(edge.source)?.type === 'Condition') {
       const branch = edge.sourceHandle;
       if ((branch !== 'match' && branch !== 'otherwise') || conditionOutputs.has(branch) ||
           [...conditionOutputs.values()].includes(edge.target)) return { problem: conditionWiringProblem };
       conditionOutputs.set(branch, edge.target);
+    } else if (byId.get(edge.source)?.type === 'SplitFirstLine') {
+      const port = edge.sourceHandle;
+      if ((port !== 'first-line' && port !== 'rest') || splitOutputs.has(port) ||
+          [...splitOutputs.values()].includes(edge.target)) return { problem: splitWiringProblem };
+      splitOutputs.set(port, edge.target);
+      parentOutput = port;
     } else if (edge.sourceHandle != null) return { problem: wiringProblem };
     if (byId.get(edge.source)?.type === 'ToolCall') return { problem: 'Word count must be the last step of its branch.' };
     const joining = byId.get(edge.target)?.type === 'JoinText';
@@ -101,10 +118,10 @@ function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
       return { problem: wiringProblem };
     }
     const port = joining ? edge.targetHandle! : 'input';
-    const inputPorts = parents.get(edge.target) ?? new Map<string, string>();
-    if (inputPorts.has(port) || [...inputPorts.values()].includes(edge.source)) return { problem: wiringProblem };
+    const inputPorts = parents.get(edge.target) ?? new Map<string, ParentRef>();
+    if (inputPorts.has(port) || [...inputPorts.values()].some(parent => parent.nodeId === edge.source)) return { problem: wiringProblem };
     edgeIds.add(edge.id);
-    inputPorts.set(port, edge.source);
+    inputPorts.set(port, Object.freeze({ nodeId: edge.source, output: parentOutput }));
     parents.set(edge.target, inputPorts);
     const list = children.get(edge.source) ?? [];
     list.push(edge.target);
@@ -112,16 +129,17 @@ function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
   }
 
   if (conditionId && (!conditionOutputs.has('match') || !conditionOutputs.has('otherwise'))) return { problem: conditionWiringProblem };
+  if (splitId && (!splitOutputs.has('first-line') || !splitOutputs.has('rest'))) return { problem: splitWiringProblem };
 
   // Each port is required before any operation is offered for approval.
   // Explicit port order is data order, not drawing or execution order.
-  const orderedParents = new Map<string, readonly string[]>();
+  const orderedParents = new Map<string, readonly ParentRef[]>();
   for (const node of graph.nodes) {
     if (node.id === start.id) continue;
     const inputs = parents.get(node.id);
     const wanted = node.type === 'JoinText' ? ['first', 'second'] : ['input'];
     if (!inputs || inputs.size !== wanted.length || wanted.some(port => !inputs.has(port))) return { problem: wiringProblem };
-    orderedParents.set(node.id, wanted.map(port => inputs.get(port)!));
+    orderedParents.set(node.id, Object.freeze(wanted.map(port => inputs.get(port)!)));
   }
 
   // Sequential Kahn traversal; ready steps sort by stable ID. Joining
@@ -132,6 +150,9 @@ function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
   const steps: Step[] = [];
   const leaves: string[] = [];
   const guards = new Map<string, ConditionPath>();
+  // Display provenance by visible port, never by run content. A merge of
+  // split paths or a separate ordinary fork is explicitly mixed, not mislabeled.
+  const provenance = new Map<string, number>([[start.id, 4]]);
   while (ready.length) {
     const id = ready.shift()!;
     if (visited.has(id) || (id !== start.id && pending.get(id) !== 0)) return { problem: wiringProblem };
@@ -140,7 +161,7 @@ function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
     const when = guards.get(id);
     if (id !== start.id) {
       const inputs = orderedParents.get(id)!;
-      if (inputs.some(parent => !visited.has(parent))) return { problem: wiringProblem };
+      if (inputs.some(parent => !visited.has(parent.nodeId))) return { problem: wiringProblem };
       const kind = byId.get(id)?.type;
       if (!isTransform(kind)) return { problem: wiringProblem };
       const name = toolNames[kind];
@@ -149,7 +170,12 @@ function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
       const literal = kind === 'FilterLines' ? byId.get(id)!.data.filterLiteral
         : kind === 'Condition' ? byId.get(id)!.data.conditionLiteral : undefined;
       const repeatCount = kind === 'Loop' ? byId.get(id)!.data.repeatCount : undefined;
-      steps.push({ id, parents: inputs, name, label: tool.label, ...(literal !== undefined ? { literal } : {}),
+      const origin = inputs.reduce((mask, parent) => mask | (parent.output === 'first-line' ? 1
+        : parent.output === 'rest' ? 2 : provenance.get(parent.nodeId) ?? 4), 0);
+      provenance.set(id, origin);
+      const prefix = !splitId || origin === 4 ? '' : origin === 1 ? 'First line · '
+        : origin === 2 ? 'Rest · ' : 'Mixed inputs · ';
+      steps.push({ id, parents: inputs, name, label: prefix + tool.label, ...(literal !== undefined ? { literal } : {}),
         ...(repeatCount !== undefined ? { repeatCount } : {}), ...(when !== undefined ? { when } : {}) });
       if (!next.length) leaves.push(id);
     }
@@ -182,6 +208,7 @@ function compileTextWorkflow(graph:WorkflowGraph):Plan {
     return {problem:'A named snapshot belongs only to a Sub-Workflow step.'};
   const subflows=graph.nodes.filter(n=>n.type==='SubWorkflow');
   if(!subflows.length)return compileOrdinaryTextWorkflow(graph);
+  if(graph.nodes.some(n=>n.type==='SplitFirstLine'))return {problem:'Split first line must remain in a visible ordinary workflow without a named Sub-Workflow.'};
   if(graph.nodes.length>MAX_WORKFLOW_STEPS+1)return {problem:'Use at most '+MAX_WORKFLOW_STEPS+' steps after Text input.'};
   if(new Set(graph.nodes.map(n=>n.id)).size!==graph.nodes.length||
     graph.nodes.some(n=>typeof n.id!=='string'||!n.id||n.id.length>128))return {problem:wiringProblem};
@@ -284,6 +311,15 @@ export function startTextWorkflow(
   activeRuns.set(signal, controller);
   async function execute(): Promise<Outcome> {
     const values = new Map<string, Value>([[root, { status: 'text', output: text }]]);
+    const splitValues = new Map<string, WorkflowSplitParts>();
+    const resolveParent = (parent: ParentRef): Value | undefined => {
+      if (parent.output === 'text') return values.get(parent.nodeId);
+      const parts = splitValues.get(parent.nodeId);
+      if (!parts) return undefined;
+      if (parent.output === 'first-line') return { status: 'text', output: parts.firstLine };
+      if (parent.output === 'rest') return { status: 'text', output: parts.rest };
+      return undefined;
+    };
     const outputs: BranchOutput[] = [];
     let leafValue: Value | undefined;
     let decision: boolean | undefined;
@@ -320,7 +356,7 @@ export function startTextWorkflow(
             continue;
           }
         }
-        const first = values.get(step.parents[0]);
+        const first = resolveParent(step.parents[0]);
         if (!first || first.status !== 'text') return { status: 'failed', message: 'A branch dependency is missing text.' };
         let value: Value;
         if (step.name === 'Workflow.appendRepeatCopy') {
@@ -350,7 +386,7 @@ export function startTextWorkflow(
         } else {
           let input: { text: string } | { text: string; literal: string } | { first: string; second: string };
           if (step.name === 'Workflow.joinText') {
-            const second = values.get(step.parents[1]);
+            const second = step.parents.length === 2 ? resolveParent(step.parents[1]) : undefined;
             if (step.parents.length !== 2 || !second || second.status !== 'text') {
               return { status: 'failed', message: 'Join text needs both approved text dependencies.' };
             }
@@ -368,7 +404,13 @@ export function startTextWorkflow(
           const executed = await invoke(step.name, input, operationStart, step.label);
           if ('outcome' in executed) return executed.outcome;
           const { result } = executed;
-          if (step.name === 'Workflow.containsLiteral') {
+          if (step.name === 'Workflow.splitFirstLine') {
+            const parts = validateWorkflowSplitOutput(result.output, first.output);
+            if (signal.aborted) return { status: 'cancelled' };
+            if (!parts || leaves.includes(step.id)) return { status: 'failed', message: 'Split first line returned unexpected parts. The workflow stopped without a final result.' };
+            splitValues.set(step.id, parts);
+            continue; // Only exact named ports can receive either approved part.
+          } else if (step.name === 'Workflow.containsLiteral') {
             if (!('literal' in input) || decision !== undefined || typeof result.output !== 'boolean' ||
                 result.output !== input.text.includes(input.literal)) {
               return { status: 'failed', message: 'The condition returned an invalid decision.' };

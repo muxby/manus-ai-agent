@@ -1,6 +1,7 @@
 import type { Tool } from './types';
 import { SlugifyTool, WordCountTool } from './utilities';
 import { keepWorkflowMatchingLines, MAX_WORKFLOW_LITERAL, validWorkflowLiteral } from '../lib/workflowLiteral';
+import { splitWorkflowFirstLine } from '../lib/workflowSplit';
 import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies, repeatedTextLength, repeatTextWithLF } from '../lib/workflowRepeat';
 
 export const MAX_WORKFLOW_INPUT = 8_192;
@@ -38,6 +39,24 @@ const ReviewTextTool: Tool = {
   },
   async execute(input: { text: string }) {
     return { success: true, output: input.text, duration_ms: 0 };
+  },
+};
+
+// Exactly one local operation with two named outputs; not an Agent tool.
+const SplitFirstLineTool: Tool = {
+  name: 'Workflow.splitFirstLine',
+  category: 'System',
+  description: 'Split at the first CRLF, CR or LF, removing only that delimiter. Return first line and rest separately.',
+  requiresConfirmation: true,
+  isDestructive: false,
+  schema: {
+    type: 'object',
+    properties: { text: { type: 'string', maxLength: MAX_WORKFLOW_INPUT } },
+    required: ['text'],
+    additionalProperties: false,
+  },
+  async execute(input: { text: string }) {
+    return { success: true, output: splitWorkflowFirstLine(input.text), duration_ms: 0 };
   },
 };
 
@@ -169,9 +188,9 @@ type WorkflowTextInput = Readonly<{ text: string }> | Readonly<{ text: string; l
 // Resolve the exact bounded shape for the fixed manual tool, then own a
 // snapshot. Permission waits must not allow an input object to be changed.
 export function prepareWorkflowTextInput(name: string, input: unknown): WorkflowTextInput | undefined {
-  if (name === ReviewTextTool.name) {
+  if (name === ReviewTextTool.name || name === SplitFirstLineTool.name) {
     // Bind the exact own data field, without reading an accessor, hidden
-    // content or extra property. A malformed structural input is no review.
+    // content or extra property. No malformed review or split is approved.
     if (!input || typeof input !== 'object') return undefined;
     try {
       const proto = Object.getPrototypeOf(input);
@@ -224,6 +243,8 @@ export function prepareWorkflowTextInput(name: string, input: unknown): Workflow
 const work = [
   { tool: ReviewTextTool, label: 'Review text', permission: 'workflow:review-text',
     action: 'review the exact current workflow text locally and continue with it unchanged only after your approval' },
+  { tool: SplitFirstLineTool, label: 'Split first line', permission: 'workflow:split-first-line',
+    action: 'split the exact current workflow text locally into First line and Rest, removing only the first CRLF, CR or LF delimiter' },
   { tool: NormalizeTextTool, label: 'Normalize whitespace', permission: 'workflow:normalize-whitespace',
     action: 'normalize whitespace in this workflow’s text locally' },
   { tool: TrimNonblankLinesTool, label: 'Trim nonblank lines', permission: 'workflow:trim-nonblank-lines',
