@@ -22,6 +22,28 @@ describe('renderer exact owned run stop intent',()=>{
     expect(fresh.requested()).toBe(true);expect(freshSignal).toHaveBeenCalledOnce();
     finishOwnedRunStop(b);
   });
+  it('reports a modal abort rejection only once for the captured current renderer record',()=>{
+    const scope={runId:'modal-stop',sessionId:'session-a'};
+    let activeCheck!:()=>boolean;
+    const first=vi.fn(),prepare=vi.fn((current:()=>boolean)=>{activeCheck=current;return first;});
+    beginOwnedRunStop(scope,prepare);
+    const old=captureOwnedRunStop(scope),wrong=captureOwnedRunStop({...scope,sessionId:'other'});
+    expect(wrong.preparePermissionAbortFailure()).toBeUndefined();
+    expect(prepare).not.toHaveBeenCalled();
+    const notify=old.preparePermissionAbortFailure()!;
+    expect(activeCheck()).toBe(true);
+    notify();notify();expect(first).toHaveBeenCalledOnce();expect(old.requested()).toBe(false);
+    const stale=old.preparePermissionAbortFailure()!;
+    const second=vi.fn();
+    // Even another renderer record with matching IDs is not the captured record.
+    beginOwnedRunStop({...scope},()=>second);
+    expect(activeCheck()).toBe(false);expect(old.preparePermissionAbortFailure()).toBeUndefined();
+    stale();expect(first).toHaveBeenCalledOnce();expect(second).not.toHaveBeenCalled();
+    const fresh=captureOwnedRunStop(scope),finished=fresh.preparePermissionAbortFailure()!;
+    finishOwnedRunStop(scope);
+    finished();expect(second).not.toHaveBeenCalled();expect(fresh.preparePermissionAbortFailure()).toBeUndefined();
+    expect(fresh.requested()).toBe(false);
+  });
   it('removes exact subscribers without resetting another scope or making terminal work stoppable',()=>{
     const scope={runId:'done-run',sessionId:'session-a'};
     beginOwnedRunStop(scope);

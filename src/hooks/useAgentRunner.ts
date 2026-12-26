@@ -143,6 +143,7 @@ export function useAgentRunner() {
   const agentRef = useRef<Agent | null>(null);
   const acRef = useRef<AbortController | null>(null);
   const scopeRef = useRef<RunScope | null>(null);
+  const ownerStopRef = useRef<ReturnType<typeof captureOwnedRunStop> | null>(null);
 
   const cleanupRun = useCallback(() => {
     acRef.current?.abort();
@@ -150,6 +151,7 @@ export function useAgentRunner() {
     agentRef.current = null;
     acRef.current = null;
     scopeRef.current = null;
+    ownerStopRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -171,6 +173,7 @@ export function useAgentRunner() {
       const ac = new AbortController();
       acRef.current = ac;
       scopeRef.current = runScope;
+      ownerStopRef.current = ownerStop;
       // Exact user Stop synchronously cancels this renderer's provider and
       // pending consent; native RunGate still owns terminal acknowledgement.
       const releaseOwnerStop=ownerStop.subscribe(()=>ac.abort());
@@ -512,8 +515,11 @@ export function useAgentRunner() {
     // The signal dismisses the prompt and resolves consent as not granted.
     const scope = scopeRef.current;
     if (!scope) return;
+    const reportFailure=ownerStopRef.current?.preparePermissionAbortFailure();
     cleanupRun();
-    void agentIPC.abort(scope.runId).catch(() => { /* bridge already closed */ });
+    // Preserve the existing single abort. A rejection does not mean the
+    // native run is active or inactive, and is never a terminal receipt.
+    return agentIPC.abort(scope.runId).catch(() => reportFailure?.());
   }, [canStopForPermission, cleanupRun]);
 
   return { canStopForPermission, stopForPermission };
