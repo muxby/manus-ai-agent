@@ -1,6 +1,7 @@
 import type { Tool, ToolContext, ToolResult } from '../types';
 import { localOllamaEndpoint } from '../../providers/localOllama';
 import { extractMarkupText } from '../../lib/localTextUtilities';
+import { selectTeam } from '../../agent-core/reviewTeam';
 
 export const ATTACHMENT_EXTENSIONS = '.txt,.md,.markdown,.csv,.json,.yaml,.yml,.log,.ts,.tsx,.js,.jsx,.rs,.py,.sql,.html,.htm';
 const MAX_BYTES = 4096;
@@ -22,12 +23,17 @@ interface AttachmentGrant {
 }
 export const attachmentUnavailable = 'The original attachment selection is no longer available for this task. Select the files again and submit a new task.';
 export const attachmentLocalRequired = 'Attached files require local Ollama with tools enabled. Select a local model or explicitly use text-only mode.';
+export const attachmentSelectionRequired = 'Select an attachment before sending this file-read request. Your draft is unchanged.';
 
 // Block an incompatible composer submission before creating a session/task
 // or consuming the user's unsent draft and selected File objects. This is
 // UI preflight only: the runner still checks its actual provider and consent.
-export function attachmentSubmissionProblem(provider: unknown, count: number, textOnly: boolean): string | undefined {
-  return count > 0 && !textOnly && provider !== 'ollama' ? attachmentLocalRequired : undefined;
+export function attachmentSubmissionProblem(provider: unknown, count: number, textOnly: boolean, objective: string): string | undefined {
+  if (textOnly) return;
+  // Match the runner's existing explicit-read predicate on its actual
+  // objective, including the same optional leading team directive.
+  if (count === 0 && requestsAttachmentRead(selectTeam(objective).objective)) return attachmentSelectionRequired;
+  if (count > 0 && provider !== 'ollama') return attachmentLocalRequired;
 }
 export function requestsAttachmentRead(objective: string): boolean {
   return /^\s*(?:please[ \t]+)?(?:use|call|run)[ \t]+Attachments\.readText(?=[ \t]+(?:on|with|to|for)\b|[.!?]?\s*$)/i.test(objective);

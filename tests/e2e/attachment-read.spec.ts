@@ -12,6 +12,7 @@ const propose = 'Action: Attachments.readText\nAction Input: '+JSON.stringify({n
 async function open(page: Page, modelProvider:'ollama'|'openai'='ollama') {
   const requests: Message[][] = [];
   const blockedCloud: string[]=[];
+  const nonAssetRequests: string[]=[];
   await page.addInitScript(({baseUrl,modelProvider}) => {
     localStorage.setItem('ai-agent-settings', JSON.stringify({version:0,state:{
       onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
@@ -21,6 +22,9 @@ async function open(page: Page, modelProvider:'ollama'|'openai'='ollama') {
   },{baseUrl:provider,modelProvider});
   await page.route('**/*', async route => {
     const req = route.request(), u = new URL(req.url());
+    if (u.origin !== origin || !['GET','HEAD'].includes(req.method()) || /^\/api(?:\/|$)/.test(u.pathname)) {
+      nonAssetRequests.push(req.method()+' '+u.origin+u.pathname);
+    }
     if (u.origin === origin) return route.continue();
     if (u.origin !== provider) {
       if(u.hostname==='api.openai.com')blockedCloud.push(req.method());
@@ -52,7 +56,7 @@ async function open(page: Page, modelProvider:'ollama'|'openai'='ollama') {
     const editor = page.getByPlaceholder('Describe your next objective...');
     await editor.fill(value); await editor.press('Enter');
   };
-  return {attach, submit, requests, blockedCloud};
+  return {attach, submit, requests, blockedCloud, nonAssetRequests};
 }
 
 for (const consent of ['allow','deny'] as const) {
@@ -185,21 +189,62 @@ async function composerRecords(page:Page) {
     const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
     return {
       sessions:(read('manus-agent-store')?.sessions||[]).map((s:{id:string})=>s.id),
+      currentSessionId:read('manus-agent-store')?.currentSessionId??null,
       tasks:(read('manus-task-queue-store')?.tasks||[]).map((t:{id:string})=>t.id),
       messages:Object.values(read('manus-transcript-store')?.messagesBySession||{}).flat().length,
+      recentObjectives:JSON.parse(localStorage.getItem('manus-recent-objectives')||'[]'),
     };
   });
 }
 const localRequired='Attached files require local Ollama with tools enabled. Select a local model or explicitly use text-only mode.';
+const selectionRequired='Select an attachment before sending this file-read request. Your draft is unchanged.';
 const readObjective='Use Attachments.readText to read test-note.txt.';
 
-test('cloud attachment preflight preserves the draft and selected file until a local model is chosen',async({page})=>{
-  const {attach,submit,requests,blockedCloud}=await open(page,'openai');
-  // Keep the existing unbound runtime refusal as a separate defense.
-  await submit(readObjective);
+// Seed an old queued composer brief with no File capability, rather than
+// submitting through the new preflight. This exercises the actual queue
+// runner's independent runtime defense, including before local availability.
+for(const modelProvider of ['openai','ollama'] as const)test('persisted unbound explicit file-read is refused by the actual runner: '+modelProvider,async({page})=>{
+  const sessionId='legacy-unbound-session',taskId='legacy-unbound-task';
+  const payload='Manus composer payload: agent-brief/v1\n'+JSON.stringify({objective:readObjective,context:'Manus command brief\nMode: Execute'});
+  await page.addInitScript(({sessionId,taskId,payload})=>{
+    const now=Date.now();
+    localStorage.setItem('manus-agent-store',JSON.stringify({version:0,state:{
+      currentSessionId:sessionId,sessions:[{id:sessionId,title:'Earlier file-read request',timestamp:now,status:'idle'}],
+    }}));
+    localStorage.setItem('manus-task-queue-store',JSON.stringify({version:0,state:{runnerEnabled:false,tasks:[{
+      id:taskId,sessionId,title:'Earlier file-read request',payload,status:'queued',createdAt:now,updatedAt:now,attempts:0,
+    }]}}));
+  },{sessionId,taskId,payload});
+  const {requests,nonAssetRequests}=await open(page,modelProvider);
+  const task=()=>page.evaluate(id=>JSON.parse(localStorage.getItem('manus-task-queue-store')!).state.tasks.find((row:{id:string})=>row.id===id),taskId);
+  await expect(page.getByRole('button',{name:'Auto-run Off'})).toBeVisible();
+  expect(await task()).toMatchObject({id:taskId,payload,status:'queued',attempts:0});
+  await page.getByRole('button',{name:'Auto-run Off'}).click();
   await expect(page.getByText(expired,{exact:false}).first()).toBeVisible();
-  await attach();
+  await expect.poll(task).toMatchObject({id:taskId,payload,status:'failed',attempts:1,error:expired});
+  await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+  const eventTypes=await page.evaluate(id=>{
+    const state=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+    return (state?.eventsBySession?.[id]||[]).map((row:{type:string})=>row.type);
+  },sessionId);
+  expect(eventTypes).toContain('error');
+  expect(eventTypes).not.toContain('tool_call');
+  expect(eventTypes).not.toContain('tool_result');
+  expect(eventTypes).not.toContain('final_answer');
+  expect(requests).toHaveLength(0);
+  expect(nonAssetRequests).toEqual([]);
+});
+
+test('cloud attachment preflight preserves the draft and selected file until a local model is chosen',async({page})=>{
+  const {attach,submit,requests,blockedCloud,nonAssetRequests}=await open(page,'openai');
   const before=await composerRecords(page);
+  await submit(readObjective);
+  await expect(page.getByRole('status').filter({hasText:selectionRequired}).first()).toBeVisible();
+  await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue(readObjective);
+  await expect(page.getByRole('button',{name:'Send objective'})).toBeDisabled();
+  expect(await composerRecords(page)).toEqual(before);
+  expect(nonAssetRequests).toEqual([]);
+  await attach();
   await submit(readObjective);
   const editor=page.getByPlaceholder('Describe your next objective...');
   const send=page.getByRole('button',{name:'Send objective'});
@@ -210,6 +255,7 @@ test('cloud attachment preflight preserves the draft and selected file until a l
   expect(await composerRecords(page)).toEqual(before);
   expect(requests).toHaveLength(0);
   expect(blockedCloud).toEqual([]);
+  expect(nonAssetRequests).toEqual([]);
   await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
 
   // Actual Settings UI with the fixture loopback catalog. No paid/real model.

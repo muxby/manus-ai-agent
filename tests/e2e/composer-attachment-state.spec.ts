@@ -133,8 +133,67 @@ test('draft exact-text helper uses only selected metadata, preserves draft/sessi
   await expect(button('report.txt')).toBeVisible();
   await expect(action).toHaveCount(0);
   await expect(editor).toBeFocused();
+  const untouchedRecords=()=>page.evaluate(()=>{
+    const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+    const settings=read('ai-agent-settings');
+    return {
+      agent:read('manus-agent-store'),tasks:read('manus-task-queue-store')?.tasks||[],
+      messages:read('manus-transcript-store')?.messagesBySession||{},
+      events:read('manus-transcript-store')?.eventsBySession||{},
+      approvals:read('manus-approval-store')?.requests||[],
+      recent:localStorage.getItem('manus-recent-objectives'),
+      recipient:settings?.modelConfig,access:settings?.providerAccessPoints,
+    };
+  });
+  const before=await untouchedRecords();
+  const send=button('Send objective');
+  const preview=button('Preview Brief');
+  const blocked='Select an attachment before sending this file-read request. Your draft is unchanged.';
+  const warning=page.getByRole('status').filter({hasText:blocked});
+  await expect(send).toBeEnabled();
   await button('report.txt').click();
   await expect(editor).toHaveValue(txt); // Removing a file does not rewrite the draft.
+  await expect(warning).toBeVisible();
+  await expect(send).toBeDisabled();
+  if(!await preview.isVisible())await button('Options').click();
+  await preview.click();
+  await expect(button('Run Brief')).toBeDisabled();
+  await expect(warning.last()).toBeVisible();
+  await button('Continue Editing').click();
+  await expect(button('Run Brief')).toHaveCount(0);
+  await editor.press('Enter');
+  await expect(editor).toHaveValue(txt);
+  await expect(send).toBeDisabled();
+  await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+  expect(await untouchedRecords()).toEqual(before);
+  expect(blockedRequests).toEqual([]);
+
+  // Either explicitly choose text-only mode or reattach the file without
+  // rewriting the exact helper draft. Neither action submits or grants access.
+  await editor.fill('/text '+txt);
+  await expect(send).toBeEnabled();
+  await expect(warning).toHaveCount(0);
+  await preview.click();
+  await expect(button('Run Brief')).toBeEnabled();
+  await expect(page.locator('pre').last()).toContainText('Text-only request (tools disabled)');
+  await button('Continue Editing').click();
+  await expect(button('Run Brief')).toHaveCount(0);
+  await editor.fill(txt);
+  await expect(send).toBeDisabled();
+  await picker.setInputFiles(file('report.txt'));
+  await expect(button('report.txt')).toBeVisible();
+  await expect(editor).toHaveValue(txt);
+  await expect(warning).toHaveCount(0);
+  await expect(send).toBeEnabled();
+  await preview.click();
+  await expect(button('Run Brief')).toBeEnabled();
+  await expect(page.locator('pre').last()).toContainText('Attached references:\n- report.txt');
+  await button('Continue Editing').click();
+  await expect(button('Run Brief')).toHaveCount(0);
+  expect(await untouchedRecords()).toEqual(before);
+  expect(blockedRequests).toEqual([]);
+  await button('report.txt').click();
+  await expect(send).toBeDisabled();
   await editor.fill('');
   await picker.setInputFiles(file('table.csv','text/csv'));
   await expect(action).toBeVisible();

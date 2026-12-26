@@ -817,7 +817,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      // The displayed primary may change before a key/click handler runs.
      // Do not enqueue a task that necessarily lacks attachment access.
      if (attachmentSubmissionProblem(useSettingsStore.getState().modelConfig.provider,
-       attachedFiles.length,!!textOnlyTask))return;
+       attachedFiles.length,!!textOnlyTask,objective))return;
      if (!memoryNoteDraftMatchesSelection(useAgentStore.getState().currentSessionId, currentSessionId,
        noteDraftRef.current, selectedNote, noteSelectRef.current?.value ?? '')) {
        setNoteNotice('The note selection is not ready. Select the note again or remove it before sending.');
@@ -977,7 +977,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   };
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
-  const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask);
+  const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask, objective);
   // The helper is an explicit editable draft action, never a file read,
   // task submission, approval, or transfer. Preserve even whitespace drafts.
   const exactDraftRequest = draftScope.owner===currentSessionId && !textOnlyTask
@@ -1567,6 +1567,9 @@ ${objective}` +
             )}
           </div>
 
+          {attachedFiles.length === 0 && attachmentProblem && (
+            <p role="status" className="mb-2 shrink-0 text-xs text-amber-300">{attachmentProblem}</p>
+          )}
           <div className="flex min-h-[44px] shrink-0 items-end gap-3">
              <button
                id="tip-drag-files"
