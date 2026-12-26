@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { discardWindowSnapshot, isCurrentWindowWork } from '../../src/components/screen/discardWindowSnapshot';
+import { cancelWindowTextExtraction, discardWindowSnapshot, finishWindowTextExtraction, isCurrentWindowWork } from '../../src/components/screen/discardWindowSnapshot';
 
 function lifetime() {
   const canvas = { width: 320, height: 180 };
@@ -80,5 +80,56 @@ describe('discard the current local preview without a new capture', () => {
     expect(f.request.signal.aborted).toBe(true);
     expect(f.extraction.signal.aborted).toBe(true);
     expect(f.canvas).toEqual({width: 0, height: 0});
+  });
+});
+
+
+describe('cancel only local text extraction while retaining the still', () => {
+  it('keeps the aborted exact owner through cleanup, leaves the frame and picker untouched, and rejects its late result', async () => {
+    const f = lifetime();
+    const received = vi.fn();
+    let complete!: () => void;
+    const old = new Promise<void>(resolve => { complete = resolve; });
+    const late = old.then(() => {
+      if (isCurrentWindowWork(f.slots.extraction, f.extraction)) received();
+    });
+    let aborts = 0;
+    f.extraction.signal.addEventListener('abort', () => {
+      aborts++;
+      expect(f.slots.extraction.current).toBe(f.extraction);
+      expect(isCurrentWindowWork(f.slots.extraction, f.extraction)).toBe(false);
+      expect(f.slots.frame.current).toBe(f.frame);
+      expect(f.slots.request.current).toBe(f.request);
+    });
+    expect(cancelWindowTextExtraction(f.slots.extraction)).toBe(true);
+    expect(cancelWindowTextExtraction(f.slots.extraction)).toBe(false);
+    expect(aborts).toBe(1);
+    expect(f.slots.extraction.current).toBe(f.extraction);
+    expect(f.canvas).toEqual({ width: 320, height: 180 });
+    expect(f.request.signal.aborted).toBe(false);
+    expect(f.replaceChildren).not.toHaveBeenCalled();
+    complete();
+    await late;
+    expect(received).not.toHaveBeenCalled();
+    expect(finishWindowTextExtraction(f.slots.extraction, f.extraction)).toBe(true);
+    expect(f.slots.extraction.current).toBeNull();
+    expect(cancelWindowTextExtraction(f.slots.extraction)).toBe(false);
+    const retry = new AbortController();
+    f.slots.extraction.current = retry;
+    expect(finishWindowTextExtraction(f.slots.extraction, f.extraction)).toBe(false);
+    expect(isCurrentWindowWork(f.slots.extraction, retry)).toBe(true);
+  });
+
+  it('does not let a cancelled old extraction release a replacement after full discard', () => {
+    const f = lifetime();
+    expect(cancelWindowTextExtraction(f.slots.extraction)).toBe(true);
+    discardWindowSnapshot(f.slots);
+    const next = lifetime();
+    f.slots.extraction.current = next.extraction;
+    f.slots.frame.current = next.frame;
+    expect(finishWindowTextExtraction(f.slots.extraction, f.extraction)).toBe(false);
+    expect(isCurrentWindowWork(f.slots.extraction, next.extraction)).toBe(true);
+    expect(f.canvas).toEqual({ width: 0, height: 0 });
+    expect(next.canvas).toEqual({ width: 320, height: 180 });
   });
 });

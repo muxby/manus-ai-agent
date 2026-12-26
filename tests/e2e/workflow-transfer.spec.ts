@@ -108,3 +108,75 @@ test('closing a transfer changes nothing and imported diagram-only steps still c
   await expect(run).toBeDisabled();
   await expect(page.getByRole('dialog', { name: 'Permission Required', exact: true })).toHaveCount(0);
 });
+
+test('Transfer diagram restores its keyboard trigger after Escape, Close and an explicit import', async ({ page }) => {
+  const posts: string[] = [];
+  page.on('request', request => { if (request.method() === 'POST') posts.push(request.url()); });
+  await open(page);
+  const transfer = page.getByRole('button', { name: 'Transfer diagram', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Transfer diagram', exact: true });
+  const undo = page.getByRole('button', { name: 'Undo', exact: true });
+  const redo = page.getByRole('button', { name: 'Redo', exact: true });
+  const input = page.getByLabel('Input text', { exact: true });
+  const nodes = page.locator('.react-flow__node');
+  const permission = page.getByRole('dialog', { name: 'Permission Required', exact: true });
+
+  await input.fill('local test input stays until import');
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+  await transfer.focus();
+  const enter = async () => page.keyboard.press('Enter');
+  const openImport = async () => {
+    await expect(transfer).toBeFocused();
+    await enter();
+    await expect(dialog).toBeVisible();
+    const importTab = dialog.getByRole('button', { name: 'Import JSON', exact: true });
+    await importTab.focus();
+    await enter();
+    const paste = dialog.getByLabel('JSON to import');
+    await paste.fill(JSON.stringify(fixture));
+    await expect(dialog.getByRole('button', { name: 'Replace diagram', exact: true })).toBeEnabled();
+  };
+  const unchanged = async () => {
+    await expect(dialog).toBeHidden();
+    await expect(transfer).toBeEnabled();
+    await expect(transfer).toBeFocused();
+    await expect(nodes.filter({ hasText: 'Word count' })).toHaveCount(1);
+    await expect(nodes.filter({ hasText: 'Create slug' })).toHaveCount(0);
+    await expect(undo).toBeDisabled();
+    await expect(redo).toBeDisabled();
+    await expect(input).toHaveValue('local test input stays until import');
+    await expect(permission).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft'))).toBeNull();
+  };
+
+  await openImport();
+  await page.keyboard.press('Escape');
+  await unchanged();
+
+  await openImport();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).focus();
+  await enter();
+  await unchanged();
+
+  await openImport();
+  await dialog.getByRole('button', { name: 'Replace diagram', exact: true }).focus();
+  await enter();
+  await expect(dialog).toBeHidden();
+  await expect(transfer).toBeEnabled();
+  await expect(transfer).toBeFocused();
+  await expect(nodes.filter({ hasText: 'Create slug' })).toHaveCount(1);
+  await expect(nodes.filter({ hasText: 'Word count' })).toHaveCount(0);
+  await expect(input).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Run Now', exact: true })).toBeDisabled();
+  await expect(undo).toBeEnabled();
+  await expect(redo).toBeDisabled();
+  await undo.click();
+  await expect(nodes.filter({ hasText: 'Word count' })).toHaveCount(1);
+  await expect(nodes.filter({ hasText: 'Create slug' })).toHaveCount(0);
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeEnabled();
+  await expect(permission).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('manus-workflow-draft'))).toBeNull();
+  expect(posts).toEqual([]);
+});

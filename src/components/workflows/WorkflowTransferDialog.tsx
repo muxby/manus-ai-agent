@@ -6,10 +6,11 @@ import type { WorkflowGraph } from './workflowDraft';
 const button = 'rounded-lg border border-border-subtle px-3 py-2 text-xs font-semibold text-text-secondary hover:bg-bg-tertiary disabled:opacity-50';
 const field = 'w-full rounded-lg border border-border-subtle bg-bg-primary p-3 text-xs font-mono text-text-primary';
 
-export function WorkflowTransferDialog({ graph, onImport, onClose }: {
+export function WorkflowTransferDialog({ graph, onImport, onClose, returnFocus }: {
   graph: WorkflowGraph;
   onImport: (graph: WorkflowGraph) => void;
   onClose: () => void;
+  returnFocus: () => void;
 }) {
   const [mode, setMode] = useState<'export' | 'import'>('export');
   const [raw, setRaw] = useState('');
@@ -83,7 +84,8 @@ export function WorkflowTransferDialog({ graph, onImport, onClose }: {
   };
 
   return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-    <DialogContent className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded-2xl border-border-subtle bg-bg-secondary text-text-primary p-6">
+    <DialogContent className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded-2xl border-border-subtle bg-bg-secondary text-text-primary p-6"
+      onCloseAutoFocus={event => { event.preventDefault(); returnFocus(); }}>
       <DialogTitle className="text-lg font-bold">Transfer diagram</DialogTitle>
       <DialogDescription className="text-text-secondary">
         Import or export local workflow JSON (version 1, or version 2 for named Sub-Workflow snapshots). Only the diagram, its labels, configured filter/condition literals and named snapshots are included, not run text, results, permissions, model settings or execution history.

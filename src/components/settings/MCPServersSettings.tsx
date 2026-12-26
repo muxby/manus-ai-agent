@@ -171,6 +171,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
       <div className="rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-secondary">
         Discover tools and inspect their schemas from a local Streamable HTTP MCP server you already started. Use literal 127.0.0.1 or [::1], a port from 1024–65535, and a clean path. Saving a server does not contact it.
         Discovery does not run tools or make them available to the agent. Qualifying contracts can be prepared for a separate, explicitly approved manual call. Remote servers, authentication and command-line servers are not supported here.
+        <p className="mt-2 text-xs text-text-tertiary">Manual-call eligibility requires a complete, unambiguous tool list, supported bounded flat scalar inputs, and explicit server claims of read-only, nondestructive and closed-world behavior. Other unsupported metadata can also prevent preparation. These claims do not guarantee how a tool behaves.</p>
       </div>
       <div className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
         {saved.length === 0 && !storageError && <p className="px-4 py-6 text-sm text-text-tertiary">No MCP servers configured.</p>}
@@ -211,9 +212,9 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
                         <SchemaPreview title="Output schema" schema={tool.outputSchema} />
                       </div>
                     </details>
-                    {tool.manual && <button type="button" disabled={!!running || manual?.manifest===tool.manual} className={actionClass+' mt-2'} onClick={()=>selectManual(tool.manual)}>
+                    {tool.manual ? <button type="button" disabled={!!running || manual?.manifest===tool.manual} className={actionClass+' mt-2'} onClick={()=>selectManual(tool.manual)}>
                       Prepare manual call
-                    </button>}
+                    </button> : <p className="mt-2 text-text-tertiary"><span className="font-semibold text-text-secondary">Inspection only.</span> This reported contract is outside the supported manual-call subset. You can inspect its schemas, but cannot prepare or run it here.</p>}
                     {manual && manual.manifest===tool.manual && <ManualMCPCall key={tool.name} manifest={manual.manifest} selectionSignal={manual.signal} onComposerDraft={onComposerDraft} onClose={()=>selectManual()} />}
                   </li>)}
                 </ul>

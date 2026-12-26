@@ -29,7 +29,8 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
       if(hold){announce?.();await new Promise<void>(r=>{release=r;});}
       return result({tools:[{name:'echo_count',description:changed?'Changed contract':'Count words in a benign fixture',
         annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
-        inputSchema:{type:'object',properties:{text:{type:'string',maxLength:60}},required:['text'],additionalProperties:false}}]});
+        inputSchema:{type:'object',properties:{text:{type:'string',maxLength:60}},required:['text'],additionalProperties:false}},
+        {name:'inspect_only',description:'No eligible behavior declarations',inputSchema:{type:'object'}}]});
     }
     if(rpc.method==='tools/call')return result({content:[{type:'text',text:'MCP_RESULT_ONLY <img src="https://invalid.test/image"> '+rpc.params.arguments.text.split(/\s+/).length}],isError:false});
     return res.writeHead(405).end();
@@ -59,7 +60,14 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
     await page.getByRole('button',{name:'Save MCP endpoint'}).click();
     expect(records).toEqual([]);
     await page.getByRole('button',{name:'Test and discover Synthetic echo'}).click();
-    await page.getByRole('button',{name:'Prepare manual call'}).click();
+    const eligible=page.getByRole('listitem').filter({has:page.getByText('echo_count',{exact:true})}).last();
+    const inspectionOnly=page.getByRole('listitem').filter({has:page.getByText('inspect_only',{exact:true})}).last();
+    await expect(inspectionOnly.getByText('Inspection only.',{exact:true})).toBeVisible();
+    await expect(inspectionOnly.getByRole('button',{name:'Prepare manual call'})).toHaveCount(0);
+    await expect(eligible.getByText('Inspection only.',{exact:true})).toHaveCount(0);
+    await expect(eligible.getByRole('button',{name:'Prepare manual call'})).toBeEnabled();
+    expect(records.map(x=>x.method)).toEqual(['initialize','notifications/initialized','tools/list']);
+    await eligible.getByRole('button',{name:'Prepare manual call'}).click();
     await expect(panel.getByText('Endpoint: '+endpoint)).toBeVisible();
     await prepare();
     await expect(panel.getByRole('status')).toContainText('required');

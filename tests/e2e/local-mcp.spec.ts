@@ -82,7 +82,12 @@ test('MCP Settings saves locally, discovers real metadata on explicit click, and
     await page.getByRole('button',{name:'Test and discover Garden'}).click();
     await expect(page.getByText('list_flowers',{exact:true})).toBeVisible();
     await expect(page.getByText('No tools were run or added to the agent.')).toBeVisible();
+    await expect(page.getByText(/Manual-call eligibility requires a complete, unambiguous tool list/)).toBeVisible();
+    await expect(page.getByText(/These claims do not guarantee how a tool behaves/)).toBeVisible();
     const schemas = page.getByRole('listitem').filter({has:page.getByText('list_flowers',{exact:true})}).last();
+    await expect(schemas.getByText('Inspection only.',{exact:true})).toBeVisible();
+    await expect(schemas.getByText(/This reported contract is outside the supported manual-call subset/)).toBeVisible();
+    await expect(schemas.getByRole('button',{name:'Prepare manual call'})).toHaveCount(0);
     await expect(schemas.locator('pre').first()).toBeHidden();
     await schemas.getByText('Inspect schemas',{exact:true}).click();
     await expect(schemas.getByText('Schema references are not loaded.',{exact:false})).toBeVisible();
@@ -91,6 +96,8 @@ test('MCP Settings saves locally, discovers real metadata on explicit click, and
     await expect(schemas.locator('pre a, pre b')).toHaveCount(0);
     await expect(schemas.locator('pre').nth(1)).toContainText('"type": "integer"');
     const large = page.getByRole('listitem').filter({has:page.getByText('list_large',{exact:true})}).last();
+    await expect(large.getByText('Inspection only.',{exact:true})).toBeVisible();
+    await expect(large.getByRole('button',{name:'Prepare manual call'})).toHaveCount(0);
     await large.getByText('Inspect schemas',{exact:true}).click();
     await expect(large.getByText('Schema is too large or deeply nested to preview.')).toBeVisible();
     await expect(large.getByText('Not advertised by the server.')).toBeVisible();
