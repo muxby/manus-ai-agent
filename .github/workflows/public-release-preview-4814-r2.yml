@@ -1,0 +1,332 @@
+name: Publish verified Windows preview 4814b201 (one-off)
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions: {}
+concurrency:
+  group: manus-public-release-preview-r2-4814b201
+  cancel-in-progress: false
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.actor == 'muxby' && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-public-release-preview-r2-4814b201' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verified_sha: ${{ steps.current.outputs.verified_sha }}
+      verified_pr: ${{ steps.current.outputs.verified_pr }}
+    steps:
+      - name: Verify exact public draft opening and current owned head before checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .user.login == "muxby" and .base.ref == "main" and .base.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed" and .head.ref == "manus-public-release-preview-r2-4814b201" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          # Verify live branch refs and the actual one-parent commit using only
+          # repository read APIs. No package/build code runs in this job.
+          if ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/ref/heads/main" > "$work/main.json" 2> "$work/main.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/ref/heads/manus-public-release-preview-r2-4814b201" > "$work/head.json" 2> "$work/head.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/commits/$EXPECTED_SHA" > "$work/commit.json" 2> "$work/commit.err" ||
+             ! gh api --method GET "repos/$GITHUB_REPOSITORY/pulls/$EXPECTED_PR/files?per_page=2" > "$work/files.json" 2> "$work/files.err"; then
+            echo 'FAIL: current refs, parent or exact added file lookup.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed"' "$work/main.json" >/dev/null 2>&1 ||
+             ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-public-release-preview-r2-4814b201" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>&1 ||
+             ! jq -e --arg sha "$EXPECTED_SHA" '.sha == $sha and (.parents | type == "array" and length == 1) and .parents[0].sha == "503eb43587b3e4df8298e5a0924e8641c46d67ed"' "$work/commit.json" >/dev/null 2>&1 ||
+             ! jq -e 'type == "array" and length == 1 and .[0].filename == ".github/workflows/public-release-preview-4814-r2.yml" and .[0].status == "added"' "$work/files.json" >/dev/null 2>&1; then
+            echo 'FAIL: current refs, exact one-parent commit or exact sole added workflow refused.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/$GITHUB_REPOSITORY/git/commits/4814b201f4d61417c6ef00a0e2021a3e5dc6ecb5" > "$work/source.json" 2> "$work/source.err" ||
+             ! jq -e '.sha == "4814b201f4d61417c6ef00a0e2021a3e5dc6ecb5" and .tree.sha == "18147eebed855f2f8229ac31ef80b7fb4316a90a"' "$work/source.json" >/dev/null 2>&1; then
+            echo 'FAIL: exact immutable verified release source.' >&2; exit 1
+          fi
+          printf 'verified_sha=%s\nverified_pr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: exact public opened draft and read-only current head check.'
+  publish:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify exact approved artifact and safely publish three verified preview assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ needs.scope.outputs.verified_sha }}
+          EXPECTED_PR: ${{ needs.scope.outputs.verified_pr }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          source='4814b201f4d61417c6ef00a0e2021a3e5dc6ecb5'
+          base='503eb43587b3e4df8298e5a0924e8641c46d67ed'
+          tag='windows-preview-4814b201'
+          repo='muxby/manus-ai-agent'
+          artifact_id=17837752089
+          run_id=51756218758
+          work="$(mktemp -d "$RUNNER_TEMP/manus-release-4814.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          fail() { echo "FAIL: $1." >&2; exit 1; }
+          get_json() { gh api --method GET "$1" > "$2" 2> "$work/api.err" || fail 'read-only GitHub verification request'; }
+          # Draft state/ownership can change without moving refs after the scope job.
+          # Public anonymous reads preserve the publisher's minimal token permissions.
+          # Fail closed on revoked/closed/ready/foreign/moved PR or anonymous lookup
+          # failure; never substitute a credentialed or other fallback.
+          current_authority() {
+            local request="$work/live-current-pr.json"
+            local live_main="$work/live-current-main.json"
+            local live_head="$work/live-current-head.json"
+            curl -q --fail --silent --show-error --proto '=https' --max-time 45 \
+              -H 'Accept: application/vnd.github+json' \
+              --output "$request" "https://api.github.com/repos/$repo/pulls/$EXPECTED_PR" 2> "$work/authority.err" || fail 'current anonymous draft authorization lookup; no additional write'
+            jq -e --arg sha "$EXPECTED_SHA" --arg base "$base" --argjson pr "$EXPECTED_PR" '
+              def owned: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+              .number == $pr and .state == "open" and .draft == true and .user.login == "muxby" and
+              .base.ref == "main" and .base.sha == $base and (.base.repo | owned) and
+              .head.ref == "manus-public-release-preview-r2-4814b201" and .head.sha == $sha and (.head.repo | owned)
+            ' "$request" >/dev/null 2>&1 || fail 'current exact owner/open draft authorization revoked or changed; no additional write'
+            curl -q --fail --silent --show-error --proto '=https' --max-time 45 \
+              -H 'Accept: application/vnd.github+json' \
+              --output "$live_main" "https://api.github.com/repos/$repo/git/ref/heads/main" 2> "$work/authority.err" || fail 'current anonymous main ref lookup; no additional write'
+            curl -q --fail --silent --show-error --proto '=https' --max-time 45 \
+              -H 'Accept: application/vnd.github+json' \
+              --output "$live_head" "https://api.github.com/repos/$repo/git/ref/heads/manus-public-release-preview-r2-4814b201" 2> "$work/authority.err" || fail 'current anonymous head ref lookup; no additional write'
+            jq -e --arg sha "$base" '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha==$sha' "$live_main" >/dev/null 2>&1 || fail 'current main moved; no additional write'
+            jq -e --arg sha "$EXPECTED_SHA" '.ref=="refs/heads/manus-public-release-preview-r2-4814b201" and .object.type=="commit" and .object.sha==$sha' "$live_head" >/dev/null 2>&1 || fail 'current draft head moved; no additional write'
+          }
+          # Recheck the exact owner-open branch's live refs before using any write permission.
+          get_json "repos/$repo/git/ref/heads/main" "$work/main.json"
+          get_json "repos/$repo/git/ref/heads/manus-public-release-preview-r2-4814b201" "$work/head.json"
+          get_json "repos/$repo/git/commits/$source" "$work/source.json"
+          jq -e --arg sha "$base" '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == $sha' "$work/main.json" >/dev/null 2>&1 || fail 'current main changed'
+          jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-public-release-preview-r2-4814b201" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>&1 || fail 'current release-control branch changed'
+          jq -e --arg sha "$source" '.sha == $sha and .tree.sha == "18147eebed855f2f8229ac31ef80b7fb4316a90a"' "$work/source.json" >/dev/null 2>&1 || fail 'immutable verified source'
+          get_json "repos/$repo/actions/runs/$run_id" "$work/run.json"
+          jq -e '
+            .id == 51756218758 and .name == "Verified public Manus Windows preview 4814b201 v8" and .event == "pull_request" and .status == "completed" and .conclusion == "success" and
+            .head_sha == "5286f9e5eb2b98e9aae196806e3acfa9d4850636" and .head_branch == "manus-public-windows-installer-v8-4814b201" and
+            .repository.id == 1245806311 and .repository.full_name == "muxby/manus-ai-agent" and .repository.private == false and .head_repository.id == 1245806311
+          ' "$work/run.json" >/dev/null 2>&1 || fail 'exact successful package workflow run'
+          get_json "repos/$repo/actions/runs/$run_id/jobs?per_page=100" "$work/jobs.json"
+          jq -e '
+            .total_count == 2 and (.jobs | length == 2) and
+            ([.jobs[] | select(.id == 160000491759 and .name == "scope" and .conclusion == "success")] | length == 1) and
+            ([.jobs[] | select(.id == 160000544348 and .name == "package" and .conclusion == "success") | select(
+              ([.steps[] | select(.conclusion == "success") | .name] as $done |
+                ["Verify immutable release source","Preflight locked dependency notices locally before native compilation","Build and test from locked dependencies","Verify generated Windows metadata and restore exact tracked tree before launch","Install and launch the actual built executable","Match tested installer bytes and assemble public download","Upload only the verified Windows download and its public metadata"] - $done | length == 0)
+            )] | length == 1)
+          ' "$work/jobs.json" >/dev/null 2>&1 || fail 'exact successful package and startup jobs'
+          get_json "repos/$repo/actions/runs/$run_id/artifacts?per_page=2" "$work/artifacts.json"
+          jq -e '
+            .total_count == 1 and (.artifacts | length == 1) and
+            (.artifacts[0] | .id == 17837752089 and .name == "Manus-Windows-x64-4814b201" and .expired == false and .size_in_bytes == 11558979 and
+            .digest == "sha256:76149471a6da8a2269cded8a36202bc024dbd9d52ff36ad20ef4dfd4692b252e" and
+            .workflow_run.id == 51756218758 and .workflow_run.repository_id == 1245806311 and .workflow_run.head_repository_id == 1245806311 and
+            .workflow_run.head_branch == "manus-public-windows-installer-v8-4814b201" and .workflow_run.head_sha == "5286f9e5eb2b98e9aae196806e3acfa9d4850636")
+          ' "$work/artifacts.json" >/dev/null 2>&1 || fail 'exact sole approved unexpired artifact'
+          # Refuse a duplicate tag or any existing release/draft with this exact tag.
+          # HTTP status only: never mistake a denied/failed lookup for a missing tag.
+          api_code() {
+            curl --silent --show-error --proto '=https' --proto-redir '=https' --max-time 60     -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json"     --output "$2" --write-out '%{http_code}' "https://api.github.com/$1" 2> "$work/curl.err"
+          }
+          tag_code() { api_code "repos/$repo/git/ref/tags/$tag" "$work/tag.json"; }
+          code="$(tag_code)" || fail 'source-specific tag lookup'
+          [[ "$code" == 404 ]] || fail 'source-specific tag already exists or lookup refused'
+          get_json "repos/$repo/releases?per_page=100" "$work/releases.json"
+          jq -e --arg tag "$tag" 'type == "array" and length < 100 and all(.[]; .tag_name != $tag)' "$work/releases.json" >/dev/null 2>&1 || fail 'existing source-specific release or incomplete release list'
+          code="$(api_code "repos/$repo/releases/tags/$tag" "$work/by-tag.json")" || fail 'source-specific release lookup'
+          [[ "$code" == 404 ]] || fail 'source-specific release already exists or lookup refused'
+          echo 'PASS: immutable successful run, sole approved artifact and new release tag.'
+          # Official GitHub artifact endpoint redirects to a short-lived signed URL.
+          # curl strips the Authorization header on a cross-origin redirect by default.
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180   -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json"   --output "$work/outer.zip" "https://api.github.com/repos/$repo/actions/artifacts/$artifact_id/zip" 2> "$work/download.err" || fail 'download exact approved artifact'
+          env -u GH_TOKEN -u GITHUB_TOKEN python3 -I -B - "$work" <<'VERIFY_PACKET'
+          import hashlib,json,re,stat,sys,zipfile,io
+          from pathlib import Path, PurePosixPath
+          work=Path(sys.argv[1])
+          stage='exact approved outer artifact'
+          def need(ok):
+              if not ok: raise RuntimeError()
+          def digest(data):return hashlib.sha256(data).hexdigest()
+          def pairs(items):
+              out={}
+              for k,v in items:
+                  need(k not in out)
+                  out[k]=v
+              return out
+          def json_strict(data):return json.loads(data.decode('utf-8'),object_pairs_hook=pairs,parse_constant=lambda _: (_ for _ in ()).throw(RuntimeError()))
+          def safe(info):
+              name=info.filename
+              return (not info.is_dir() and not name.startswith(('/','\\')) and not any(p in ('','.','..') or '\\' in p or ':' in p for p in name.split('/')) and not info.flag_bits&1 and (stat.S_IFMT(info.external_attr>>16) in (0,stat.S_IFREG)))
+          asset_specs={
+              'Manus-Windows-x64-4814b201.zip':(11557554,'3b672a717d72aed3efc6fb8f6b88fb7eb45d06fb52ea9230a379dc2dc0a78550'),
+              'SOURCE.json':(840,'0f1431ddec7a9cbc7c7e47aa201ceec89ae8ce0ee814a292ba2425626ca266c2'),
+              'SHA256SUMS.txt':(177,'760ed466e0af9833d4c4b3cce96ddb4446ca45f7eb7df9d8ac848768ee421650')
+          }
+          source='4814b201f4d61417c6ef00a0e2021a3e5dc6ecb5'
+          manifest={'repository':'muxby/manus-ai-agent','source_commit':source,'source_tree':'18147eebed855f2f8229ac31ef80b7fb4316a90a','platform':'windows-x64','unsigned':True,'source_build_metadata_restored':True,'source_license':'MIT','source_license_sha256':'b4f1a2659c846cab34c0a70f33e4b4e6d3dc544f0beb341217bfb8dd6f9e1aed','source_license_note':'Root MIT LICENSE as approved by owner; component notices apply separately.','installed_startup_verified':True,'installer_sha256':'c0972786288e4a84b4c9df561ac487f21cd5dd84d770fa1bfd807b8da660c3c7','installed_executable_sha256':'423fd7e35b1e9f899107e82e60cb58c280453766d790f48148e81fffc620af09','archive_sha256':'3b672a717d72aed3efc6fb8f6b88fb7eb45d06fb52ea9230a379dc2dc0a78550','notice_files':1368}
+          component_git={
+           'ocr-apache-2.0.txt':'8dada3edaf50dbc082c9a125058f25def75e625a',
+           'ocr-worker-notices.txt':'42641c150958869d91bdc485c44b2736e0ad794b',
+           'window-ocr.txt':'5d7432b2471df4d5adc85735f696e8a4dd7f17b1',
+           'windows-capture-2.0.1-mit.txt':'fd167720fc509e563d560565a1a712111d4ccf75'
+          }
+          def git_blob(data):return hashlib.sha1(('blob '+str(len(data))+'\0').encode('ascii')+data).hexdigest()
+          try:
+              packet=work/'outer.zip'
+              s=packet.lstat()
+              need(stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_size==11558979)
+              outer=packet.read_bytes()
+              need(len(outer)==11558979 and digest(outer)=='76149471a6da8a2269cded8a36202bc024dbd9d52ff36ad20ef4dfd4692b252e')
+              stage='approved exact three packet assets'
+              with zipfile.ZipFile(io.BytesIO(outer)) as z:
+                  selected=z.infolist()
+                  need(len(selected)==3 and {x.filename for x in selected}==set(asset_specs) and all(safe(x) and x.file_size==asset_specs[x.filename][0] for x in selected))
+                  data={name:z.read(name) for name in asset_specs}
+                  need(z.testzip() is None)
+              need(all(len(data[name])==spec[0] and digest(data[name])==spec[1] for name,spec in asset_specs.items()))
+              stage='exact checked source manifest and checksums'
+              need(json_strict(data['SOURCE.json'])==manifest)
+              lines=data['SHA256SUMS.txt'].decode('ascii').splitlines()
+              need(lines==[asset_specs[name][1]+'  '+name for name in ('Manus-Windows-x64-4814b201.zip','SOURCE.json')])
+              stage='verified installer ZIP structure and payload'
+              inner=data['Manus-Windows-x64-4814b201.zip']
+              exe='Manus-Windows-x64-4814b201-setup.exe'
+              with zipfile.ZipFile(io.BytesIO(inner)) as z:
+                  infos=z.infolist()
+                  names={x.filename for x in infos}
+                  need(len(infos)==len(names)==1370 and all(safe(x) for x in infos))
+                  need(exe in names and 'source-commit.txt' in names and 0<z.getinfo(exe).file_size<=100*1024*1024)
+                  need(sum(x.file_size for x in infos)<=256*1024*1024)
+                  need(digest(z.read(exe))==manifest['installer_sha256'])
+                  need(z.read('source-commit.txt')==(source+'\n').encode('ascii'))
+                  stage='exact authorized component notice scope and integrity'
+                  owned={'notices/project/LICENSE'}|{'notices/ocr-and-capture/'+name for name in component_git}
+                  notice_names=names-{exe,'source-commit.txt'}
+                  need(len(notice_names)==1368 and owned<=notice_names)
+                  npm={n for n in notice_names if n.startswith('notices/npm/node_modules/')}
+                  cargo={n for n in notice_names if n.startswith('notices/cargo/')}
+                  need(len(npm)==729 and len(cargo)==634 and notice_names==owned|npm|cargo)
+                  notice_pattern=r'(?:licen[cs]e|copying|copyright|notice)(?:[._-][A-Za-z0-9._-]+)?'
+                  for name in npm|cargo:
+                      need(re.fullmatch(notice_pattern,PurePosixPath(name).name,re.I) is not None)
+                      if name.startswith('notices/cargo/'):need(len(name.split('/'))==4)
+                  for name in notice_names:
+                      i=z.getinfo(name)
+                      need(i.file_size<=4*1024*1024 and i.date_time==(1980,1,1,0,0,0) and i.create_system==3 and i.external_attr==0o100644<<16 and not i.extra and not i.comment and i.compress_type==zipfile.ZIP_DEFLATED)
+                  mit=z.read('notices/project/LICENSE')
+                  need(len(mit)==1070 and digest(mit)==manifest['source_license_sha256'])
+                  for filename,oid in component_git.items():need(git_blob(z.read('notices/ocr-and-capture/'+filename))==oid)
+                  need(any(n.startswith('notices/npm/node_modules/@fontsource/geist/') for n in npm) and any(n.startswith('notices/npm/node_modules/@fontsource/geist-mono/') for n in npm))
+                  need(z.testzip() is None)
+              stage='three private verified release staging files'
+              destination=work/'assets'
+              destination.mkdir(mode=0o700)
+              for name in asset_specs:
+                  with (destination/name).open('xb') as f:f.write(data[name])
+              need({p.name for p in destination.iterdir()}==set(asset_specs))
+              print('PASS: approved packet, three exact assets, verified installer and 1368 notices.')
+          except Exception:
+              raise SystemExit('FAIL: '+stage+'.') from None
+          VERIFY_PACKET
+          # Check for a race before the first write. No overwrite, clobber, or delete.
+          code="$(tag_code)" || fail 'source-specific tag recheck'
+          [[ "$code" == 404 ]] || fail 'source-specific tag changed after verification'
+          get_json "repos/$repo/releases?per_page=100" "$work/releases.json"
+          jq -e --arg tag "$tag" 'type == "array" and length < 100 and all(.[]; .tag_name != $tag)' "$work/releases.json" >/dev/null 2>&1 || fail 'release list changed after verification'
+          note='Unsigned Windows x64 preview from source commit 4814b201f4d61417c6ef00a0e2021a3e5dc6ecb5. GitHub-hosted Windows installed startup and all eight startup checks passed, with exact installer and executable hashes. Includes project MIT and verified component notices. This is a source-specific preview, not a code-signed or latest release. Verify the installer ZIP against SHA256SUMS.txt before using it.'
+          # Explicit draft: even if a later upload fails, it is never silently published.
+          current_authority
+          gh api --method POST "repos/$repo/releases"   -f tag_name="$tag" -f target_commitish="$source"   -f name='Windows x64 preview · 4814b201 (unsigned)' -f body="$note"   -F draft=true -F prerelease=true -f make_latest=false   > "$work/draft-created.json" 2> "$work/draft.err" || fail 'draft creation unverified; do not retry automatically'
+          rid="$(jq -er --arg tag "$tag" --arg source "$source" 'select(.tag_name==$tag and .target_commitish==$source and .draft==true and .prerelease==true and (.assets|length==0)) | .id | select(type=="number" and .>0 and .==floor)' "$work/draft-created.json" 2>/dev/null)" || fail 'new exact empty draft verification'
+          [[ "$rid" =~ ^[1-9][0-9]*$ ]] || fail 'invalid draft release identity'
+          echo 'PASS: new private draft exists; no public release yet.'
+          names=('Manus-Windows-x64-4814b201.zip' 'SOURCE.json' 'SHA256SUMS.txt')
+          sizes=(11557554 840 177)
+          hashes=('3b672a717d72aed3efc6fb8f6b88fb7eb45d06fb52ea9230a379dc2dc0a78550' '0f1431ddec7a9cbc7c7e47aa201ceec89ae8ce0ee814a292ba2425626ca266c2' '760ed466e0af9833d4c4b3cce96ddb4446ca45f7eb7df9d8ac848768ee421650')
+          types=('application/zip' 'application/json' 'text/plain')
+          for i in 0 1 2; do
+            name="${names[$i]}"
+            file="$work/assets/$name"
+            [[ -f "$file" && ! -L "$file" && "$(stat -c '%h' "$file")" == 1 && "$(stat -c '%s' "$file")" == "${sizes[$i]}" && "$(sha256sum "$file" | cut -d' ' -f1)" == "${hashes[$i]}" ]] || fail 'verified staged asset changed'
+            current_authority
+            code="$(curl --silent --show-error --proto '=https' --max-time 180     -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json"     -H "Content-Type: ${types[$i]}" --request POST --data-binary "@$file"     --output "$work/upload-$i.json" --write-out '%{http_code}'     "https://uploads.github.com/repos/$repo/releases/$rid/assets?name=$name" 2> "$work/upload.err")" || fail 'draft asset upload unverified; leave draft'
+            [[ "$code" == 201 ]] || fail 'draft asset upload failed; leave draft'
+            jq -e --arg name "$name" --arg digest "sha256:${hashes[$i]}" --argjson size "${sizes[$i]}"     '.name==$name and .digest==$digest and .size==$size and .state=="uploaded" and (.id|type=="number" and .>0 and .==floor)' "$work/upload-$i.json" >/dev/null 2>&1 || fail 'draft asset digest or identity mismatch; leave draft'
+          done
+          verify_release() {
+            local file="$1" draft="$2"
+            jq -e --arg tag "$tag" --arg source "$source" --argjson rid "$rid" --argjson draft "$draft" '
+              .id==$rid and .tag_name==$tag and .target_commitish==$source and .draft==$draft and .prerelease==true and
+              (.assets|length==3) and
+              ([.assets[].id]|unique|length==3) and
+              ([.assets[] | {name,size,digest,state}] | sort_by(.name)) == ([
+                {name:"Manus-Windows-x64-4814b201.zip",size:11557554,digest:"sha256:3b672a717d72aed3efc6fb8f6b88fb7eb45d06fb52ea9230a379dc2dc0a78550",state:"uploaded"},
+                {name:"SOURCE.json",size:840,digest:"sha256:0f1431ddec7a9cbc7c7e47aa201ceec89ae8ce0ee814a292ba2425626ca266c2",state:"uploaded"},
+                {name:"SHA256SUMS.txt",size:177,digest:"sha256:760ed466e0af9833d4c4b3cce96ddb4446ca45f7eb7df9d8ac848768ee421650",state:"uploaded"}
+              ]|sort_by(.name)) and
+              (if $draft then true else all(.assets[]; .browser_download_url==("https://github.com/muxby/manus-ai-agent/releases/download/windows-preview-4814b201/"+.name)) end)
+            ' "$file" >/dev/null 2>&1
+          }
+          get_json "repos/$repo/releases/$rid" "$work/draft-ready.json"
+          verify_release "$work/draft-ready.json" true || fail 'exact three verified draft assets; leave draft'
+          echo 'PASS: draft has exactly the three approved assets and exact GitHub asset digests.'
+          # Drafts may not yet create their tag. Reserve it only after verified assets,
+          # never move a pre-existing ref. A draft-created exact tag is safe as well.
+          code="$(tag_code)" || fail 'pre-publication exact tag lookup; leave draft'
+          if [[ "$code" == 404 ]]; then
+            current_authority
+            gh api --method POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$source" > "$work/tag-created.json" 2> "$work/tag.err" || fail 'exact new source tag creation unverified; leave draft'
+          elif [[ "$code" != 200 ]]; then
+            fail 'source tag lookup refused; leave draft'
+          fi
+          get_json "repos/$repo/git/ref/tags/$tag" "$work/tag-ready.json"
+          jq -e --arg tag "$tag" --arg source "$source" '.ref==("refs/tags/"+$tag) and .object.type=="commit" and .object.sha==$source' "$work/tag-ready.json" >/dev/null 2>&1 || fail 'source tag points elsewhere; leave draft'
+          get_json "repos/$repo/releases/$rid" "$work/pre-publish.json"
+          verify_release "$work/pre-publish.json" true || fail 'draft asset recheck; leave draft'
+          # One publication request. In case of uncertain response, read actual state
+          # rather than retrying a mutation or replacing/deleting anything.
+          current_authority
+          if ! gh api --method PATCH "repos/$repo/releases/$rid" -F draft=false -F prerelease=true -f make_latest=false > "$work/publish.json" 2> "$work/publish.err"; then
+            echo 'Publication response uncertain; checking actual release without a retry.'
+          fi
+          get_json "repos/$repo/releases/$rid" "$work/published.json"
+          verify_release "$work/published.json" false || fail 'publication not verified; no retry or deletion'
+          get_json "repos/$repo/git/ref/tags/$tag" "$work/final-tag.json"
+          jq -e --arg tag "$tag" --arg source "$source" '.ref==("refs/tags/"+$tag) and .object.type=="commit" and .object.sha==$source' "$work/final-tag.json" >/dev/null 2>&1 || fail 'published exact source tag verification'
+          # Anonymous public API and real byte downloads: no GH_TOKEN headers.
+          curl --fail --silent --show-error --proto '=https' --max-time 60   -H 'Accept: application/vnd.github+json' --output "$work/anonymous-release.json"   "https://api.github.com/repos/$repo/releases/tags/$tag" 2> "$work/public.err" || fail 'anonymous public release lookup'
+          verify_release "$work/anonymous-release.json" false || fail 'anonymous public release asset verification'
+          for i in 0 1 2; do
+            name="${names[$i]}"
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 180     --output "$work/anonymous-$i" "https://github.com/$repo/releases/download/$tag/$name" 2> "$work/public-download.err" || fail 'anonymous approved asset download'
+            [[ "$(stat -c '%s' "$work/anonymous-$i")" == "${sizes[$i]}" && "$(sha256sum "$work/anonymous-$i" | cut -d' ' -f1)" == "${hashes[$i]}" ]] || fail 'anonymous release download byte verification'
+          done
+          echo 'PASS: source-specific unsigned prerelease, exact source tag and three anonymous byte-verified public assets.'
+          echo 'https://github.com/muxby/manus-ai-agent/releases/tag/windows-preview-4814b201'
+          echo 'https://github.com/muxby/manus-ai-agent/releases/download/windows-preview-4814b201/Manus-Windows-x64-4814b201.zip'
