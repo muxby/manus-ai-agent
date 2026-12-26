@@ -1,5 +1,5 @@
 
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useLayoutEffect, useRef } from 'react';
 import { MessageItem } from './MessageItem';
 import { useVirtualizer } from '@tanstack/react-virtual';
 
@@ -22,22 +22,65 @@ interface MessageFeedProps {
 export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = false }) => {
   const parentRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
+  const pendingTail = useRef<{ element: HTMLDivElement; frame: number } | null>(null);
+  const getItemKey = useCallback((index: number) =>
+    messages[index] ? 'message:' + messages[index].id : 'loading', [messages]);
 
   const virtualizer = useVirtualizer({
     count: messages.length + (isLoading ? 1 : 0),
     getScrollElement: () => parentRef.current,
+    // This is only the first estimate. Each rendered row registers its
+    // actual height below so long Markdown and exact text do not overlap.
     estimateSize: () => 120,
+    getItemKey,
     overscan: 5,
   });
 
-  useEffect(() => {
-    if (shouldAutoScroll.current && parentRef.current) {
-      parentRef.current.scrollTop = parentRef.current.scrollHeight;
-    }
-  }, [messages]);
-
   const virtualItems = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize();
+
+  const cancelPendingTail = useCallback(() => {
+    const pending = pendingTail.current;
+    pendingTail.current = null;
+    if (pending) cancelAnimationFrame(pending.frame);
+  }, []);
+  const followTail = useCallback(() => {
+    const el = parentRef.current;
+    if (!el || !shouldAutoScroll.current || pendingTail.current) return;
+    // A scroll event can be pending when a parent render or row/viewport
+    // measurement commits. Reconcile after scroll events, not synchronously
+    // in that commit, so a reader's upward movement can retire tail following.
+    const pending = { element: el, frame: 0 };
+    pending.frame = requestAnimationFrame(() => {
+      if (pendingTail.current !== pending) return;
+      pendingTail.current = null;
+      if (parentRef.current !== pending.element || !el.isConnected || !shouldAutoScroll.current) return;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) el.scrollTop = el.scrollHeight;
+    });
+    pendingTail.current = pending;
+  }, []);
+  const lastMessage = messages.at(-1);
+  // The parent may rebuild the same array on an unrelated layout update.
+  // Follow only actual tail/content or measured geometry changes.
+  useLayoutEffect(() => cancelPendingTail, [cancelPendingTail]);
+  useLayoutEffect(followTail, [messages.length, lastMessage?.id, lastMessage?.content, isLoading, totalSize, followTail]);
+  useLayoutEffect(() => {
+    const el = parentRef.current;
+    if (!el || typeof ResizeObserver !== 'function') return;
+    let current = true;
+    let height = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (!current || parentRef.current !== el || !el.isConnected) return;
+      // A height-only viewport resize can leave every row measurement and
+      // virtual range unchanged. Reconcile the actual visible tail anyway.
+      const nextHeight = el.clientHeight;
+      if (height === nextHeight) return;
+      height = nextHeight;
+      followTail();
+    });
+    observer.observe(el);
+    return () => { current = false; observer.disconnect(); };
+  }, [followTail]);
 
   return (
     <div
@@ -47,19 +90,21 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
         const el = e.currentTarget;
         shouldAutoScroll.current =
           el.scrollHeight - el.scrollTop - el.clientHeight < 100;
+        if (!shouldAutoScroll.current) cancelPendingTail();
       }}
     >
-      <div style={{ height: `${totalSize}px` }} className="relative">
+      <div style={{ height: `${totalSize}px` }} className="relative shrink-0">
         {virtualItems.map((virtualItem) => {
           const message = messages[virtualItem.index];
           return (
             <div
               key={virtualItem.key}
               data-index={virtualItem.index}
+              ref={virtualizer.measureElement}
               style={{
                 transform: `translateY(${virtualItem.start}px)`,
               }}
-              className="absolute w-full"
+              className="absolute left-0 top-0 w-full"
             >
               {message ? (
                 <MessageItem message={message} />

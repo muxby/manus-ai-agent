@@ -1266,6 +1266,7 @@ ${objective}` +
             </div>
           )}
           <MessageFeed
+            key={activeSessionId === null ? 'no-session' : 'session:' + activeSessionId}
             messages={mappedMessages}
             isLoading={status === 'thinking' || status === 'acting'}
           />
