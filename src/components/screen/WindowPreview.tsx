@@ -11,6 +11,7 @@ import {
 } from './captureNativeWindowFrame';
 
 type Frame = Awaited<ReturnType<typeof takeWindowPreview>>;
+type ReadFocusRestore = { review: symbol; frame: Frame; dialog: HTMLDialogElement; button: HTMLButtonElement };
 export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | null }) {
   const [opened, setOpened] = useState<symbol | null>(null);
   // The ref covers opening as well as the committed dialog. An ABA store
@@ -28,7 +29,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const closeButton = useRef<HTMLButtonElement>(null);
   const readButton = useRef<HTMLButtonElement>(null);
   const cancelReadButton = useRef<HTMLButtonElement>(null);
-  const restoreReadFocus = useRef(false);
+  const restoreReadFocus = useRef<ReadFocusRestore | null>(null);
   const request = useRef<AbortController | null>(null);
   const frame = useRef<Frame | null>(null);
   const nativeWindows = isWindowsNativePreviewHost();
@@ -40,7 +41,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const supported = browserOffer.offered;
 
   const clear = useCallback(() => {
-    restoreReadFocus.current = false;
+    restoreReadFocus.current = null;
     discardWindowSnapshot({ request, extraction, frame, host });
   }, []);
   const close = useCallback(() => {
@@ -131,9 +132,18 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     setStatus('Cancelling local text reading…');
   }
   useLayoutEffect(() => {
-    if (reading || !restoreReadFocus.current) return;
-    restoreReadFocus.current = false;
-    readButton.current?.focus({ preventScroll: true });
+    if (reading) return;
+    const pending = restoreReadFocus.current;
+    restoreReadFocus.current = null;
+    if (!pending || previewActive.current !== pending.review || frame.current !== pending.frame ||
+      dialog.current !== pending.dialog || !pending.dialog.open) return;
+    // The transient Cancel control has gone away. Do not take focus back
+    // from another control the user chose before the React commit.
+    const focused = document.activeElement;
+    if (focused !== pending.button && focused !== pending.dialog &&
+      focused !== document.body && focused !== document.documentElement) return;
+    const target = readButton.current;
+    if (target && !target.disabled && pending.dialog.contains(target)) target.focus({ preventScroll: true });
   }, [reading]);
 
   async function readText() {
@@ -159,10 +169,16 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       }
     } finally {
       if (finishWindowTextExtraction(extraction, controller)) {
+        // Success, no readable text, failure and explicit Cancel all remove
+        // the same transient control. Restore only its exact current focus.
+        const button = cancelReadButton.current;
+        const currentDialog = dialog.current;
+        restoreReadFocus.current = opened && previewActive.current === opened && frame.current === currentFrame &&
+          currentDialog?.open && button && currentDialog.contains(button) && document.activeElement === button
+          ? { review: opened, frame: currentFrame, dialog: currentDialog, button } : null;
         if (controller.signal.aborted) {
           // Close/Discard invalidate the slot before abort, so only the
           // explicit Cancel reading action can take this keep-snapshot path.
-          restoreReadFocus.current = document.activeElement === cancelReadButton.current;
           setWindowText(null);
           setStatus('Text reading cancelled. Snapshot kept. No new window was requested.');
         }
