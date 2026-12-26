@@ -95,3 +95,124 @@ test('context guidance describes real limits and keeps its last selection visibl
     await expect(control).toBeDisabled();
   }
 });
+
+
+test.describe('read-only timeline replay',()=>{
+  test.use({serviceWorkers:'block'});
+  test('pauses and steps the exact recorded frame, resumes, retains the end and resets on session switch',async({page})=>{
+    const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000';
+    const origin=new URL(app).origin;
+    const blocked:string[]=[];
+    await page.setViewportSize({width:1720,height:980});
+    await page.route('**/*',route=>{
+      const request=route.request(),url=new URL(request.url());
+      if(url.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(url.pathname))return route.continue();
+      blocked.push(request.method()+' '+url.origin+url.pathname);return route.abort();
+    });
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.addInitScript(()=>{
+      const now=Date.now();
+      const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+      save('ai-agent-settings',{onboarding_complete:true,shownTips:['tip1','tip2','tip3'],fallbackProviderIds:[]});
+      const sessions=['replay-A','replay-B'].map((id,i)=>({id,title:'Timeline fixture '+id,status:'completed',timestamp:now-i}));
+      save('manus-agent-store',{sessions,currentSessionId:'replay-A'});
+      save('manus-task-queue-store',{runnerEnabled:false,tasks:[]});
+      // Equal length AND equal IDs deliberately exercise session ownership,
+      // not just cursor invalidation because another list is longer.
+      const eventsBySession=Object.fromEntries(sessions.map(({id:sessionId})=>[sessionId,
+        [1,2,3].map(n=>({id:'same-event-'+n,sessionId,timestamp:now+n,type:'thought',
+          label:'Recorded fixture '+n,detail:sessionId+' recorded frame '+n}))]));
+      save('manus-transcript-store',{messagesBySession:{},eventsBySession,summariesBySession:{}});
+    });
+    await page.goto(app);
+    const timeline=page.getByRole('region',{name:'Run timeline',exact:true});
+    const frame=timeline.getByRole('region',{name:'Replay frame',exact:true});
+    const button=(name:string)=>timeline.getByRole('button',{name,exact:true});
+    const press=async(name:string)=>{
+      const control=button(name);
+      await expect(control).toBeVisible();await expect(control).toBeEnabled();
+      // Keyboard activation of the actual focusable control works with the
+      // deterministic paused page clock; no simulated state changes.
+      await control.press('Enter');
+    };
+    const assertFrame=async(owner:string,n:number)=>{
+      await expect(frame).toContainText(owner+' recorded frame '+n);
+      await expect(timeline.getByText(n+'/3',{exact:true})).toBeVisible();
+      if(n<3)await expect(timeline.getByText(owner+' recorded frame '+(n+1),{exact:true})).toHaveCount(0);
+    };
+    const assertLive=async(owner:string)=>{
+      await expect(frame).toHaveCount(0);
+      await expect(timeline.getByText('3 events',{exact:true})).toBeVisible();
+      for(const n of [1,2,3])await expect(timeline.getByText(owner+' recorded frame '+n,{exact:true})).toBeVisible();
+    };
+    const persisted=()=>page.evaluate(()=>({
+      transcript:localStorage.getItem('manus-transcript-store'),
+      tasks:localStorage.getItem('manus-task-queue-store'),
+    }));
+    const selectSession=async(id:string)=>{
+      const title=page.locator('[data-session-id="'+id+'"]').getByText('Timeline fixture '+id,{exact:true});
+      await expect(title).toBeVisible();
+      // Observe the sidebar title hit target before sending a real pointer
+      // click. This avoids waiting for animation frames on a paused clock.
+      const point=await title.evaluate(el=>{
+        const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+        const hit=document.elementFromPoint(x,y);
+        if(!hit||!el.contains(hit))throw Error('Session title is not an actual hit target.');
+        return {x,y};
+      });
+      await page.mouse.click(point.x,point.y);
+      await expect(page.locator('.workspace-stage').getByRole('heading',{name:'Timeline fixture '+id,exact:true})).toBeVisible();
+    };
+
+    await assertLive('replay-A');
+    await page.clock.pauseAt(new Date('2026-01-01T00:05:00Z'));
+    const before=await persisted();
+    await press('Step replay');
+    await assertFrame('replay-A',1);
+    await page.clock.runFor(3000);
+    await assertFrame('replay-A',1);
+    await press('Step replay');
+    await assertFrame('replay-A',2);
+    await page.clock.runFor(3000);
+    await assertFrame('replay-A',2);
+
+    await press('Resume replay');
+    await assertFrame('replay-A',2);
+    await press('Pause replay');
+    await assertFrame('replay-A',2);
+    await page.clock.runFor(3000);
+    await assertFrame('replay-A',2);
+    await press('Resume replay');
+    await page.clock.runFor(950);
+    await assertFrame('replay-A',3);
+    await expect(button('Step replay')).toBeDisabled();
+    await expect(button('Replay run')).toBeVisible();
+    await page.clock.runFor(3000);
+    await assertFrame('replay-A',3);
+
+    await press('Reset replay');
+    await assertLive('replay-A');
+    await press('Replay run');
+    await assertFrame('replay-A',1);
+    await page.clock.runFor(950);
+    await assertFrame('replay-A',2);
+    await press('Reset replay');
+    await page.clock.runFor(3000);
+    await assertLive('replay-A');
+
+    await press('Replay run');
+    await assertFrame('replay-A',1);
+    await expect(button('Pause replay')).toBeVisible();
+    await selectSession('replay-B');
+    await assertLive('replay-B');
+    await page.clock.runFor(3000);
+    await assertLive('replay-B');
+    await expect(timeline.getByText('replay-A recorded frame 1',{exact:true})).toHaveCount(0);
+    await selectSession('replay-A');
+    await assertLive('replay-A');
+    expect(await persisted()).toEqual(before);
+    await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('');
+    await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+    expect(blocked).toEqual([]);
+  });
+});

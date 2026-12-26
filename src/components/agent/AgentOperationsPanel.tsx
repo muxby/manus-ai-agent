@@ -18,7 +18,7 @@ import { transcriptText } from '../../lib/sessionTranscriptExport';
 import { composerDrafts, type ComposerDraftScope } from '../../lib/composerDrafts';
 import { captureCurrentTranscript, copyScopedText } from '../../lib/scopedTranscriptActions';
 import { downloadError, DOWNLOAD_REQUESTED, saveTranscript } from '../../lib/saveTranscript';
-import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
+import { useWorkspaceIndexStore, workspaceIndexBodyExcerpt } from '../../store/useWorkspaceIndexStore';
 import { useCostStore } from '../../store/useCostStore';
 import { apiFeeLabel, API_FEE_EXPLANATION, recordTokenBasis, scopedUsageRecords, summarizeUsage, TOKEN_USAGE_EXPLANATION } from '../../lib/recordedUsage';
 import { read_file } from '../../lib/tauri';
@@ -330,7 +330,7 @@ export const AgentOperationsPanel: React.FC<AgentOperationsPanelProps> = ({
                             <span className="shrink-0 text-[10px] text-accent-purple">{result.document.source}</span>
                           </div>
                           <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-text-tertiary">
-                            {result.highlights[0] || result.document.content.slice(0, 180)}
+                            {result.highlights[0] || workspaceIndexBodyExcerpt(result.document.content)}
                           </p>
                         </button>
                       ))}

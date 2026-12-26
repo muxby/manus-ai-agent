@@ -1,6 +1,6 @@
 
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import { Network, Zap, CheckCircle2, ChevronRight, Activity } from 'lucide-react';
 import { useSettingsStore, useCredentialActivityStore } from '../../store/useSettingsStore';
@@ -18,6 +18,8 @@ const cloudChoices = [
   { provider: 'openai', group: 'OpenAI', id: 'gpt-4-turbo', label: 'GPT-4 Turbo' },
   { provider: 'google', group: 'Google', id: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
 ];
+
+type ScanControlFocus={scope:object;request:AbortController;cancel:HTMLButtonElement;find:HTMLButtonElement};
 
 export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints: () => void }> = ({
   searchQuery, onManageEndpoints,
@@ -126,10 +128,44 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   const currentLocalCheck=localCheck?.scope===availabilityScope?localCheck:undefined;
   const availability=currentLocalCheck?.answer;
   const localCheckCancelled=currentLocalCheck?.cancelled===true;
+  const findScanButton=useRef<HTMLButtonElement>(null);
+  const cancelScanButton=useRef<HTMLButtonElement>(null);
+  // A Cancel button belongs to the exact committed pending request, not
+  // merely its endpoint or an asynchronous callback's render closure.
+  const committedScanFocus=useRef<ScanControlFocus|null>(null);
+  const restoreScanFocus=useRef<ScanControlFocus|null>(null);
+  useLayoutEffect(()=>()=>{committedScanFocus.current=null;restoreScanFocus.current=null;},[scanScope]);
+  useLayoutEffect(()=>{
+    if(currentScan?.state==='pending'){
+      const cancel=cancelScanButton.current,find=findScanButton.current;
+      committedScanFocus.current=scanScope.visible&&scanOwner.current(currentScan.request)&&cancel&&find
+        ?{scope:scanScope,request:currentScan.request,cancel,find}:null;
+      return;
+    }
+    committedScanFocus.current=null;
+    const pending=restoreScanFocus.current;
+    restoreScanFocus.current=null;
+    if(!pending||!scanScope.visible||pending.scope!==scanScope||currentScan?.request!==pending.request||
+      !liveEndpointMatches(scanScope.endpoint))return;
+    const focused=document.activeElement;
+    // Removal can leave focus at the document fallback. Never take focus
+    // from another stable control chosen before this commit.
+    if(focused!==pending.cancel&&focused!==document.body&&focused!==document.documentElement)return;
+    const target=findScanButton.current;
+    if(target===pending.find&&target.isConnected&&!target.disabled)target.focus({preventScroll:true});
+  },[currentScan,scanScope,scanOwner]);
+  const rememberScanFocus=(request:AbortController)=>{
+    const committed=committedScanFocus.current;
+    if(!committed||committed.scope!==scanScope||committed.request!==request||!scanOwner.current(request)||
+      !liveEndpointMatches(scanScope.endpoint)||cancelScanButton.current!==committed.cancel||
+      findScanButton.current!==committed.find||document.activeElement!==committed.cancel)return;
+    restoreScanFocus.current=committed;
+  };
 
   useEffect(()=>()=>scanOwner.cancel(),[scanOwner,scanScope]);
   const scanLocalModels=async()=>{
     if(!scanScope.visible||!scanScope.endpoint||!liveEndpointMatches(scanScope.endpoint))return;
+    restoreScanFocus.current=null;
     const request=scanOwner.begin();
     const sameSelectedModel=!!availabilityScope.model&&liveEndpointMatches(scanScope.endpoint,availabilityScope.model);
     // This newer manual catalog request supersedes an older availability
@@ -147,11 +183,17 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
     setScan({scope:scanScope,request,names:[],message:'',state:'pending'});
     try{
       const catalog=await discoverOllamaCatalog(scanScope.endpoint,request.signal);
-      if(scanOwner.current(request)&&liveEndpointMatches(scanScope.endpoint))setScan(previous=>previous?.request===request?{scope:scanScope,request,names:catalog.tags,message:ollamaCatalogMessage(catalog),state:'ready'}:previous);
+      if(scanOwner.current(request)&&liveEndpointMatches(scanScope.endpoint)){
+        rememberScanFocus(request);
+        setScan(previous=>previous?.request===request?{scope:scanScope,request,names:catalog.tags,message:ollamaCatalogMessage(catalog),state:'ready'}:previous);
+      }
       publishSelectedCheck(availabilityFromCatalog(catalog,availabilityScope.model));
     }catch(cause){
-      if(scanOwner.current(request))setScan(previous=>previous?.request===request?{scope:scanScope,request,names:[],state:'failed',
-        message:cause instanceof OllamaCatalogError?cause.message:`Could not reach Ollama at ${scanScope.endpoint}. Check that it is installed and running, then try again.`}:previous);
+      if(scanOwner.current(request)){
+        rememberScanFocus(request);
+        setScan(previous=>previous?.request===request?{scope:scanScope,request,names:[],state:'failed',
+          message:cause instanceof OllamaCatalogError?cause.message:`Could not reach Ollama at ${scanScope.endpoint}. Check that it is installed and running, then try again.`}:previous);
+      }
       publishSelectedCheck(availabilityFromCatalogFailure(scanScope.endpoint,cause));
     }finally{scanOwner.finish(request);}
   };
@@ -162,6 +204,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
     if(currentScan?.state!=='pending'||!scanOwner.current(currentScan.request)
       ||!liveEndpointMatches(scanScope.endpoint))return;
     const request=currentScan.request;
+    rememberScanFocus(request);
     scanOwner.cancel();
     setScan(previous=>previous?.scope===scanScope&&previous.request===request
       ?{scope:scanScope,request,names:[],message:'Scan cancelled. No new model list was verified.',state:'cancelled'}:previous);
@@ -235,12 +278,12 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
         searchQuery={searchQuery}
       >
         <div className="flex min-w-0 w-full flex-col gap-2">
-          <button type="button" onClick={scanLocalModels} disabled={!endpointChoice.ok||isRefreshingLocal}
+          <button type="button" ref={findScanButton} onClick={scanLocalModels} disabled={!endpointChoice.ok||isRefreshingLocal}
             className="flex items-center justify-center gap-2 rounded-lg bg-accent-purple px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-purple/90 disabled:opacity-50">
             <Network size={14} />
             {isRefreshingLocal ? 'Looking for local models…' : 'Find Ollama models'}
           </button>
-          {isRefreshingLocal&&<button type="button" onClick={cancelLocalScan}
+          {isRefreshingLocal&&<button type="button" ref={cancelScanButton} onClick={cancelLocalScan}
             className="rounded-lg border border-border-subtle px-3 py-2 text-xs font-semibold text-text-secondary hover:bg-bg-tertiary">Cancel scan</button>}
           <span className="break-all text-xs text-text-tertiary">Access point: {displayedLocalAddress}</span>
           {endpointChoice.ok===false&&<p role="status" className="text-xs text-red-400">{endpointChoice.message}</p>}

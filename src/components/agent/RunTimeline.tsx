@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, CircleDot, Hammer, Lightbulb, Pause, Play, Radio, RotateCcw, SkipForward } from 'lucide-react';
 import type { TranscriptEvent } from '../../store/useTranscriptStore';
+import {liveReplay,reconcileReplay,replayAction,replayIndex,replayTick,type ReplayAction,type TimelineReplay} from './timelineReplay';
 
 interface RunTimelineProps {
   events: TranscriptEvent[];
@@ -17,60 +18,40 @@ function getEventIcon(event: TranscriptEvent) {
 }
 
 export const RunTimeline: React.FC<RunTimelineProps> = ({ events, summary }) => {
-  const [isReplaying, setIsReplaying] = useState(false);
-  const [replayIndex, setReplayIndex] = useState(0);
-  const replayEvents = useMemo(
-    () => isReplaying ? events.slice(0, replayIndex + 1) : events,
-    [events, isReplaying, replayIndex]
-  );
-  const visibleEvents = replayEvents.slice(-8).reverse();
-  const currentReplayEvent = isReplaying ? events[replayIndex] : undefined;
+  const [replay,setReplay]=useState<TimelineReplay>(liveReplay);
+  const current=reconcileReplay(replay,events);
+  const index=replayIndex(current,events);
+  const playing=current.mode==='playing';
+  const replaying=index>=0;
+  const atEnd=replaying&&index===events.length-1;
+  const visibleEvents=(replaying?events.slice(0,index+1):events).slice(-8).reverse();
+  const currentReplayEvent=replaying?events[index]:undefined;
+  const latestEvents=useRef(events);
 
-  useEffect(() => {
-    if (events.length === 0) {
-      setIsReplaying(false);
-      setReplayIndex(0);
-      return;
-    }
+  useLayoutEffect(()=>{
+    latestEvents.current=events;
+    // Retire a removed/replaced/ambiguous frame rather than interpreting the old
+    // array index as a different event. No stored transcript is changed.
+    if(current!==replay)setReplay(previous=>previous===replay?current:previous);
+  },[events,replay,current]);
 
-    setReplayIndex((index) => Math.min(index, events.length - 1));
-  }, [events.length]);
+  useLayoutEffect(()=>{
+    if(current!==replay||replay.mode!=='playing')return;
+    let owned=true;
+    const timer=window.setTimeout(()=>{
+      if(owned)setReplay(previous=>replayTick(previous,replay,latestEvents.current));
+    },950);
+    return ()=>{
+      owned=false;
+      window.clearTimeout(timer);
+    };
+  },[replay,current]);
 
-  useEffect(() => {
-    if (!isReplaying || events.length === 0) return;
-
-    const timer = window.setInterval(() => {
-      setReplayIndex((index) => {
-        if (index >= events.length - 1) {
-          setIsReplaying(false);
-          return index;
-        }
-        return index + 1;
-      });
-    }, 950);
-
-    return () => window.clearInterval(timer);
-  }, [events.length, isReplaying]);
-
-  const startReplay = () => {
-    if (events.length === 0) return;
-    setReplayIndex(0);
-    setIsReplaying(true);
-  };
-
-  const stepReplay = () => {
-    if (events.length === 0) return;
-    setIsReplaying(true);
-    setReplayIndex((index) => Math.min(events.length - 1, index + 1));
-  };
-
-  const resetReplay = () => {
-    setIsReplaying(false);
-    setReplayIndex(0);
-  };
+  const act=(action:ReplayAction)=>setReplay(previous=>replayAction(previous,latestEvents.current,action));
+  const toggleLabel=playing?'Pause replay':replaying&&!atEnd?'Resume replay':'Replay run';
 
   return (
-    <section className="border-b border-border-subtle bg-bg-secondary/30 px-6 py-3">
+    <section role="region" aria-label="Run timeline" className="border-b border-border-subtle bg-bg-secondary/30 px-6 py-3">
       <div className="mx-auto max-w-4xl rounded-lg border border-border-subtle bg-bg-primary/50 p-3">
         <div className="mb-3 flex items-center justify-between gap-3">
           <div>
@@ -81,31 +62,34 @@ export const RunTimeline: React.FC<RunTimelineProps> = ({ events, summary }) => 
           </div>
           <div className="flex items-center gap-1.5">
             <span className="rounded-full border border-border-subtle bg-bg-tertiary px-2 py-1 text-[10px] font-mono text-text-tertiary">
-              {isReplaying ? `${replayIndex + 1}/${events.length}` : `${events.length} events`}
+              {replaying ? `${index + 1}/${events.length}` : `${events.length} events`}
             </span>
             <button
-              onClick={isReplaying ? () => setIsReplaying(false) : startReplay}
+              onClick={()=>act('toggle')}
               disabled={events.length === 0}
               className="rounded-lg border border-border-subtle bg-bg-secondary px-2 py-1 text-text-tertiary hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
-              title={isReplaying ? 'Pause replay' : 'Replay run'}
+              title={toggleLabel}
+              aria-label={toggleLabel}
               type="button"
             >
-              {isReplaying ? <Pause size={13} /> : <Play size={13} />}
+              {playing ? <Pause size={13} /> : <Play size={13} />}
             </button>
             <button
-              onClick={stepReplay}
-              disabled={events.length === 0}
+              onClick={()=>act('step')}
+              disabled={events.length === 0||atEnd}
               className="rounded-lg border border-border-subtle bg-bg-secondary px-2 py-1 text-text-tertiary hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
               title="Step replay"
+              aria-label="Step replay"
               type="button"
             >
               <SkipForward size={13} />
             </button>
             <button
-              onClick={resetReplay}
+              onClick={()=>act('reset')}
               disabled={events.length === 0}
               className="rounded-lg border border-border-subtle bg-bg-secondary px-2 py-1 text-text-tertiary hover:text-text-secondary disabled:cursor-not-allowed disabled:opacity-40"
               title="Reset replay"
+              aria-label="Reset replay"
               type="button"
             >
               <RotateCcw size={13} />
@@ -114,7 +98,7 @@ export const RunTimeline: React.FC<RunTimelineProps> = ({ events, summary }) => 
         </div>
 
         {currentReplayEvent && (
-          <div className="mb-3 rounded-lg border border-accent-purple/20 bg-accent-purple/10 p-2">
+          <div role="region" aria-label="Replay frame" className="mb-3 rounded-lg border border-accent-purple/20 bg-accent-purple/10 p-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-accent-purple">Replay Frame</div>
             <div className="mt-1 text-xs font-semibold text-text-secondary">{currentReplayEvent.label}</div>
             <p className="mt-1 line-clamp-3 text-[11px] leading-4 text-text-tertiary">{currentReplayEvent.detail}</p>

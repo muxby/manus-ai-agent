@@ -58,19 +58,61 @@ function tokenize(text: string): string[] {
   return text.toLowerCase().split(/[^a-z0-9_./-]+/).filter(Boolean);
 }
 
+// Snippets are from the original body, not positions in a concatenated or
+// lowercased index. Avoid clipping a valid UTF-16 surrogate pair at either
+// boundary; the stored source text itself is never changed.
+function bodySlice(content:string,start:number,end:number):string {
+  const high=(unit:number)=>unit>=0xd800&&unit<=0xdbff;
+  const low=(unit:number)=>unit>=0xdc00&&unit<=0xdfff;
+  let left=Math.max(0,start),right=Math.min(content.length,end);
+  if(left>0&&low(content.charCodeAt(left))&&high(content.charCodeAt(left-1)))left++;
+  if(right<content.length&&high(content.charCodeAt(right-1))&&low(content.charCodeAt(right)))right--;
+  return content.slice(left,right);
+}
+export function workspaceIndexBodyExcerpt(content:string):string {
+  return bodySlice(content,0,180);
+}
+
+function matchedBodyExcerpt(content:string,folded:string,term:string):string|undefined {
+  const matchStart=folded.indexOf(term);
+  if(matchStart<0)return;
+  const matchEnd=matchStart+term.length;
+  let sourceOffset=0,foldedOffset=0;
+  let sourceStart:number|undefined,sourceEnd:number|undefined;
+  for(const character of content){
+    const lowered=character.toLowerCase();
+    // Lowercasing can expand one source character (for example İ), and
+    // contextual casing need not equal independently lowercased characters.
+    // If the exact sequence cannot be mapped, omit the highlight and let
+    // the UI display its ordinary first-body excerpt instead of guessing.
+    if(!lowered.length||!folded.startsWith(lowered,foldedOffset))return;
+    const nextFolded=foldedOffset+lowered.length;
+    if(sourceStart===undefined&&matchStart>=foldedOffset&&matchStart<nextFolded)sourceStart=sourceOffset;
+    if(sourceEnd===undefined&&matchEnd>foldedOffset&&matchEnd<=nextFolded)sourceEnd=sourceOffset+character.length;
+    sourceOffset+=character.length;
+    foldedOffset=nextFolded;
+  }
+  if(foldedOffset!==folded.length||sourceStart===undefined||sourceEnd===undefined)return;
+  return bodySlice(content,sourceStart-60,sourceEnd+120).replace(/\s+/g,' ').trim();
+}
+
 function scoreDocument(query: string, document: WorkspaceIndexDocument): WorkspaceSearchResult | null {
   const terms = tokenize(query);
   if (terms.length === 0) return null;
   const haystack = `${document.title}\n${document.path || ''}\n${document.content}`.toLowerCase();
   let score = 0;
   const highlights: string[] = [];
+  let foldedBody:string|undefined;
 
   for (const term of terms) {
     const count = haystack.split(term).length - 1;
     if (count > 0) {
       score += count * (document.title.toLowerCase().includes(term) ? 3 : 1);
-      const index = haystack.indexOf(term);
-      highlights.push(document.content.slice(Math.max(0, index - 60), index + term.length + 120).replace(/\s+/g, ' ').trim());
+      if(highlights.length<3){
+        foldedBody??=document.content.toLowerCase();
+        const excerpt=matchedBodyExcerpt(document.content,foldedBody,term);
+        if(excerpt!==undefined)highlights.push(excerpt);
+      }
     }
   }
 

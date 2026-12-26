@@ -10,7 +10,8 @@ import {
   saveLocalMcpInventory, validateLocalMcpMetadata, type SavedServer, type LocalMcpInventory,
 } from '../../lib/localMcpInventory';
 const filterItems = [{id:'mcp', text:'MCP Servers local endpoints Model Context Protocol tools configuration connect test discovery'}];
-type Outcome = { endpoint: string; result?: MCPDiscovery; error?: string };
+type Outcome = { endpoint: string; result?: MCPDiscovery; error?: string; cancelled?: true };
+type DiscoveryAttempt = Readonly<{ endpoint: string; controller: AbortController }>;
 const inputClass = 'rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-purple/40';
 const actionClass = 'inline-flex items-center justify-center rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-1.5 text-xs font-semibold text-text-secondary hover:text-text-primary disabled:opacity-40';
 
@@ -49,13 +50,13 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
   const [formError, setFormError] = useState('');
   const [manual,setManual]=useState<{manifest:ManualManifest; signal:AbortSignal}>();
   const manualLease=useRef<AbortController|null>(null);
-  const [running, setRunning] = useState<string>();
+  const [running, setRunning] = useState<DiscoveryAttempt>();
   const [results, setResults] = useState<Map<string,Outcome>>(() => new Map());
-  const pending = useRef<AbortController | null>(null);
+  const pending = useRef<DiscoveryAttempt | null>(null);
   const visible = useSettingsFilter(filterItems, searchQuery).size > 0;
   useLayoutEffect(() => {
     if (!visible) {
-      pending.current?.abort();
+      pending.current?.controller.abort();
       pending.current = null;
       setRunning(undefined);
       setManual(undefined);
@@ -70,13 +71,13 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     window.addEventListener('storage',invalidate);
     return () => {
       window.removeEventListener('storage',invalidate);
-      pending.current?.abort();pending.current=null;
+      pending.current?.controller.abort();pending.current=null;
       manualLease.current?.abort();manualLease.current=null;
     };
   }, [visible]);
 
   function resetDiscoveryForStorageChange() {
-    pending.current?.abort();pending.current=null;
+    pending.current?.controller.abort();pending.current=null;
     manualLease.current?.abort();manualLease.current=null;
     setManual(undefined);setRunning(undefined);setResults(new Map());
   }
@@ -138,32 +139,37 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     setFormError('');
     selectManual();
     const controller = new AbortController();
-    pending.current = controller;
-    setRunning(address);
+    const attempt = { endpoint: address, controller };
+    pending.current = attempt;
+    setRunning(attempt);
     setResults(old => {const next=new Map(old);next.delete(address);return next;});
     try {
       const result = await discoverLocalMCP(address, controller.signal,
         ()=>discoveryInventoryCurrent(observed,address));
-      if (!controller.signal.aborted && pending.current===controller && discoveryInventoryCurrent(observed,address,true)) {
+      if (!controller.signal.aborted && pending.current===attempt && discoveryInventoryCurrent(observed,address,true)) {
         setResults(old => new Map(old).set(address,{endpoint:address,result}));
       }
     } catch (error) {
-      if (!controller.signal.aborted && pending.current===controller && discoveryInventoryCurrent(observed,address,true)) {
+      if (!controller.signal.aborted && pending.current===attempt && discoveryInventoryCurrent(observed,address,true)) {
         setResults(old => new Map(old).set(address,{endpoint:address,error:
           error instanceof Error && error.name !== 'TimeoutError' && error.name !== 'TypeError'
             ? error.message : 'The local MCP discovery failed or timed out.'}));
       }
     } finally {
-      if (pending.current === controller) {
+      if (pending.current === attempt) {
         pending.current = null;
         setRunning(undefined);
       }
     }
   }
-  function cancel() {
-    pending.current?.abort();
+  function cancel(attempt: DiscoveryAttempt) {
+    if (pending.current !== attempt) return;
+    // Only the exact action shown in this row can cancel its current lease.
+    // Retire it before abort so a late completion cannot replace this status.
     pending.current = null;
-    setRunning(undefined);
+    setRunning(current => current === attempt ? undefined : current);
+    setResults(old => new Map(old).set(attempt.endpoint, {endpoint:attempt.endpoint,cancelled:true}));
+    attempt.controller.abort();
   }
 
   return (
@@ -190,12 +196,12 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
                   <button type="button" className={actionClass} disabled={!!running || !supported} onClick={() => void discover(server.endpoint)} aria-label={`Test and discover ${server.name}`}>
                     Test &amp; discover
                   </button>
-                  {running === server.endpoint && <button type="button" className={actionClass} onClick={cancel}>Cancel discovery</button>}
-                  <button type="button" className={actionClass} disabled={running === server.endpoint} onClick={() => remove(server.endpoint)} aria-label={`Remove ${server.name}`}><Trash2 size={14} /></button>
+                  {running?.endpoint === server.endpoint && <button type="button" className={actionClass} onClick={()=>cancel(running)}>Cancel discovery</button>}
+                  <button type="button" className={actionClass} disabled={running?.endpoint === server.endpoint} onClick={() => remove(server.endpoint)} aria-label={`Remove ${server.name}`}><Trash2 size={14} /></button>
                 </div>
               </div>
               <p role="status" className={`text-xs ${outcome?.error ? 'text-red-400' : report ? 'text-accent-teal' : 'text-text-tertiary'}`}>
-                {!supported ? 'Saved legacy endpoint. Remove it and add an exact loopback IP, port and path before discovery.' : running === server.endpoint ? 'Checking local endpoint…' : outcome?.error || (report
+                {!supported ? 'Saved legacy endpoint. Remove it and add an exact loopback IP, port and path before discovery.' : running?.endpoint === server.endpoint ? 'Checking local endpoint…' : outcome?.cancelled ? 'Discovery cancelled locally. No current report. Test again to check the endpoint.' : outcome?.error || (report
                   ? (report.advertisesTools ? `Discovery succeeded: ${report.tools.length} tool(s) shown.` : 'Discovery succeeded: server does not advertise tools.')
                   : 'Not checked in this view.')}
               </p>

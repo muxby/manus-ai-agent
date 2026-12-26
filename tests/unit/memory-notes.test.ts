@@ -60,3 +60,64 @@ describe('manual local notes',()=>{
     expect(store.getState().documents).toEqual([note]);
   });
 });
+
+
+describe('local index body-only search excerpts',()=>{
+  it('locates early and late body matches despite long titles and stored paths without changing the index',async()=>{
+    const early='EARLYCANARY '+ 'x'.repeat(220);
+    const late='z'.repeat(220)+' LATECANARY '+ 'q'.repeat(220);
+    const {store,storage}=await setup([
+      {id:'memory:early',source:'memory',title:'A'.repeat(100),content:early,updatedAt:1},
+      {id:'file:late',source:'file',title:'B'.repeat(110),path:'folder/'.repeat(25)+'file.txt',content:late,updatedAt:2},
+    ]);
+    const before=storage.get(key);
+    const first=store.getState().search('earlycanary');
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({document:{id:'memory:early'},score:1,highlights:[early.slice(0,'EARLYCANARY'.length+120).trim()]});
+    const second=store.getState().search('latecanary');
+    const at=late.indexOf('LATECANARY');
+    expect(second).toHaveLength(1);
+    expect(second[0]).toMatchObject({document:{id:'file:late'},score:1,
+      highlights:[late.slice(at-60,at+'LATECANARY'.length+120).trim()]});
+    expect(storage.get(key)).toBe(before);
+  });
+
+  it('maps Unicode case expansion to the original match and never cuts a surrogate pair at excerpt boundaries',async()=>{
+    // Left and right context cuts would each land halfway through a valid
+    // surrogate pair. The long dotted-I prefix also expands on lowercasing.
+    const term='UNICODECANARY';
+    const body='İ'.repeat(80)+'🍎'+'x'.repeat(59)+term+'y'.repeat(119)+'🍎end';
+    const {store,storage}=await setup();
+    const id=store.getState().saveMemoryNote('Synthetic Unicode note',body);
+    const before=storage.get(key);
+    expect(store.getState().search(term.toLowerCase())).toMatchObject([
+      {document:{id},score:1,highlights:['x'.repeat(59)+term+'y'.repeat(119)]},
+    ]);
+    const {workspaceIndexBodyExcerpt}=await import('../../src/store/useWorkspaceIndexStore');
+    expect(workspaceIndexBodyExcerpt('p'.repeat(179)+'🍎end')).toBe('p'.repeat(179));
+    expect(storage.get(key)).toBe(before);
+  });
+
+  it('keeps title/path ranking and uses the ordinary body excerpt for metadata-only or unmappable contextual casing',async()=>{
+    const {store,storage}=await setup([
+      {id:'memory:title',source:'memory',title:'METAONLY',content:'p'.repeat(179)+'🍎end',updatedAt:1},
+      {id:'file:path',source:'file',title:'Document',path:'folder/METAONLY.txt',content:'Other body text',updatedAt:1},
+      {id:'memory:body',source:'memory',title:'Body note',content:'METAONLY appears here',updatedAt:1},
+      // Greek final sigma is contextual: the full lowercase string differs
+      // from individually lowercased characters. The score remains a hit.
+      {id:'memory:context',source:'memory',title:'Context',content:'ΟΣ CONTEXTCANARY',updatedAt:1},
+      {id:'memory:mixed',source:'memory',title:'HEADMATCH',content:'z'.repeat(220)+' BODYMATCH rest',updatedAt:1},
+    ]);
+    const before=storage.get(key);
+    const {workspaceIndexBodyExcerpt}=await import('../../src/store/useWorkspaceIndexStore');
+    const results=store.getState().search('metaonly');
+    expect(results.map(r=>[r.document.id,r.score])).toEqual([['memory:title',3],['file:path',1],['memory:body',1]]);
+    expect(results.map(r=>r.highlights)).toEqual([[],[],['METAONLY appears here']]);
+    expect(workspaceIndexBodyExcerpt(results[0].document.content)).toBe('p'.repeat(179));
+    expect(store.getState().search('contextcanary')).toMatchObject([{document:{id:'memory:context'},score:1,highlights:[]}]);
+    expect(workspaceIndexBodyExcerpt('ΟΣ CONTEXTCANARY')).toBe('ΟΣ CONTEXTCANARY');
+    const mixed=store.getState().search('headmatch bodymatch');
+    expect(mixed).toMatchObject([{document:{id:'memory:mixed'},score:4,highlights:['z'.repeat(59)+' BODYMATCH rest']}]);
+    expect(storage.get(key)).toBe(before);
+  });
+});
