@@ -1574,7 +1574,7 @@ ${objective}` +
                  if(input&&acceptsAttachmentPickerResult(input,fileInputRef.current,currentSessionId,useAgentStore.getState().currentSessionId))input.click();
                }}
                className="p-2.5 text-text-tertiary hover:text-text-secondary transition-colors hover:bg-hover-overlay rounded-xl"
-               title="Attach supported UTF-8 text or balanced HTML fragments (4 KiB each). PDF, Word, spreadsheets and images are not supported." aria-label="Attach text file"
+               title="Attach supported UTF-8 text (including Markdown, CSV and JSON) or balanced HTML fragments (4 KiB each). PDF, Word, spreadsheet workbooks and images are not supported." aria-label="Attach text file"
                type="button"
              >
                 <Paperclip size={18} />

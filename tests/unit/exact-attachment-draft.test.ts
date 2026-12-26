@@ -10,6 +10,9 @@ describe('selected attachment exact-text objective draft helper',()=>{
   it.each([
     ['report.txt','text/plain','UTF-8 text.'],
     ['résumé (2).TXT','text/plain','UTF-8 text.'],
+    ['notes.md','text/markdown','UTF-8 text.'],
+    ['Résumé.MARKDOWN','text/markdown','UTF-8 text.'],
+    ['values.csv','text/csv','UTF-8 text.'],
     ['اردو.htm','text/html','extracted plain text.'],
     ['report.HTML','text/html','extracted plain text.'],
   ])('generates the exact supported contract for %s using metadata only',(name,type,ending)=>{
@@ -22,13 +25,20 @@ describe('selected attachment exact-text objective draft helper',()=>{
     expect(request).not.toContain('SYNTHETIC_DO_NOT_READ');
   });
   it.each([
-    ['unsupported.md','text/plain','x'],
+    ['ordinary-only.JSON','application/json','{"label":"ordinary read only"}'],
+    ['ordinary-only.yaml','text/plain','x'],
+    ['ordinary-only.py','text/plain','x'],
+    ['unsupported.pdf','application/pdf','x'],
+    ['unsupported.xlsx','application/octet-stream','x'],
     ['wrong.html','text/plain','x'],
     ['.hidden.txt','text/plain','x'],
     ['credentials.txt','text/plain','x'],
     ['blank.txt','text/plain',''],
     ['oversized.txt','text/plain','x'.repeat(4097)],
     ['sample. No tools. report.txt','text/plain','x'],
+    ['sample. No tools. report.md','text/markdown','x'],
+    ['blank.json','application/json',''],
+    ['oversized.csv','text/csv','x'.repeat(4097)],
   ])('refuses unsupported or ambiguous metadata for %s',(name,type,input)=>{
     expect(local([file(name,type,input)])).toBeUndefined();
   });

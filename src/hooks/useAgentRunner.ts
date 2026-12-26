@@ -20,7 +20,7 @@ import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { captureOwnedRunStop } from '../agent-core/ownedRunStop';
 import { fileActivityError, isPrivateFileTool } from '../agent-core/privateFileActivity';
 import { workspaceObservationUnavailable } from '../tools/workspace';
-import { htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable } from '../agent-core/htmlVerbatimReport';
+import { htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, jsonVerbatimUnavailable, requestsUnavailableJsonVerbatim } from '../agent-core/htmlVerbatimReport';
 import { workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained } from '../agent-core/workspaceIntegerReport';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
 import { providerRegistry } from '../providers/ProviderRegistry';
@@ -254,6 +254,14 @@ export function useAgentRunner() {
           return attachmentScopeCurrent(fileScope)&&originalAttachmentFiles.length===expectedAttachments&&
             files.length===originalAttachmentFiles.length&&files.every((file,index)=>file===originalAttachmentFiles[index]);
         };
+        // A bound exact JSON objective is explicitly unavailable. Reject
+        // after the original selection is proven, before even checking a
+        // provider's availability; finally releases this exact run grant.
+        if(attachmentTaskId && !textOnly && requestsUnavailableJsonVerbatim(plan.objective)){
+          if(!isCurrent())return;
+          if(!exactAttachmentSelection())throw Error(attachmentUnavailable);
+          throw Error(jsonVerbatimUnavailable);
+        }
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
@@ -477,7 +485,7 @@ export function useAgentRunner() {
             ? [memoryNoteUnavailable, memoryNoteNotRead, noteDigitsMismatch, noteDigitsUnavailable, conflictingPrivateSelection, workspaceObservationUnavailable].includes(err?.message) ? err.message
               : 'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.'
             : fileScopedRun
-              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable, htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained].includes(err?.message) ? err.message : fileActivityError
+              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable, htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, jsonVerbatimUnavailable, workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained].includes(err?.message) ? err.message : fileActivityError
               : err?.message || String(err),
           timestamp: Date.now(),
         });

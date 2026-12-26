@@ -19,7 +19,7 @@ import { requestedWorkspaceIntegerPath, matchesWorkspaceIntegerInput, workspaceI
   workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerMismatch, workspaceIntegerAbstained, WORKSPACE_INTEGER_WIRE_LIMIT, type WorkspaceIntegerReport } from './workspaceIntegerReport';
 import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, textVerbatimMessages, checkHtmlVerbatimReport,
   htmlVerbatimUnavailable, htmlVerbatimMismatch, requestedTextVerbatimFile, textVerbatimReport,
-  textVerbatimUnavailable, textVerbatimMismatch, MAX_HTML_VERBATIM_WIRE_BYTES, type HtmlVerbatimReport } from './htmlVerbatimReport';
+  textVerbatimUnavailable, textVerbatimMismatch, requestsUnavailableJsonVerbatim, jsonVerbatimUnavailable, MAX_HTML_VERBATIM_WIRE_BYTES, type HtmlVerbatimReport } from './htmlVerbatimReport';
 import { prepareUtilityInput } from '../tools/utilityInput';
 import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralArgs } from './namedUtility';
 import { pureCallKey } from './pureObservation';
@@ -128,6 +128,9 @@ export class Agent {
       signal: activeSignal,
     };
 
+    // A closed JSON transcription request is not an ordinary read. Until
+    // the exact JSON report is supported, fail before any provider/tool use.
+    if(requestsUnavailableJsonVerbatim(objective))throw Error(jsonVerbatimUnavailable);
     if(!toolContext.attachmentTaskId && requestsAttachmentRead(objective))throw Error(attachmentUnavailable);
     const expectedAttachmentRecipient = toolContext.attachmentTaskId ? attachmentRecipient(toolContext) : undefined;
     if(toolContext.attachmentTaskId && !expectedAttachmentRecipient)throw Error(attachmentLocalRequired);
@@ -414,7 +417,7 @@ export class Agent {
       const inputError = workspaceIntegerInputMismatch ? 'Read only the exact named workspace file, from its beginning. No file was read.'
         : preview && 'error' in preview ? preview.error
         : literalMismatch ? 'The proposed arguments differ from the exact JSON supplied in the user objective. Preserve every supplied field and value. The tool did not run.'
-        : verbatimInputMismatch ? (plainVerbatim?'Use the exact single selected .txt filename supplied by the user. No file was read.':'Use the exact single selected HTML filename supplied by the user. No file was read.') : undefined;
+        : verbatimInputMismatch ? (plainVerbatim?'Use the exact filename of the single selected text attachment supplied by the user. No file was read.':'Use the exact single selected HTML filename supplied by the user. No file was read.') : undefined;
       if (step.kind === 'invalid' || unavailable || inputError || (repairRequiresAction && step.kind !== 'action')) {
         repairRequiresAction ||= unavailable || !!inputError || (step.kind === 'invalid' && step.attemptedAction);
         if (rejectedSteps >= maxProtocolRepairs || iteration + 1 >= maxIterations) {

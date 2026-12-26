@@ -291,7 +291,8 @@ for(const allowTransfer of [true,false])test('HTML fragment attachment requires 
   await page.goto(app);
   const picker=page.getByLabel('Attach text files',{exact:true});
   await picker.setInputFiles({name:'unsupported.pdf',mimeType:'application/pdf',buffer:Buffer.from('synthetic-not-a-real-PDF')});
-  await expect(page.getByText(/PDF, Word, spreadsheets, images.*not supported/)).toBeVisible();
+  await expect(page.getByText(/PDF, Word, spreadsheet workbooks, images.*not supported/)).toBeVisible();
+  await expect(page.getByText(/including Markdown, CSV and JSON/)).toBeVisible();
   await expect(page.getByRole('button',{name:'unsupported.pdf',exact:true})).toHaveCount(0);
   await picker.setInputFiles({name,mimeType:'text/html',buffer:Buffer.from(html)});
   const editor=page.getByPlaceholder('Describe your next objective...');
@@ -388,9 +389,20 @@ for(const succeeds of [true,false])test('explicit HTML verbatim report uses genu
   expect(external).toEqual([]);
 });
 
-for(const outcome of ['allow','deny','wrong-twice'] as const)test('explicit .txt exact report preserves one permission and literal model response: '+outcome,async({page})=>{
-  const endpoint='http://127.0.0.1:11989',name='exact-lines.txt';
-  const expected='  Ref: SYNTHETIC_TEXT_LINES_519\r\nStatus: open. Status: open.\nCafé کراچی e\u0301 🪐 [link](https://fixture.invalid)\t\n';
+const exactBrowserCases=[
+  ...(['allow','deny','wrong-twice'] as const).map(outcome=>({name:'exact-lines.txt',mimeType:'text/plain',outcome,
+    expected:'  Ref: SYNTHETIC_TEXT_LINES_519\r\nStatus: open. Status: open.\nCafé کراچی e\u0301 🪐 [link](https://fixture.invalid)\t\n'})),
+  {name:'exact-markdown.md',mimeType:'text/markdown',outcome:'allow' as const,
+    expected:'  # SYNTHETIC_TEXT_LINES_519\r\n**Bold** [link](https://fixture.invalid) Café e\u0301 🪐\n'},
+  {name:'exact-long.MARKDOWN',mimeType:'text/markdown',outcome:'allow' as const,
+    expected:'SYNTHETIC_TEXT_LINES_519\r\n<em>Literal markup</em> اردو\t\n'},
+  {name:'exact-table.csv',mimeType:'text/csv',outcome:'allow' as const,
+    expected:'SYNTHETIC_TEXT_LINES_519,city\r\n"a,b","Café"\r\n'},
+];
+// These explicit report flows use synthetic file bytes and an intercepted,
+// deterministic provider transport. They do not establish real model quality.
+for(const {name,mimeType,outcome,expected} of exactBrowserCases)test('explicit '+name.slice(name.lastIndexOf('.')).toLowerCase()+' exact report preserves one permission and literal model response: '+outcome,async({page})=>{
+  const endpoint='http://127.0.0.1:11989';
   const wrong='SYNTHETIC_WRONG_PLAIN_39283',requests:Array<{messages:Message[];format?:unknown;options?:Record<string,unknown>}>=[],
     external:string[]=[];
   await page.addInitScript(endpoint=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
@@ -400,12 +412,12 @@ for(const outcome of ['allow','deny','wrong-twice'] as const)test('explicit .txt
   }})),endpoint);
   await page.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url());
-    if(u.origin===origin)return route.continue();
-    if(u.origin!==endpoint){external.push(u.origin);return route.abort();}
+    if(u.origin===origin && ['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(u.pathname))return route.continue();
+    if(u.origin!==endpoint){external.push(req.method()+' '+u.origin+u.pathname);return route.abort();}
     const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
     if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
     if(req.method()==='GET'&&u.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'text-verbatim-fixture'}]}});
-    if(req.method()!=='POST'||u.pathname!=='/api/chat')return route.abort();
+    if(req.method()!=='POST'||u.pathname!=='/api/chat'){external.push(req.method()+' '+u.origin+u.pathname);return route.abort();}
     requests.push(req.postDataJSON());
     const text=requests.length===1?'Action: Attachments.readText\nAction Input: '+JSON.stringify({name}):
       requests.length===2||outcome==='wrong-twice'?JSON.stringify(wrong):JSON.stringify(expected);
@@ -413,12 +425,12 @@ for(const outcome of ['allow','deny','wrong-twice'] as const)test('explicit .txt
       JSON.stringify({done:false,message:{content:text}})+'\n'+JSON.stringify({done:true})+'\n'});
   });
   await page.goto(app);
-  await page.getByLabel('Attach text files',{exact:true}).setInputFiles({name,mimeType:'text/plain',buffer:Buffer.from(expected)});
+  await page.getByLabel('Attach text files',{exact:true}).setInputFiles({name,mimeType,buffer:Buffer.from(expected)});
   const editor=page.getByPlaceholder('Describe your next objective...');
   await editor.fill('Use Attachments.readText on the selected file '+name+'. Reply with only the exact UTF-8 text.');
   await editor.press('Enter');
   const dialog=page.getByRole('dialog',{name:'Permission Required'});
-  await expect(dialog.getByText(/read “exact-lines.txt” and send the text to ollama\/text-verbatim-fixture/)).toBeVisible();
+  await expect(dialog.getByText('read “'+name+'” and send the text to ollama/text-verbatim-fixture')).toBeVisible();
   await expect(dialog.getByLabel('Exact extracted attachment text')).toHaveCount(0);
   expect(requests).toHaveLength(1);expect(JSON.stringify(requests[0])).not.toContain('SYNTHETIC_TEXT_LINES_519');
   if(outcome==='deny'){
@@ -458,4 +470,82 @@ for(const outcome of ['allow','deny','wrong-twice'] as const)test('explicit .txt
   expect(JSON.stringify(requests)).not.toContain(wrong);
   await expect.poll(()=>page.evaluate(()=>JSON.stringify(JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state?.eventsBySession))).not.toContain(wrong);
   expect(external).toEqual([]);
+});
+
+
+for(const mode of ['refuse-exact','ordinary-read'] as const)test('selected JSON: '+mode+' maintains its explicit read boundary',async({page})=>{
+  const endpoint='http://127.0.0.1:11989',name='ordinary-data.JSON';
+  const marker='SYNTHETIC_JSON_READ_5271';
+  const expected=JSON.stringify({marker,city:'Café کراچی',escaped:'line\n"quoted"\t\\path'},null,2).replaceAll('\n','\r\n')+'\r\n';
+  const refused='Exact JSON attachment-text reporting is not available. You can still request an ordinary approved read or summary. No file was read and no verified answer was produced.';
+  const requests:Array<{messages:Message[];format?:unknown}>=[],blocked:string[]=[],providerCalls:string[]=[];
+  await page.addInitScript(({endpoint,name})=>{
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+      onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'json-read-fixture',baseUrl:endpoint,maxTokens:256,temperature:0},
+      providerAccessPoints:{ollama:endpoint},
+    }}));
+    // Observe exactly the app's synthetic selected file byte method, never
+    // intercept or substitute its contents. Browser JS world only.
+    const original=File.prototype.arrayBuffer;
+    const state=window as unknown as {jsonFixtureReads:number};
+    state.jsonFixtureReads=0;
+    File.prototype.arrayBuffer=function(){
+      if(this.name===name)state.jsonFixtureReads++;
+      return original.call(this);
+    };
+  },{endpoint,name});
+  await page.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===origin&&['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(u.pathname))return route.continue();
+    if(u.origin!==endpoint){blocked.push(req.method()+' '+u.origin+u.pathname);return route.abort();}
+    providerCalls.push(req.method()+' '+u.pathname);
+    // Closed exact JSON is unavailable even if the configured service is
+    // offline. Fail on any attempted endpoint request, not merely inference.
+    if(mode==='refuse-exact'){blocked.push('unexpected-json-exact-provider-request');return route.abort();}
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(req.method()==='GET'&&u.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'json-read-fixture'}]}});
+    if(req.method()!=='POST'||u.pathname!=='/api/chat'){blocked.push(req.method()+' '+u.origin+u.pathname);return route.abort();}
+    requests.push(req.postDataJSON());
+    const answer=requests.length===1?'Action: Attachments.readText\nAction Input: '+JSON.stringify({name}):'Final Answer: Ordinary JSON fixture summary.';
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+      JSON.stringify({done:false,message:{content:answer}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  const readCount=()=>page.evaluate(()=>(window as unknown as {jsonFixtureReads:number}).jsonFixtureReads);
+  await page.goto(app);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await page.getByLabel('Attach text files',{exact:true}).setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(expected)});
+  await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Draft exact-text request',exact:true})).toHaveCount(0);
+  expect(await readCount()).toBe(0);
+  await editor.fill(mode==='refuse-exact'
+    ? 'Use Attachments.readText on the selected file '+name+'. Reply with only the exact UTF-8 text.'
+    : 'Use Attachments.readText on the selected file '+name+' to summarize it.');
+  await editor.press('Enter');
+  const dialog=page.getByRole('dialog',{name:'Permission Required'});
+  if(mode==='refuse-exact'){
+    await expect.poll(()=>page.evaluate(refused=>{
+      const t=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+      const messages=Object.values(t?.messagesBySession||{}).flat() as Array<{role:string}>;
+      const events=Object.values(t?.eventsBySession||{}).flat() as Array<{type:string;detail:string}>;
+      return {assistant:messages.some(m=>m.role==='assistant'),refused:events.some(e=>e.type==='error'&&e.detail===refused)};
+    },refused)).toEqual({assistant:false,refused:true});
+    await expect(dialog).toHaveCount(0);
+    expect(providerCalls).toEqual([]);expect(requests).toHaveLength(0);expect(await readCount()).toBe(0);
+  }else{
+    await expect(dialog.getByText('read “'+name+'” and send the text to ollama/json-read-fixture')).toBeVisible();
+    await expect(dialog.getByLabel('Exact extracted attachment text')).toHaveCount(0);
+    expect(requests).toHaveLength(1);expect(JSON.stringify(requests[0])).not.toContain(marker);expect(await readCount()).toBe(0);
+    await dialog.getByRole('button',{name:/^Allow once/}).click();
+    await expect(page.getByText('Ordinary JSON fixture summary.',{exact:true}).first()).toBeVisible();
+    expect(requests).toHaveLength(2);expect(await readCount()).toBe(1);
+    expect(providerCalls).toContain('GET /api/tags');
+    expect(requests[1].format).toBeUndefined();
+    const observations=requests[1].messages.filter(m=>m.role==='user'&&m.content.startsWith('Observation: '));
+    expect(observations).toHaveLength(1);
+    expect(JSON.parse(observations[0].content.slice('Observation: '.length))).toEqual({name,text:expected});
+  }
+  await expect(page.getByLabel('Exact attachment-text report',{exact:true})).toHaveCount(0);
+  expect(blocked).toEqual([]);
 });
