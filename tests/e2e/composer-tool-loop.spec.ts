@@ -87,11 +87,26 @@ for (const consent of ['allow', 'deny', 'repair', 'stop'] as const) {
     if (consent === 'stop') {
       await page.getByRole('dialog', { name: 'Permission Required' }).getByRole('button', { name: /^Stop task/ }).click();
       await expect(page.getByRole('dialog', { name: 'Permission Required' })).toBeHidden();
-      await expect(page.getByText('cancelled', { exact: true })).toBeVisible();
+      // The Task Queue and Coordination graph both truthfully show the
+      // terminal receipt. Require each outcome independently, rather than
+      // accepting a matching label anywhere in the page.
+      const queue = page.getByRole('region',{name:'Run details'}).locator('section').filter({
+        has:page.getByRole('heading',{name:'Task Queue',exact:true}),
+      });
+      await expect(queue).toHaveCount(1);
+      await expect(queue.getByText('cancelled',{exact:true})).toBeVisible();
+      await expect.poll(()=>page.evaluate(()=>{
+        const state=JSON.parse(localStorage.getItem('manus-task-queue-store')!).state;
+        return state.tasks.map((item:{status:string})=>item.status);
+      })).toEqual(['cancelled']);
+      const graph=page.getByRole('region',{name:'Agent coordination'});
+      await expect(graph.locator('[data-coordination-agent="@orchestrator"]').getByText('cancelled',{exact:true})).toBeVisible();
+      await expect(graph.locator('[data-coordination-activity]')).toHaveCount(0);
       expect(messages).toHaveLength(1);
       const session = await page.evaluate(() => JSON.parse(localStorage.getItem('manus-transcript-store')!));
-      const events: Array<{type: string}> = Object.values(session.state.eventsBySession).flat() as Array<{type: string}>;
+      const events=Object.values(session.state.eventsBySession).flat() as Array<{type:string,detail:string}>;
       expect(events.some(event => event.type === 'tool_result' || event.type === 'final_answer')).toBe(false);
+      expect(events.filter(event=>event.type==='error').map(event=>event.detail)).toContain('Agent was aborted by user.');
     } else if (consent === 'deny') {
       await page.getByRole('button', { name: /^Deny/ }).click();
       const diagnostic = 'Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.';
@@ -166,4 +181,165 @@ test('composer runs exact base, UTF-8 Base64 and color conversions after one-tim
   }
   expect(observations).toEqual(cases.map(c=>c.want));
   expect(unexpected).toEqual([]);
+});
+
+
+test('coordination shows actual terminal receipts, preserves completed reviewers and retires cancelled activity', async ({page}) => {
+  const app = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+  const origin = new URL(app).origin;
+  const provider = 'http://127.0.0.1:11981';
+  const sessionId = 'coordination-terminal-fixture';
+  const solo = 'Explain the coordination fixture in a short sentence.';
+  const panel = 'Give two considerations for the coordination fixture.';
+  const next = 'Provide a fresh coordination check.';
+  const soloAnswer = 'A solo fixture completed.';
+  const freshAnswer = 'A fresh solo fixture completed.';
+  const calls: string[] = [];
+  const unexpected: string[] = [];
+  let releaseLate!: () => void;
+  let lateAttempted!: () => void;
+  let releaseNext!: () => void;
+  const lateGate = new Promise<void>(resolve => { releaseLate = resolve; });
+  const lateSettled = new Promise<void>(resolve => { lateAttempted = resolve; });
+  const nextGate = new Promise<void>(resolve => { releaseNext = resolve; });
+  let userStopped = false;
+
+  await page.setViewportSize({width:1720,height:980});
+  await page.addInitScript(({sessionId,baseUrl}) => {
+    const save = (key:string,state:unknown) => localStorage.setItem(key,JSON.stringify({version:0,state}));
+    save('ai-agent-settings',{
+      onboarding_complete:true,shownTips:['tip1','tip2','tip3'],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'fixture',baseUrl,maxTokens:256,temperature:0},
+      providerAccessPoints:{ollama:baseUrl},
+    });
+    save('manus-agent-store',{
+      sessions:[{id:sessionId,title:'Coordination status fixture',status:'idle',timestamp:Date.now()}],
+      currentSessionId:sessionId,
+    });
+  },{sessionId,baseUrl:provider});
+  await page.route('**/*',async route=>{
+    const req=route.request(), url=new URL(req.url());
+    if(url.origin===origin&&['GET','HEAD'].includes(req.method())&&url.pathname!=='/api'&&!url.pathname.startsWith('/api/'))return route.continue();
+    if(url.origin!==provider||!['/api/chat','/api/tags'].includes(url.pathname)) {
+      unexpected.push(req.method()+' '+url.origin+url.pathname);return route.abort();
+    }
+    const cors={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers:cors,status:204});
+    if(req.method()==='GET'&&url.pathname==='/api/tags')return route.fulfill({headers:cors,json:{models:[{name:'fixture'}]}});
+    if(req.method()!=='POST'||url.pathname!=='/api/chat') {
+      unexpected.push(req.method()+' '+url.origin+url.pathname);return route.abort();
+    }
+    const body=req.postDataJSON();
+    expect(body.model).toBe('fixture');
+    const system:string=body.messages[0].content;
+    const last:string=body.messages.at(-1).content;
+    const primary=system.startsWith('Answer the user directly in plain text.');
+    const reviewer=system.startsWith('You are a text-only reviewer.')&&system.includes('Check the draft for mistakes and omissions.');
+    const alternative=system.startsWith('You are a text-only reviewer.')&&system.includes('Consider another approach and the tradeoffs.');
+    let response:string;
+    let late=false;
+    if(primary&&last===solo){calls.push('solo');response=soloAnswer;}
+    else if(primary&&last===panel){calls.push('panel');response='A primary draft from the fixture.';}
+    else if(reviewer&&JSON.parse(last).objective===panel){
+      calls.push('reviewer');expect(JSON.parse(last).draft).toBe('A primary draft from the fixture.');
+      response='The first helper finished its review.';
+    } else if(alternative&&JSON.parse(last).objective===panel){
+      calls.push('alternative');expect(JSON.parse(last).draft).toBe('A primary draft from the fixture.');
+      await lateGate;late=true;response='Late alternative fixture must never become a final answer.';
+    } else if(primary&&last===next){
+      calls.push('fresh');await nextGate;response=freshAnswer;
+    } else {
+      calls.push('unexpected');return route.abort();
+    }
+    try {
+      await route.fulfill({headers:{...cors,'content-type':'application/x-ndjson'},
+        body:JSON.stringify({done:false,message:{role:'assistant',content:response}})+'\n'+JSON.stringify({done:true})+'\n'});
+    } catch(error) {
+      // The exact held fetch may already have been aborted by the user Stop.
+      // Release it anyway; other wire failures must still fail the test.
+      if(!late||!userStopped)throw error;
+    } finally {
+      if(late)lateAttempted();
+    }
+  });
+
+  const queueStatuses=()=>page.evaluate(id=>{
+    const stored=JSON.parse(localStorage.getItem('manus-task-queue-store')!).state;
+    return stored.tasks.filter((task:{sessionId:string})=>task.sessionId===id).map((task:{status:string})=>task.status);
+  },sessionId);
+  const recorded=()=>page.evaluate(id=>{
+    const state=JSON.parse(localStorage.getItem('manus-transcript-store')!).state;
+    return {
+      answers:(state.messagesBySession[id]||[]).filter((item:{role:string})=>item.role==='assistant').map((item:{content:string})=>item.content),
+      events:(state.eventsBySession[id]||[]).map((event:{type:string,detail:string})=>({type:event.type,detail:event.detail})),
+    };
+  },sessionId);
+  try {
+    await page.goto(app);
+    const composer=page.getByPlaceholder('Describe your next objective...');
+    const graph=page.getByRole('region',{name:'Agent coordination'});
+    const root=graph.locator('[data-coordination-agent="@orchestrator"]');
+    const reviewer=graph.locator('[data-coordination-agent="reviewer"]');
+    const alternative=graph.locator('[data-coordination-agent="alternative"]');
+    const activity=graph.locator('[data-coordination-activity]');
+    const submit=async (text:string)=>{ await composer.fill(text);await composer.press('Enter'); };
+    await expect(root.getByText('idle',{exact:true})).toBeVisible();
+
+    await submit('/solo /text '+solo);
+    await expect.poll(queueStatuses).toEqual(['completed']);
+    await expect(root.getByText('completed',{exact:true})).toBeVisible();
+    await expect(activity).toHaveCount(0);
+    await expect(graph.locator('[data-coordination-agent]')).toHaveCount(1);
+    expect(calls).toEqual(['solo']);
+    expect((await recorded()).answers).toEqual([soloAnswer]);
+
+    await submit('/panel /text '+panel);
+    await expect.poll(()=>calls).toEqual(['solo','panel','reviewer','alternative']);
+    await expect(root.getByText('thinking',{exact:true})).toBeVisible();
+    await expect(reviewer.getByText('completed',{exact:true})).toBeVisible();
+    await expect(alternative.getByText('thinking',{exact:true})).toBeVisible();
+    await expect(alternative.locator('[data-coordination-activity="node"]')).toHaveCount(1);
+    await expect(reviewer.locator('[data-coordination-activity]')).toHaveCount(0);
+
+    await page.getByRole('button',{name:'Abort',exact:true}).click();
+    userStopped=true;
+    await expect.poll(queueStatuses).toEqual(['cancelled','completed']);
+    await expect(root.getByText('cancelled',{exact:true})).toBeVisible();
+    await expect(reviewer.getByText('completed',{exact:true})).toBeVisible();
+    await expect(alternative.getByText('cancelled',{exact:true})).toBeVisible();
+    await expect(activity).toHaveCount(0);
+    await expect(graph.locator('animate')).toHaveCount(0);
+    const stopped=await recorded();
+    expect(stopped.answers).toEqual([soloAnswer]);
+    expect(stopped.events.filter(event=>event.type==='final_answer')).toHaveLength(1);
+    expect(stopped.events.filter(event=>event.type==='error').map(event=>event.detail)).toContain('Agent was aborted by user.');
+
+    releaseLate();await lateSettled;
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    expect(calls).toEqual(['solo','panel','reviewer','alternative']);
+    expect(await recorded()).toEqual(stopped);
+    await expect(root.getByText('cancelled',{exact:true})).toBeVisible();
+    await expect(reviewer.getByText('completed',{exact:true})).toBeVisible();
+    await expect(alternative.getByText('cancelled',{exact:true})).toBeVisible();
+    await expect(activity).toHaveCount(0);
+
+    await submit('/solo /text '+next);
+    await expect.poll(()=>calls).toEqual(['solo','panel','reviewer','alternative','fresh']);
+    await expect(root.getByText('thinking',{exact:true})).toBeVisible();
+    await expect(reviewer).toHaveCount(0);
+    await expect(alternative).toHaveCount(0);
+    releaseNext();
+    await expect.poll(queueStatuses).toEqual(['completed','cancelled','completed']);
+    await expect(root.getByText('completed',{exact:true})).toBeVisible();
+    await expect(activity).toHaveCount(0);
+    const finished=await recorded();
+    expect(finished.answers).toEqual([soloAnswer,freshAnswer]);
+    expect(finished.events.filter(event=>event.type==='final_answer')).toHaveLength(2);
+    expect(finished.events.filter(event=>event.type==='tool_call'||event.type==='tool_result')).toHaveLength(0);
+    await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+    expect(calls).toEqual(['solo','panel','reviewer','alternative','fresh']);
+    expect(unexpected).toEqual([]);
+  } finally {
+    releaseLate();releaseNext();
+  }
 });

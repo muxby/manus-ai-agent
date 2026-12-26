@@ -586,9 +586,10 @@ const Editor = () => {
                onEdgesChange={changes => editWhileIdle({ type: 'edges', changes })}
                onConnect={connection => {
                  if (activeRun.current || modalOpen) return;
-                 if (present.edges.length >= MAX_DRAFT_EDGES) { setError('Diagram limit: remove a connection before adding another.'); return; }
+                 const checked = prepareManualConnection(present, connection.source, connection.target, connection.targetHandle, connection.sourceHandle);
+                 if (!checked.connection) { setError(checked.message); return; }
                  setError('');
-                 editWhileIdle({ type: 'connect', connection });
+                 editWhileIdle({ type: 'connect', connection: checked.connection });
                }}
                onDelete={({ nodes, edges }) => editWhileIdle({
                  type: 'delete', nodeIds: nodes.map(node => node.id), edgeIds: edges.map(edge => edge.id),

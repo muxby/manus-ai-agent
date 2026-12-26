@@ -378,6 +378,36 @@ describe('bounded keyboard/button diagram editing', () => {
     expect(state.present.edges.filter(e=>e.target==='join')).toHaveLength(2);
   });
 
+  it('retains inert imported wiring and permits a valid diagram-only Parallel fork without running it', () => {
+    const graph = graphWithJoin();
+    graph.nodes.push(
+      { id: 'parallel', type: 'Parallel', data: { label: 'Parallel' }, position: { x: 650, y: 50 } },
+      { id: 'cycleA', type: 'NormalizeWhitespace', data: { label: 'Old A' }, position: { x: 800, y: 300 } },
+      { id: 'cycleB', type: 'CreateSlug', data: { label: 'Old B' }, position: { x: 800, y: 450 } },
+    );
+    graph.edges.push({ id: 'old-ab', source: 'cycleA', target: 'cycleB' }, { id: 'old-ba', source: 'cycleB', target: 'cycleA' });
+    const imported = parseDraft(serializeDraft(graph))!;
+    let state = createHistory(imported);
+    for (const [source, target] of [['1', 'parallel'], ['parallel', 'normalize'], ['parallel', 'slug']]) {
+      const choice = prepareManualConnection(state.present, source, target, null);
+      if (!choice.connection) throw Error(choice.message);
+      state = workflowReducer(state, { type: 'connect', connection: choice.connection });
+    }
+    const edited = parseDraft(serializeDraft(state.present))!;
+    expect(edited.edges.slice(0, imported.edges.length)).toEqual(imported.edges);
+    expect(edited.edges.slice(imported.edges.length).map(edge => [edge.source, edge.target])).toEqual([
+      ['1', 'parallel'], ['parallel', 'normalize'], ['parallel', 'slug'],
+    ]);
+    expect(validateTextWorkflow(edited)).not.toBeNull();
+    const removal = prepareManualRemoval(state.present, { kind: 'edge', id: 'old-ba' });
+    if (!removal.action) throw Error(removal.message);
+    state = workflowReducer(state, removal.action);
+    expect(state.present.edges.some(edge => edge.id === 'old-ba')).toBe(false);
+    state = workflowReducer(state, { type: 'undo' });
+    expect(state.present.edges.some(edge => edge.id === 'old-ba')).toBe(true);
+    expect(validateTextWorkflow(state.present)).not.toBeNull();
+  });
+
   it('rejects cycles even in a disconnected graph before adding a manual connection', () => {
     const graph = graphWithJoin();
     graph.edges.push({id:'chain',source:'normalize',target:'slug'});

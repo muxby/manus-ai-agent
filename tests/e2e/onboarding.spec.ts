@@ -504,3 +504,52 @@ test('setup discovery retains the exact saved Ollama alias only for an eligible 
   await expect(advance).toBeDisabled();await savedUnchanged();
   expect(requests).toEqual([...Array(3).fill('GET '+first+'/api/tags'),'GET '+second+'/api/tags']);
 });
+
+
+test('setup requires an explicit valid model choice after a malformed saved Ollama tag',async({page})=>{
+  const accessPoint='http://127.0.0.1:12125';
+  const malformed='local:local:qwen2.5:1.5b';
+  const modelConfig={provider:'ollama',model:malformed,baseUrl:accessPoint,maxTokens:1973,temperature:0.42};
+  const requests:string[]=[];
+  await page.route('**/*',route=>{
+    const request=route.request(),address=new URL(request.url()),method=request.method();
+    if(address.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(address.pathname))return route.continue();
+    requests.push(method+' '+address.href);
+    if(method==='GET'&&address.href===accessPoint+'/api/tags')
+      return route.fulfill({json:{models:[{name:selectedModel},{name:'alternative:1b'}]}});
+    return route.abort();
+  });
+  await page.addInitScript(({accessPoint,modelConfig})=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+    onboarding_complete:false,shownTips:[],modelConfig,providerAccessPoints:{ollama:accessPoint},fallbackProviderIds:[]
+  }})),{accessPoint,modelConfig});
+  const preferences=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('ai-agent-settings')!).state);
+  const savedUnchanged=async()=>{
+    const state=await preferences();expect(state.modelConfig).toEqual(modelConfig);
+    expect(state.providerAccessPoints).toEqual({ollama:accessPoint});expect(state.fallbackProviderIds).toEqual([]);
+    expect(state.onboarding_complete).toBe(false);
+  };
+  await page.goto(url);
+  const setup=page.getByRole('region',{name:'Starting setup'});
+  await setup.getByRole('button',{name:'Get Started',exact:true}).click();
+  await expect(setup.getByRole('heading',{name:'Choose Your Model'})).toBeFocused();
+  await expect(setup.getByRole('button',{name:/^Ollama \(Local\)/})).toHaveAttribute('aria-pressed','true');
+  await expect(setup.getByLabel('API Access Point',{exact:true})).toHaveValue(accessPoint);
+  const local=setup.getByRole('combobox',{name:'Choose a local Ollama model'});
+  const advance=setup.getByRole('button',{name:'Continue',exact:true});
+  await expect(local).toHaveCount(0);
+  await expect(setup.getByText(/Saved or retained model:/)).toHaveCount(0);
+  await expect(advance).toBeDisabled();await savedUnchanged();expect(requests).toEqual([]);
+  // The user may explicitly discover and select a valid tag. The old
+  // malformed preference must not be repaired or silently chosen for them.
+  await setup.getByRole('button',{name:'Find Ollama models',exact:true}).click();
+  await expect(setup.getByRole('status').filter({hasText:'Found 2 model tag(s)'})).toBeVisible();
+  await expect(local).toHaveValue('');await expect(advance).toBeDisabled();
+  await savedUnchanged();expect(requests).toEqual(['GET '+accessPoint+'/api/tags']);
+  await local.selectOption(selectedModel);await expect(advance).toBeEnabled();
+  await savedUnchanged();expect(requests).toEqual(['GET '+accessPoint+'/api/tags']);
+  await advance.click();await expect(setup.getByRole('heading',{name:'Permissions',exact:true})).toBeVisible();
+  const state=await preferences();expect(state.modelConfig).toEqual({...modelConfig,model:selectedModel});
+  expect(state.providerAccessPoints).toEqual({ollama:accessPoint});expect(state.fallbackProviderIds).toEqual([]);
+  expect(state.onboarding_complete).toBe(false);
+  expect(requests).toEqual(Array(2).fill('GET '+accessPoint+'/api/tags'));
+});

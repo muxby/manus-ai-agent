@@ -1,5 +1,5 @@
 import { providerRegistry } from '../../providers/ProviderRegistry';
-import { DEFAULT_OLLAMA_ENDPOINT,providerAccessPoint,canonicalOllamaTag } from '../../providers/localOllama';
+import { DEFAULT_OLLAMA_ENDPOINT,providerAccessPoint,canonicalOllamaTag,selectedOllamaTag } from '../../providers/localOllama';
 import { cloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint';
 import { isRuntimeProvider,requireRuntimeProvider } from '../../providers/runtimeProviders';
 
@@ -27,10 +27,9 @@ export function wizardEndpoint(provider:string,value:string,requiresExplicitEndp
   if(requiresExplicitEndpoint&&!value.trim())throw Error('Enter a valid access point or explicitly choose the default before continuing.');
   return providerAccessPoint(value.trim() || defaultWizardAccessPoint(supported),supported);
 }
-function modelName(value:unknown,local=false):string {
+function modelName(value:unknown):string {
   if(typeof value!=='string')return '';
-  const trimmed=value.trim();
-  const name=local?trimmed.replace(/^local:/,'').trim():trimmed;
+  const name=value.trim();
   return name.length && name.length<=256&&!/[\p{Cc}\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff\uD800-\uDFFF]/u.test(name)?name:'';
 }
 
@@ -63,12 +62,16 @@ export function wizardModelDraft(saved:SavedModel,accessPoints:Record<string,unk
     // An inconsistent legacy per-provider endpoint cannot confer a local
     // model selection to the other endpoint. Normally Settings saves both
     // together. Even a consistent saved selection remains unverified.
-    const name=modelName(saved.model,true);
+    // Use the same validation as Settings and runtime. A malformed saved
+    // tag must not become a different preselected tag by stripping twice.
+    const name=selectedOllamaTag(saved.model);
     try {
       const endpoint=wizardEndpoint(selection,baseUrl);
       const savedEndpoint=typeof saved.baseUrl==='string'&&saved.baseUrl.trim()
         ? wizardEndpoint(selection,saved.baseUrl) : endpoint;
-      if(name&&savedEndpoint===endpoint)localChoice={name,endpoint,kind:'saved'};
+      // Preserve the wizard's existing stricter display check (including
+      // line/paragraph separators) without broadening runtime tag rules.
+      if(name&&modelName(name)===name&&savedEndpoint===endpoint)localChoice={name,endpoint,kind:'saved'};
     } catch {/* invalid legacy endpoint: choose a valid one and scan */}
   }
   return {provider:selection,baseUrl,cloudModel,localChoice,...(requiresExplicitEndpoint?{requiresExplicitEndpoint:true as const}:{})};

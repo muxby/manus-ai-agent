@@ -25,30 +25,79 @@ test('draw, undo, redo, save and reopen a local workflow through the real editor
   await expect(undo).toBeDisabled();
   await expect(redo).toBeDisabled();
 
-  // HTML drag from the visible palette, then add a connection between actual handles.
-  await page.getByRole('complementary', { name: 'Step Library' }).getByText('Text input', { exact: true }).dragTo(canvas, { targetPosition: { x: 220, y: 100 } });
-  await expect(nodes).toHaveCount(3);
-  await expect(nodes.filter({ has: page.getByText('Text input', { exact: true }) })).toHaveCount(2);
-  // screenToFlowPosition must put the node at the drop point despite zoom and canvas offsets.
-  const originalDrop = await canvas.boundingBox();
-  const placedNode = await nodes.last().boundingBox();
-  expect(placedNode!.x).toBeCloseTo(originalDrop!.x + 220, 0);
-  expect(placedNode!.y).toBeCloseTo(originalDrop!.y + 100, 0);
-  await page.getByRole('button', { name: /^fit view$/i }).click();
+  // HTML drag from the visible palette at a measured screen position.
   const newNode = page.locator('.react-flow__node[data-id^="node_"]');
-  const sourceHandle = newNode.locator('.source');
-  const targetHandle = nodes.filter({ hasText: 'Word count' }).locator('.target');
-  await expect(sourceHandle).toBeInViewport();
-  await expect(targetHandle).toBeInViewport();
-  // Playwright waits for the fit animation to stabilize before the pointer moves.
-  await sourceHandle.hover();
-  await targetHandle.hover();
-  const a = (await sourceHandle.boundingBox())!;
-  const b = (await targetHandle.boundingBox())!;
-  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 14 });
-  await page.mouse.up();
+  const dropStep = async (label: string) => {
+    await page.getByRole('complementary', { name: 'Step Library' }).getByText(label, { exact: true }).dragTo(canvas, { targetPosition: { x: 220, y: 100 } });
+    await expect(nodes).toHaveCount(3);
+    await expect(newNode.getByText(label, { exact: true })).toBeVisible();
+    // screenToFlowPosition must put the node at the drop point despite zoom and canvas offsets.
+    const originalDrop = await canvas.boundingBox();
+    const placedNode = await nodes.last().boundingBox();
+    expect(placedNode!.x).toBeCloseTo(originalDrop!.x + 220, 0);
+    expect(placedNode!.y).toBeCloseTo(originalDrop!.y + 100, 0);
+    await page.getByRole('button', { name: /^fit view$/i }).click();
+  };
+  const draw = async (sourceHandle: import('@playwright/test').Locator, targetHandle: import('@playwright/test').Locator) => {
+    await expect(sourceHandle).toBeInViewport();
+    await expect(targetHandle).toBeInViewport();
+    // Keep the original Playwright actionability checks, then verify exact
+    // unobstructed DOM hits at stable centers rather than XYFlow snapping.
+    await sourceHandle.hover();
+    await targetHandle.hover();
+    const source = (await sourceHandle.elementHandle())!;
+    const target = (await targetHandle.elementHandle())!;
+    const stableCenters = () => page.evaluate(async ({source,target}) => {
+      const center = (element: Element) => {
+        const box = element.getBoundingClientRect();
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        return {x,y,hit:element.isConnected && document.elementFromPoint(x,y)===element};
+      };
+      const a=center(source), b=center(target);
+      await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+      const nextA=center(source), nextB=center(target);
+      if (!a.hit || !b.hit || !nextA.hit || !nextB.hit ||
+          a.x!==nextA.x || a.y!==nextA.y || b.x!==nextB.x || b.y!==nextB.y) return null;
+      return {sx:nextA.x,sy:nextA.y,tx:nextB.x,ty:nextB.y};
+    },{source,target});
+    await expect.poll(stableCenters).not.toBeNull();
+    const points=await stableCenters();
+    if (!points) throw Error('Expected both exact workflow handles under the pointer');
+    await page.mouse.move(points.sx,points.sy);
+    await page.mouse.down();
+    await page.mouse.move(points.tx,points.ty,{steps:14});
+    await page.mouse.up();
+  };
+
+  // Preserve the original attempted wire: a second Text input leading to
+  // the already occupied Word count input. It is invalid under the same
+  // existing rules as the manual connection form, not a valid diagram edit.
+  await dropStep('Text input');
+  await expect(nodes.filter({ has: page.getByText('Text input', { exact: true }) })).toHaveCount(2);
+  await draw(newNode.locator('.source'),nodes.filter({hasText:'Word count'}).locator('.target'));
+  await expect(page.getByRole('status').filter({hasText:'That input already has a connection.'})).toHaveText('That input already has a connection. Remove it before adding another.');
+  await expect(edges).toHaveCount(1);
+  await expect(undo).toBeEnabled();
+  await expect(redo).toBeDisabled();
+  expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBeNull();
+  // One Undo removes the added node, not a refused wire's phantom edit.
+  await undo.click();
+  await expect(nodes).toHaveCount(2);
+  await expect(edges).toHaveCount(1);
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeEnabled();
+  await redo.click();
+  await expect(nodes).toHaveCount(3);
+  await expect(edges).toHaveCount(1);
+  await undo.click();
+  await expect(nodes).toHaveCount(2);
+  await expect(edges).toHaveCount(1);
+
+  // Draw a legitimate new fork from the original Text input's ordinary
+  // output to a newly added Normalize whitespace step's unoccupied input.
+  await dropStep('Normalize whitespace');
+  await expect(nodes.filter({has:page.getByText('Text input',{exact:true})})).toHaveCount(1);
+  await draw(nodes.filter({hasText:'Text input'}).locator('.source'),newNode.locator('.target'));
   await expect(edges).toHaveCount(2);
   await expect(page.getByText('Unsaved changes')).toBeVisible();
   await undo.click();
@@ -71,7 +120,7 @@ test('draw, undo, redo, save and reopen a local workflow through the real editor
   await expect(edges).toHaveCount(2);
 
   // A movement made of many pointer events is only one history entry.
-  const nodeElement = newNode.getByText('Text input', { exact: true });
+  const nodeElement = newNode.getByText('Normalize whitespace', { exact: true });
   await nodeElement.hover();
   const original = (await nodeElement.boundingBox())!;
   await page.mouse.move(original.x + 15, original.y + 5);
@@ -82,8 +131,16 @@ test('draw, undo, redo, save and reopen a local workflow through the real editor
   await undo.click();
   expect((await nodeElement.boundingBox())!.x).toBeCloseTo(original.x, 0);
 
+  const newId = await newNode.getAttribute('data-id');
+  expect(newId).toMatch(/^node_/);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Saved on this device')).toBeVisible();
+  const saved = await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-workflow-draft')!));
+  expect(saved.edges).toHaveLength(2);
+  expect(saved.edges).toEqual([
+    expect.objectContaining({source:'1',target:'2',sourceHandle:null,targetHandle:null}),
+    expect.objectContaining({source:'1',target:newId,sourceHandle:null,targetHandle:null}),
+  ]);
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await open();
   await expect(nodes).toHaveCount(3);
