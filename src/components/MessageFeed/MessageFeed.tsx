@@ -1,5 +1,5 @@
 
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useLayoutEffect, useRef } from 'react';
 import { MessageItem } from './MessageItem';
 import { useVirtualizer } from '@tanstack/react-virtual';
 
@@ -26,18 +26,42 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
   const virtualizer = useVirtualizer({
     count: messages.length + (isLoading ? 1 : 0),
     getScrollElement: () => parentRef.current,
+    // This is only the first estimate. Each rendered row registers its
+    // actual height below so long Markdown and exact text do not overlap.
     estimateSize: () => 120,
+    getItemKey: index => messages[index] ? 'message:' + messages[index].id : 'loading',
     overscan: 5,
   });
 
-  useEffect(() => {
-    if (shouldAutoScroll.current && parentRef.current) {
-      parentRef.current.scrollTop = parentRef.current.scrollHeight;
-    }
-  }, [messages]);
-
   const virtualItems = virtualizer.getVirtualItems();
   const totalSize = virtualizer.getTotalSize();
+
+  const followTail = useCallback(() => {
+    const el = parentRef.current;
+    if (shouldAutoScroll.current && el && el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+  // Actual row heights can arrive after the message list renders (and can
+  // change on resize). Stay at the tail only while the reader follows it.
+  useLayoutEffect(followTail, [messages, isLoading, totalSize, followTail]);
+  useLayoutEffect(() => {
+    const el = parentRef.current;
+    if (!el || typeof ResizeObserver !== 'function') return;
+    let current = true;
+    let height = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (!current || parentRef.current !== el || !el.isConnected) return;
+      // A height-only viewport resize can leave every row measurement and
+      // virtual range unchanged. Reconcile the actual visible tail anyway.
+      const nextHeight = el.clientHeight;
+      if (height === nextHeight) return;
+      height = nextHeight;
+      followTail();
+    });
+    observer.observe(el);
+    return () => { current = false; observer.disconnect(); };
+  }, [followTail]);
 
   return (
     <div
@@ -49,17 +73,18 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
           el.scrollHeight - el.scrollTop - el.clientHeight < 100;
       }}
     >
-      <div style={{ height: `${totalSize}px` }} className="relative">
+      <div style={{ height: `${totalSize}px` }} className="relative shrink-0">
         {virtualItems.map((virtualItem) => {
           const message = messages[virtualItem.index];
           return (
             <div
               key={virtualItem.key}
               data-index={virtualItem.index}
+              ref={virtualizer.measureElement}
               style={{
                 transform: `translateY(${virtualItem.start}px)`,
               }}
-              className="absolute w-full"
+              className="absolute left-0 top-0 w-full"
             >
               {message ? (
                 <MessageItem message={message} />

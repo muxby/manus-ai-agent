@@ -479,6 +479,80 @@ async function previewNetworkProbe(page: Page) {
   });
   return attempted;
 }
+
+test('natural OCR settlement restores only focus owned by the disappearing Cancel reading control', async ({ page }) => {
+  await holdPreviewOcr(page);
+  const preview = await open(page, { surface: 'window' });
+  const attempted = await previewNetworkProbe(page);
+  await preview.getByRole('button', { name: 'Choose a window' }).click();
+  const frame = preview.getByRole('img', { name: 'Local snapshot of the chosen window' });
+  await expect(frame).toBeVisible();
+  const original = (await frame.elementHandle())!;
+  await frame.click({ position: { x: 40, y: 45 } });
+  const point = preview.getByText(/Frame position: 40, 45/);
+  await expect(point).toBeVisible();
+  const read = preview.getByRole('button', { name: 'Read English text locally' });
+  const cancel = preview.getByRole('button', { name: 'Cancel reading (keep snapshot)' });
+  const discard = preview.getByRole('button', { name: 'Discard snapshot' });
+  const recognized = preview.getByLabel('Recognized window text');
+  const deliver = (text: string) => page.evaluate(value => (window as any).__ownerOcrTest.deliver(value), text);
+  const startRead = async (index: number) => {
+    await read.press('Enter');
+    await expect(cancel).toBeVisible();
+    await expect(recognized).toHaveCount(0);
+    await expect.poll(() => ownerOcrCounts(page)).toEqual([index, index - 1, true, index * 3, (index - 1) * 3, false]);
+  };
+  const focusCancelByKeyboard = async () => {
+    await discard.focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(cancel).toBeFocused();
+  };
+  const verifyStill = async (index: number) => {
+    await expect(cancel).toHaveCount(0);
+    await expect(read).toBeEnabled();
+    await expect(point).toBeVisible();
+    await expect(frame).toBeVisible();
+    expect(await original.evaluate(el => {
+      const canvas = el as HTMLCanvasElement;
+      return [canvas.isConnected, canvas.width, canvas.height];
+    })).toEqual([true, 320, 180]);
+    await expect.poll(() => ownerOcrCounts(page)).toEqual([index, index, true, index * 3, index * 3, true]);
+    expect(await pickerCounts(page)).toEqual([1, 1]);
+  };
+
+  // Merely focus the transient control; never activate it. The genuine
+  // renderer completion removes that control without cancelling the worker.
+  await startRead(1);
+  await focusCancelByKeyboard();
+  await deliver('NATURAL LOCAL OCR RESULT');
+  await expect(recognized).toHaveValue('NATURAL LOCAL OCR RESULT');
+  await expect(preview.getByRole('status')).toHaveText('Text read locally. Nothing was sent to your chat or model.');
+  await verifyStill(1);
+  await expect(read).toBeFocused();
+
+  // Another deliberate read of the same still, with a different focus choice.
+  // Completion must not steal focus from the stable Discard control.
+  await startRead(2);
+  await focusCancelByKeyboard();
+  await page.keyboard.press('Tab');
+  await expect(discard).toBeFocused();
+  await deliver('SECOND LOCAL OCR RESULT');
+  await expect(recognized).toHaveValue('SECOND LOCAL OCR RESULT');
+  await verifyStill(2);
+  await expect(discard).toBeFocused();
+
+  // An empty recognition result also removes the transient control, while
+  // leaving the exact still available for another explicit read.
+  await startRead(3);
+  await focusCancelByKeyboard();
+  await deliver('');
+  await expect(preview.getByRole('status')).toHaveText('No readable English text was found in this snapshot.');
+  await expect(recognized).toHaveCount(0);
+  await verifyStill(3);
+  await expect(read).toBeFocused();
+  expect(attempted).toEqual([]);
+});
+
 async function transitionPreviewOwner(page: Page, mode: 'view' | 'session') {
   return page.evaluate(async ({ mode, a, b, selector }) => {
     const path = '/src/store/useAgentStore.ts';
