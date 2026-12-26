@@ -15,6 +15,7 @@ import { nodeTypes } from './CustomNodes';
 import { WorkflowTransferDialog } from './WorkflowTransferDialog';
 import { WorkflowPresetsDialog } from './WorkflowPresetsDialog';
 import { WorkflowRunPreflight } from './WorkflowRunPreflight';
+import { WorkflowFinalTextResult } from './WorkflowFinalTextResult';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
 import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus, Filter, Eye } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -719,20 +720,16 @@ const Editor = () => {
                        Condition chose {result.condition.selected === 'match' ? 'Match' : 'Otherwise'}; skipped {result.condition.skippedSteps} {subflowNodes.length ? 'expanded' : 'graph'} step{result.condition.skippedSteps === 1 ? '' : 's'}.
                      </p>
                    )}
-                   {result?.status === 'text' && (
-                     <pre aria-label="Final text" className="nowheel max-h-28 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-bg-primary p-2">
-                       {result.output || '(empty text)'}
-                     </pre>
-                   )}
+                   {result?.status === 'text' && <WorkflowFinalTextResult label="Final text" content={result.output} />}
                    {result?.status === 'branches' && (
-                     <div aria-label="Final branch results" className="nowheel max-h-44 overflow-y-auto space-y-2">
+                     <div role="region" aria-label="Final branch results" className="nowheel max-h-44 overflow-y-auto space-y-2">
                        {result.outputs.map(output => (
                          <section key={output.step} className="rounded border border-border-subtle bg-bg-primary p-2">
                            <p className="text-[10px] font-bold">{repeatNodes.length ? 'Graph step' : 'Step'} {output.step}: {output.label}</p>
                            {output.status === 'done' ? (
                              <p className="mt-1">Word count: {output.words}</p>
                            ) : (
-                             <pre className="mt-1 whitespace-pre-wrap break-all">{output.output || '(empty text)'}</pre>
+                             <WorkflowFinalTextResult label={`Final branch text for step ${output.step}`} content={output.output} />
                            )}
                          </section>
                        ))}

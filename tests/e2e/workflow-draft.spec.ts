@@ -286,7 +286,9 @@ test('build and run a workflow using accessible Add and Connect controls without
   await approval.getByRole('button', { name: /^Allow once/ }).click();
   const outputs = page.getByLabel('Final branch results', { exact: true });
   await expect(outputs.locator('section').nth(0)).toHaveText(/Word count: 3/);
-  await expect(outputs.locator('section').nth(1).locator('pre')).toHaveText('one two three');
+  const branchText = outputs.locator('section').nth(1).getByRole('textbox', { name: 'Final branch text for step 2', exact: true });
+  await expect(branchText).toBeVisible();
+  await expect(branchText).toHaveValue('one two three');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.reload();
   await page.getByRole('button', { name: 'Workflows', exact: true }).click();

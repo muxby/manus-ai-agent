@@ -275,6 +275,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const upsertIndexDocument = useWorkspaceIndexStore((state) => state.upsertDocument);
   const noteDocuments = useWorkspaceIndexStore(state => state.documents);
   const availableNotes = noteDocuments.filter(eligibleMemoryNote);
+  // The picker remains restricted by its existing predicate. Only report
+  // how many stored notes were excluded, never their titles or text.
+  const unavailableNoteCount = noteDocuments.filter(note => note?.source === 'memory').length - availableNotes.length;
   const { flags } = useFeatureFlags();
   const draftScope=useSyncExternalStore(composerDrafts.subscribe,composerDrafts.getScope,composerDrafts.getScope);
   const scopedDraft=useSyncExternalStore(composerDrafts.subscribe,
@@ -1500,6 +1503,10 @@ ${objective}` +
                 <span>For an app-verified exact digit field, try: “Look up the exact invoice number locally without model reporting. Reply with only the digits.”</span>}
               {selectedNote && !validNote && <span role="status">The selected note changed. Select it again or remove it.</span>}
             </div>}
+            {unavailableNoteCount > 0 && <p role="status" className="text-xs text-text-tertiary">
+              {unavailableNoteCount} saved memory {unavailableNoteCount === 1 ? 'note is' : 'notes are'} not eligible for task attachment.
+              Edit in Settings → Memory &amp; Storage to meet the attachment format and byte limits.
+            </p>}
             {noteNotice && <p role="status" className="text-xs text-text-tertiary">{noteNotice}</p>}
             {taskNotes.length > 0 && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               <span>Memory notes selected for queued or running tasks:</span>

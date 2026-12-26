@@ -88,6 +88,106 @@ test('local note CRUD survives reload without fake storage, model access or unre
   expect(external).toEqual([]);
 });
 
+test('saved but ineligible notes are disclosed locally without creating a task or changing the picker rules',async({page})=>{
+  // Two retained local notes that the existing attachment predicate excludes,
+  // plus an unrelated index record. All values are synthetic.
+  const legacyTitle='SYNTHETIC-OVERSIZED-NOTE', legacyBody='a'.repeat(4097);
+  const formatTitle='SYNTHETIC-FORMAT-NOTE', formatBody='SYNTHETIC-FORMAT-BODY\u202e';
+  const repairedLegacy='Edited legacy plain text', repairedFormat='Edited format plain text';
+  const records=[
+    {id:'memory:legacy-large',source:'memory',title:legacyTitle,content:legacyBody,updatedAt:1},
+    {id:'memory:format',source:'memory',title:formatTitle,content:formatBody,updatedAt:1},
+    {id:'file:other',source:'file',title:'Unrelated local index',content:'Unrelated index text',updatedAt:1},
+  ];
+  await page.addInitScript(({provider,records})=>{
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'memory-fixture',baseUrl:provider,maxTokens:256,temperature:0},providerAccessPoints:{ollama:provider}}}));
+    localStorage.setItem('manus-workspace-index',JSON.stringify({version:0,state:{documents:records}}));
+  },{provider,records});
+  const providerRequests:string[]=[];
+  const blockedRequests:string[]=[];
+  await page.route('**/*',route=>{
+    const request=route.request(), target=new URL(request.url()), method=request.method();
+    // Only the local fixture page and its static GET/HEAD resources may load.
+    // Record and refuse any provider or other off-origin attempt and any
+    // mutation/API attempt back to the dev server as well.
+    if(target.origin===origin && (method==='GET'||method==='HEAD')
+      && !/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+    if(target.origin===provider)providerRequests.push(method+' '+target.pathname);
+    blockedRequests.push(method+' '+target.origin+target.pathname);
+    return route.abort();
+  });
+  const stored=()=>page.evaluate(()=>{
+    const state=JSON.parse(localStorage.getItem('manus-workspace-index')!).state;
+    return state.documents as Array<{id:string;source:string;title:string;content:string;updatedAt:number}>;
+  });
+  const expectNoTask=async()=>{
+    await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('');
+    await expect(page.getByRole('button',{name:'Send objective',exact:true})).toBeDisabled();
+    await expect(page.getByText('Memory notes selected for queued or running tasks:',{exact:true})).toHaveCount(0);
+    expect(await page.evaluate(()=>{
+      const read=(key:string,field:string)=>JSON.parse(localStorage.getItem(key)||'null')?.state?.[field]??[];
+      return [read('manus-task-queue-store','tasks'),read('manus-approval-store','requests')];
+    })).toEqual([[],[]]);
+    expect(providerRequests).toEqual([]);
+    expect(blockedRequests).toEqual([]);
+  };
+  const ineligible='Saved locally · not eligible for task attachment. Edit the title or text to meet attachment requirements.';
+  const eligible='Eligible for task attachment (selection and approval still required).';
+  await page.goto(url);
+  await expect(page.getByRole('status').filter({hasText:'2 saved memory notes are not eligible for task attachment.'})).toBeVisible();
+  await expect(page.getByLabel('Attach a memory note')).toHaveCount(0);
+  for(const hidden of [legacyTitle,formatTitle,legacyBody,formatBody])
+    await expect(page.getByText(hidden,{exact:true})).toHaveCount(0);
+  await expectNoTask();
+  expect(await stored()).toEqual(records);
+
+  await settings(page);
+  const manager=page.getByRole('group',{name:'Manage manual memory notes'});
+  const legacy=manager.getByRole('article',{name:legacyTitle});
+  const format=manager.getByRole('article',{name:formatTitle});
+  await expect(legacy.getByText(ineligible,{exact:true})).toBeVisible();
+  await expect(format.getByText(ineligible,{exact:true})).toBeVisible();
+  expect(await stored()).toEqual(records);
+  await legacy.getByRole('button',{name:'Edit',exact:true}).click();
+  await manager.getByLabel('Memory text').fill(repairedLegacy);
+  await manager.getByRole('button',{name:'Save changes'}).click();
+  await expect(legacy.getByText(eligible,{exact:true})).toBeVisible();
+  await expect(format.getByText(ineligible,{exact:true})).toBeVisible();
+  const firstEdit=await stored();
+  expect(firstEdit).toHaveLength(records.length);
+  expect(firstEdit.find(note=>note.id===records[0].id)).toMatchObject({...records[0],content:repairedLegacy,updatedAt:expect.any(Number)});
+  expect(firstEdit.filter(note=>note.id!==records[0].id)).toEqual(records.slice(1));
+
+  await page.getByRole('button',{name:'Back to workspace'}).click();
+  await expect(page.getByRole('status').filter({hasText:'1 saved memory note is not eligible for task attachment.'})).toBeVisible();
+  const picker=page.getByLabel('Attach a memory note');
+  await expect(picker).toHaveValue('');
+  expect(await picker.locator('option').allTextContents()).toEqual(['No note selected',legacyTitle]);
+  for(const hidden of [formatTitle,formatBody,repairedLegacy])
+    await expect(page.getByText(hidden,{exact:true})).toHaveCount(0);
+  await expectNoTask();
+  expect(await stored()).toEqual(firstEdit);
+
+  await settings(page);
+  await format.getByRole('button',{name:'Edit',exact:true}).click();
+  await manager.getByLabel('Memory text').fill(repairedFormat);
+  await manager.getByRole('button',{name:'Save changes'}).click();
+  await expect(format.getByText(eligible,{exact:true})).toBeVisible();
+  const secondEdit=await stored();
+  expect(secondEdit).toHaveLength(records.length);
+  expect(secondEdit.find(note=>note.id===records[1].id)).toMatchObject({...records[1],content:repairedFormat,updatedAt:expect.any(Number)});
+  expect(secondEdit.filter(note=>note.id!==records[1].id)).toEqual(firstEdit.filter(note=>note.id!==records[1].id));
+  await page.getByRole('button',{name:'Back to workspace'}).click();
+  await expect(page.getByText(/saved memory notes? (?:is|are) not eligible for task attachment\./)).toHaveCount(0);
+  await expect(picker).toHaveValue('');
+  expect(await picker.locator('option').allTextContents()).toEqual(['No note selected',formatTitle,legacyTitle]);
+  for(const hidden of [repairedLegacy,repairedFormat])
+    await expect(page.getByText(hidden,{exact:true})).toHaveCount(0);
+  await expectNoTask();
+  expect(await stored()).toEqual(secondEdit);
+});
+
 for (const decision of ['allow','deny'] as const) {
   test(`selected memory note reaches only explicit local consent: ${decision}`,async({page})=>{
     const noteTitle='NOTE-TITLE-PRIVATE-02',storedId='memory:stored-private-identity';
