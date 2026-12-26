@@ -16,7 +16,7 @@ import { WorkflowTransferDialog } from './WorkflowTransferDialog';
 import { WorkflowPresetsDialog } from './WorkflowPresetsDialog';
 import { WorkflowRunPreflight } from './WorkflowRunPreflight';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
-import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus, Filter } from 'lucide-react';
+import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus, Filter, Eye } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 
 import {
@@ -52,6 +52,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
     { type: 'NormalizeWhitespace', label: 'Normalize whitespace', icon: AlignLeft, color: 'text-accent-teal' },
     { type: 'TrimNonblankLines', label: 'Trim nonblank lines', icon: ListFilter, color: 'text-accent-teal' },
     { type: 'DeduplicateLines', label: 'Remove duplicate lines', icon: ListChecks, color: 'text-pink-500' },
+    { type: 'ReviewText', label: 'Review text (checkpoint)', icon: Eye, color: 'text-accent-teal' },
     { type: 'FilterLines', label: 'Keep matching lines', icon: Filter, color: 'text-accent-teal' },
     { type: 'CreateSlug', label: 'Create slug', icon: Link2, color: 'text-pink-500' },
     { type: 'JoinText', label: 'Join text', icon: Link2, color: 'text-accent-teal' },
@@ -93,7 +94,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
 const nodeLabels: Record<string, string> = {
   UserMessage: 'Text input', ToolCall: 'Word count', NormalizeWhitespace: 'Normalize whitespace',
   CreateSlug: 'Create slug', JoinText: 'Join text', TrimNonblankLines: 'Trim nonblank lines',
-  DeduplicateLines: 'Remove duplicate lines', FilterLines: 'Keep matching lines', Condition: 'If text contains', Loop: 'Repeat text (fixed count)',
+  DeduplicateLines: 'Remove duplicate lines', ReviewText: 'Review text (checkpoint)', FilterLines: 'Keep matching lines', Condition: 'If text contains', Loop: 'Repeat text (fixed count)',
   Parallel: 'Parallel Form', SubWorkflow: 'Sub-Workflow',
 };
 

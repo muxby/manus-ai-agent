@@ -12,11 +12,11 @@ type Chain = { ok:true; steps:readonly Step[]; operations:number } | Problem;
 export type PresetInsertion = { ok:true; graph:WorkflowGraph; insertedSteps:number; insertedOperations:number } | Problem;
 
 const linearKinds:ReadonlySet<string> = new Set([
-  'NormalizeWhitespace','TrimNonblankLines','DeduplicateLines','FilterLines','CreateSlug','Loop','ToolCall',
+  'NormalizeWhitespace','TrimNonblankLines','DeduplicateLines','ReviewText','FilterLines','CreateSlug','Loop','ToolCall',
 ]);
 const anchors: Readonly<Partial<Record<string,string>>> = {
   UserMessage:'Text input', NormalizeWhitespace:'Normalize whitespace', TrimNonblankLines:'Trim nonblank lines',
-  DeduplicateLines:'Remove duplicate lines', FilterLines:'Keep matching lines', CreateSlug:'Create slug',
+  DeduplicateLines:'Remove duplicate lines', ReviewText:'Review text (checkpoint)', FilterLines:'Keep matching lines', CreateSlug:'Create slug',
   Loop:'Repeat text (fixed count)', JoinText:'Join text',
 };
 const problem=(message:string):Problem=>({ok:false,message});

@@ -17,7 +17,7 @@ import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigi
 import { captureWorkspaceObservationCheck, getWorkspace, workspaceLineRecipient, workspaceObservationUnavailable, workspaceTools } from '../tools/workspace';
 import { requestedWorkspaceIntegerPath, matchesWorkspaceIntegerInput, workspaceIntegerReport, workspaceIntegerMessages, checkWorkspaceIntegerResponse,
   workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerMismatch, workspaceIntegerAbstained, WORKSPACE_INTEGER_WIRE_LIMIT, type WorkspaceIntegerReport } from './workspaceIntegerReport';
-import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, checkHtmlVerbatimReport,
+import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, textVerbatimMessages, checkHtmlVerbatimReport,
   htmlVerbatimUnavailable, htmlVerbatimMismatch, requestedTextVerbatimFile, textVerbatimReport,
   textVerbatimUnavailable, textVerbatimMismatch, MAX_HTML_VERBATIM_WIRE_BYTES, type HtmlVerbatimReport } from './htmlVerbatimReport';
 import { prepareUtilityInput } from '../tools/utilityInput';
@@ -287,7 +287,7 @@ export class Agent {
         const stream = integerReport
           ? this.provider.chat(workspaceIntegerMessages(integerReport),{signal:activeSignal,scalar:'integer'})
           : verbatimReport
-          ? this.provider.chat(htmlVerbatimMessages(verbatimReport),{signal:activeSignal,...(plainVerbatim?{textVerbatim:true as const}:{htmlVerbatim:true as const})})
+          ? this.provider.chat(plainVerbatim?textVerbatimMessages(verbatimReport):htmlVerbatimMessages(verbatimReport),{signal:activeSignal,...(plainVerbatim?{textVerbatim:true as const}:{htmlVerbatim:true as const})})
           : noteReport
           ? this.provider.chat(noteDigitsMessages(noteReport), { signal: activeSignal, noteDigits: true })
           : report

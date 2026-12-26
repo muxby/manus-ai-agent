@@ -338,3 +338,48 @@ test('explicit selected Ollama recheck replaces the old picker and status from o
     expect(calls).toEqual(Array(5).fill('GET '+endpoint+'/api/tags'));
   }finally{release?.();}
 });
+
+test('a saved bare Ollama alias stays enabled only for an eligible equivalent listed tag',async({page})=>{
+  const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',endpoint='http://127.0.0.1:12122';
+  const selected='llama3.2',latest='llama3.2:latest',different='llama3.2:3b',alternative='qwen2.5:1.5b';
+  const calls:string[]=[];
+  let mode:'eligible'|'different'|'remote'='eligible';
+  await page.route('**/*',route=>{
+    const url=new URL(route.request().url()),method=route.request().method();
+    if(url.origin===new URL(app).origin)return route.continue();
+    calls.push(method+' '+url.href);
+    if(url.href!==endpoint+'/api/tags'||method!=='GET')return route.abort();
+    const models=mode==='eligible'?[{name:latest},{name:alternative}]:mode==='different'?[{name:different},{name:alternative}]:
+      [{name:latest,remote_model:'synthetic-remote'},{name:selected},{name:alternative}];
+    return route.fulfill({json:{models}});
+  });
+  await page.addInitScript(({endpoint,selected})=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[],modelConfig:{provider:'ollama',model:selected,baseUrl:endpoint,maxTokens:256,temperature:0},providerAccessPoints:{ollama:endpoint},fallbackProviderIds:[]}})),{endpoint,selected});
+  await page.goto(app);await page.getByRole('button',{name:'Application settings',exact:true}).click();
+  await page.getByRole('button',{name:'AI Models',exact:true}).click();
+  const available=page.getByRole('status').filter({hasText:`Ollama is reachable and lists model tag ${selected}.`});
+  const picker=page.getByRole('combobox',{name:'Choose a local Ollama model'}),primary=page.getByRole('combobox',{name:'Primary reasoning model'});
+  const selectedOption=picker.locator(`option[value="${selected}"]`),primaryOption=primary.locator(`option[value="local:${selected}"]`);
+  const latestOption=picker.locator(`option[value="${latest}"]`),primaryLatest=primary.locator(`option[value="local:${latest}"]`);
+  const confirmSelection=async()=>{
+    await expect(picker).toHaveValue(selected);await expect(primary).toHaveValue(`local:${selected}`);
+    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('ai-agent-settings')!).state.modelConfig)).toMatchObject({provider:'ollama',model:selected,baseUrl:endpoint});
+  };
+  const recheck=page.getByRole('button',{name:'Check again',exact:true});
+  await expect(available).toBeVisible();expect(calls).toHaveLength(1);
+  await page.getByRole('button',{name:'Find Ollama models',exact:true}).click();
+  await expect(latestOption).toHaveCount(1);await expect(primaryLatest).toHaveCount(1);
+  await expect(available).toBeVisible();await expect(selectedOption).toBeEnabled();await expect(primaryOption).toBeEnabled();
+  await confirmSelection();expect(calls).toHaveLength(2);
+  mode='different';await recheck.click();
+  await expect(page.getByRole('status').filter({hasText:`model tag ${selected} is not listed`})).toBeVisible();
+  await expect(selectedOption).toBeDisabled();await expect(primaryOption).toBeDisabled();
+  await expect(picker.locator(`option[value="${different}"]`)).toBeEnabled();await confirmSelection();expect(calls).toHaveLength(3);
+  mode='remote';await recheck.click();
+  await expect(page.getByRole('status').filter({hasText:`model tag ${selected} is explicitly remote/cloud-backed`})).toBeVisible();
+  await expect(selectedOption).toBeDisabled();await expect(primaryOption).toBeDisabled();
+  await expect(latestOption).toHaveCount(0);await expect(primaryLatest).toHaveCount(0);
+  await confirmSelection();expect(calls).toHaveLength(4);
+  mode='eligible';await recheck.click();
+  await expect(available).toBeVisible();await expect(selectedOption).toBeEnabled();await expect(primaryOption).toBeEnabled();
+  await confirmSelection();expect(calls).toEqual(Array(5).fill('GET '+endpoint+'/api/tags'));
+});

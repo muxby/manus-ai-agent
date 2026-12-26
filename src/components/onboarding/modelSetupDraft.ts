@@ -1,5 +1,5 @@
 import { providerRegistry } from '../../providers/ProviderRegistry';
-import { DEFAULT_OLLAMA_ENDPOINT,providerAccessPoint } from '../../providers/localOllama';
+import { DEFAULT_OLLAMA_ENDPOINT,providerAccessPoint,canonicalOllamaTag } from '../../providers/localOllama';
 import { cloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint';
 import { isRuntimeProvider,requireRuntimeProvider } from '../../providers/runtimeProviders';
 
@@ -79,7 +79,12 @@ export function usableLocalModel(choice:WizardLocalChoice|undefined,endpoint:str
 }
 
 export function discoveredSelection(names:readonly string[],endpoint:string,previous?:WizardLocalChoice):WizardLocalChoice|undefined{
-  const name=previous?.endpoint===endpoint&&names.includes(previous.name)?previous.name:names.length===1?names[0]:'';
+  // Discovery has already filtered the eligible catalog. Retain the exact
+  // previous tag spelling only for its own endpoint and equivalent model;
+  // Continue still checks that tag afresh before saving the configuration.
+  const previousName=previous?.endpoint===endpoint?previous.name:undefined;
+  const name=previousName&&names.some(tag=>canonicalOllamaTag(tag)===canonicalOllamaTag(previousName))
+    ?previousName:names.length===1?names[0]:'';
   return name?{name,endpoint,kind:'discovered'}:undefined;
 }
 

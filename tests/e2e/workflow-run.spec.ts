@@ -632,3 +632,41 @@ test('ordinary workflow preflight shows the compiler plan and why Run is unavail
   await expect(readiness).toHaveText('Ready to run locally. Each operation requires approval.');await expect(run).toBeEnabled();
   await expect(summary).toBeVisible();await expect(prompt).toHaveCount(0);expect(posts).toEqual([]);expect(external).toEqual([]);
 });
+
+test('visible Review checkpoint previews exact local text, denies or stops downstream, and passes unchanged only by fresh approval',async({page})=>{
+  const posts:string[]=[];const external:string[]=[];
+  page.on('request',request=>{if(request.method()==='POST')posts.push(request.url());});
+  await page.route('**/*',route=>{if(new URL(route.request().url()).origin===new URL(url).origin)return route.continue();external.push(route.request().url());return route.abort();});
+  await page.goto(url);await page.getByRole('button',{name:/skip setup/i}).click();
+  await page.evaluate(()=>localStorage.setItem('manus-workflow-draft',JSON.stringify({version:1,nodes:[
+    {id:'root',type:'UserMessage',position:{x:100,y:0},data:{label:'Input'}},
+    {id:'review',type:'ReviewText',position:{x:100,y:100},data:{label:'Review'}},
+    {id:'count',type:'ToolCall',position:{x:100,y:220},data:{label:'Count'}},
+  ],edges:[{id:'a',source:'root',target:'review'},{id:'b',source:'review',target:'count'}]})));
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(page.getByText('Review text · Checkpoint',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Add Review text (checkpoint)',exact:true})).toBeVisible();
+  const input=page.getByLabel('Input text',{exact:true}),run=page.getByRole('button',{name:'Run Now',exact:true});
+  const prompt=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const preview=prompt.getByRole('textbox',{name:'Exact workflow review text',exact:true});
+  const text='  REVIEW-CANARY bright\n second line  ';
+  await input.fill(text);await run.click();await expect(prompt).toBeVisible();await expect(preview).toHaveValue(text);
+  expect(await preview.evaluate(el=>(el as HTMLTextAreaElement).readOnly)).toBe(true);
+  await expect(prompt.getByText(/continue with it unchanged only after your approval.*No text is sent to a model/i)).toBeVisible();
+  await expect(prompt.getByText(/Allow once passes this same text.*No text is sent to a model/i)).toBeVisible();
+  await expect(prompt.getByRole('button',{name:/^Allow always|^Allow this session/})).toHaveCount(0);
+  await expect(page.getByText('Word count: 4',{exact:true})).toHaveCount(0);
+  await prompt.getByRole('button',{name:/^Deny/}).click();await expect(prompt).toBeHidden();
+  await expect(page.getByText('Permission denied. Nothing was run.',{exact:true})).toBeVisible();await expect(run).toBeEnabled();
+  await run.click();await expect(preview).toHaveValue(text);
+  await prompt.getByRole('button',{name:/^Stop workflow/}).click();await expect(prompt).toBeHidden();
+  await expect(page.getByText('Workflow cancelled. No final result was returned.',{exact:true})).toBeVisible();await expect(run).toBeEnabled();
+  await run.click();await expect(preview).toHaveValue(text);await prompt.getByRole('button',{name:/^Allow once/}).click();
+  await expect(prompt.getByText('Utility.wordCount',{exact:true})).toBeVisible();await expect(preview).toHaveCount(0);
+  await expect(page.getByText('Word count: 4',{exact:true})).toHaveCount(0);
+  await prompt.getByRole('button',{name:/^Allow once/}).click();await expect(prompt).toBeHidden();
+  await expect(page.getByText('Word count: 4',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Save',exact:true}).click();await expect(page.getByText('Saved on this device',{exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).not.toContain('REVIEW-CANARY');
+  expect(posts).toEqual([]);expect(external).toEqual([]);
+});
