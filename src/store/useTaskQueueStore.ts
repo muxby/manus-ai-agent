@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { attachmentUnavailable, revokeAttachmentFiles } from '../tools/attachments';
 import { composerAttachmentCount } from '../agent-core/composerBrief';
+import { insertQueuedTask } from '../agent-core/queueDispatch';
 import { memoryNoteUnavailable, revokeTaskMemoryNote } from '../tools/memoryNotes';
 
 export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
@@ -118,11 +119,9 @@ export const useTaskQueueStore = create<TaskQueueState>()(
           updatedAt: Date.now(),
           attempts: 0,
         };
-        set((state) => {
-          const replaced = state.tasks.find(item => item.id === id);
-          if (replaced) revokeTaskMemoryNote(replaced.sessionId, id);
-          return { tasks: [task, ...state.tasks.filter(item => item.id !== id)].slice(0, 100) };
-        });
+        // The cap applies to terminal history, never already accepted work.
+        // Refuse before mutating the state or staging/revoking any capability.
+        set((state) => ({ tasks: insertQueuedTask(state.tasks, task) }));
         return id;
       },
       startTask: (id) =>

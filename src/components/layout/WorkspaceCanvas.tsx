@@ -81,7 +81,7 @@ import { composerTextOnly } from '../../agent-core/textOnly';
 import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
 import { showHtmlVerbatimPlainText } from '../../agent-core/htmlVerbatimReport';
 import { useAgentStream } from '../../hooks/useAgentStream';
-import { matchingQueuedTask, nextReadyQueuedTask } from '../../agent-core/queueDispatch';
+import { matchingQueuedTask, nextReadyQueuedTask, queueHasSubmissionRoom, queueCapacityMessage, QueueSubmissionRefusal } from '../../agent-core/queueDispatch';
 import { useSession } from '../../hooks/useDatabase';
 import { visibleSessionTitle } from '../../lib/sessionPresentation';
 import { VoiceInputButton, type VoiceInputHandle } from '../voice/VoiceInputButton';
@@ -312,6 +312,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const selectedNote = noteDraft && noteDraft.owner === currentSessionId ? noteDraft.note : undefined;
   const validNote = selectedNote && isCurrentMemoryNote(selectedNote);
   const [noteNotice, setNoteNotice] = useState('');
+  const [queueRefusal, setQueueRefusal] = useState<{scope: ComposerDraftScope; message: string}>();
   const attachedFiles = attachmentDraft.owner === currentSessionId ? attachmentDraft.files : [];
   const attachmentNotice = attachmentDraft.owner === currentSessionId ? attachmentDraft.notice : '';
   const updateAttachmentSelection = useCallback((selection: File[]) => {
@@ -741,6 +742,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     if(e.currentTarget!==textareaRef.current||!e.currentTarget.isConnected||!composerDrafts.isCurrent(draftScope))return;
     // Preserve the exact live draft owner and explicit system Paste literally.
     if(!setInputValue(e.currentTarget.value))return;
+    setQueueRefusal(undefined);
     e.target.style.height = 'auto';
     e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
   };
@@ -818,6 +820,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      // Do not enqueue a task that necessarily lacks attachment access.
      if (attachmentSubmissionProblem(useSettingsStore.getState().modelConfig.provider,
        attachedFiles.length,!!textOnlyTask,objective))return;
+     // Read the actual queue, not a possibly stale render. The store also
+     // checks the same capacity synchronously during the insertion below.
+     if (!queueHasSubmissionRoom(useTaskQueueStore.getState().tasks)) return;
      if (!memoryNoteDraftMatchesSelection(useAgentStore.getState().currentSessionId, currentSessionId,
        noteDraftRef.current, selectedNote, noteSelectRef.current?.value ?? '')) {
        setNoteNotice('The note selection is not ready. Select the note again or remove it before sending.');
@@ -840,6 +845,28 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      const shouldRunImmediately = runnerReady && streamReady && canStart() && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current
        && !useTaskQueueStore.getState().tasks.some(task => task.status === 'queued');
 
+     // Reserve an accepted queue record before session, draft, transcript,
+     // voice or selected-file/note effects. A refusal leaves them all intact.
+     let taskId: string;
+     try {
+       taskId = enqueueTask({
+         sessionId,
+         title: taskTitle,
+         payload: taskPayload,
+         profileId: activeProfile?.id,
+         attachmentCount,
+         requiresLocalNote: !!noteForRun,
+       });
+     } catch (error) {
+       if (!(error instanceof QueueSubmissionRefusal)) throw error;
+       if (composerDrafts.isCurrent(draftScope)) setQueueRefusal({scope:draftScope,
+         message:error.reason==='capacity'
+           ? 'Your last submission was not queued. Your draft is unchanged; try again when space is available.'
+           : error.message});
+       return;
+     }
+     setQueueRefusal(undefined);
+
      if (!currentSessionId) {
        addSession({
          id: sessionId,
@@ -855,14 +882,6 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        });
      }
 
-     const taskId = enqueueTask({
-       sessionId,
-       title: taskTitle,
-       payload: taskPayload,
-       profileId: activeProfile?.id,
-       attachmentCount,
-       requiresLocalNote: !!noteForRun,
-     });
      if (noteForRun && !stageMemoryNote(sessionId, taskId, noteForRun)) {
        failTask(taskId, memoryNoteUnavailable);
        if (shouldRunImmediately) updateSession(sessionId, {status:'failed',timestamp:Date.now()});
@@ -978,6 +997,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
   const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask, objective);
+  const queueProblem = queueHasSubmissionRoom(tasks) ? undefined : queueCapacityMessage;
+  const submissionProblem = attachmentProblem || queueProblem;
+  const queueNotice = queueProblem || (queueRefusal?.scope === draftScope ? queueRefusal.message : undefined);
   // The helper is an explicit editable draft action, never a file read,
   // task submission, approval, or transfer. Preserve even whitespace drafts.
   const exactDraftRequest = draftScope.owner===currentSessionId && !textOnlyTask
@@ -1570,6 +1592,7 @@ ${objective}` +
           {attachedFiles.length === 0 && attachmentProblem && (
             <p role="status" className="mb-2 shrink-0 text-xs text-amber-300">{attachmentProblem}</p>
           )}
+          {queueNotice && <p role="status" className="mb-2 shrink-0 text-xs text-amber-300">{queueNotice}</p>}
           <div className="flex min-h-[44px] shrink-0 items-end gap-3">
              <button
                id="tip-drag-files"
@@ -1616,12 +1639,12 @@ ${objective}` +
                 />
                 <button
                   onClick={handleSend}
-                  disabled={!objective||!!attachmentProblem}
-                  title={attachmentProblem}
+                  disabled={!objective||!!submissionProblem}
+                  title={submissionProblem}
                   aria-label="Send objective"
                   type="button"
                   className={`p-2.5 rounded-xl transition-all ${
-                    objective && !attachmentProblem
+                    objective && !submissionProblem
                       ? 'bg-accent-purple text-white shadow-lg shadow-accent-purple/20'
                       : 'text-text-tertiary hover:bg-hover-overlay'
                   }`}
@@ -1654,6 +1677,7 @@ ${objective}` +
                   <div className="text-sm font-semibold text-text-primary">Command Brief Preview</div>
                   <div className="text-xs text-text-tertiary">This is the exact structured payload that will be sent to the agent.</div>
                   {attachmentProblem && <div role="status" className="text-xs text-amber-300">{attachmentProblem}</div>}
+                  {queueNotice && <div role="status" className="text-xs text-amber-300">{queueNotice}</div>}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -1686,8 +1710,8 @@ ${objective}` +
                 </button>
                 <button
                   onClick={handleSend}
-                  disabled={!objective||!!attachmentProblem}
-                  title={attachmentProblem}
+                  disabled={!objective||!!submissionProblem}
+                  title={submissionProblem}
                   className="flex items-center gap-2 rounded-lg bg-accent-purple px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent-purple/20 disabled:cursor-not-allowed disabled:opacity-50"
                   type="button"
                 >
