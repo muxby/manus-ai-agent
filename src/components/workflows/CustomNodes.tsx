@@ -72,6 +72,21 @@ export const ReviewTextNode = () => (
   <BaseNode title="Review text · Checkpoint" icon={Eye} colorClass="border-l-accent-teal" />
 );
 
+export const SplitFirstLineNode = () => (
+  <div className="group min-w-[190px] px-4 py-3 rounded-xl border-l-4 border-l-accent-teal bg-bg-secondary shadow-lg border border-y-border-subtle border-r-border-subtle relative">
+    <Handle type="target" position={Position.Top} className="opacity-60 group-hover:opacity-100" />
+    <div className="flex items-center gap-2 font-semibold text-xs text-text-primary">
+      <GitBranch size={14} className="opacity-70" /> Split first line
+    </div>
+    <p className="mt-1 text-[10px] text-text-tertiary">Two text outputs, sequential steps</p>
+    <div className="grid grid-cols-2 text-center text-[10px] text-text-secondary mt-2">
+      <span>First line</span><span>Rest</span>
+    </div>
+    <Handle id="first-line" type="source" position={Position.Bottom} style={{ left: '25%' }} className="opacity-60 group-hover:opacity-100" />
+    <Handle id="rest" type="source" position={Position.Bottom} style={{ left: '75%' }} className="opacity-60 group-hover:opacity-100" />
+  </div>
+);
+
 export const FilterLinesNode: React.FC = () => (
   <BaseNode title="Keep matching lines" icon={Filter} colorClass="border-l-accent-teal" />
 );
@@ -130,6 +145,7 @@ export const nodeTypes = {
   TrimNonblankLines: TrimNonblankLinesNode,
   DeduplicateLines: DeduplicateLinesNode,
   ReviewText: ReviewTextNode,
+  SplitFirstLine: SplitFirstLineNode,
   FilterLines: FilterLinesNode,
   CreateSlug: CreateSlugNode,
   JoinText: JoinTextNode,

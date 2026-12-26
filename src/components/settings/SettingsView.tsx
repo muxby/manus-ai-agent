@@ -1,7 +1,7 @@
 
 
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Settings as SettingsIcon, Cpu, Key, Shield, Database, Keyboard,
   Info, ArrowLeft, Search, Server, Activity, Rocket,
@@ -148,7 +148,30 @@ function getInitialCategory(): SettingsCategory {
 export const SettingsView: React.FC<{onMcpComposerDraft?:CommitManualMcpDraft}> = ({onMcpComposerDraft}) => {
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>(getInitialCategory);
   const [searchQuery, setSearchQuery] = useState('');
+  const [navigationRevision, setNavigationRevision] = useState(0);
+  const contentArea = useRef<HTMLDivElement>(null);
   const { setView } = useAgentStore();
+
+  const openCategory = useCallback((category: SettingsCategory) => {
+    setActiveCategory(category);
+    setSearchQuery('');
+    setNavigationRevision(revision => revision + 1);
+  }, []);
+
+  // The scroll container persists across categories. Reset only after an
+  // explicit navigation has committed the destination, not on search input
+  // or model-status rerenders. Focus its heading without scrolling ancestors.
+  useLayoutEffect(() => {
+    if (!navigationRevision) return;
+    const area = contentArea.current;
+    if (!area) return;
+    area.scrollTo({ top: 0, behavior: 'instant' });
+    const heading = area.querySelector<HTMLHeadingElement>('h2');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }
+  }, [navigationRevision]);
 
   const categories = [
     { id: 'setup', label: 'Setup', icon: Rocket },
@@ -169,14 +192,13 @@ export const SettingsView: React.FC<{onMcpComposerDraft?:CommitManualMcpDraft}> 
     const onOpenCategory = (event: Event) => {
       const category = (event as CustomEvent<{ category?: SettingsCategory }>).detail?.category;
       if (category && SETTINGS_CATEGORIES.includes(category)) {
-        setActiveCategory(category);
-        setSearchQuery('');
+        openCategory(category);
       }
     };
 
     window.addEventListener('manus:open-settings-category', onOpenCategory);
     return () => window.removeEventListener('manus:open-settings-category', onOpenCategory);
-  }, []);
+  }, [openCategory]);
 
   return (
     <div className="flex flex-col h-full bg-bg-primary text-text-primary">
@@ -211,7 +233,7 @@ export const SettingsView: React.FC<{onMcpComposerDraft?:CommitManualMcpDraft}> 
           {categories.map(cat => (
             <button
               key={cat.id}
-              onClick={() => { setActiveCategory(cat.id as SettingsCategory); setSearchQuery(''); }}
+              onClick={() => openCategory(cat.id)}
               className={`
                 flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all
                 ${activeCategory === cat.id && !searchQuery ? 'bg-accent-purple text-white shadow-md' : 'text-text-tertiary hover:bg-bg-tertiary hover:text-text-secondary'}
@@ -224,7 +246,7 @@ export const SettingsView: React.FC<{onMcpComposerDraft?:CommitManualMcpDraft}> 
         </div>
 
         {/* Content Area */}
-        <div className="flex-1 overflow-y-auto bg-bg-primary relative" id="settings-content-area">
+        <div className="flex-1 overflow-y-auto bg-bg-primary relative" id="settings-content-area" ref={contentArea}>
           <div className="max-w-4xl mx-auto py-8 px-8 flex flex-col gap-12 pb-32">
             {/* If querying, we show all sections but filter inside them or dim non-matches. If not, just one. */}
             {(!searchQuery || searchQuery.length > 0) && (
@@ -232,18 +254,11 @@ export const SettingsView: React.FC<{onMcpComposerDraft?:CommitManualMcpDraft}> 
                 {(activeCategory === 'setup' || searchQuery) && (
                   <SetupSettings
                     searchQuery={searchQuery}
-                    onOpenCategory={(category) => {
-                      setActiveCategory(category);
-                      setSearchQuery('');
-                    }}
+                    onOpenCategory={openCategory}
                   />
                 )}
                 {(activeCategory === 'general' || searchQuery) && <GeneralSettings searchQuery={searchQuery} />}
-                {(activeCategory === 'models' || searchQuery) && <AIModelsSettings searchQuery={searchQuery} onManageEndpoints={() => {
-                  setActiveCategory('apikeys');
-                  setSearchQuery('');
-                  document.getElementById('settings-content-area')?.scrollTo(0, 0);
-                }} />}
+                {(activeCategory === 'models' || searchQuery) && <AIModelsSettings searchQuery={searchQuery} onManageEndpoints={() => openCategory('apikeys')} />}
                 {(activeCategory === 'apikeys' || searchQuery) && <APIKeysSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'tools' || searchQuery) && <ToolPermissionsSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'audit' || searchQuery) && <AuditLogSettings searchQuery={searchQuery} />}
@@ -252,7 +267,7 @@ export const SettingsView: React.FC<{onMcpComposerDraft?:CommitManualMcpDraft}> 
                 {(activeCategory === 'storage' || searchQuery) && <MemoryStorageSettings searchQuery={searchQuery} />}
                 {(activeCategory === 'shortcuts' || searchQuery) && <KeyboardShortcutsSettings searchQuery={searchQuery} />}
 
-                {(activeCategory === 'privacy' || searchQuery) && <PrivacySettings searchQuery={searchQuery} onOpenCategory={(category)=>{setActiveCategory(category);setSearchQuery('');document.getElementById('settings-content-area')?.scrollTo(0,0);}} />}
+                {(activeCategory === 'privacy' || searchQuery) && <PrivacySettings searchQuery={searchQuery} onOpenCategory={openCategory} />}
                 {(activeCategory === 'about' || searchQuery) && <AboutSettings searchQuery={searchQuery} />}
               </>
             )}

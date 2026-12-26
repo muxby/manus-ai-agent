@@ -14,7 +14,7 @@ const schemaError = 'Invalid workflow diagram. Use supported version 1 or named 
 const sizeError = 'Workflow JSON must be at most 256 KiB.';
 const incompatibleError = 'This saved workflow uses a different diagram version. Use a compatible app version; the stored diagram is unchanged.';
 const shapeError = 'Workflow diagrams support up to 64 nodes and 128 connections, with labels of at most 256 characters.';
-const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'ReviewText', 'FilterLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
+const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'ReviewText', 'SplitFirstLine', 'FilterLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
 type WorkflowNodeData = { label: string; filterLiteral?: string; conditionLiteral?: string; repeatCount?: number; subworkflow?: SubworkflowSnapshot };
 type WorkflowNode = Node<WorkflowNodeData, WorkflowNodeKind>;
@@ -280,7 +280,12 @@ export function prepareManualConnection(graph: WorkflowGraph, source: string, ta
     if (graph.edges.some(edge => edge.source === source && edge.sourceHandle === sourcePort)) {
       return { message: 'That condition output already has a connection. Remove it before adding another.' };
     }
-  } else if (sourcePort !== null) return { message: 'Only If text contains has named outputs.' };
+  } else if (from.type === 'SplitFirstLine') {
+    if (sourcePort !== 'first-line' && sourcePort !== 'rest') return { message: 'Choose the First line or Rest split output.' };
+    if (graph.edges.some(edge => edge.source === source && (edge.sourceHandle === sourcePort || edge.target === target))) {
+      return { message: 'Each split output needs its own distinct step. Remove the existing connection first.' };
+    }
+  } else if (sourcePort !== null) return { message: 'Only If text contains and Split first line have named outputs.' };
   if (to.type === 'JoinText') {
     if (port !== 'first' && port !== 'second') return { message: 'Choose the First or Second Join text input.' };
   } else if (port !== null) return { message: 'Only Join text has named inputs.' };

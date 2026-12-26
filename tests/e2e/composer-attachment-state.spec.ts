@@ -85,3 +85,86 @@ test('removing an attachment never changes the draft or sends a stale file refer
   }
   expect(providerRequests).toEqual([]);
 });
+
+test('draft exact-text helper uses only selected metadata, preserves draft/session, and never submits',async({page})=>{
+  const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000';
+  const provider='http://127.0.0.1:11986';
+  const inferenceRequests:string[]=[];
+  await page.addInitScript(endpoint=>{
+    if(sessionStorage.getItem('exact-attachment-draft-fixture'))return;
+    sessionStorage.setItem('exact-attachment-draft-fixture','yes');
+    localStorage.clear();
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+      onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'attachment-draft-fixture',baseUrl:endpoint,maxTokens:256,temperature:0},
+      providerAccessPoints:{ollama:endpoint},
+    }}));
+    localStorage.setItem('manus-agent-store',JSON.stringify({version:0,state:{sessions:[
+      {id:'draft_fixture_a',title:'Draft A',status:'idle',timestamp:Date.now()},
+      {id:'draft_fixture_b',title:'Draft B',status:'idle',timestamp:Date.now()-1},
+    ],currentSessionId:'draft_fixture_a'}}));
+  },provider);
+  await page.route('**/*',route=>{
+    const dest=new URL(route.request().url());
+    if(dest.origin===new URL(url).origin)return route.continue();
+    if(route.request().method()==='POST')inferenceRequests.push(dest.origin+dest.pathname);
+    return route.abort();
+  });
+  await page.goto(url);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  const button=(name:string)=>page.getByRole('button',{name,exact:true});
+  const action=button('Draft exact-text request');
+  const picker=page.locator('input[type=file]:not([webkitdirectory])');
+  const file=(name:string,mimeType='text/plain')=>({name,mimeType,buffer:Buffer.from('SYNTHETIC_NEVER_READ_OR_SUBMIT')});
+  const txt='Use Attachments.readText on the selected file report.txt. Reply with only the exact UTF-8 text.';
+  const html='Use Attachments.readText on the selected file fragment.htm. Reply with only the exact extracted plain text.';
+  await expect(action).toHaveCount(0);
+  await picker.setInputFiles(file('report.txt'));
+  await expect(action).toBeVisible();
+  await editor.fill('Keep original words.\n ');
+  await expect(action).toHaveCount(0);
+  await expect(editor).toHaveValue('Keep original words.\n ');
+  await editor.fill(' ');
+  await expect(action).toHaveCount(0);
+  await expect(editor).toHaveValue(' ');
+  await editor.fill('');
+  await action.click();
+  await expect(editor).toHaveValue(txt);
+  await expect(button('report.txt')).toBeVisible();
+  await expect(action).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await button('report.txt').click();
+  await expect(editor).toHaveValue(txt); // Removing a file does not rewrite the draft.
+  await editor.fill('');
+  await picker.setInputFiles(file('unsupported.md'));
+  await expect(button('unsupported.md')).toBeVisible();
+  await expect(action).toHaveCount(0);
+  await picker.setInputFiles(file('fragment.htm','text/html'));
+  await expect(button('fragment.htm')).toBeVisible();
+  await expect(action).toHaveCount(0); // Two selected files.
+  await button('unsupported.md').click();
+  await expect(action).toBeVisible();
+  await action.click();
+  await expect(editor).toHaveValue(html);
+  await expect(button('fragment.htm')).toBeVisible();
+  const select=async(id:string)=>{
+    await page.locator(`[data-session-id="${id}"]`).click();
+    await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')!).state.currentSessionId)).toBe(id);
+  };
+  await select('draft_fixture_b');
+  await expect(editor).toHaveValue('');
+  await expect(action).toHaveCount(0);
+  await expect(button('fragment.htm')).toHaveCount(0);
+  await editor.fill('Draft B private words');
+  await select('draft_fixture_a');
+  await expect(editor).toHaveValue(html);
+  await expect(action).toHaveCount(0);
+  await expect(button('fragment.htm')).toHaveCount(0);
+  await page.reload();
+  await expect(editor).toHaveValue(html);
+  await expect(action).toHaveCount(0);
+  await select('draft_fixture_b');
+  await expect(editor).toHaveValue('Draft B private words');
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks||[])).toEqual([]);
+  expect(inferenceRequests).toEqual([]);
+});

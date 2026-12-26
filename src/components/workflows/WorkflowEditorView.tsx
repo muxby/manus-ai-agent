@@ -53,6 +53,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
     { type: 'TrimNonblankLines', label: 'Trim nonblank lines', icon: ListFilter, color: 'text-accent-teal' },
     { type: 'DeduplicateLines', label: 'Remove duplicate lines', icon: ListChecks, color: 'text-pink-500' },
     { type: 'ReviewText', label: 'Review text (checkpoint)', icon: Eye, color: 'text-accent-teal' },
+    { type: 'SplitFirstLine', label: 'Split first line', icon: GitBranch, color: 'text-accent-teal' },
     { type: 'FilterLines', label: 'Keep matching lines', icon: Filter, color: 'text-accent-teal' },
     { type: 'CreateSlug', label: 'Create slug', icon: Link2, color: 'text-pink-500' },
     { type: 'JoinText', label: 'Join text', icon: Link2, color: 'text-accent-teal' },
@@ -94,7 +95,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
 const nodeLabels: Record<string, string> = {
   UserMessage: 'Text input', ToolCall: 'Word count', NormalizeWhitespace: 'Normalize whitespace',
   CreateSlug: 'Create slug', JoinText: 'Join text', TrimNonblankLines: 'Trim nonblank lines',
-  DeduplicateLines: 'Remove duplicate lines', ReviewText: 'Review text (checkpoint)', FilterLines: 'Keep matching lines', Condition: 'If text contains', Loop: 'Repeat text (fixed count)',
+  DeduplicateLines: 'Remove duplicate lines', ReviewText: 'Review text (checkpoint)', SplitFirstLine: 'Split first line', FilterLines: 'Keep matching lines', Condition: 'If text contains', Loop: 'Repeat text (fixed count)',
   Parallel: 'Parallel Form', SubWorkflow: 'Sub-Workflow',
 };
 
@@ -119,7 +120,9 @@ function ConnectionDialog({ graph, onConnect, onClose, returnFocus }: {
   const [port, setPort] = useState('');
   const [error, setError] = useState('');
   const joining = graph.nodes.find(node => node.id === target)?.type === 'JoinText';
-  const branching = graph.nodes.find(node => node.id === source)?.type === 'Condition';
+  const sourceKind = graph.nodes.find(node => node.id === source)?.type;
+  const branching = sourceKind === 'Condition' || sourceKind === 'SplitFirstLine';
+  const split = sourceKind === 'SplitFirstLine';
   const choice = prepareManualConnection(graph, source, target, joining ? port || null : null, branching ? sourcePort || null : null);
   const choices = labelledSteps(graph);
   const field = 'w-full rounded-lg border border-border-subtle bg-bg-primary p-2 text-sm text-text-primary';
@@ -143,11 +146,11 @@ function ConnectionDialog({ graph, onConnect, onClose, returnFocus }: {
           </select>
         </div>
         {branching && <div className="flex flex-col gap-1">
-          <label htmlFor={sourcePortId} className="text-xs font-semibold">Condition output</label>
+          <label htmlFor={sourcePortId} className="text-xs font-semibold">{split ? 'Split output' : 'Condition output'}</label>
           <select id={sourcePortId} className={field} value={sourcePort} onChange={event => { setSourcePort(event.target.value); setError(''); }}>
             <option value="">Choose output port</option>
-            <option value="match">Match</option>
-            <option value="otherwise">Otherwise</option>
+            {split ? <><option value="first-line">First line</option><option value="rest">Rest</option></>
+              : <><option value="match">Match</option><option value="otherwise">Otherwise</option></>}
           </select>
         </div>}
         <div className="flex flex-col gap-1">
@@ -193,7 +196,8 @@ function RemovalControl({ graph, diagram, disabled, onRemove }: {
   const steps = labelledSteps(graph);
   const stepLabel = new Map(steps.map(step => [step.id, step.label]));
   const sourcePort = (handle?: string | null) => handle === 'match' ? ' (Match output)'
-    : handle === 'otherwise' ? ' (Otherwise output)' : handle ? ` (output ${handle})` : '';
+    : handle === 'otherwise' ? ' (Otherwise output)' : handle === 'first-line' ? ' (First line output)'
+    : handle === 'rest' ? ' (Rest output)' : handle ? ` (output ${handle})` : '';
   const targetPort = (handle?: string | null) => handle === 'first' ? ' (First input)'
     : handle === 'second' ? ' (Second input)' : handle ? ` (input ${handle})` : '';
   const nodeChoices = steps.map(step => ({
