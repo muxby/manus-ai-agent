@@ -4,14 +4,18 @@ import { browserWindowPreviewOffer, framePoint, PreviewError, takeWindowPreview 
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
 import { cancelWindowTextExtraction, discardWindowSnapshot, finishWindowTextExtraction, isCurrentWindowWork } from './discardWindowSnapshot';
 import type { WindowOcrText } from './windowOcrText';
+import { useAgentStore } from '../../store/useAgentStore';
 import {
   CAPTURE_RESTART_MESSAGE, isWindowsNativePreviewHost, nativePreviewNotice,
   readNativeWindowPreviewState, takeNativeWindowPreview, type NativePreviewState,
 } from './captureNativeWindowFrame';
 
 type Frame = Awaited<ReturnType<typeof takeWindowPreview>>;
-export function WindowPreview() {
-  const [opened, setOpened] = useState(false);
+export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | null }) {
+  const [opened, setOpened] = useState<symbol | null>(null);
+  // The ref covers opening as well as the committed dialog. An ABA store
+  // transition must retire the local review even before React renders it.
+  const previewActive = useRef<symbol | null>(null);
   const [nativeState, setNativeState] = useState<NativePreviewState>('checking');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
@@ -40,9 +44,10 @@ export function WindowPreview() {
     discardWindowSnapshot({ request, extraction, frame, host });
   }, []);
   const close = useCallback(() => {
+    previewActive.current = null;
     clear();
     dialog.current?.close();
-    setPoint(null); setStatus(''); setBusy(false); setOpened(false);
+    setPoint(null); setStatus(''); setBusy(false); setOpened(null);
     setReading(false); setWindowText(null);
   }, [clear]);
   const discard = useCallback(() => {
@@ -53,6 +58,15 @@ export function WindowPreview() {
     // stable control inside the same dialog, never to an OS picker.
     closeButton.current?.focus();
   }, [clear]);
+  useLayoutEffect(() => {
+    // App keeps the workspace mounted while its view is hidden. The store
+    // notification, not a later render or document visibility event, owns
+    // local preview lifetime. Retire only this already-open/opening review.
+    const off = useAgentStore.subscribe((next, previous) => {
+      if (previewActive.current && (next.view !== previous.view || next.currentSessionId !== previous.currentSessionId)) close();
+    });
+    return () => { off(); previewActive.current = null; clear(); };
+  }, [close, clear]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) close(); };
     document.addEventListener('visibilitychange', hidden);
@@ -60,21 +74,28 @@ export function WindowPreview() {
     return () => {
       document.removeEventListener('visibilitychange', hidden);
       window.removeEventListener('pagehide', close);
-      clear();
     };
-  }, [close, clear]);
-  useEffect(() => { if (opened) dialog.current?.showModal(); }, [opened]);
+  }, [close]);
+  useEffect(() => { if (opened && previewActive.current === opened) dialog.current?.showModal(); }, [opened]);
   useEffect(() => {
-    if (!opened || !nativeWindows) return;
+    if (!opened || previewActive.current !== opened || !nativeWindows) return;
     let current = true;
     void readNativeWindowPreviewState().then(state => {
-      if (current) setNativeState(state);
+      if (current && previewActive.current === opened) setNativeState(state);
     });
     return () => { current = false; };
   }, [opened, nativeWindows]);
 
+  function openPreview() {
+    const current = useAgentStore.getState();
+    if (current.view !== 'workspace' || current.currentSessionId !== ownerSessionId || previewActive.current) return;
+    const review = Symbol();
+    previewActive.current = review;
+    setNativeState('checking'); setOpened(review);
+  }
+
   async function capture(native = false) {
-    if (busy || request.current || blocked || (native ? !nativeWindows : !supported)) return;
+    if (!opened || previewActive.current !== opened || busy || request.current || blocked || (native ? !nativeWindows : !supported)) return;
     clear(); setReading(false); setWindowText(null); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
@@ -152,7 +173,7 @@ export function WindowPreview() {
 
   const button = 'inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
   return <>
-    <button type="button" className={button} onClick={() => { setNativeState('checking'); setOpened(true); }}><AppWindow size={14} />Window preview</button>
+    <button type="button" className={button} onClick={openPreview}><AppWindow size={14} />Window preview</button>
     {opened && <dialog ref={dialog} aria-labelledby="window-preview-heading" onCancel={event => { event.preventDefault(); close(); }}
       className="m-auto w-[min(92vw,42rem)] max-h-[90vh] overflow-y-auto rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/50">
       <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-base font-semibold" id="window-preview-heading">Window preview</h2>

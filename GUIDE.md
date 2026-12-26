@@ -33,8 +33,8 @@ A Tauri-based desktop AI agent modeled after Manus. The app takes a natural-lang
 │  ┌──────────────────────────────────────────────────┐   │
 │  │          TypeScript Agent (in WebView)            │   │
 │  │  ┌─────────┐  ┌───────────┐  ┌────────────────┐  │   │
-│  │  │ Agent   │  │ ToolRegis │  │ VectorMemory   │  │   │
-│  │  │ (ReAct) │──│ try       │──│ (LanceDB)     │  │   │
+│  │  │ Agent   │  │ ToolRegis │  │ WorkingMemory  │  │   │
+│  │  │ (ReAct) │──│ try       │  │ (per agent)     │  │   │
 │  │  └─────────┘  └───────────┘  └────────────────┘  │   │
 │  │       │                                                   │
 │  │       ▼                                                   │
@@ -60,7 +60,7 @@ src/
 │   ├── prompts/system.ts # System prompt builder
 │   ├── memory/
 │   │   ├── working.ts   # In-memory message buffer
-│   │   └── vector.ts    # LanceDB vector memory
+│   │   └── vector.ts    # Optional vector-memory scaffolding (not in default flow)
 │   ├── providers/       # AI model provider (OpenAI, Anthropic, Ollama)
 │   │   └── os/index.ts
 │   ├── security/        # Permission manager, audit logging
@@ -122,11 +122,11 @@ The `Agent` class runs a **Reasoning + Acting** loop:
 run(task) → up to 50 iterations:
   1. Emit status: 'thinking'
   2. Build messages: system_prompt + working_memory
-  3. Retrieve relevant vector memories (if available)
+  3. Include eligible, bounded same-session chat context when supplied; no automatic vector recall
   4. Call LLM via provider.chat(messages) — streams tokens
   5. Parse response for:
      - Thought + Action + Action Input → execute tool → emit result → continue
-     - Final Answer → store in vector memory → return
+     - Final Answer → emit the answer and retain it in working memory for the current agent → return
      - Unparseable → treat as final answer if no tool pattern found
   6. On abort signal → return early
   7. Max iterations → return summary fallback
@@ -258,24 +258,26 @@ Dispatches on `ModelConfig.provider`:
 interface ModelConfig {
   provider: 'openai' | 'anthropic' | 'ollama' | 'google';
   model: string;         // e.g., 'gpt-4o', 'claude-3-5-sonnet-20241022'
-  apiKey?: string;
-  baseUrl?: string;     // Custom endpoint for proxies/self-hosted
+  apiKey?: string;     // Runtime credential; not persisted in model settings
+  baseUrl?: string;     // Official cloud API base or confirmed Ollama loopback URL
   maxTokens?: number;
   temperature?: number;
 }
 ```
 
-| Provider | Package | Default Model | Notes |
-|---|---|---|---|
-| `openai` | `openai` npm | `gpt-4o` | Uses `dangerouslyAllowBrowser: true` |
-| `anthropic` | `@anthropic-ai/sdk` | `claude-3-5-sonnet-20241022` | System message passed as `system:` param |
-| `ollama` | raw `fetch` | `llama3.2` | `http://localhost:11434`, SSE streaming |
-| `google` | listed | — | Declared but not implemented |
+| Provider | Streaming adapter | Allowed access point |
+|---|---|---|
+| `openai` | `openai` npm, chat-completion stream | `https://api.openai.com/v1` |
+| `anthropic` | `@anthropic-ai/sdk`, messages stream | `https://api.anthropic.com` |
+| `ollama` | raw `fetch`, newline-delimited JSON | Loopback URL (default `http://localhost:11434`) |
+| `google` | text-only Gemini `streamGenerateContent` REST (SSE) | `https://generativelanguage.googleapis.com` |
+
+The adapters are implemented; selecting a cloud model is not evidence of paid-account access or live model availability. Ollama's loopback restriction controls Manus's first hop, not whether that service subsequently forwards data elsewhere.
 
 All providers implement `ModelProvider`:
 ```typescript
 interface ModelProvider {
-  chat(messages: Message[], options?: { stop?: string[] }): AsyncGenerator<StreamChunk>;
+  chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk>;
 }
 ```
 
@@ -285,15 +287,19 @@ interface ModelProvider {
 
 ### Working Memory (`src/agent-core/memory/working.ts`)
 
-In-memory message buffer for the current session. Rough token estimate: `chars / 4`. When near the limit (80% threshold), older messages are **summarized** into a system prompt to free context space.
+The default tool-enabled runner creates a fresh Agent with an in-memory message buffer for an ordinary task. Text-only tasks do not instantiate that agent. The buffer holds current task messages and tool observations during the run. `WorkingMemory` has rough character-count token estimates and an excerpt-based summary helper, but the default loop does not invoke automatic summarization at the threshold.
+
+### Scoped conversation context (`src/agent-core/sessionHistory.ts`)
+
+Eligible follow-up tasks can include up to four recent completed user/assistant turns from the same saved session, with a 768 UTF-8-byte limit per message and 3,072 bytes total. The runner requires one exact, unchanged provider, model and endpoint. Older unscoped chat, other sessions, private file/note turns and tool-derived answers are not automatically replayed. If several runnable provider candidates remain, there is no one exact recipient for history, so earlier messages are omitted. Attachment and note tasks use isolated working memory without prior chat context. Omitted chat remains visible in the session; it is not silently summarized or sent to another model.
+
+### Manual local memory notes
+
+**Settings → Memory & Storage** and **Operations Center → Index** use the same local app-profile note library and keyword search. Notes are not encrypted by Manus and are not automatically given to the model. To use a note, explicitly choose **Attach a memory note** in the composer with a supported loopback Ollama recipient; the exact note and recipient require a one-time approval. The separate explicit local exact-lookup mode can verify a literal after approval without sending the note text to the model. See [Manual local memory notes](docs/local-memory-notes.md) for limits, revocation and reporting details.
 
 ### Vector Memory (`src/agent-core/memory/vector.ts`)
 
-Long-term memory backed by **LanceDB** (`@lancedb/lancedb`) with 384-dimensional embeddings (`all-MiniLM-L6-v2` via `@xenova/transformers`). On browser fallback, uses a no-op stub. Runs in the Tauri backend (Node.js environment).
-
-- `storeMemory(text, metadata)` — embed and store
-- `retrieve(query, topK)` — embed query, cosine similarity search, return top-K results
-- Auto-stores completed task results into long-term memory
+Optional vector-memory scaffolding, not connected to the normal agent run. The retained `VectorMemory` class uses simple 384-dimensional hash-based word vectors and a configurable vector-store adapter (LanceDB or in-memory); the standalone embedding-service stub returns zero vectors rather than trained semantic embeddings. The default runner passes no vector-memory instance, so it does not retrieve vector memories or automatically save completed task results into a vector database. A working semantic embedding model or persistent vector recall is not established by these source files.
 
 ---
 
@@ -320,7 +326,7 @@ SQLite via `rusqlite` in Rust, accessed via IPC from frontend. DB path: `%APPDAT
 ### State Stores (Zustand)
 
 **`useAgentStore`** — active sessions, current session, view routing, agent status
-**`useSettingsStore`** — onboarding status, API keys (synced from Vault on load), model config
+**`useSettingsStore`** — onboarding status, in-memory API-key presence checked through the OS keychain, and non-secret model/access-point preferences
 **`useUIStore`** — panel sizes, tool output panel visibility, active view
 
 ### Key Components
@@ -328,7 +334,7 @@ SQLite via `rusqlite` in Rust, accessed via IPC from frontend. DB path: `%APPDAT
 - **`WorkspaceLayout`** — Three-panel resizable layout (AgentSidebar | WorkspaceCanvas | ToolOutputPanel)
 - **`MessageFeed`** — Renders all agent events: streaming text, tool calls with result cards, thought process
 - **`TaskInputBar`** — Bottom input bar; submits task via `useAgentStream.executeTask()`
-- **`OnboardingView`** — 5-step wizard: Welcome → Model Selection → API Key → Permissions → Done
+- **`OnboardingView`** — 5-step wizard: Welcome → Model → Permissions → First Task → Done; choose a model in the Model step, where optional cloud-key entry is also available. Skip Setup is available.
 - **`SettingsView`** — Tabbed settings: General, AI Models, API Keys, MCP Servers, Memory Storage, Permissions, Keyboard Shortcuts
 
 ---
@@ -352,23 +358,20 @@ Use `npm` instead of `npm.cmd` on macOS or Linux. The script-free install does n
 
 ### API Keys
 
-API keys are stored in the **OS keychain** (via `keyring` crate in Rust). They are never written to disk or logged.
+Cloud keys are saved through the **OS keychain** (via the Rust `keyring` crate) in the installed Manus main window. The settings store retains only in-memory key-presence status and persists non-secret model/access-point preferences, not key values. The browser preview and development server cannot save or delete keys. At cloud task execution, the selected credential is read into the active provider adapter for its official endpoint. There is no environment-variable, plaintext-file, or temporary saved-key fallback in the default agent path.
 
-**Supported providers**:
+**Supported cloud credential slots**:
 - `ANTHROPIC_API_KEY` — Anthropic Claude
 - `OPENAI_API_KEY` — OpenAI GPT
 - `GEMINI_API_KEY` — Google Gemini
 
-**Setting via UI**: Settings → API Keys → enter key → Save. Keys persist across restarts.
-
-**Setting via environment** (fallback):
-```bash
-export ANTHROPIC_API_KEY="sk-ant-..."
-```
+**Setting via UI**: Settings → API Keys & Access Points (the API Keys category) → review the official provider URL, enter the key, and Save. **Key saved** confirms local storage/presence, not that the provider accepts the key. Show reveals only text currently being entered, not a previously saved key. See [Cloud API keys and local Ollama](docs/credential-storage.md).
 
 ### Model Selection
 
-Settings → AI Models → select provider and model. Models are configured per-session or globally.
+If you skipped onboarding, open **Settings → AI Models**. For keyless local use, install and start Ollama, run `ollama pull qwen2.5:1.5b` in PowerShell or Terminal, choose **Find Ollama models** under **Local AI with Ollama**, then select the listed tag. Manus saves the selected primary model and checks the exact tag at the selected endpoint, including before a task. Discovery does not install a model or verify where inference runs. See [Local Ollama setup and Windows troubleshooting](docs/local-ollama.md).
+
+For cloud use, select a supported provider/model and configure its saved key and official API base in the installed app. **Manage Endpoints** opens **API Keys & Access Points**: cloud keys are restricted to the official provider bases above, and Ollama accepts only a loopback HTTP(S) URL with no path, embedded credentials, query, or fragment. Enter the intended address and Save; saving is not a connection or generation test. Arbitrary custom proxies with separate cloud credentials are not implemented. **Check local configuration** checks saved local settings and credential presence only; it does not contact the cloud provider. With Ollama as primary, Manus does not switch to cloud fallbacks.
 
 ---
 
@@ -406,10 +409,10 @@ The Playwright config starts a local test server. The browser cannot exercise a 
 
 - ReAct agent loop with streaming
 - Tool registry and execution (FileSystem, Code, Knowledge)
-- OpenAI, Anthropic, Ollama providers
-- Working memory with summarization
+- OpenAI, Anthropic, Ollama and Google Gemini streaming adapters (live cloud model/account access is not established by configuration checks)
+- Per-run working memory, bounded recipient-scoped session context, and manual local memory notes/search
 - SQLite persistence (sessions, messages, tool calls, audit logs)
-- API key storage in OS keychain
+- Native OS-keychain cloud credential storage; availability depends on the installed host and keychain
 - Full UI: message feed, settings, onboarding, resizable panels
 - Zustand state management
 
@@ -421,15 +424,15 @@ The Playwright config starts a local test server. The browser cannot exercise a 
 | Computer use | Native movement and keyboard wrappers exist; [local one-window preview](docs/window-preview.md) can take a user-selected still on supported hosts. Screen recognition and Find and Click remain disabled. |
 | MCP client (stdio transport) | Stubbed — no real process spawning |
 | MCP client (HTTP/SSE transport) | Stubbed |
-| Google provider | Declared but not implemented |
-| Vector memory | LanceDB installed but never populated |
+| Live cloud model/account availability | Configuration checks verify local key presence and supported endpoints only; the implemented adapters still require an authorized, available provider. |
+| Automatic vector memory and summarization | Optional vector-store and summary helpers exist but are not wired into the normal run. Session follow-ups use bounded exact-recipient history; manual notes require explicit selection and approval. |
 | Voice input / STT | Skeleton not wired |
 | Plugin system | [Local manifest inventory](docs/local-plugin-inventory.md): choose, preview, save, or forget metadata. No installation, execution, marketplace or agent tools. |
 | WorkerPool | Imported but never used |
 | Token usage events | Defined in types but never emitted |
-| Custom endpoint management | UI button exists but no handler |
+| Arbitrary custom cloud proxies | Not supported. **Manage Endpoints** opens the working provider access-point settings; only official cloud bases and confirmed Ollama loopback URLs are accepted. |
 | Permission persistence | DB table exists but permissions not loaded on startup |
-| Ollama connection on startup | Checked in onboarding but not on app start |
+| Automatic Ollama installation/startup | Not bundled or started by Manus. Install and run Ollama separately; discovery, selected-tag checks, and the pre-task check report availability. |
 
 ---
 
@@ -437,15 +440,15 @@ The Playwright config starts a local test server. The browser cannot exercise a 
 
 ### "API key not found" error
 
-1. Go to Settings → API Keys
-2. Enter your key and click Save
-3. Verify the key is accepted (green checkmark)
+- Ollama requires no Manus API key. Follow the [local Ollama setup steps](docs/local-ollama.md) and select an eligible model tag.
+- For a cloud model, use the installed desktop app, open Settings → API Keys, confirm the official provider URL, and save the key. If the OS keychain is unavailable or locked, resolve that issue first.
+- A green Key saved status or a successful **Check local configuration** is a local credential-presence check, not proof that the provider accepts the key or that the model is available. See [credential storage](docs/credential-storage.md).
 
 ### Agent doesn't respond
 
-1. Check the console for errors (`F12` or right-click → Inspect)
-2. Verify your API key is valid in Settings → API Keys
-3. Check network connectivity to the AI provider
+1. For Ollama, confirm the server is running and the selected tag is listed at the saved loopback address; use **Check again** in AI Models or the [Windows connection troubleshooting](docs/local-ollama.md#windows-packaged-app-connection).
+2. For a cloud model, confirm the official provider access point and readable saved key. Check the provider account's model access and connectivity separately.
+3. Check the app's visible error or console for details. Do not paste credentials into a task or log.
 
 ### Rust build fails
 
