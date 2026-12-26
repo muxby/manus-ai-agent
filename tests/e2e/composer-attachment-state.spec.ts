@@ -180,7 +180,54 @@ test('draft exact-text helper uses only selected metadata, preserves draft/sessi
   await expect(button('Run Brief')).toHaveCount(0);
   await editor.fill(txt);
   await expect(send).toBeDisabled();
+
+  // A differently named selected file and then an extra file are also
+  // impossible for this existing closed exact-report contract. Do not
+  // consume the editable objective or queue a guaranteed failure.
+  const matchingWarning=page.getByRole('status').filter({hasText:'An exact attachment report needs only the named file selected. Reattach that file alone or edit the request. Your draft is unchanged.'});
+  await page.evaluate(()=>{
+    const original=File.prototype.arrayBuffer,prior=Object.getOwnPropertyDescriptor(File.prototype,'arrayBuffer');
+    (window as any).__exactDraftFileReads=0;
+    Object.defineProperty(File.prototype,'arrayBuffer',{configurable:true,writable:true,value:function(this:File){
+      if(['different.txt','report.txt','fragment.htm','extra.html'].includes(this.name))(window as any).__exactDraftFileReads++;
+      return original.call(this);
+    }});
+    (window as any).__restoreExactDraftFileReads=()=>{
+      if(prior)Object.defineProperty(File.prototype,'arrayBuffer',prior);
+      else Reflect.deleteProperty(File.prototype,'arrayBuffer');
+    };
+  });
+  const readCount=()=>page.evaluate(()=>(window as any).__exactDraftFileReads);
+  await picker.setInputFiles(file('different.txt'));
+  await expect(button('different.txt')).toBeVisible();
+  await expect(editor).toHaveValue(txt);
+  await expect(matchingWarning).toBeVisible();await expect(warning).toHaveCount(0);
+  await expect(send).toBeDisabled();
+  await preview.click();
+  await expect(button('Run Brief')).toBeDisabled();
+  await expect(matchingWarning.last()).toBeVisible();
+  await button('Continue Editing').click();await expect(button('Run Brief')).toHaveCount(0);
+  await editor.press('Enter');await expect(editor).toHaveValue(txt);
+  await expect(button('different.txt')).toBeVisible();
+  expect(await untouchedRecords()).toEqual(before);
+  expect(blockedRequests).toEqual([]);expect(await readCount()).toBe(0);
+  await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+
+  // Ordinary read and explicitly text-only remain available with the
+  // same selected metadata; neither recovery edit auto-submits.
+  await editor.fill('Use Attachments.readText on the selected file different.txt to summarize it.');
+  await expect(send).toBeEnabled();await expect(matchingWarning).toHaveCount(0);
+  await editor.fill('/text '+txt);await expect(send).toBeEnabled();await expect(matchingWarning).toHaveCount(0);
+  await editor.fill(txt);await expect(send).toBeDisabled();
   await picker.setInputFiles(file('report.txt'));
+  await expect(button('different.txt')).toBeVisible();
+  await expect(button('report.txt')).toBeVisible();
+  await expect(matchingWarning).toBeVisible();await expect(send).toBeDisabled();
+  await editor.press('Enter');await expect(editor).toHaveValue(txt);
+  expect(await untouchedRecords()).toEqual(before);
+  expect(await readCount()).toBe(0);expect(blockedRequests).toEqual([]);
+  await button('different.txt').click();
+  await expect(matchingWarning).toHaveCount(0);
   await expect(button('report.txt')).toBeVisible();
   await expect(editor).toHaveValue(txt);
   await expect(warning).toHaveCount(0);
@@ -220,6 +267,20 @@ test('draft exact-text helper uses only selected metadata, preserves draft/sessi
   await action.click();
   await expect(editor).toHaveValue(html);
   await expect(button('fragment.htm')).toBeVisible();
+  await expect(send).toBeEnabled();
+  await picker.setInputFiles(file('extra.html','text/html'));
+  await expect(button('extra.html')).toBeVisible();
+  await expect(matchingWarning).toBeVisible();await expect(send).toBeDisabled();
+  await editor.press('Enter');await expect(editor).toHaveValue(html);
+  expect(await untouchedRecords()).toEqual(before);
+  expect(await readCount()).toBe(0);expect(blockedRequests).toEqual([]);
+  await button('extra.html').click();await expect(matchingWarning).toHaveCount(0);
+  await expect(send).toBeEnabled();
+  await page.evaluate(()=>{
+    (window as any).__restoreExactDraftFileReads();
+    Reflect.deleteProperty(window,'__restoreExactDraftFileReads');
+    Reflect.deleteProperty(window,'__exactDraftFileReads');
+  });
   const select=async(id:string)=>{
     await page.locator(`[data-session-id="${id}"]`).click();
     await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')!).state.currentSessionId)).toBe(id);

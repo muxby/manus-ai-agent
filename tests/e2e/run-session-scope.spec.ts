@@ -153,3 +153,107 @@ test('private memory-note retries show fresh selection guidance without replayin
   expect(after.every((t:Record<string,unknown>)=>!Object.hasOwn(t,'noteId')&&!Object.hasOwn(t,'noteTitle')&&!Object.hasOwn(t,'noteText'))).toBe(true);
   expect(prohibited).toEqual([]);
 });
+
+test('older queued tasks are reachable without reorder or cross-session page reuse',async({page})=>{
+  const blockedRequests:string[]=[];
+  // Explicit synthetic history in two sessions, not actual runs. Browsing
+  // these rows must be read-only; the only queue mutation below is Cancel.
+  await page.addInitScript(()=>{
+    const now=Date.now();
+    const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+    save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[]});
+    save('manus-agent-store',{currentSessionId:'queue-page-a',sessions:[
+      {id:'queue-page-a',title:'Queue page A',status:'idle',timestamp:now},
+      {id:'queue-page-b',title:'Queue page B',status:'idle',timestamp:now-1},
+    ]});
+    const tasks=(owner:string,count:number)=>Array.from({length:count},(_,i)=>({
+      id:owner+'-'+(count-i-1),sessionId:'queue-page-'+owner.toLowerCase(),title:owner+' task '+(count-i-1),
+      payload:'Synthetic objective '+owner+' '+(count-i-1),status:i===count-1?'paused':'queued',
+      createdAt:now-i,updatedAt:now-i,attempts:0,
+    }));
+    save('manus-task-queue-store',{runnerEnabled:false,tasks:[...tasks('A',8),...tasks('B',7)]});
+  });
+  await page.route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url()),method=request.method();
+    if(target.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+    blockedRequests.push(method+' '+target.origin+target.pathname);return route.abort();
+  });
+  await page.goto(url);
+  const queue=page.getByRole('region',{name:'Run details'}).locator('section')
+    .filter({has:page.getByRole('heading',{name:'Task Queue',exact:true})});
+  const navigation=queue.getByRole('navigation',{name:'Task queue pages'});
+  const newer=navigation.getByRole('button',{name:'Show newer tasks',exact:true});
+  const older=navigation.getByRole('button',{name:'Show older tasks',exact:true});
+  const visibleRange=navigation.getByRole('status');
+  const countRows=async(expected:string[])=>{
+    const rows=queue.locator('[data-task-queue-row]');
+    await expect(rows).toHaveCount(expected.length);
+    expect(await rows.locator('[data-task-queue-title]').allTextContents()).toEqual(expected);
+  };
+  const persisted=()=>page.evaluate(()=>{
+    const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+    return {queue:read('manus-task-queue-store'),
+      messages:read('manus-transcript-store')?.messagesBySession||{},
+      events:read('manus-transcript-store')?.eventsBySession||{},
+      approvals:read('manus-approval-store')?.requests||[],
+      recent:localStorage.getItem('manus-recent-objectives')};
+  });
+  const select=async(id:string)=>{
+    await page.locator('[data-session-id="'+id+'"]').click();
+    await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')!).state.currentSessionId)).toBe(id);
+  };
+  await expect(queue.getByRole('button',{name:'Auto-run Off',exact:true})).toBeVisible();
+  await expect(visibleRange).toHaveText('Showing 1–5 of 8 tasks');
+  await expect(newer).toBeDisabled();
+  await expect(older).toBeEnabled();
+  await countRows(['A task 7','A task 6','A task 5','A task 4','A task 3']);
+  const before=await persisted();
+  await older.click();
+  await expect(visibleRange).toHaveText('Showing 6–8 of 8 tasks');
+  await countRows(['A task 2','A task 1','A task 0']);
+  await expect(older).toBeDisabled();
+  await expect(newer).toBeEnabled();
+  expect(await persisted()).toEqual(before);
+  // The older page is a presentation of the existing session, not a
+  // shared cursor. A same-sized second session starts at the newest page.
+  await select('queue-page-b');
+  await expect(visibleRange).toHaveText('Showing 1–5 of 7 tasks');
+  await countRows(['B task 6','B task 5','B task 4','B task 3','B task 2']);
+  await older.click();
+  await expect(visibleRange).toHaveText('Showing 6–7 of 7 tasks');
+  await countRows(['B task 1','B task 0']);
+  await select('queue-page-a');
+  await expect(visibleRange).toHaveText('Showing 1–5 of 8 tasks');
+  await countRows(['A task 7','A task 6','A task 5','A task 4','A task 3']);
+  await older.click();
+  await newer.click();
+  await expect(visibleRange).toHaveText('Showing 1–5 of 8 tasks');
+  expect(await persisted()).toEqual(before);
+  await older.click();
+  // The previously unreachable, exact old paused task is now visible.
+  // Use its existing explicit Cancel control; no Resume or autostart.
+  const oldRow=queue.locator('[data-task-queue-row]').filter({has:page.getByText('A task 0',{exact:true})});
+  await expect(oldRow.getByText('paused',{exact:true})).toBeVisible();
+  await oldRow.getByTitle('Cancel task').click();
+  await expect(oldRow.getByText('cancelled',{exact:true})).toBeVisible();
+  const after=await persisted();
+  expect(after.queue.runnerEnabled).toBe(false);
+  expect(after.queue.tasks.map((task:{id:string})=>task.id)).toEqual(before.queue.tasks.map((task:{id:string})=>task.id));
+  const original=before.queue.tasks.find((task:{id:string})=>task.id==='A-0');
+  const cancelled=after.queue.tasks.find((task:{id:string})=>task.id==='A-0');
+  const {status,updatedAt,completedAt,...otherFields}=cancelled;
+  const {status:oldStatus,updatedAt:oldUpdatedAt,...oldFields}=original;
+  expect(oldStatus).toBe('paused');
+  expect(status).toBe('cancelled');
+  expect(otherFields).toEqual(oldFields);
+  expect(typeof completedAt).toBe('number');
+  expect(typeof updatedAt).toBe('number');
+  expect(updatedAt).toBeGreaterThanOrEqual(oldUpdatedAt);
+  expect(after.queue.tasks.filter((task:{id:string})=>task.id!=='A-0')).toEqual(
+    before.queue.tasks.filter((task:{id:string})=>task.id!=='A-0'));
+  expect(after.messages).toEqual(before.messages);
+  expect(after.events).toEqual(before.events);
+  expect(after.approvals).toEqual(before.approvals);
+  expect(after.recent).toEqual(before.recent);
+  expect(blockedRequests).toEqual([]);
+});

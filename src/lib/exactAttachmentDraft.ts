@@ -1,7 +1,25 @@
 import { requestedHtmlVerbatimFile, requestedTextVerbatimFile, supportsPlainTextVerbatimName } from '../agent-core/htmlVerbatimReport';
 import { composerTextOnly } from '../agent-core/textOnly';
+import { selectTeam } from '../agent-core/reviewTeam';
 import { isHtmlAttachment, mergeAttachmentSelection } from '../tools/attachments';
 import type { ComposerDraftSnapshot } from './composerDrafts';
+
+export const exactAttachmentSelectionRequired = 'An exact attachment report needs only the named file selected. Reattach that file alone or edit the request. Your draft is unchanged.';
+
+// Match the runtime's existing exact-report objective and selection check,
+// before consuming the draft. No file contents, recipient or grants are
+// involved; the runner and Agent still verify the actual bound selection.
+export function exactAttachmentSelectionProblem(files:readonly File[],objective:string,textOnly:boolean):string|undefined {
+  if(textOnly)return;
+  const task=selectTeam(objective).objective;
+  const htmlName=requestedHtmlVerbatimFile(task),textName=requestedTextVerbatimFile(task);
+  const name=htmlName??textName;
+  if(!name)return; // Ordinary reads and the separate unsupported JSON path are unchanged.
+  if(files.length!==1)return exactAttachmentSelectionRequired;
+  const file=files[0];
+  if(file.name!==name || (textName ? isHtmlAttachment(file) : !isHtmlAttachment(file)||file.type!=='text/html'))
+    return exactAttachmentSelectionRequired;
+}
 
 // Metadata only. Reuse the selection and exact objective contracts rather
 // than invent a new request syntax or a wider set of supported files.

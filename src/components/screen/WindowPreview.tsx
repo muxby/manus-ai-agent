@@ -4,6 +4,7 @@ import { browserWindowPreviewOffer, framePoint, PreviewError, takeWindowPreview 
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
 import { cancelWindowTextExtraction, discardWindowSnapshot, finishWindowTextExtraction, isCurrentWindowWork } from './discardWindowSnapshot';
 import type { WindowOcrText } from './windowOcrText';
+import { describeWindowSnapshot, type WindowSnapshotSource } from './windowSnapshotDetails';
 import { claimNativePreviewStatus, finishNativePreviewStatus, type NativePreviewStatusLease } from './nativePreviewStatusLease';
 import { useAgentStore } from '../../store/useAgentStore';
 import {
@@ -11,7 +12,7 @@ import {
   readNativeWindowPreviewState, takeNativeWindowPreview, type NativePreviewState,
 } from './captureNativeWindowFrame';
 
-type Frame = Awaited<ReturnType<typeof takeWindowPreview>>;
+type Frame = Awaited<ReturnType<typeof takeWindowPreview>> & { source: WindowSnapshotSource };
 type ReadFocusRestore = { review: symbol; frame: Frame; dialog: HTMLDialogElement; button: HTMLButtonElement };
 type NativeStatusFocusRestore = { lease: NativePreviewStatusLease; dialog: HTMLDialogElement; button: HTMLButtonElement };
 function statusScope(review: symbol | null) {
@@ -153,7 +154,8 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       if (!isCurrentWindowWork(request, controller) || !dialog.current?.open || !host.current) {
         result.canvas.width = 0; result.canvas.height = 0; return;
       }
-      frame.current = result;
+      frame.current = { canvas: result.canvas, width: result.width, height: result.height,
+        source: native ? 'windows-native' : 'browser-webview' };
       result.canvas.className = 'block max-h-[46vh] max-w-full';
       result.canvas.setAttribute('role', 'img');
       result.canvas.setAttribute('aria-label', 'Local snapshot of the chosen window');
@@ -236,6 +238,9 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     }
   }
 
+  const snapshot = frame.current;
+  const snapshotDetails = snapshot ? describeWindowSnapshot(snapshot.source, snapshot.width, snapshot.height,
+    snapshot.canvas.width, snapshot.canvas.height) : null;
   const button = 'inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
   return <>
     <button type="button" className={button} onClick={openPreview}><AppWindow size={14} />Window preview</button>
@@ -263,6 +268,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         const f = frame.current;
         if (f && event.target === f.canvas) setPoint(framePoint(event.clientX, event.clientY, f.canvas.getBoundingClientRect(), f.width, f.height));
       }}></div>
+      {snapshotDetails && <p className="mt-2 text-sm text-text-secondary">{snapshotDetails}</p>}
       {frame.current && <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" ref={readButton} className={button} onClick={readText} disabled={reading}>
           {reading ? 'Reading text…' : 'Read English text locally'}

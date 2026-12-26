@@ -46,7 +46,7 @@ import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFold
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, attachmentSelectionNotice, isHtmlAttachment, summarizeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
-import { exactAttachmentDraftRequest } from '../../lib/exactAttachmentDraft';
+import { exactAttachmentDraftRequest, exactAttachmentSelectionProblem } from '../../lib/exactAttachmentDraft';
 import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, uniqueDraftOwner, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
 import { WorkspaceFolderPickerScope, folderPickerOwnerCurrent, sameDisplayedFolderGrant, type FolderPickerLocation } from '../../lib/workspaceFolderPickerScope';
 import { encodeQueuedRun } from '../../agent-core/sessionHistory';
@@ -819,7 +819,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      // The displayed primary may change before a key/click handler runs.
      // Do not enqueue a task that necessarily lacks attachment access.
      if (attachmentSubmissionProblem(useSettingsStore.getState().modelConfig.provider,
-       attachedFiles.length,!!textOnlyTask,objective))return;
+       attachedFiles.length,!!textOnlyTask,objective) ||
+       exactAttachmentSelectionProblem(attachedFiles,objective,!!textOnlyTask))return;
      // Read the actual queue, not a possibly stale render. The store also
      // checks the same capacity synchronously during the insertion below.
      if (!queueHasSubmissionRoom(useTaskQueueStore.getState().tasks)) return;
@@ -996,7 +997,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   };
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
-  const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask, objective);
+  const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask, objective)
+    || exactAttachmentSelectionProblem(attachedFiles,objective,!!textOnlyTask);
   const queueProblem = queueHasSubmissionRoom(tasks) ? undefined : queueCapacityMessage;
   const submissionProblem = attachmentProblem || queueProblem;
   const queueNotice = queueProblem || (queueRefusal?.scope === draftScope ? queueRefusal.message : undefined);

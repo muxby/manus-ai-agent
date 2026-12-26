@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useLayoutEffect, useState } from 'react';
 import { Pause, Play, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { TaskQueueItem, taskRequiresAttachmentSelection, useTaskQueueStore } from '../../store/useTaskQueueStore';
+import { taskQueuePage } from './taskQueuePage';
 
 interface TaskQueuePanelProps {
   currentSessionId?: string | null;
@@ -51,7 +52,14 @@ export function TaskQueueRetryControls({ task, resumeTask, requeueTask }: {
   </button>;
 }
 
-export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId, onCancelRunningTask }) => {
+// The presentation cursor belongs to one mounted session owner. Switching
+// sessions (or returning to the existing all-session view) starts at the
+// newest page; it does not inherit an older page from another owner.
+export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = (props) => (
+  <SessionTaskQueuePanel key={props.currentSessionId ? 'session:'+props.currentSessionId : 'all-sessions'} {...props}/>
+);
+
+const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId, onCancelRunningTask }) => {
   const {
     tasks,
     runnerEnabled,
@@ -64,7 +72,13 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
   const sessionTasks = currentSessionId
     ? tasks.filter((task) => task.sessionId === currentSessionId)
     : tasks;
-  const visibleTasks = sessionTasks.slice(0, 5);
+  const [requestedPage, setRequestedPage] = useState(0);
+  const { rows: visibleTasks, page, lastPage, total, start, end } = taskQueuePage(sessionTasks, requestedPage);
+  // The visible page is immediately clamped by the pure helper. Retire the
+  // obsolete cursor too so a removed page cannot reappear on later growth.
+  useLayoutEffect(() => {
+    if (requestedPage !== page) setRequestedPage(page);
+  }, [requestedPage, page]);
 
   const handleCancel = (task: TaskQueueItem) => {
     if (task.status === 'running') {
@@ -106,6 +120,20 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
           </div>
         </div>
 
+        {lastPage > 0 && (
+          <nav aria-label="Task queue pages" className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <p role="status" className="text-xs text-text-tertiary">Showing {start}–{end} of {total} tasks</p>
+            <div className="flex gap-1">
+              <button type="button" aria-label="Show newer tasks" disabled={page === 0}
+                onClick={() => setRequestedPage(page - 1)}
+                className="rounded-lg border border-border-subtle px-2 py-1 text-xs text-text-tertiary hover:text-text-secondary disabled:opacity-50">Newer</button>
+              <button type="button" aria-label="Show older tasks" disabled={page === lastPage}
+                onClick={() => setRequestedPage(page + 1)}
+                className="rounded-lg border border-border-subtle px-2 py-1 text-xs text-text-tertiary hover:text-text-secondary disabled:opacity-50">Older</button>
+            </div>
+          </nav>
+        )}
+
         {visibleTasks.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border-subtle bg-bg-secondary/40 p-3 text-xs text-text-tertiary">
             No queued tasks yet.
@@ -113,10 +141,10 @@ export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
         ) : (
           <div className="grid gap-2">
             {visibleTasks.map((task) => (
-              <div key={task.id} className="flex items-center gap-3 rounded-lg bg-bg-secondary/50 p-2">
+              <div key={task.id} data-task-queue-row className="flex items-center gap-3 rounded-lg bg-bg-secondary/50 p-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <span className="truncate text-xs font-semibold text-text-secondary">{task.title}</span>
+                    <span data-task-queue-title className="truncate text-xs font-semibold text-text-secondary">{task.title}</span>
                     <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${STATUS_CLASS[task.status]}`}>
                       {task.status}
                     </span>
