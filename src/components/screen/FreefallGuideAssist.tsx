@@ -1,0 +1,139 @@
+import {useLayoutEffect,useRef,useState,type MouseEvent} from 'react';
+import {useSettingsStore} from '../../store/useSettingsStore';
+import {useAgentStore} from '../../store/useAgentStore';
+import {composerDrafts} from '../../lib/composerDrafts';
+import {discardFreefallSuggestion,executeFreefallSuggestion,mcpSuggestionPrimary,
+  prepareFreefallSuggestionReview,sameMcpSuggestionPrimary,takeFreefallSuggestion,
+  type FreefallSuggestionReview,type FreefallSuggestionResult} from '../../agent-core/mcp/manualMcpModelSuggestion';
+import {FREEFALL_TARGET_LIMIT,prepareGuideTargets,validGuideLabel,validGuideObjective,type GuideTarget} from '../../agent-core/mcp/freefallTargetGuide';
+import type {Pixel} from './freefallGuideGeometry';
+
+const button='rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
+const settingsKey='ai-agent-settings';
+function savedPrimary(){
+  const raw=localStorage.getItem(settingsKey);
+  if(raw===null||raw.length>65_536||new TextEncoder().encode(raw).length>65_536)throw Error();
+  const state=JSON.parse(raw).state;
+  const primary=mcpSuggestionPrimary(state?.modelConfig,state?.providerAccessPoints);
+  const live=useSettingsStore.getState();
+  if(!sameMcpSuggestionPrimary(primary,mcpSuggestionPrimary(live.modelConfig,live.providerAccessPoints)))throw Error();
+  return primary;
+}
+type Owned=Readonly<{review:FreefallSuggestionReview; width:number;height:number;targets:readonly GuideTarget[];objective:string}>;
+type Attempt=Readonly<{owner:Owned; controller:AbortController}>;
+type Proposed=Readonly<{owner:Owned;result:FreefallSuggestionResult}>;
+type Props={canvas:HTMLCanvasElement;picked:Pixel|null;current:()=>boolean;onUse:(draft:string)=>void;onClose:()=>void};
+
+export function FreefallGuideAssist({canvas,picked,current,onUse,onClose}:Props){
+  const [label,setLabel]=useState('');
+  const [objective,setObjective]=useState('');
+  const [targets,setTargets]=useState<readonly GuideTarget[]>([]);
+  const targetsRef=useRef(targets), objectiveRef=useRef('');
+  const [owner,setOwner]=useState<Owned>();
+  const ownerRef=useRef<Owned|undefined>(undefined);
+  const [attempt,setAttempt]=useState<Attempt>();
+  const pending=useRef<Attempt|undefined>(undefined);
+  const [proposed,setProposed]=useState<Proposed>();
+  const resultRef=useRef<Proposed|undefined>(undefined);
+  const [notice,setNotice]=useState('');
+  const canAct=(e:MouseEvent<HTMLButtonElement>)=>e.nativeEvent.isTrusted&&e.currentTarget.isConnected&&current()&&!document.hidden;
+  function retire(update=true,message=''){
+    const review=ownerRef.current, result=resultRef.current, work=pending.current;
+    ownerRef.current=undefined; resultRef.current=undefined; pending.current=undefined;
+    discardFreefallSuggestion(review?.review,result?.result);
+    work?.controller.abort();
+    if(update){setOwner(undefined);setAttempt(undefined);setProposed(undefined);setNotice(message);}
+  }
+  function owns(exact:Owned){
+    if(ownerRef.current!==exact||!current()||document.hidden||canvas.width!==exact.width||canvas.height!==exact.height||
+      targetsRef.current!==exact.targets||objectiveRef.current!==exact.objective)return false;
+    try{return sameMcpSuggestionPrimary(savedPrimary(),exact.review.primary);}catch{return false;}
+  }
+  useLayoutEffect(()=>{
+    const invalidated=()=>{if(ownerRef.current||pending.current||resultRef.current)retire(true,'The guide review was cleared. Prepare a new review.');};
+    const session=useAgentStore.subscribe((next,prev)=>{
+      if(next.currentSessionId!==prev.currentSessionId||next.view!==prev.view||!current())invalidated();
+    });
+    const drafts=composerDrafts.subscribe(()=>{if(!current())invalidated();});
+    const settings=useSettingsStore.subscribe((next,prev)=>{
+      if(next.modelConfig!==prev.modelConfig||next.providerAccessPoints!==prev.providerAccessPoints)invalidated();
+    });
+    const storage=(e:StorageEvent)=>{if(e.key===settingsKey||e.key===null)invalidated();};
+    const hidden=()=>{if(document.hidden)invalidated();};
+    window.addEventListener('storage',storage);window.addEventListener('pagehide',invalidated);
+    document.addEventListener('visibilitychange',hidden);
+    return()=>{session();drafts();settings();window.removeEventListener('storage',storage);
+      window.removeEventListener('pagehide',invalidated);document.removeEventListener('visibilitychange',hidden);retire(false);};
+  },[canvas,current]);
+  const editTargets=(value:readonly GuideTarget[])=>{retire();targetsRef.current=value;setTargets(value);};
+  function add(e:MouseEvent<HTMLButtonElement>){
+    if(!canAct(e)||pending.current||!picked||!validGuideLabel(label))return;
+    const checked=prepareGuideTargets([...targetsRef.current,{label,point:picked}],canvas.width,canvas.height);
+    if(!checked){setNotice('Choose up to six different labels and image points.');return;}
+    editTargets(checked);setLabel('');
+  }
+  function prepare(e:MouseEvent<HTMLButtonElement>){
+    if(!canAct(e)||pending.current)return;
+    retire();
+    try{
+      const primary=savedPrimary();
+      const settings=useSettingsStore.getState();
+      const review=prepareFreefallSuggestionReview(targetsRef.current,canvas.width,canvas.height,
+        settings.modelConfig,settings.providerAccessPoints,objectiveRef.current);
+      if(!sameMcpSuggestionPrimary(primary,review.primary)||!current()){
+        discardFreefallSuggestion(review);return;
+      }
+      const exact=Object.freeze({review,width:canvas.width,height:canvas.height,targets:targetsRef.current,objective:objectiveRef.current});
+      ownerRef.current=exact;setOwner(exact);
+    }catch{setNotice('Choose named points and a short objective; select an installed primary Ollama model with a saved loopback endpoint in Settings. No model was contacted.');}
+  }
+  async function confirm(e:MouseEvent<HTMLButtonElement>,exact:Owned){
+    if(!canAct(e)||pending.current||!owns(exact))return;
+    const controller=new AbortController(), work=Object.freeze({owner:exact,controller});
+    pending.current=work;setAttempt(work);setOwner(undefined);
+    const alive=()=>pending.current===work&&owns(exact);
+    try{
+      const result=await executeFreefallSuggestion(exact.review,controller.signal,alive);
+      if(!alive()){discardFreefallSuggestion(undefined,result);return;}
+      const next=Object.freeze({owner:exact,result});resultRef.current=next;setProposed(next);
+    }catch{
+      if(alive())retire(true,'No guide accepted. Check the model or try a new reviewed request. No fallback or retry was sent.');
+    }finally{if(pending.current===work){pending.current=undefined;setAttempt(undefined);}}
+  }
+  const use=(e:MouseEvent<HTMLButtonElement>,exact:Proposed)=>{
+    if(!canAct(e)||pending.current||resultRef.current!==exact||!owns(exact.owner))return;
+    const draft=takeFreefallSuggestion(exact.owner.review,exact.result,()=>owns(exact.owner));
+    retire();
+    if(draft!==undefined&&current())onUse(draft);
+  };
+  return <div className="space-y-2 rounded border border-border-subtle p-3" role="group" aria-label="Local AI guide suggestion">
+    <p>Optional text-only suggestion. Choose points in this still and enter visible, nonprivate labels for them. Your selected Ollama endpoint receives only the reviewed objective and labels with IDs, not pixels, coordinates, OCR, messages, account details or window names. Loopback is the first hop, not proof of on-device inference. Nothing controls the desktop.</p>
+    <label className="block">Guide target label<input className="block w-full rounded border border-border-subtle bg-bg-secondary p-1"
+      value={label} maxLength={64} disabled={!!attempt} onChange={e=>setLabel(e.target.value)}/></label>
+    <button type="button" className={button} disabled={!picked||!validGuideLabel(label)||!!attempt||targets.length===FREEFALL_TARGET_LIMIT}
+      onClick={add}>Save named point</button>
+    {targets.map((target,index)=><div key={index} className="flex items-center justify-between gap-2">
+      <span className="break-all">#{index+1} {target.label} at {target.point.x}, {target.point.y}</span>
+      <button type="button" className={button} disabled={!!attempt} onClick={e=>{if(canAct(e))editTargets(Object.freeze(targetsRef.current.filter((_,n)=>n!==index)));}}>Remove target {index+1}</button>
+    </div>)}
+    <label className="block">Guide objective<textarea className="block w-full rounded border border-border-subtle bg-bg-secondary p-1"
+      rows={2} value={objective} maxLength={512} disabled={!!attempt}
+      onChange={e=>{retire();objectiveRef.current=e.target.value;setObjective(e.target.value);}}/></label>
+    {!owner&&!proposed&&!attempt&&<button type="button" className={button} disabled={!targets.length||!validGuideObjective(objective)} onClick={prepare}>Review AI guide request</button>}
+    {owner&&<div className="space-y-2 rounded border border-border-subtle p-2">
+      <p>Availability check: GET {owner.review.catalogUrl} (no body). Exact one-time recipient: POST {owner.review.chatUrl}.</p>
+      <pre aria-label="Exact AI guide request" dir="ltr" className="max-h-48 overflow-auto whitespace-pre-wrap break-all">{owner.review.body}</pre>
+      <button type="button" className={button} onClick={e=>void confirm(e,owner)}>Send reviewed guide once</button>
+      <button type="button" className={button} onClick={e=>{if(canAct(e)&&ownerRef.current===owner)retire();}}>Discard request</button>
+    </div>}
+    {attempt&&<button type="button" className={button} onClick={e=>{if(canAct(e)&&pending.current===attempt)retire(true,'Cancelled locally. The service may already have received the approved request. No retry was sent.');}}>Cancel guide request</button>}
+    {proposed&&<div className="space-y-2 rounded border border-border-subtle p-2">
+      <p>Untrusted suggestion, validated against your reviewed target IDs. No guide is active until you separately approve and preview it.</p>
+      <pre aria-label="Reviewed AI guide proposal" dir="ltr" className="max-h-32 overflow-auto whitespace-pre-wrap break-all">{proposed.result.lines}</pre>
+      <button type="button" className={button} onClick={e=>use(e,proposed)}>Use reviewed steps in draft</button>
+      <button type="button" className={button} onClick={e=>{if(canAct(e)&&resultRef.current===proposed)retire();}}>Discard suggested steps</button>
+    </div>}
+    {notice&&<p role="note">{notice}</p>}
+    <button type="button" className={button} onClick={e=>{if(canAct(e)){retire();onClose();}}}>Close AI guide suggestion</button>
+  </div>;
+}

@@ -2383,3 +2383,83 @@ test('an owner change while the picker is pending cannot grant a guide on the la
   await expect(d.getByRole('img',{name:'Local snapshot of the chosen window'})).toBeVisible();
   await expect(d.getByRole('button',{name:'Open Freefall guide'})).toHaveCount(0);
 });
+
+test('local Freefall model proposal sends only confirmed labels, then requires a distinct draft and preview decision',async({page})=>{
+  const calls:{method:string;body:string|null}[]=[];
+  const origin='http://127.0.0.1:11984',model='qwen2.5:1.5b';
+  let allowed=false;
+  const unexpected:string[]=[];
+  const d=await open(page,{surface:'window'},true,async p=>{
+    await p.evaluate(async ({origin,model})=>{
+      const path='/src/store/useSettingsStore.ts';
+      const {useSettingsStore}=await import(path);
+      const s=useSettingsStore.getState();s.setModelConfig({provider:'ollama',model,maxTokens:2048,baseUrl:origin});
+      s.setProviderAccessPoint('ollama',origin);
+    },{origin,model});
+    await p.route(origin+'/**',async r=>{
+      const q=r.request(),method=q.method();
+      if(!allowed||![origin+'/api/tags',origin+'/api/chat'].includes(q.url())){unexpected.push(method);return r.abort();}
+      const headers={'access-control-allow-origin':new URL(p.url()).origin,'access-control-allow-methods':'GET,POST,OPTIONS','access-control-allow-headers':'content-type, accept'};
+      if(method==='OPTIONS')return r.fulfill({status:204,headers});
+      calls.push({method,body:q.postData()});
+      if(method==='GET'&&q.url()===origin+'/api/tags')return r.fulfill({status:200,headers,json:{models:[{name:model,model}]}});
+      if(method==='POST'&&q.url()===origin+'/api/chat')return r.fulfill({status:200,headers,json:{model,done:true,done_reason:'stop',message:{role:'assistant',content:'{"guide":"focus #1\\nclick #2"}'}}});
+      return r.abort();
+    });
+  });
+  await d.getByRole('button',{name:'Choose a window'}).click();
+  const image=d.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await d.getByRole('button',{name:'Open Freefall guide'}).click();
+  await d.getByRole('button',{name:'Open local AI guide suggestion'}).click();
+  await image.click({position:{x:40,y:45}});
+  await d.getByRole('textbox',{name:'Guide target label'}).fill('First');
+  await d.getByRole('button',{name:'Save named point'}).click();
+  await image.click({position:{x:70,y:85}});
+  await d.getByRole('textbox',{name:'Guide target label'}).fill('Second');
+  await d.getByRole('button',{name:'Save named point'}).click();
+  await d.getByRole('textbox',{name:'Guide objective'}).fill('Mark First then click Second');
+  await d.getByRole('button',{name:'Review AI guide request'}).click();
+  const review=await d.getByLabel('Exact AI guide request').textContent();
+  expect(review).toBeTruthy();
+  expect(calls).toEqual([]);
+  const send=d.getByRole('button',{name:'Send reviewed guide once'});
+  await send.evaluate(el=>(el as HTMLButtonElement).click());
+  expect(calls).toEqual([]);
+  expect(unexpected).toEqual([]);
+  allowed=true;
+  await send.click();
+  await expect(d.getByLabel('Reviewed AI guide proposal')).toHaveText('focus #1\nclick #2');
+  expect(calls.map(c=>c.method)).toEqual(['GET','POST']);
+  expect(calls[1].body).toBe(review);
+  expect(JSON.parse(JSON.parse(review!).messages[1].content)).toEqual({objective:'Mark First then click Second',
+    targets:[{id:'#1',label:'First'},{id:'#2',label:'Second'}]});
+  const overlay=d.getByTestId('freefall-guide-overlay');
+  await expect(overlay).toHaveCount(0);
+  await d.getByRole('button',{name:'Use reviewed steps in draft'}).click();
+  await expect(d.getByRole('textbox',{name:'Guide steps'})).toHaveValue('move 40 45\nclick 70 85');
+  await expect(overlay).toHaveCount(0);
+  await d.getByRole('button',{name:'Preview guide'}).click();
+  await expect(overlay).toHaveCount(1);
+  expect(calls).toHaveLength(2);
+  // Changing the selected model away and back retires a reviewed request
+  // before React renders the transient selection or any request is sent.
+  await d.getByRole('button',{name:'Clear guide'}).click();
+  await d.getByRole('button',{name:'Open local AI guide suggestion'}).click();
+  await image.click({position:{x:35,y:30}});
+  await d.getByRole('textbox',{name:'Guide target label'}).fill('New');
+  await d.getByRole('button',{name:'Save named point'}).click();
+  await d.getByRole('textbox',{name:'Guide objective'}).fill('Mark New');
+  await d.getByRole('button',{name:'Review AI guide request'}).click();
+  await expect(send).toBeVisible();
+  await page.evaluate(async origin=>{
+    const path='/src/store/useSettingsStore.ts';
+    const {useSettingsStore}=await import(path);
+    const s=useSettingsStore.getState();
+    s.setProviderAccessPoint('ollama','http://127.0.0.1:11983');
+    s.setProviderAccessPoint('ollama',origin);
+  },origin);
+  await expect(send).toHaveCount(0);
+  expect(calls).toHaveLength(2);
+  await expect(overlay).toHaveCount(0);
+  expect(unexpected).toEqual([]);
+});
