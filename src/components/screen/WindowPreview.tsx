@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppWindow } from 'lucide-react';
+import { FreeApiVisionPanel } from './FreeApiVisionPanel';
 import { browserWindowPreviewOffer, framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
 import { cancelWindowTextExtraction, discardWindowSnapshot, finishWindowTextExtraction, isCurrentWindowWork } from './discardWindowSnapshot';
@@ -44,6 +45,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const restoreReadFocus = useRef<ReadFocusRestore | null>(null);
   const request = useRef<AbortController | null>(null);
   const frame = useRef<Frame | null>(null);
+  const retireVision = useRef<(() => void) | null>(null);
   const nativeWindows = isWindowsNativePreviewHost();
   const blocked = nativeWindows && nativeState !== 'ready';
   const nativeShell = '__TAURI_INTERNALS__' in window;
@@ -54,7 +56,8 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
 
   const clear = useCallback(() => {
     restoreReadFocus.current = null;
-    discardWindowSnapshot({ request, extraction, frame, host });
+    try { retireVision.current?.(); }
+    finally { discardWindowSnapshot({ request, extraction, frame, host }); }
   }, []);
   const close = useCallback(() => {
     previewActive.current = null;
@@ -248,7 +251,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       className="m-auto w-[min(92vw,42rem)] max-h-[90vh] overflow-y-auto rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/50">
       <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-base font-semibold" id="window-preview-heading">Window preview</h2>
         <button type="button" ref={closeButton} className={button} onClick={close}>Close preview</button></div>
-      <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays here, is never sent to the agent, and cannot control your mouse. Discarding the snapshot or closing this preview clears it.</p>
+      <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays local by default, is never sent to the agent, and cannot control your mouse. The optional FreeAPI analysis sends a still only after a separate review and confirmation. Discarding the snapshot or closing this preview clears local data.</p>
       <div className="flex flex-wrap gap-2">
         {nativeWindows && <button type="button" className={button} onClick={() => void capture(true)} disabled={busy || blocked}
           aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>
@@ -284,6 +287,11 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         className="mt-2 block max-h-40 w-full resize-y rounded border border-border-subtle bg-transparent p-2 font-mono text-sm text-text-secondary" />}
       {windowText?.truncated && <p id="window-ocr-truncation-notice" role="note" className="mt-1 text-sm text-text-secondary">Only the beginning is shown because the local OCR output limit was reached.</p>}
       {point && <p className="mt-2 text-sm text-text-secondary">Frame position: {point.x}, {point.y} · not a desktop click</p>}
+      {snapshot && <FreeApiVisionPanel canvas={snapshot.canvas} retireRef={retireVision} isCurrent={() => {
+        const scope = statusScope(previewActive.current);
+        return Boolean(opened && scope.review === opened && scope.workspace && scope.sessionId === ownerSessionId &&
+          frame.current === snapshot && dialog.current?.open && !document.hidden);
+      }} />}
     </dialog>}
   </>;
 }

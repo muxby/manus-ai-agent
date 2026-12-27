@@ -8,7 +8,7 @@ become executable app IPC simply by existing.
 
 | Commands | Current intended consumer |
 | --- | --- |
-| `capture_native_window_preview`, `native_window_preview_state` | Window Preview, exact app-owned picker and one selected local still on supported Windows; see [window-preview.md](window-preview.md). No model/browser forwarding or desktop input. |
+| `capture_native_window_preview`, `native_window_preview_state` | Window Preview, exact app-owned picker and one selected local still on supported Windows; see [window-preview.md](window-preview.md). The native commands themselves perform no model/browser forwarding or desktop input; the optional separately confirmed external analysis uses renderer-only fetch. |
 | `workspace_pick_output`, `workspace_revoke_output`, `workspace_create_new_text` | Selected output folder with active session/run, consent and native confirmation, no overwrite. |
 | `agent_start`, `agent_abort`, `is_agent_running`, `emit_agent_event` | App agent lifecycle and run/session-scoped event delivery. |
 | `vault_set`, `vault_has`, `vault_get`, `vault_delete` | Supported provider credentials through existing local-page and provider guards. |
