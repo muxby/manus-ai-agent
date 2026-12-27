@@ -8,6 +8,8 @@ import { composerDrafts,type ComposerDraftScope } from '../../lib/composerDrafts
 import { useAgentStore } from '../../store/useAgentStore';
 import { prepareManualMcpDraft, discardManualMcpDraft, type CommitManualMcpDraft, type ManualMcpDraftReview } from '../../lib/manualMcpComposerDraft';
 
+type PreviewOwner=Readonly<{proposal:ManualProposal;generation:number;scope:ComposerDraftScope;view:string;signal:AbortSignal}>;
+const retiredCall='The selected MCP endpoint or call owner changed. Nothing was called. Prepare and approve a new preview.';
 type SummaryOwner=Readonly<{result:MCPManualResult;generation:number;scope:ComposerDraftScope;view:string;lease:AbortController}>;
 const action='rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-xs font-semibold text-text-secondary hover:text-text-primary disabled:opacity-40';
 
@@ -16,6 +18,7 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
 }) {
   const [args,setArgs]=useState('{}');
   const [proposal,setProposal]=useState<ManualProposal>();
+  const previewOwnerRef=useRef<PreviewOwner|undefined>(undefined);
   const [trusted,setTrusted]=useState(false);
   const [busy,setBusy]=useState(false);
   const [result,setResult]=useState<MCPManualResult>();
@@ -26,6 +29,21 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
   const summaryEpoch=useRef(0);
   const summaryOwnerRef=useRef<SummaryOwner|undefined>(undefined);
   const [summaryOwner,setSummaryOwner]=useState<SummaryOwner>();
+  function retirePreview(update=true){
+    previewOwnerRef.current=undefined;
+    if(update){setProposal(undefined);setTrusted(false);}
+  }
+  function previewIdentityCurrent(owner:PreviewOwner){
+    return previewOwnerRef.current===owner&&summaryEpoch.current===owner.generation&&
+      owner.proposal.manifest===manifest&&owner.signal===selectionSignal&&!owner.signal.aborted&&
+      composerDrafts.isCurrent(owner.scope)&&useAgentStore.getState().view===owner.view&&!active.current;
+  }
+  function previewCurrent(owner:PreviewOwner){
+    if(!previewIdentityCurrent(owner))return false;
+    let selected=false;
+    try{selected=selectionCurrent()===true;}catch{/* unverifiable selection */}
+    return selected&&previewIdentityCurrent(owner);
+  }
   function retireSummary(update=true){
     const prior=summaryOwnerRef.current;
     summaryEpoch.current++;summaryOwnerRef.current=undefined;prior?.lease.abort();
@@ -56,17 +74,17 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
     // A session or view transition retires result eligibility even if it
     // occurs during the manual call or returns to the same session (ABA).
     const sessions=useAgentStore.subscribe((next,prev)=>{
-      if(next.currentSessionId!==prev.currentSessionId||next.view!==prev.view)retireSummary();
+      if(next.currentSessionId!==prev.currentSessionId||next.view!==prev.view){retirePreview();retireSummary();}
     });
     const drafts=composerDrafts.subscribe(()=>{
       const current=composerDrafts.getScope();
-      if(current!==observedScope){observedScope=current;retireSummary();}
+      if(current!==observedScope){observedScope=current;retirePreview();retireSummary();}
     });
-    const invalidated=()=>retireSummary();
+    const invalidated=()=>{retirePreview();retireSummary();};
     selectionSignal.addEventListener('abort',invalidated,{once:true});
     return ()=>{
       sessions();drafts();selectionSignal.removeEventListener('abort',invalidated);
-      retireSummary(false);
+      retirePreview(false);retireSummary(false);
     };
   },[manifest,selectionSignal]);
   function retireSuggestion(){suggestionEpoch.current++;setSuggestionGeneration(suggestionEpoch.current);}
@@ -116,40 +134,70 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
       'message' in added?added.message:'Could not add the reviewed summary.');
   }
   function prepare() {
-    retireSummary();retireSuggestion();clearHelp();setHelpNotice('');
-    setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');
+    retirePreview();retireSummary();retireSuggestion();clearHelp();setHelpNotice('');
+    setResult(undefined);setStatus('');
+    const preparedScope=composerDrafts.getScope(),preparedView=useAgentStore.getState().view;
+    const generation=summaryEpoch.current;
     try {
       // Reject over-budget drafts before JSON.parse; the contract additionally
       // bounds the exact validated serialized parameters and display preview.
       if(new TextEncoder().encode(args).length>4096)throw Error('Argument JSON is limited to 4 KiB.');
       let value:unknown;
       try {value=JSON.parse(args);} catch{throw Error('Enter one valid JSON object.');}
-      setProposal(prepareManualProposal(manifest,value));
+      const exact=prepareManualProposal(manifest,value);
+      const owner=Object.freeze({proposal:exact,generation,scope:preparedScope,view:preparedView,signal:selectionSignal});
+      previewOwnerRef.current=owner;
+      if(!previewCurrent(owner)){retirePreview();throw Error(retiredCall);}
+      setProposal(exact);
     } catch(error){setStatus(error instanceof Error?error.message:'Could not validate this proposal.');}
   }
   async function run() {
     if(!proposal || !trusted || active.current || selectionSignal.aborted)return;
-    retireSummary();retireSuggestion();clearHelp();setHelpNotice('');
-    const owner={generation:summaryEpoch.current,scope:composerDrafts.getScope(),view:useAgentStore.getState().view};
+    const prepared=previewOwnerRef.current;
+    if(!prepared||prepared.proposal!==proposal||!previewCurrent(prepared)){
+      retirePreview();setStatus(retiredCall);return;
+    }
+    // Retire the prepare-time receipt before beginning the single-use call.
+    // The execution lease inherits that exact owner, never a replacement.
+    retirePreview();retireSummary();retireSuggestion();clearHelp();setHelpNotice('');
+    // Exactly one known epoch retirement belongs to this transition; if
+    // another transition was observed, do not mint a newer owner's lease.
+    const owner={generation:prepared.generation+1,scope:prepared.scope,view:prepared.view};
+    if(summaryEpoch.current!==owner.generation||selectionSignal.aborted||
+        !composerDrafts.isCurrent(owner.scope)||useAgentStore.getState().view!==owner.view){
+      setStatus(retiredCall);return;
+    }
     const exact=proposal, controller=new AbortController();
     active.current=controller;setBusy(true);setProposal(undefined);setTrusted(false);setStatus('Rechecking the exact local MCP contract…');
+    // The approved call owns the exact manifest, selection, current session
+    // epoch and view. A raw same-view inventory read can itself retire the
+    // owner synchronously (including an A→B→A transition); recheck after it.
+    const ownsCall=()=>active.current===controller&&!controller.signal.aborted&&!selectionSignal.aborted&&
+      exact.manifest===manifest&&summaryEpoch.current===owner.generation&&
+      composerDrafts.isCurrent(owner.scope)&&useAgentStore.getState().view===owner.view;
+    let retired=false;
+    const currentCall=()=>{
+      if(retired||!ownsCall()){retired=true;return false;}
+      let selected=false;
+      try{selected=selectionCurrent()===true;}catch{/* unverifiable inventory */}
+      if(!selected||!ownsCall()){retired=true;return false;}
+      return true;
+    };
     try{
-      const response=await executeManualMCP(exact,AbortSignal.any([controller.signal,selectionSignal]));
-      if(active.current===controller && !controller.signal.aborted && !selectionSignal.aborted){
-        setResult(response);setStatus(response.isError?'Server reported a tool error.':'Server returned a tool result.');
-        // The new receipt is separate from existing manual result display.
-        // Only a successful exact reply owned by the unchanged call/session
-        // can offer the optional summary. Failure does not change the call.
-        try{
-          const ownsCompletion=()=>active.current===controller&&!controller.signal.aborted&&!selectionSignal.aborted&&
-            summaryEpoch.current===owner.generation&&composerDrafts.isCurrent(owner.scope)&&
-            useAgentStore.getState().view===owner.view;
-          if(ownsCompletion()&&selectionCurrent()&&ownsCompletion()&&
-              readEligibleManualMcpText(manifest,response)!==undefined){
-            const selected=Object.freeze({...owner,result:response,lease:new AbortController()});
-            summaryOwnerRef.current=selected;setSummaryOwner(selected);
-          }
-        }catch{/* not eligible */}
+      const response=await executeManualMCP(exact,AbortSignal.any([controller.signal,selectionSignal]),currentCall);
+      // Verify again on return from the async transport before displaying
+      // any raw result or minting its separate optional interpretation.
+      let eligible=false;
+      try{eligible=readEligibleManualMcpText(manifest,response)!==undefined;}catch{/* unsupported summary shape */}
+      if(!currentCall()){
+        if(active.current===controller&&!controller.signal.aborted&&!selectionSignal.aborted)
+          setStatus('No confirmed tool result. The server may already have run the call; no retry was sent.');
+        return;
+      }
+      setResult(response);setStatus(response.isError?'Server reported a tool error.':'Server returned a tool result.');
+      if(eligible){
+        const selected=Object.freeze({...owner,result:response,lease:new AbortController()});
+        summaryOwnerRef.current=selected;setSummaryOwner(selected);
       }
     }catch(error){
       if(active.current===controller && !controller.signal.aborted && !selectionSignal.aborted)setStatus(error instanceof Error?error.message:'No confirmed tool result.');
@@ -196,11 +244,11 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
         panelCurrent={()=>suggestionEpoch.current===suggestionGeneration&&!active.current}
         onUse={json=>{
           if(suggestionEpoch.current!==suggestionGeneration||active.current||selectionSignal.aborted||!selectionCurrent())return false;
-          retireSummary();retireSuggestion();clearHelp();setHelpNotice('');setArgs(json);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');return true;
+          retirePreview();retireSummary();retireSuggestion();clearHelp();setHelpNotice('');setArgs(json);setResult(undefined);setStatus('');return true;
         }}/>}
     <label className="block space-y-1">Tool arguments (JSON)
       <textarea rows={4} className="w-full rounded-lg border border-border-subtle bg-bg-tertiary p-2 font-mono" value={args}
-        disabled={busy} onChange={event=>{retireSummary();retireSuggestion();clearHelp();setHelpNotice('');setArgs(event.target.value);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');}} />
+        disabled={busy} onChange={event=>{retirePreview();retireSummary();retireSuggestion();clearHelp();setHelpNotice('');setArgs(event.target.value);setResult(undefined);setStatus('');}} />
     </label>
     <div className="flex flex-wrap gap-2">
       <button type="button" className={action} disabled={busy} onClick={prepare}>Validate and preview call</button>
