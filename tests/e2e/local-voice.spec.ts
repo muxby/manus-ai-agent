@@ -1042,3 +1042,131 @@ test('a failed local transcription does not probe or fall back to the optional F
   f.checkTraffic(0);expect(f.local).toEqual(['GET /health','POST /inference']);
   await draftAndQueueUnchanged(page);
 });
+
+function selectedWavFixture(){
+  // Synthetic five-second canonical PCM tone. Never a microphone or user file.
+  const frames=80_000,buffer=Buffer.alloc(44+frames*2);
+  buffer.write('RIFF',0);buffer.writeUInt32LE(buffer.length-8,4);buffer.write('WAVE',8);
+  buffer.write('fmt ',12);buffer.writeUInt32LE(16,16);buffer.writeUInt16LE(1,20);buffer.writeUInt16LE(1,22);
+  buffer.writeUInt32LE(16000,24);buffer.writeUInt32LE(32000,28);buffer.writeUInt16LE(2,32);buffer.writeUInt16LE(16,34);
+  buffer.write('data',36);buffer.writeUInt32LE(frames*2,40);
+  for(let i=0;i<frames;i++)buffer.writeInt16LE(Math.round(1800*Math.sin(2*Math.PI*330*i/16000)),44+i*2);
+  return buffer;
+}
+async function chooseCanonicalWav(page:Page,buffer:Buffer,name='private-selected-fixture.wav'){
+  const chooserEvent=page.waitForEvent('filechooser');
+  await page.getByRole('button',{name:'Choose local PCM WAV',exact:true}).click();
+  const chooser=await chooserEvent;
+  expect(await chooser.element().getAttribute('aria-label')).toBe('Select one canonical local WAV');
+  await chooser.setFiles({name,mimeType:'audio/wav',buffer});
+}
+
+test('a selected canonical WAV needs no microphone, then exact explicit local health and transcription',async({page})=>{
+  await syntheticMic(page,true);await observeLocalPlayback(page);
+  await page.addInitScript(()=>{Object.defineProperty(window,'AudioWorkletNode',{value:undefined,configurable:true});});
+  const wav=selectedWavFixture(),requests:string[]=[],unexpected:string[]=[];
+  let exactPost=false;
+  await page.route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url());
+    if(target.origin===new URL(app).origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+    if(request.url()===service+'/health'&&request.method()==='GET'){
+      requests.push('GET /health');return route.fulfill({headers:cors,json:{status:'ok'}});
+    }
+    if(request.url()===service+'/inference'&&request.method()==='POST'){
+      requests.push('POST /inference');
+      const body=request.postDataBuffer(),headers=request.headers();
+      exactPost=!!body&&body.indexOf(wav)>=0&&body.includes(Buffer.from('filename="dictation.wav"'))&&
+        !body.includes(Buffer.from('private-selected-fixture.wav'))&&!headers.authorization&&!headers.cookie;
+      return route.fulfill({headers:cors,json:{text:'selected local words'}});
+    }
+    unexpected.push(request.method()+' '+target.origin+target.pathname);return route.abort();
+  });
+  await open(page);
+  const panel=page.getByRole('region',{name:'Local voice dictation'});
+  const choose=panel.getByRole('button',{name:'Choose local PCM WAV',exact:true});
+  await expect(panel.getByRole('button',{name:'Check local model',exact:true})).toBeDisabled();
+  await expect(choose).toBeEnabled();expect(requests).toEqual([]);
+  await choose.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(choose).toBeEnabled();await draftAndQueueUnchanged(page);
+  const wrong=Buffer.from(wav);wrong[36]=99;
+  await chooseCanonicalWav(page,wrong);
+  await expect(panel.getByText(/Choose a canonical mono 16 kHz/)).toBeVisible();
+  await expect(choose).toBeEnabled();expect(requests).toEqual([]);
+  await chooseCanonicalWav(page,wav);
+  await expect(panel.getByText(/Selected local WAV · exact PCM/)).toBeVisible();
+  expect(requests).toEqual([]);await draftAndQueueUnchanged(page);
+  expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
+  await panel.getByRole('button',{name:'Play recording',exact:true}).click();
+  await expect.poll(async()=>(await playbackStatus(page)).plays).toBe(1);
+  await expect(panel.getByRole('button',{name:'Stop playback',exact:true})).toBeVisible();
+  await panel.getByRole('button',{name:'Stop playback',exact:true}).click();
+  await expect.poll(async()=>(await playbackStatus(page)).revoked).toBe(1);
+  expect(requests).toEqual([]);
+  const check=panel.getByRole('button',{name:'Check local speech model for this WAV',exact:true});
+  await check.evaluate(el=>(el as HTMLButtonElement).click());await expect(check).toBeVisible();
+  expect(requests).toEqual([]);
+  await check.click();
+  const transcribe=panel.getByRole('button',{name:'Transcribe to draft',exact:true});
+  await expect(transcribe).toBeEnabled();expect(requests).toEqual(['GET /health']);
+  await transcribe.evaluate(el=>(el as HTMLButtonElement).click());await expect(transcribe).toBeVisible();
+  expect(requests).toEqual(['GET /health']);await draftAndQueueUnchanged(page);
+  await transcribe.click();
+  await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('Typed first. selected local words');
+  expect(requests).toEqual(['GET /health','POST /inference']);expect(exactPost).toBe(true);
+  expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+  expect(unexpected).toEqual([]);
+});
+
+test('selected WAV retires an old chooser and needs fresh exact FreeAPI consent without local or microphone traffic',async({page})=>{
+  await syntheticMic(page,true);
+  const wav=selectedWavFixture(),posts:string[]=[],unexpected:string[]=[];let exact=false;
+  await page.addInitScript(()=>{
+    localStorage.setItem('manus-agent-store',JSON.stringify({version:0,state:{
+      sessions:[{id:'wav-a',title:'WAV A',status:'idle',timestamp:1},{id:'wav-b',title:'WAV B',status:'idle',timestamp:2}],
+      currentSessionId:'wav-a',
+    }}));
+  });
+  await page.route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url());
+    if(target.origin===new URL(app).origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+    if(request.url()===freeApiFixtureUrl&&request.method()==='OPTIONS')
+      return route.fulfill({status:204,headers:{...cors,'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'content-type'}});
+    if(request.url()===freeApiFixtureUrl&&request.method()==='POST'){
+      const body=request.postDataJSON();posts.push('POST');
+      exact=body?.audio==='data:audio/wav;base64,'+wav.toString('base64')&&body.filename==='dictation.wav'&&
+        body.mime==='audio/wav'&&body.language==='auto'&&body.model==='turbo'&&
+        Object.keys(body).sort().join(',')==='audio,filename,language,mime,model'&&!request.headers().authorization&&!request.headers().cookie;
+      return route.fulfill({headers:cors,json:{text:'selected cloud words'}});
+    }
+    unexpected.push(request.method()+' '+target.origin+target.pathname);return route.abort();
+  });
+  await open(page);
+  const oldEvent=page.waitForEvent('filechooser');
+  await page.getByRole('button',{name:'Choose local PCM WAV',exact:true}).click();
+  const retired=await oldEvent,oldInput=retired.element();
+  await page.evaluate(async()=>{
+    const modulePath='/src/store/useAgentStore.ts';const {useAgentStore}=await import(modulePath);
+    if(useAgentStore.getState().currentSessionId!=='wav-a')throw Error('Wrong synthetic owner');
+    useAgentStore.getState().setCurrentSession('wav-b');useAgentStore.getState().setCurrentSession('wav-a');
+  });
+  await expect(page.getByRole('region',{name:'Local voice dictation'})).toHaveCount(0);
+  expect(await oldInput.evaluate(input=>input.isConnected)).toBe(false);
+  try{await retired.setFiles({name:'retired.wav',mimeType:'audio/wav',buffer:wav});}catch{/* detached chooser */}
+  expect(posts).toEqual([]);
+  await page.getByRole('button',{name:'Voice dictation',exact:true}).click();
+  await chooseCanonicalWav(page,wav);
+  await expect(page.getByText(/Selected local WAV · exact PCM/)).toBeVisible();expect(posts).toEqual([]);
+  let panel=await showFreeApiConsent(page);
+  await panel.getByRole('button',{name:"Don't send",exact:true}).click();
+  await expect(page.getByText(/No new FreeAPI request was made/)).toBeVisible();expect(posts).toEqual([]);
+  panel=await showFreeApiConsent(page);
+  const send=panel.getByRole('button',{name:'Send this recording to FreeAPI',exact:true});
+  await send.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(send).toBeVisible();expect(posts).toEqual([]);
+  await send.click();
+  await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('Typed first. selected cloud words');
+  expect(posts).toEqual(['POST']);expect(exact).toBe(true);expect(unexpected).toEqual([]);
+  expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+});
