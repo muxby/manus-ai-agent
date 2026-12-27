@@ -33,6 +33,9 @@ use windows_capture::{
     window::Window,
 };
 
+mod freefall_mapping;
+mod freefall_sample;
+
 const MAX_SOURCE_PIXELS: usize = 16_000_000;
 const MAX_SOURCE_SIDE: u32 = 8192;
 
@@ -283,10 +286,13 @@ fn encode_frame(frame: &mut Frame) -> FrameResult {
     let scale = (960.0 / f64::from(width)).min(640.0 / f64::from(height)).min(1.0);
     let w = ((f64::from(width) * scale).round() as u32).max(1);
     let h = ((f64::from(height) * scale).round() as u32).max(1);
+    // Sample at the center of each preview pixel, the same point used by
+    // the Freefall dry-run guide. The region is in the selected bitmap only.
+    let (columns, rows) = freefall_sample::sample_grid([width, height], [w, h]).ok_or(NO_FRAME)?;
     let mut pixels = Vec::with_capacity(w as usize * h as usize * 4);
-    for y in 0..h {
-        for x in 0..w {
-            let index = ((y * height / h) * width + x * width / w) as usize * 4;
+    for sy in rows {
+        for &sx in &columns {
+            let index = (sy * width as usize + sx) * 4;
             let pixel = &rgba[index..index + 4];
             if pixel[3] == 0 {
                 pixels.extend_from_slice(&[0, 0, 0, 0]);

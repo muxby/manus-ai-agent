@@ -2276,3 +2276,110 @@ test('a separately confirmed synthetic FreeAPI result never becomes selected loc
 });
 
 });
+
+test('Freefall dry-run accepts a manual plan on a chosen still, shows pixel centers and never sends input', async ({page}) => {
+  const d=await open(page,{surface:'window'},true);
+  const posts:string[]=[];
+  page.on('request', r => { if (!['GET','HEAD'].includes(r.method())) posts.push(r.url()); });
+  const choose=d.getByRole('button',{name:'Choose a window'});
+  await choose.click();
+  const frame=d.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await frame.click({position:{x:40,y:45}});
+  await d.getByRole('button',{name:'Open Freefall guide'}).click();
+  await d.getByRole('button',{name:'Add move here'}).click();
+  await frame.click({position:{x:70,y:85}});
+  await d.getByRole('button',{name:'Add click here'}).click();
+  const input=d.getByRole('textbox',{name:'Guide steps'});
+  await expect(input).toHaveValue('move 40 45\nclick 70 85');
+  const overlay=d.getByTestId('freefall-guide-overlay');
+  await expect(overlay).toHaveCount(0);
+  await d.getByRole('button',{name:'Preview guide'}).click();
+  await expect(d.getByText('Step 1 of 2: move at 40, 45 (preview only).')).toBeVisible();
+  await expect(overlay.locator('circle').first()).toHaveAttribute('cx','40.5');
+  await d.getByRole('button',{name:'Next guide step'}).click();
+  await expect(overlay.locator('circle').first()).toHaveAttribute('cy','85.5');
+  await expect(overlay.locator('path')).toHaveCount(2);
+  expect(await overlay.evaluate(el => getComputedStyle(el).pointerEvents)).toBe('none');
+  await input.fill('move 999 40');
+  await expect(overlay).toHaveCount(0);
+  await d.getByRole('button',{name:'Preview guide'}).click();
+  await expect(d.getByText('Use 1–6 lines', {exact:false})).toBeVisible();
+  await input.fill('click 2 2');
+  // A script-generated "approval" of the local guide is not a user gesture.
+  await d.getByRole('button',{name:'Preview guide'}).evaluate(el => (el as HTMLButtonElement).click());
+  await expect(overlay).toHaveCount(0);
+  await d.getByRole('button',{name:'Preview guide'}).click();
+  await expect(overlay).toHaveCount(1);
+  await choose.click(); // same size, newly selected image must not inherit any plan.
+  await expect(d.getByRole('button',{name:'Open Freefall guide'})).toBeVisible();
+  await expect(overlay).toHaveCount(0);
+  await d.getByRole('button',{name:'Open Freefall guide'}).click();
+  await expect(input).toHaveValue('');
+  expect(await page.evaluate(()=>[(window as any).__windowTest.calls,(window as any).__windowTest.stopped])).toEqual([2,2]);
+  expect(posts).toEqual([]);
+});
+
+test('Freefall guide rejects stale same-session ownership and never reuses a plan after ABA',async({page})=>{
+  const d=await open(page,{surface:'window'},true);
+  await d.getByRole('button',{name:'Choose a window'}).click();
+  await d.getByRole('button',{name:'Open Freefall guide'}).click();
+  await d.getByRole('textbox',{name:'Guide steps'}).fill('click 4 3');
+  await d.getByRole('button',{name:'Preview guide'}).click();
+  await expect(d.getByTestId('freefall-guide-overlay')).toHaveCount(1);
+  await page.evaluate(async a=>{
+    const path='/src/lib/composerDrafts.ts';
+    const {composerDrafts}=await import(path);
+    composerDrafts.selectOwner(undefined); composerDrafts.selectOwner(a);
+  },PREVIEW_A);
+  await expect(d.getByTestId('freefall-guide-overlay')).toHaveCount(0);
+  await expect(d.getByRole('button',{name:/Freefall guide/i})).toHaveCount(0);
+  await expect(d.getByRole('img',{name:'Local snapshot of the chosen window'})).toBeVisible();
+});
+
+test('Freefall guide uses the reduced local image and stays aligned to its rendered pixels',async({page})=>{
+  const d=await open(page,{surface:'window',frameSizes:[{width:1920,height:1080}]},true);
+  await d.getByRole('button',{name:'Choose a window'}).click();
+  const image=d.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await d.getByRole('button',{name:'Open Freefall guide'}).click();
+  await image.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:12,clientY:15})));
+  await expect(d.getByRole('button',{name:'Add click here'})).toBeDisabled();
+  // Browser layout may scale the 960 x 540 backing pixels again.
+  await image.click({position:{x:24,y:20}});
+  await d.getByRole('button',{name:'Add click here'}).click();
+  const draft=await d.getByRole('textbox',{name:'Guide steps'}).inputValue();
+  const local=await image.evaluate(el=>{
+    const c=el as HTMLCanvasElement,r=c.getBoundingClientRect();
+    return {x:Math.floor(24/r.width*c.width),y:Math.floor(20/r.height*c.height),width:c.width,height:c.height};
+  });
+  expect([local.width,local.height]).toEqual([960,540]);
+  expect(draft).toBe('click '+local.x+' '+local.y);
+  await d.getByRole('button',{name:'Preview guide'}).click();
+  const overlay=d.getByTestId('freefall-guide-overlay');
+  await expect(overlay).toHaveAttribute('viewBox','0 0 960 540');
+  await expect(overlay.locator('circle').first()).toHaveAttribute('cx',String(local.x+.5));
+  const rects=await d.evaluate(el=>{
+    const c=el.querySelector('canvas')!.getBoundingClientRect(),
+      s=el.querySelector('[data-testid="freefall-guide-overlay"]')!.getBoundingClientRect();
+    return [Math.abs(c.left-s.left),Math.abs(c.top-s.top),Math.abs(c.width-s.width),Math.abs(c.height-s.height)];
+  });
+  expect(rects.every(n=>n<=1)).toBe(true);
+  await d.getByRole('button',{name:'Clear guide'}).click();
+  await expect(overlay).toHaveCount(0);
+  await expect(d.getByRole('textbox',{name:'Guide steps'})).toHaveValue('');
+  await d.getByRole('button',{name:'Close Freefall guide'}).click();
+  await expect(d.getByRole('textbox',{name:'Guide steps'})).toHaveCount(0);
+});
+
+test('an owner change while the picker is pending cannot grant a guide on the late still',async({page})=>{
+  const d=await open(page,{surface:'window',delay:true},true);
+  await d.getByRole('button',{name:'Choose a window'}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__windowTest.calls)).toBe(1);
+  await page.evaluate(async a=>{
+    const path='/src/lib/composerDrafts.ts';
+    const {composerDrafts}=await import(path);
+    composerDrafts.selectOwner(undefined); composerDrafts.selectOwner(a);
+    (window as any).__windowTest.resolve();
+  },PREVIEW_A);
+  await expect(d.getByRole('img',{name:'Local snapshot of the chosen window'})).toBeVisible();
+  await expect(d.getByRole('button',{name:'Open Freefall guide'})).toHaveCount(0);
+});
