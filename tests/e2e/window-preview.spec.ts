@@ -1779,3 +1779,290 @@ test('reviewed OCR draft aborts on same-session view ABA during storage read',as
   expect(network.staticCount()).toBeGreaterThan(0);
 });
 });
+
+// Scoped selected-file fixtures run under the existing Chromium test allowlist.
+import { deflateSync as selectedPngFixtureDeflate } from 'node:zlib';
+import { mkdir as selectedPngMkdir, writeFile as selectedPngWriteFile, readFile as selectedPngReadFile } from 'node:fs/promises';
+import { dirname as selectedPngDirname, isAbsolute as selectedPngIsAbsolute } from 'node:path';
+test.describe('Explicit selected PNG review',()=>{
+// Only synthetic selected-file payloads. No actual local/user files, display
+// capture, real external network, provider account or desktop recipients.
+test.use({serviceWorkers:'block'});
+const A='png-review-fixture-a',B='png-review-fixture-b';
+const endpoint='https://freeapi.pro/api/imgchat',answer='LOCAL_PNG_SYNTHETIC_EXTERNAL_REPLY';
+const marker='PRIVATE_PNG_METADATA_FIXTURE',fileName='PRIVATE_PNG_FILENAME_FIXTURE.png';
+const signature=Buffer.from([137,80,78,71,13,10,26,10]);
+function chunk(kind:string,data:Uint8Array){
+  const body=Buffer.concat([Buffer.from(kind,'ascii'),data]);let crc=0xffffffff;
+  for(const byte of body){crc^=byte;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}
+  const length=Buffer.alloc(4),check=Buffer.alloc(4);length.writeUInt32BE(data.length);check.writeUInt32BE((crc^0xffffffff)>>>0);
+  return Buffer.concat([length,body,check]);
+}
+function syntheticPng(width:number,height:number,raw:Uint8Array){
+  const header=Buffer.alloc(13);header.writeUInt32BE(width);header.writeUInt32BE(height,4);header[8]=8;header[9]=6;
+  return Buffer.concat([signature,chunk('IHDR',header),chunk('tEXt',Buffer.from('Note\0'+marker)),chunk('IDAT',selectedPngFixtureDeflate(raw)),chunk('IEND',new Uint8Array())]);
+}
+// The first pixel includes invisible red source RGB with alpha zero; the
+// second is visible opaque green. The reviewed canvas must flatten to white.
+const tiny=()=>syntheticPng(2,1,Uint8Array.from([0,255,0,0,0,0,128,0,255]));
+const expectedPixels=[255,255,255,255,0,128,0,255];
+async function textPng(page:Page){
+  const base64=await page.evaluate(()=>{
+    const c=document.createElement('canvas');c.width=320;c.height=180;
+    const ctx=c.getContext('2d')!;ctx.fillStyle='#fff';ctx.fillRect(0,0,320,180);
+    ctx.fillStyle='#000';ctx.font='bold 31px Arial';ctx.fillText('MANUS TEST 4271',24,102);
+    return c.toDataURL('image/png').split(',')[1];
+  });
+  const bytes=Buffer.from(base64,'base64');
+  expect(bytes.subarray(0,8)).toEqual(signature);expect(bytes.subarray(12,16).toString()).toBe('IHDR');
+  return Buffer.concat([bytes.subarray(0,33),chunk('tEXt',Buffer.from('Note\0'+marker)),bytes.subarray(33)]);
+}
+async function networkFixture(page:Page,origin:string){
+  const attempted:string[]=[],unexpected:string[]=[],posts:{body:unknown;headers:Record<string,string>}[]=[];let permit=false,staticCount=0;
+  const local=(address:string,method:string)=>{
+    const u=new URL(address);let path:string;
+    try{path=decodeURIComponent(u.pathname);}catch{return false;}
+    return u.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/+api(?:\/|$)/i.test(path)&&
+      !path.split('/').some(part=>part==='.'||part==='..')&&!/[ %\\\x00-\x1f\x7f]/.test(path);
+  };
+  page.context().on('request',req=>{
+    const url=new URL(req.url());if(!['http:','https:'].includes(url.protocol))return;
+    if(local(url.href,req.method()))staticCount++;
+    else attempted.push(url.href===endpoint?'vision:'+req.method():'unexpected');
+  });
+  // Fail closed before navigation on both context and page. The context has
+  // no provider allow at all. Page allow is one exact synthetic route reply.
+  await page.context().route('**/*',route=>{
+    if(local(route.request().url(),route.request().method()))return route.continue();
+    unexpected.push('blocked context request');return route.abort();
+  });
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=req.url(),method=req.method();
+    if(local(url,method)){await route.continue();return;}
+    if(url!==endpoint||!permit||!['OPTIONS','POST'].includes(method)){
+      unexpected.push('blocked page request');await route.abort();return;
+    }
+    const cors={'access-control-allow-origin':origin,'access-control-allow-methods':'POST, OPTIONS',
+      'access-control-allow-headers':'content-type, accept','cache-control':'no-store'};
+    if(method==='OPTIONS'){await route.fulfill({status:204,headers:cors});return;}
+    permit=false;posts.push({body:req.postDataJSON(),headers:await req.allHeaders()});
+    await route.fulfill({status:200,headers:cors,contentType:'application/json',body:JSON.stringify({success:true,response:answer})});
+  });
+  return {attempted,unexpected,posts,permit:()=>{permit=true;},staticCount:()=>staticCount};
+}
+async function open(page:Page){
+  const base=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000';
+  const network=await networkFixture(page,new URL(base).origin);
+  await page.goto(base);await page.getByRole('button',{name:/skip setup/i}).click();
+  await page.evaluate(async({A,B})=>{
+    const path='/src/store/useAgentStore.ts';const {useAgentStore}=await import(path);const state=useAgentStore.getState();
+    state.addSession({id:A,title:'Synthetic PNG A',status:'idle',timestamp:1});state.addSession({id:B,title:'Synthetic PNG B',status:'idle',timestamp:2});state.setCurrentSession(A);
+  },{A,B});
+  await paint(page);await page.getByRole('button',{name:'PNG review',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'Selected PNG review'});await expect(dialog).toBeVisible();
+  return {dialog,network};
+}
+const paint=(page:Page)=>page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+type Dialog=ReturnType<Page['getByRole']>;
+const frame=(dialog:Dialog)=>dialog.getByRole('img',{name:'Local selected PNG image'});
+const status=(dialog:Dialog)=>dialog.getByRole('status',{name:'PNG review status'});
+let selectedPngFixtureOrdinal=0;
+// Playwright 1.59.1 setFiles({buffer}) constructs a DataTransfer and dispatches
+// untrusted input/change events in the injected script. Keep production's
+// trusted-change gate intact: the co-located hosted browser receives a real
+// synthetic file path via its native chooser/CDP DOM.setFileInputFiles path.
+async function syntheticFilePath(bytes:Buffer){
+  expect(bytes.byteLength).toBeGreaterThan(0);expect(bytes.byteLength).toBeLessThanOrEqual(3_000_000);
+  const path=test.info().outputPath('selected-png-input',String(++selectedPngFixtureOrdinal),fileName);
+  expect(selectedPngIsAbsolute(path)).toBe(true);
+  await selectedPngMkdir(selectedPngDirname(path),{recursive:true});await selectedPngWriteFile(path,bytes);
+  expect(await selectedPngReadFile(path)).toEqual(bytes);return path;
+}
+type ChooserEvent=Readonly<{type:string;trusted:boolean;target:boolean;currentTarget:boolean;connected:boolean}>;
+async function chooser(page:Page,dialog:Dialog){
+  const event=page.waitForEvent('filechooser');await dialog.getByRole('button',{name:'Choose one PNG file'}).click();
+  const picked=await event,root=await dialog.elementHandle();
+  if(!root)throw Error('Expected exact current PNG review dialog');
+  expect(picked.isMultiple()).toBe(false);
+  await picked.element().evaluate((el,review)=>{
+    const input=el as HTMLInputElement&{__pngFixtureEvents?:ChooserEvent[]};
+    if(!(input instanceof HTMLInputElement)||input.type!=='file'||input.multiple||!input.isConnected||
+        !(review instanceof HTMLDialogElement)||!review.open||!review.contains(input))throw Error('Expected live owned PNG chooser input');
+    const events:ChooserEvent[]=[];Object.defineProperty(input,'__pngFixtureEvents',{value:events});
+    // Passive capture listeners inspect only event identity before production's
+    // bubble listener consumes/removes the selected input. No file metadata,
+    // selection mutation or synthetic change is involved.
+    for(const type of ['input','change'])input.addEventListener(type,e=>events.push({type:e.type,trusted:e.isTrusted,
+      target:e.target===input,currentTarget:e.currentTarget===input,connected:input.isConnected}),{capture:true,once:true});
+  },root);
+  return picked;
+}
+async function chooserEvents(picked:Awaited<ReturnType<typeof chooser>>){
+  return picked.element().evaluate(el=>(el as HTMLInputElement&{__pngFixtureEvents:ChooserEvent[]}).__pngFixtureEvents);
+}
+async function selectOwnedFile(picked:Awaited<ReturnType<typeof chooser>>,bytes:Buffer){
+  await picked.setFiles(await syntheticFilePath(bytes));
+  expect(await chooserEvents(picked)).toEqual([
+    {type:'input',trusted:true,target:true,currentTarget:true,connected:true},
+    {type:'change',trusted:true,target:true,currentTarget:true,connected:true},
+  ]);
+}
+async function select(page:Page,dialog:Dialog,bytes:Buffer){
+  const picked=await chooser(page,dialog);await selectOwnedFile(picked,bytes);
+}
+const history=(page:Page)=>page.evaluate(async()=>{
+  const t='/src/store/useTranscriptStore.ts',q='/src/store/useTaskQueueStore.ts';
+  const {useTranscriptStore}=await import(t),{useTaskQueueStore}=await import(q);const h=useTranscriptStore.getState();
+  return JSON.stringify({messages:h.messagesBySession,events:h.eventsBySession,summaries:h.summariesBySession,tasks:useTaskQueueStore.getState().tasks,
+    drafts:Object.keys(localStorage).filter(k=>k.startsWith('manus-composer-draft-v2:')).sort().map(k=>[k,localStorage.getItem(k)])});
+});
+async function transition(page:Page,mode:'view'|'session'){
+  await page.evaluate(async({mode,A,B})=>{
+    const path='/src/store/useAgentStore.ts';const {useAgentStore}=await import(path);const state=useAgentStore.getState();
+    if(mode==='view'){state.setView('settings');state.setView('workspace');}else{state.setCurrentSession(B);state.setCurrentSession(A);}
+  },{mode,A,B});await paint(page);
+}
+function offline(network:Awaited<ReturnType<typeof networkFixture>>){
+  expect(network.attempted).toEqual([]);expect(network.posts).toEqual([]);expect(network.unexpected).toEqual([]);expect(network.staticCount()).toBeGreaterThan(0);
+}
+
+test('real selected PNG and actual bundled local OCR remain local, read-only, and clear on discard',async({page})=>{
+  test.setTimeout(45_000);
+  const {dialog,network}=await open(page);const before=await history(page);
+  await select(page,dialog,await textPng(page));
+  await expect(frame(dialog)).toBeVisible();await expect(dialog).toContainText('Selected PNG · original 320 × 180 px');
+  await expect(dialog.getByLabel('Recognized selected PNG text')).toHaveCount(0);
+  await expect(dialog.getByText(fileName,{exact:true})).toHaveCount(0);
+  const old=(await frame(dialog).elementHandle())!;
+  await dialog.getByRole('button',{name:'Read English text locally'}).click();
+  await expect(dialog.getByLabel('Recognized selected PNG text')).toHaveValue('MANUS TEST 4271',{timeout:20_000});
+  await expect(dialog.getByLabel('Recognized selected PNG text')).toHaveJSProperty('readOnly',true);
+  await expect(dialog.getByRole('button',{name:/review selected OCR text for draft/i})).toHaveCount(0);
+  expect(await history(page)).toBe(before);offline(network);
+  await dialog.getByRole('button',{name:'Discard selected PNG review'}).click();
+  await expect(frame(dialog)).toHaveCount(0);await expect(dialog.getByLabel('Recognized selected PNG text')).toHaveCount(0);
+  expect(await old.evaluate(el=>[(el as HTMLCanvasElement).width,(el as HTMLCanvasElement).height])).toEqual([0,0]);
+  expect(await history(page)).toBe(before);offline(network);
+});
+
+test('invalid PNG dimensions and actual excessive inflate never enter the browser image decoder; fresh valid file still works',async({page})=>{
+  await page.addInitScript(()=>{
+    const original=window.createImageBitmap.bind(window);const trace={calls:0};(window as any).__pngDecode=trace;
+    window.createImageBitmap=((blob:ImageBitmapSource)=>{trace.calls++;return original(blob);}) as typeof createImageBitmap;
+  });
+  const {dialog,network}=await open(page);
+  for(const bad of [syntheticPng(2049,1,new Uint8Array(5)),syntheticPng(1,1,new Uint8Array(500_000)),syntheticPng(1,1,Uint8Array.from([9,1,2,3,4]))]){
+    await select(page,dialog,bad);await expect(status(dialog)).toContainText('Choose a static, non-interlaced RGB or RGBA PNG');
+    await expect(frame(dialog)).toHaveCount(0);expect(await page.evaluate(()=>(window as any).__pngDecode.calls)).toBe(0);
+  }
+  await select(page,dialog,tiny());await expect(frame(dialog)).toBeVisible();expect(await page.evaluate(()=>(window as any).__pngDecode.calls)).toBe(1);
+  offline(network);
+});
+
+test('fresh picker identity is retired across session ABA; late detached chooser cannot grant a file',async({page})=>{
+  const {dialog,network}=await open(page);const oldChooser=await chooser(page,dialog);const oldInput=oldChooser.element();
+  expect(await oldInput.evaluate(el=>el.isConnected)).toBe(true);
+  await transition(page,'session');await expect(dialog).toHaveCount(0);
+  expect(await oldInput.evaluate(el=>el.isConnected)).toBe(false);
+  // Chromium may refuse a detached chooser before dispatching its change;
+  // either way the old exact input no longer owns an active review.
+  try{await oldChooser.setFiles(await syntheticFilePath(tiny()),{timeout:2000});}
+  catch(error){expect(String(error)).toMatch(/detached|not attached|not connected|timeout/i);}
+  expect((await chooserEvents(oldChooser)).every(event=>!event.connected&&event.target&&event.currentTarget)).toBe(true);
+  await page.getByRole('button',{name:'PNG review',exact:true}).click();await expect(dialog).toBeVisible();await expect(frame(dialog)).toHaveCount(0);
+  const next=await chooser(page,dialog);expect(await next.element().evaluate((el,old)=>el!==old,oldInput)).toBe(true);
+  await selectOwnedFile(next,tiny());await expect(frame(dialog)).toBeVisible();offline(network);
+});
+
+test('view ABA retires a held real image decoder; late bitmap closes, never republishes, and a fresh review works',async({page})=>{
+  await page.addInitScript(()=>{
+    const original=window.createImageBitmap.bind(window);
+    const trace={calls:0,bitmap:null as ImageBitmap|null,release:null as (()=>Promise<void>)|null};(window as any).__heldPngDecode=trace;
+    window.createImageBitmap=((blob:ImageBitmapSource)=>{
+      trace.calls++;if(trace.calls!==1)return original(blob);
+      return new Promise<ImageBitmap>((resolve,reject)=>{trace.release=async()=>{try{trace.bitmap=await original(blob);resolve(trace.bitmap);}catch(error){reject(error);}};});
+    }) as typeof createImageBitmap;
+  });
+  const {dialog,network}=await open(page);await select(page,dialog,tiny());
+  await expect.poll(()=>page.evaluate(()=>(window as any).__heldPngDecode.calls)).toBe(1);
+  await transition(page,'view');await expect(dialog).toHaveCount(0);
+  await page.getByRole('button',{name:'PNG review',exact:true}).click();await expect(dialog).toBeVisible();await expect(frame(dialog)).toHaveCount(0);
+  await select(page,dialog,tiny());await expect(status(dialog)).toContainText('previous local file preparation is still finishing');
+  await page.evaluate(async()=>await (window as any).__heldPngDecode.release());
+  await expect.poll(()=>page.evaluate(()=>{const b=(window as any).__heldPngDecode.bitmap;return [b?.width,b?.height];})).toEqual([0,0]);
+  await expect(frame(dialog)).toHaveCount(0);
+  await select(page,dialog,tiny());await expect(frame(dialog)).toBeVisible();expect(await page.evaluate(()=>(window as any).__heldPngDecode.calls)).toBe(2);
+  offline(network);
+});
+
+test('native dialog close retires the selected image, held OCR and exact external consent; old text cannot return',async({page})=>{
+  await page.addInitScript(()=>{
+    const Original=window.Worker,trace={started:0,terminated:0,deliver:null as (()=>void)|null};(window as any).__pngOcr=trace;
+    window.Worker=class extends Original{
+      private isOcr=false;
+      constructor(url:string|URL,options?:WorkerOptions){super(url,options);this.isOcr=String(url).includes('windowOcrWorker');if(this.isOcr)trace.started++;}
+      postMessage(data:unknown,options?:StructuredSerializeOptions|Transferable[]){
+        if(this.isOcr){const cb=this.onmessage;trace.deliver=()=>cb?.call(this,new MessageEvent('message',{data:{text:'RETIRED SYNTHETIC OCR',truncated:false}}));return;}
+        if(Array.isArray(options))super.postMessage(data,options);else super.postMessage(data,options);
+      }
+      terminate(){if(this.isOcr)trace.terminated++;super.terminate();}
+    };
+  });
+  const {dialog,network}=await open(page);await select(page,dialog,tiny());await expect(frame(dialog)).toBeVisible();
+  const oldCanvas=(await frame(dialog).elementHandle())!;
+  await dialog.getByRole('button',{name:'Read English text locally'}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__pngOcr.started)).toBe(1);
+  const panel=dialog.getByRole('region',{name:'Optional external image analysis'});
+  await panel.getByRole('button',{name:'Analyze via FreeAPI (optional external service)'}).click();
+  await panel.getByRole('button',{name:'Review still and question (no upload)'}).click();
+  const send=panel.getByRole('button',{name:'Send this still and question to FreeAPI'});await expect(send).toBeEnabled();
+  const oldSend=(await send.elementHandle())!;
+  // Programmatic native close is not approval. It exercises the real dialog
+  // close event, which must retire all exact local work and consent.
+  await dialog.evaluate(el=>(el as HTMLDialogElement).close());
+  await expect(dialog).toHaveCount(0);await expect.poll(()=>page.evaluate(()=>(window as any).__pngOcr.terminated)).toBe(1);
+  expect(await oldCanvas.evaluate(el=>[(el as HTMLCanvasElement).width,(el as HTMLCanvasElement).height])).toEqual([0,0]);
+  await oldSend.evaluate(el=>(el as HTMLButtonElement).click());await page.evaluate(()=>(window as any).__pngOcr.deliver?.());
+  await page.getByRole('button',{name:'PNG review',exact:true}).click();await expect(dialog).toBeVisible();
+  await expect(frame(dialog)).toHaveCount(0);await expect(dialog.getByLabel('Recognized selected PNG text')).toHaveCount(0);
+  offline(network);
+});
+
+test('external analysis sends only the exact separately confirmed reencoded image, not original PNG or hidden alpha',async({page})=>{
+  const {dialog,network}=await open(page);const before=await history(page);const original=tiny();
+  await select(page,dialog,original);await expect(frame(dialog)).toBeVisible();
+  const shown=await frame(dialog).evaluate(el=>Array.from((el as HTMLCanvasElement).getContext('2d')!.getImageData(0,0,2,1).data));
+  expect(shown).toEqual(expectedPixels);offline(network);
+  const panel=dialog.getByRole('region',{name:'Optional external image analysis'});
+  await panel.getByRole('button',{name:'Analyze via FreeAPI (optional external service)'}).click();
+  await panel.getByLabel('Question for FreeAPI').fill('Read this synthetic selected PNG only.');
+  await panel.getByRole('button',{name:'Review still and question (no upload)'}).click();
+  const image=panel.getByRole('img',{name:'Exact still proposed for FreeAPI'}),send=panel.getByRole('button',{name:'Send this still and question to FreeAPI'});
+  await expect(send).toBeEnabled();
+  const exact=await image.evaluate(async el=>{
+    const local=el as HTMLImageElement;const c=document.createElement('canvas');c.width=local.naturalWidth;c.height=local.naturalHeight;
+    const ctx=c.getContext('2d')!;ctx.drawImage(local,0,0);
+    const blob=await(await fetch(local.src)).blob();
+    const dataUrl=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=()=>reject(reader.error);reader.readAsDataURL(blob);});
+    return {pixels:Array.from(ctx.getImageData(0,0,c.width,c.height).data),dataUrl};
+  });
+  expect(exact.pixels).toEqual(expectedPixels);const encoded=Buffer.from(exact.dataUrl.split(',')[1],'base64');
+  expect(encoded).not.toEqual(original);expect(encoded.includes(Buffer.from(marker))).toBe(false);
+  const kinds:string[]=[];for(let offset=8;offset<encoded.length;){const length=encoded.readUInt32BE(offset);kinds.push(encoded.subarray(offset+4,offset+8).toString());offset+=length+12;}
+  expect(kinds.every(kind=>['IHDR','IDAT','IEND'].includes(kind))).toBe(true);
+  offline(network);await send.evaluate(el=>(el as HTMLButtonElement).click());offline(network);
+  network.permit();await send.click();await expect(panel.getByLabel('FreeAPI image analysis result')).toHaveValue(answer);
+  expect(network.posts).toHaveLength(1);expect(network.posts[0].body).toEqual({userPrompt:'Read this synthetic selected PNG only.',image:exact.dataUrl});
+  for(const header of ['authorization','cookie','referer'])expect(network.posts[0].headers[header]).toBeUndefined();
+  expect(network.attempted.filter(name=>name==='vision:POST')).toHaveLength(1);expect(network.attempted.every(name=>name==='vision:POST'||name==='vision:OPTIONS')).toBe(true);
+  expect(network.unexpected).toEqual([]);expect(network.staticCount()).toBeGreaterThan(0);expect(await history(page)).toBe(before);
+});
+
+test('host without bounded deflate support offers no file chooser or fallback',async({page})=>{
+  await page.addInitScript(()=>Object.defineProperty(window,'DecompressionStream',{configurable:true,value:undefined}));
+  const {dialog,network}=await open(page);await expect(dialog.getByRole('note')).toContainText('unavailable');
+  await expect(dialog.getByRole('button',{name:'Choose one PNG file'})).toBeDisabled();
+  await expect(frame(dialog)).toHaveCount(0);await expect(dialog.getByRole('region',{name:'Optional external image analysis'})).toHaveCount(0);offline(network);
+});
+
+});

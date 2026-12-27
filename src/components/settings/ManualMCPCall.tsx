@@ -2,10 +2,13 @@ import React,{useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react'
 import {executeManualMCP,type MCPManualResult} from '../../agent-core/mcp';
 import {prepareManualProposal,type ManualManifest,type ManualProposal} from '../../agent-core/mcp/ManualToolContract';
 import { ManualMcpSuggestion } from './ManualMcpSuggestion';
-import { composerDrafts } from '../../lib/composerDrafts';
+import { ManualMcpResultSummary } from './ManualMcpResultSummary';
+import {readEligibleManualMcpText} from '../../agent-core/mcp/MCPClient';
+import { composerDrafts,type ComposerDraftScope } from '../../lib/composerDrafts';
 import { useAgentStore } from '../../store/useAgentStore';
 import { prepareManualMcpDraft, discardManualMcpDraft, type CommitManualMcpDraft, type ManualMcpDraftReview } from '../../lib/manualMcpComposerDraft';
 
+type SummaryOwner=Readonly<{result:MCPManualResult;generation:number;scope:ComposerDraftScope;view:string;lease:AbortController}>;
 const action='rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-xs font-semibold text-text-secondary hover:text-text-primary disabled:opacity-40';
 
 export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose,onComposerDraft}:{
@@ -20,6 +23,52 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
   const active=useRef<AbortController|null>(null);
   const suggestionEpoch=useRef(0);
   const [suggestionGeneration,setSuggestionGeneration]=useState(0);
+  const summaryEpoch=useRef(0);
+  const summaryOwnerRef=useRef<SummaryOwner|undefined>(undefined);
+  const [summaryOwner,setSummaryOwner]=useState<SummaryOwner>();
+  function retireSummary(update=true){
+    const prior=summaryOwnerRef.current;
+    summaryEpoch.current++;summaryOwnerRef.current=undefined;prior?.lease.abort();
+    if(update)setSummaryOwner(undefined);
+  }
+  // Pure identity check for the child after its own raw storage read.
+  function summaryIdentityCurrent(owner:SummaryOwner){
+    return summaryOwnerRef.current===owner&&summaryEpoch.current===owner.generation&&!active.current&&
+      !owner.lease.signal.aborted&&!selectionSignal.aborted&&composerDrafts.isCurrent(owner.scope)&&useAgentStore.getState().view===owner.view;
+  }
+  function summaryCurrent(owner:SummaryOwner){
+    if(!summaryIdentityCurrent(owner))return false;
+    let selected=false;
+    try{selected=selectionCurrent();}catch{/* no current selection */}
+    // Selection reads raw storage, which can synchronously retire the old
+    // owner. Never grant it back or retire a different/newer owner.
+    if(!summaryIdentityCurrent(owner))return false;
+    // An observed out-of-band inventory mismatch permanently retires this
+    // result lease even if the old bytes are restored.
+    if(!selected){retireSummary();return false;}
+    return true;
+  }
+  useLayoutEffect(()=>{
+    // A changed selection can reuse the React component instance. Clear
+    // retired state on the new lease rather than leaving old controls shown.
+    if(!summaryOwnerRef.current)setSummaryOwner(undefined);
+    let observedScope=composerDrafts.getScope();
+    // A session or view transition retires result eligibility even if it
+    // occurs during the manual call or returns to the same session (ABA).
+    const sessions=useAgentStore.subscribe((next,prev)=>{
+      if(next.currentSessionId!==prev.currentSessionId||next.view!==prev.view)retireSummary();
+    });
+    const drafts=composerDrafts.subscribe(()=>{
+      const current=composerDrafts.getScope();
+      if(current!==observedScope){observedScope=current;retireSummary();}
+    });
+    const invalidated=()=>retireSummary();
+    selectionSignal.addEventListener('abort',invalidated,{once:true});
+    return ()=>{
+      sessions();drafts();selectionSignal.removeEventListener('abort',invalidated);
+      retireSummary(false);
+    };
+  },[manifest,selectionSignal]);
   function retireSuggestion(){suggestionEpoch.current++;setSuggestionGeneration(suggestionEpoch.current);}
   const scope=useSyncExternalStore(composerDrafts.subscribe,composerDrafts.getScope,composerDrafts.getScope);
   const selectedSessionTitle=useAgentStore(state=>state.sessions.find(session=>session.id===state.currentSessionId)?.title);
@@ -67,7 +116,7 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
       'message' in added?added.message:'Could not add the reviewed summary.');
   }
   function prepare() {
-    retireSuggestion();clearHelp();setHelpNotice('');
+    retireSummary();retireSuggestion();clearHelp();setHelpNotice('');
     setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');
     try {
       // Reject over-budget drafts before JSON.parse; the contract additionally
@@ -80,13 +129,27 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
   }
   async function run() {
     if(!proposal || !trusted || active.current || selectionSignal.aborted)return;
-    retireSuggestion();clearHelp();setHelpNotice('');
+    retireSummary();retireSuggestion();clearHelp();setHelpNotice('');
+    const owner={generation:summaryEpoch.current,scope:composerDrafts.getScope(),view:useAgentStore.getState().view};
     const exact=proposal, controller=new AbortController();
     active.current=controller;setBusy(true);setProposal(undefined);setTrusted(false);setStatus('Rechecking the exact local MCP contract…');
     try{
       const response=await executeManualMCP(exact,AbortSignal.any([controller.signal,selectionSignal]));
       if(active.current===controller && !controller.signal.aborted && !selectionSignal.aborted){
         setResult(response);setStatus(response.isError?'Server reported a tool error.':'Server returned a tool result.');
+        // The new receipt is separate from existing manual result display.
+        // Only a successful exact reply owned by the unchanged call/session
+        // can offer the optional summary. Failure does not change the call.
+        try{
+          const ownsCompletion=()=>active.current===controller&&!controller.signal.aborted&&!selectionSignal.aborted&&
+            summaryEpoch.current===owner.generation&&composerDrafts.isCurrent(owner.scope)&&
+            useAgentStore.getState().view===owner.view;
+          if(ownsCompletion()&&selectionCurrent()&&ownsCompletion()&&
+              readEligibleManualMcpText(manifest,response)!==undefined){
+            const selected=Object.freeze({...owner,result:response,lease:new AbortController()});
+            summaryOwnerRef.current=selected;setSummaryOwner(selected);
+          }
+        }catch{/* not eligible */}
       }
     }catch(error){
       if(active.current===controller && !controller.signal.aborted && !selectionSignal.aborted)setStatus(error instanceof Error?error.message:'No confirmed tool result.');
@@ -95,7 +158,7 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
     }
   }
   function cancel(){
-    active.current?.abort();active.current=null;setBusy(false);
+    retireSummary();active.current?.abort();active.current=null;setBusy(false);
     setStatus('Cancelled locally. If sent, the server may already have run the call. No retry was sent.');
   }
   return <div role="group" aria-label="Manual local MCP tool" className="mt-2 space-y-2 rounded-md border border-border-subtle p-3 text-xs text-text-secondary">
@@ -104,7 +167,7 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
     <p className="break-all">Server: {manifest.serverName} · {manifest.serverVersion} · MCP {manifest.protocolVersion}</p>
     <p className="break-all">Tool: <span className="font-mono">{manifest.toolName}</span></p>
     <p>Server read-only and nondestructive annotations are claims, not guarantees. Only use a local server you trust. Calls may have effects and cannot be undone by Manus.</p>
-    <p>Arguments must match the supported schema. No manual argument or server result is saved or handed to the agent or model. The separate optional suggestion only sends a reviewed objective and structural schema to your selected local model.</p>
+    <p>Arguments must match the supported schema. Manual arguments and server results are not saved or automatically handed to the agent or a model. Optional AI suggestion sends only a separately reviewed objective and structural schema. An eligible successful plain-text result can be sent only after its own separate model request review and confirmation.</p>
     <ul className="space-y-1">{manifest.fields.map(field=><li key={field.key} className="break-all">
       <span className="font-mono">{field.key}</span> · {field.type} · {field.required?'required':'optional'}
       {field.enum && ' · choices: '+JSON.stringify(field.enum).replace(/[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))}
@@ -133,16 +196,16 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
         panelCurrent={()=>suggestionEpoch.current===suggestionGeneration&&!active.current}
         onUse={json=>{
           if(suggestionEpoch.current!==suggestionGeneration||active.current||selectionSignal.aborted||!selectionCurrent())return false;
-          retireSuggestion();clearHelp();setHelpNotice('');setArgs(json);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');return true;
+          retireSummary();retireSuggestion();clearHelp();setHelpNotice('');setArgs(json);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');return true;
         }}/>}
     <label className="block space-y-1">Tool arguments (JSON)
       <textarea rows={4} className="w-full rounded-lg border border-border-subtle bg-bg-tertiary p-2 font-mono" value={args}
-        disabled={busy} onChange={event=>{retireSuggestion();clearHelp();setHelpNotice('');setArgs(event.target.value);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');}} />
+        disabled={busy} onChange={event=>{retireSummary();retireSuggestion();clearHelp();setHelpNotice('');setArgs(event.target.value);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');}} />
     </label>
     <div className="flex flex-wrap gap-2">
       <button type="button" className={action} disabled={busy} onClick={prepare}>Validate and preview call</button>
       {busy && <button type="button" className={action} onClick={cancel}>Cancel manual call</button>}
-      <button type="button" className={action} disabled={busy} onClick={()=>{retireSuggestion();onClose();}}>Close manual call</button>
+      <button type="button" className={action} disabled={busy} onClick={()=>{retireSummary();retireSuggestion();onClose();}}>Close manual call</button>
     </div>
     {proposal && <div className="space-y-2 rounded-lg border border-accent-purple/40 p-3">
       <p className="font-semibold">Exact call to {proposal.manifest.endpoint}</p>
@@ -155,6 +218,10 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
     {result && <div>
       <p className="font-semibold">Actual server result (untrusted text)</p>
       <pre aria-label="Actual MCP tool result" dir="ltr" className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-bg-tertiary p-2 font-mono">{result.resultJson}</pre>
+      {summaryOwner?.result===result&&!busy&&!selectionSignal.aborted
+        ?<ManualMcpResultSummary key={summaryOwner.generation} manifest={manifest} source={result} selectionSignal={selectionSignal} resultSignal={summaryOwner.lease.signal}
+          panelCurrent={()=>summaryCurrent(summaryOwner)} panelOwnerCurrent={()=>summaryIdentityCurrent(summaryOwner)}/>
+        :<p className="mt-2 text-text-tertiary">Local AI summary is unavailable for this result. Only a current successful single plain-text JSON result is supported.</p>}
     </div>}
   </div>;
 }
