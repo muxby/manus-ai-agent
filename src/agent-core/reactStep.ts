@@ -19,9 +19,12 @@ export function parseReactStep(response: string): ParsedReactStep {
 export type ReactStepProtocol = Readonly<{
   step: ParsedReactStep;
   rejectedObservationOnly: boolean;
+  // Only an explicitly requested, successfully parsed action. Ordinary
+  // callers retain the original result shape; never return rejected wire data.
+  acceptedActionInputJson?: string;
 }>;
 
-export function parseReactStepWithProtocol(response: string): ReactStepProtocol {
+export function parseReactStepWithProtocol(response: string, retainAcceptedInput=false): ReactStepProtocol {
   const text = unwrapFence(response.replace(/\r\n?/g, '\n').trim(), 'text|plaintext|markdown');
   // Recognize line-leading control words even if the model changes case or
   // adds Markdown bullets, quotes, or emphasis. Never treat inline prose
@@ -53,9 +56,11 @@ export function parseReactStepWithProtocol(response: string): ReactStepProtocol 
     || !/^[\w.-]+$/.test(values[0])) return invalid;
 
   try {
-    const actionInput: unknown = JSON.parse(unwrapFence(values[1], 'json'));
+    const acceptedInput = unwrapFence(values[1], 'json');
+    const actionInput: unknown = JSON.parse(acceptedInput);
     if (typeof actionInput !== 'object' || actionInput === null || Array.isArray(actionInput)) return invalid;
-    return { step: { kind: 'action', thought, action: values[0], actionInput: actionInput as Record<string, unknown> }, rejectedObservationOnly: false };
+    return { step: { kind: 'action', thought, action: values[0], actionInput: actionInput as Record<string, unknown> }, rejectedObservationOnly: false,
+      ...(retainAcceptedInput?{acceptedActionInputJson:acceptedInput}:{}) };
   } catch {
     return invalid;
   }

@@ -4,7 +4,7 @@ import type { ModelProvider } from './os';
 import type { AgentEvent, Message } from './types';
 
 export type Reviewer = 'reviewer' | 'alternative';
-export interface TeamPlan { objective: string; primaryTask: string; reviewers: Reviewer[] }
+export interface TeamPlan { objective: string; primaryTask: string; reviewers: Reviewer[]; utilityInputReview?: true }
 const DESCRIPTION: Record<Reviewer,string> = {
   reviewer: 'Check the draft for mistakes and omissions. Give a short independent assessment.',
   alternative: 'Consider another approach and the tradeoffs. Give a short independent assessment.',
@@ -24,8 +24,11 @@ export function selectTeam(task: string, { composerMode }: { composerMode?: 'Rev
   const level = directive
     ? ({solo:0,review:1,panel:2}[directive[1].toLowerCase()] ?? 0)
     : two || composerMode === 'Research' ? 2 : one || composerMode === 'Review' ? 1 : 0;
+  const utilityInputReview = !!directive && level > 0 &&
+    /^\s*(?:please[ \t]+)?(?:use|call|run)[ \t]+Utility\.(?:wordCount|slugify)(?=[ \t]+(?:on|with|to|for)\b)/i.test(objective);
   return { objective, primaryTask: directive ? objective : task,
-    reviewers: !objective || level === 0 ? [] : level === 1 ? ['reviewer'] : ['reviewer','alternative'] };
+    reviewers: !objective || level === 0 ? [] : level === 1 ? ['reviewer'] : ['reviewer','alternative'],
+    ...(utilityInputReview ? {utilityInputReview:true as const} : {}) };
 }
 
 type Emit = (event: AgentEvent) => void | Promise<void>;

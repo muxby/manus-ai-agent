@@ -12,8 +12,8 @@ composer can also trigger a bounded review after the primary has a draft:
 These are deterministic English routing rules, not a model guessing how many
 workers to launch. For any language or task, begin the objective with
 `/solo`, `/review`, or `/panel` to override automatic routing. These are
-helper counts, not total model calls: every successful reviewed task also has
-a final synthesis call. Ordinary tasks incur no review calls.
+helper counts, not total model calls: post-answer reviews also have a final
+synthesis call. Ordinary tasks incur no review calls.
 
 Reviewers read a bounded excerpt of the objective and the primary answer in
 independent conversations with the same provider/model. The second reviewer
@@ -25,6 +25,25 @@ flow. When it used a tool, its answer is preserved verbatim and any additional
 review is labeled separately. A failed tool attempt skips review. A failed
 review never fabricates a success; if synthesis is unavailable, the app
 returns the primary answer instead.
+
+## Review the input to a named local utility
+
+For explicitly requested `Utility.wordCount` or `Utility.slugify`, begin with
+`/review Use Utility.wordCount on ...` (or `/panel`) while using the checked
+local Ollama model, without selecting an attachment or memory note. The
+first helper suggests only the named utility's arguments before the primary
+step. It sees the current objective and one schema, not earlier messages,
+file contents or tool results. The primary produces its own proposal; the
+application compares the validated arguments before showing the ordinary
+one-time input approval. Agreement is not permission or proof the input is
+correct: inspect it before allowing the tool. A missing or differently cased
+utility name, malformed (including duplicate JSON keys) or disagreeing
+proposal stops without execution; this handoff runs at most that single
+approved utility. Clarify the task or use `/solo` to try again. The input
+reviewer counts as the first helper. Only the second panel reviewer (if
+requested) reviews the completed answer afterward. The objective must be no
+longer than 2,048 UTF-16 code units. This does not enable tools for reviewers
+or change automatic Review/Research routing.
 
 Cancellation applies to the primary, active review, and synthesis. Reviewers
 cannot read additional files, run commands, call tools, or create more agents.
