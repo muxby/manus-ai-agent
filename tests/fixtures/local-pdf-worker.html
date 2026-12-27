@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Local artifact PDF worker fixture</title>
+<output id="result">Waiting</output>
+<script type="module">
+  // Import the actual artifact setup. No real file, UI file grant, model,
+  // plugin, system viewer or network-provided PDF participates in this probe.
+  import '../../src/components/MessageFeed/ArtifactCard.tsx';
+  import { pdfjs } from 'react-pdf';
+  const output = document.getElementById('result');
+  async function probe() {
+    // A complete ASCII PDF with a real xref table and an intentionally blank
+    // 17 x 23 point page. No fonts, streams, annotation actions or links.
+    let source = '%PDF-1.4\n';
+    const offsets = [0];
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 17 23] /Resources << >> >>',
+    ];
+    objects.forEach((object, index) => {
+      offsets.push(source.length);
+      source += (index + 1) + ' 0 obj\n' + object + '\nendobj\n';
+    });
+    const start = source.length;
+    source += 'xref\n0 4\n0000000000 65535 f \n';
+    for (const offset of offsets.slice(1)) source += String(offset).padStart(10,'0') + ' 00000 n \n';
+    source += 'trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n' + start + '\n%%EOF\n';
+
+    const worker = new pdfjs.PDFWorker({ name: 'local-artifact-pdf-fixture' });
+    let task;
+    try {
+      await worker.promise;
+      if (!(worker.port instanceof Worker)) throw new Error('No genuine module worker');
+      task = pdfjs.getDocument({ worker, data: new TextEncoder().encode(source), useSystemFonts: false, isEvalSupported: false });
+      const doc = await task.promise;
+      const page = await doc.getPage(1);
+      const viewport = page.getViewport({ scale: 1 });
+      return [doc.numPages, viewport.width, viewport.height, pdfjs.version].join(' / ');
+    } finally {
+      try { if (task) await task.destroy(); }
+      finally { worker.destroy(); }
+    }
+  }
+  probe().then(value => { output.textContent = value; }, error => { output.textContent = 'Failed: ' + error.message; });
+</script>
+</html>

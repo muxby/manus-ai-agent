@@ -7,8 +7,10 @@ import { Document, Page, pdfjs } from 'react-pdf';
 import { FileCode, FileImage, FileText, File as FileIcon, ExternalLink, Download, Copy, Check } from 'lucide-react';
 import { invoke } from '../../lib/tauri';
 
-// Set up PDF worker
-pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+import { PDF_WORKER_URL } from './localPdfWorkerAsset';
+
+// Same-origin bytes from React-PDF's own exact locked pdfjs-dist.
+pdfjs.GlobalWorkerOptions.workerSrc = PDF_WORKER_URL;
 
 interface ArtifactCardProps {
   id: string;
