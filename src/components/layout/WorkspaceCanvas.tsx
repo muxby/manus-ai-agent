@@ -55,6 +55,7 @@ import { useFeatureFlags } from '../../store/useFeatureFlags';
 import {
   buildSessionIndexContent,
   createTranscriptMessage,
+  normalizeAcceptedAgentEvent,
   normalizeAgentEvent,
   summarizeTranscript,
   useTranscriptStore,
@@ -607,14 +608,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           processedEventCountRef.current = events.length;
           return;
         }
-        const newEvents = events.slice(processedEventCountRef.current);
+        const firstOrdinal = processedEventCountRef.current;
+        const newEvents = events.slice(firstOrdinal);
         if (sessions.some(session => session.id === eventSessionId)) newEvents.forEach((event,offset) => {
+          // The stream accepts one run at a time. Never persist a different
+          // owner/run as though it occupied one of the current run's slots.
+          if (event.sessionId !== eventSessionId || event.runId !== lastEvent.runId) return;
+          const ordinal = firstOrdinal+offset;
           const usage=event.type==='token_usage'
-            ? recordedProviderUsageAt(events,event,processedEventCountRef.current+offset) : undefined;
+            ? recordedProviderUsageAt(events,event,ordinal) : undefined;
           // Do not persist duplicate/unproven metrics in either the cost
           // store or the activity transcript, even if the bridge repeats one.
           if (event.type==='token_usage' && !usage) return;
-          const normalizedEvent = normalizeAgentEvent(event, eventSessionId);
+          const normalizedEvent = normalizeAcceptedAgentEvent(event, ordinal);
           addEvent(eventSessionId, normalizedEvent);
 
           if (event.type === 'final_answer') {

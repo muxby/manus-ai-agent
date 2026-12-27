@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useState } from 'react';
 import { Pause, Play, RotateCcw, Square, Trash2 } from 'lucide-react';
 import { TaskQueueItem, taskRequiresAttachmentSelection, useTaskQueueStore } from '../../store/useTaskQueueStore';
 import { taskQueuePage } from './taskQueuePage';
+import { isFinishedQueueRecord } from '../../agent-core/queueDispatch';
 
 interface TaskQueuePanelProps {
   currentSessionId?: string | null;
@@ -56,7 +57,7 @@ export function TaskQueueRetryControls({ task, resumeTask, requeueTask }: {
 // sessions (or returning to the existing all-session view) starts at the
 // newest page; it does not inherit an older page from another owner.
 export const TaskQueuePanel: React.FC<TaskQueuePanelProps> = (props) => (
-  <SessionTaskQueuePanel key={props.currentSessionId ? 'session:'+props.currentSessionId : 'all-sessions'} {...props}/>
+  <SessionTaskQueuePanel key={props.currentSessionId == null ? 'all-sessions' : 'session:'+props.currentSessionId} {...props}/>
 );
 
 const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId, onCancelRunningTask }) => {
@@ -69,9 +70,9 @@ const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
     setRunnerEnabled,
     clearFinished,
   } = useTaskQueueStore();
-  const sessionTasks = currentSessionId
-    ? tasks.filter((task) => task.sessionId === currentSessionId)
-    : tasks;
+  const sessionTasks = currentSessionId == null
+    ? tasks
+    : tasks.filter((task) => task.sessionId === currentSessionId);
   const [requestedPage, setRequestedPage] = useState(0);
   const { rows: visibleTasks, page, lastPage, total, start, end } = taskQueuePage(sessionTasks, requestedPage);
   // The visible page is immediately clamped by the pure helper. Retire the
@@ -89,14 +90,15 @@ const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
   return (
     <section className="border-b border-border-subtle bg-bg-secondary/20 px-6 py-3">
       <div className="mx-auto max-w-4xl rounded-lg border border-border-subtle bg-bg-primary/50 p-3">
-        <div className="mb-3 flex items-center justify-between gap-3">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-xs font-bold uppercase tracking-wider text-text-primary">Task Queue</h3>
+            <p className="text-xs text-text-secondary">{currentSessionId == null ? 'All sessions' : 'This session'}</p>
             <p className="text-[11px] text-text-tertiary">
               Auto-run is {runnerEnabled ? 'on' : 'off'}; queued tasks run oldest-first when the agent is idle.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => setRunnerEnabled(!runnerEnabled)}
               className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
@@ -110,12 +112,14 @@ const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
               Auto-run {runnerEnabled ? 'On' : 'Off'}
             </button>
             <button
-              onClick={clearFinished}
-              className="flex items-center gap-1.5 rounded-lg border border-border-subtle px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary hover:text-text-secondary"
+              onClick={() => clearFinished(currentSessionId == null
+                ? { kind: 'all-sessions' } : { kind: 'session', sessionId: currentSessionId })}
+              disabled={!sessionTasks.some(isFinishedQueueRecord)}
+              className="flex items-center gap-1.5 rounded-lg border border-border-subtle px-2.5 py-1.5 text-[11px] font-medium text-text-tertiary hover:text-text-secondary disabled:opacity-50"
               type="button"
             >
               <Trash2 size={12} />
-              Clear Finished
+              {currentSessionId == null ? 'Clear Finished (all sessions)' : 'Clear Finished (this session)'}
             </button>
           </div>
         </div>

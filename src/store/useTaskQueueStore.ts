@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { attachmentUnavailable, revokeAttachmentFiles } from '../tools/attachments';
 import { composerAttachmentCount } from '../agent-core/composerBrief';
-import { insertQueuedTask } from '../agent-core/queueDispatch';
+import { clearFinishedQueueRecords, insertQueuedTask, type ClearFinishedQueueScope } from '../agent-core/queueDispatch';
 import { memoryNoteUnavailable, revokeTaskMemoryNote } from '../tools/memoryNotes';
 
 export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
@@ -46,7 +46,7 @@ interface TaskQueueState {
   completeTask: (id: string) => void;
   failTask: (id: string, error?: string) => void;
   setRunnerEnabled: (enabled: boolean) => void;
-  clearFinished: () => void;
+  clearFinished: (scope: ClearFinishedQueueScope) => void;
   clearSessionTasks: (sessionId: string) => void;
 }
 
@@ -172,9 +172,9 @@ export const useTaskQueueStore = create<TaskQueueState>()(
           }),
         })),
       setRunnerEnabled: (enabled) => set({ runnerEnabled: enabled }),
-      clearFinished: () =>
+      clearFinished: scope =>
         set((state) => ({
-          tasks: state.tasks.filter((task) => task.status === 'queued' || task.status === 'running' || task.status === 'paused'),
+          tasks: clearFinishedQueueRecords(state.tasks, scope),
         })),
       clearSessionTasks: sessionId => set(state => ({
         tasks: sessionHasPendingTasks(state.tasks, sessionId)

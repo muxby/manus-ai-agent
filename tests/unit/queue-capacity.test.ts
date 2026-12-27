@@ -11,6 +11,8 @@ import {useTaskQueueStore,type TaskQueueItem} from '../../src/store/useTaskQueue
 import {MAX_QUEUE_RECORDS,queueCapacityMessage,queueHasSubmissionRoom,insertQueuedTask,
   QueueSubmissionRefusal,nextReadyQueuedTask,matchingQueuedTask} from '../../src/agent-core/queueDispatch';
 import {attachmentFiles,revokeAttachmentFiles,stageAttachmentFiles} from '../../src/tools/attachments';
+import {revokeTaskMemoryNote,stageMemoryNote,taskMemoryNote} from '../../src/tools/memoryNotes';
+import {useWorkspaceIndexStore} from '../../src/store/useWorkspaceIndexStore';
 
 const session='queue-capacity-fixture';
 const snapshot=()=>useTaskQueueStore.getState().tasks;
@@ -142,4 +144,61 @@ it('does not silently discard a malformed unknown persisted status under pressur
   expect(inserted).toHaveLength(MAX_QUEUE_RECORDS);
   expect(inserted.slice(1)).toEqual([...protectedRows.slice(1),malformed]);
   expect(inserted.at(-1)).toBe(malformed);
+});
+
+it('clears only explicitly scoped terminal history, retaining order, unknown states and pending file/note grants',()=>{
+  const other='queue-clear-other';
+  const row=(owner:string,id:string,status:TaskQueueItem['status']='queued'):TaskQueueItem=>({...rawRow(id,status),sessionId:owner});
+  const rows=[
+    row(session,'a-done','completed'),row(other,'b-failed','failed'),
+    {...row(session,'a-file','running'),attachmentCount:1},
+    {...row(other,'b-note','queued'),requiresLocalNote:true},
+    row(session,'a-failed','failed'),row(other,'b-done','completed'),
+    {...row(session,'a-unknown'),status:'future-state'} as unknown as TaskQueueItem,
+    {...row(other,'b-unknown'),status:'COMPLETED'} as unknown as TaskQueueItem,
+    row(session,'a-stopped','cancelled'),row(other,'b-stopped','cancelled'),
+    {...row(other,'b-file','queued'),attachmentCount:1},
+    row(session,'a-paused','paused'),row(other,'b-paused','paused'),
+    row(session,'a-queued'),
+  ];
+  useTaskQueueStore.setState({tasks:rows,runnerEnabled:false});
+  const fileA=new File(['SYNTHETIC FILE A NEVER SENT'],'a.txt',{type:'text/plain'});
+  const fileB=new File(['SYNTHETIC FILE B NEVER SENT'],'b.txt',{type:'text/plain'});
+  const index=useWorkspaceIndexStore.getState();
+  const priorDocuments=index.documents;
+  try {
+    expect(stageAttachmentFiles(session,'a-file',[fileA])).toBe(true);
+    expect(stageAttachmentFiles(other,'b-file',[fileB])).toBe(true);
+    const noteId=index.saveMemoryNote('Queue fixture note','SYNTHETIC NOTE NEVER SENT');
+    const note=useWorkspaceIndexStore.getState().documents.find(item=>item.id===noteId)!;
+    expect(stageMemoryNote(other,'b-note',note)).toBe(true);
+    const lease=taskMemoryNote(other,'b-note');
+    expect(lease).toBeDefined();
+    const assertPreserved=(expected:TaskQueueItem[])=>{
+      expect(snapshot()).toEqual(expected);
+      expect(snapshot().every((task,i)=>task===expected[i])).toBe(true);
+      expect(useTaskQueueStore.getState().runnerEnabled).toBe(false);
+      expect(JSON.parse(persisted()!).state).toMatchObject({tasks:expected,runnerEnabled:false});
+      expect(attachmentFiles(session,'a-file')).toEqual([fileA]);
+      expect(attachmentFiles(other,'b-file')).toEqual([fileB]);
+      expect(taskMemoryNote(other,'b-note')).toEqual(lease);
+      expect(persisted()).not.toContain('NEVER SENT');
+    };
+    const store=useTaskQueueStore.getState();
+    store.clearFinished({kind:'session',sessionId:session});
+    const scoped=rows.filter(task=>!['a-done','a-failed','a-stopped'].includes(task.id));
+    assertPreserved(scoped);
+    // A no-op session scope must never become an implicit global clear.
+    store.clearFinished({kind:'session',sessionId:''});
+    assertPreserved(scoped);
+    store.clearFinished({kind:'session',sessionId:session});
+    assertPreserved(scoped);
+    store.clearFinished({kind:'all-sessions'});
+    assertPreserved(scoped.filter(task=>!['b-done','b-failed','b-stopped'].includes(task.id)));
+  } finally {
+    revokeAttachmentFiles(session,'a-file');
+    revokeAttachmentFiles(other,'b-file');
+    revokeTaskMemoryNote(other,'b-note');
+    useWorkspaceIndexStore.setState({documents:priorDocuments});
+  }
 });

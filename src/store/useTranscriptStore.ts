@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { AgentEvent } from '../agent-core/types';
+import type { ScopedAgentEvent } from '../agent-core/runScope';
 import { checkedUsageEvent } from '../agent-core/os/providerUsage';
 import { hasVerifiedLocalNoteLookupSource } from '../agent-core/noteDigitsReport';
 import { fileActivityAnswer } from '../agent-core/privateFileActivity';
@@ -191,6 +192,17 @@ export function normalizeAgentEvent(event: AgentEvent, sessionId: string): Trans
         timestamp,
       };
   }
+}
+
+/** The live stream is already scoped to an exact run. Its accepted array
+ * position is a stable identity even when distinct events share the same
+ * timestamp/type/tool. Keep the legacy normalizer and persisted IDs intact. */
+export function normalizeAcceptedAgentEvent(event: ScopedAgentEvent, ordinal: number): TranscriptEvent {
+  if (!Number.isSafeInteger(ordinal) || ordinal < 0) throw new RangeError('Invalid accepted event ordinal.');
+  return {
+    ...normalizeAgentEvent(event,event.sessionId),
+    id: 'run_event:' + JSON.stringify([event.runId,ordinal]),
+  };
 }
 
 export function summarizeTranscript(events: TranscriptEvent[]): string {

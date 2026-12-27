@@ -230,7 +230,7 @@ describe('selected text attachment capability', () => {
     store.requeueTask(id);
     expect(useTaskQueueStore.getState().tasks.find(t=>t.id===id)?.status).toBe('failed');
     expect(attachmentFiles(sessionId,id)).toEqual([]);
-    store.clearFinished();
+    store.clearFinished({kind:'session',sessionId});
   });
 
   it('checks aliases, non-text and oversized selections without opening them', () => {

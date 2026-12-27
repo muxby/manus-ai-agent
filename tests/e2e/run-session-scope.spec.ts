@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
 const origin = new URL(url).origin;
@@ -256,4 +256,118 @@ test('older queued tasks are reachable without reorder or cross-session page reu
   expect(after.approvals).toEqual(before.approvals);
   expect(after.recent).toEqual(before.recent);
   expect(blockedRequests).toEqual([]);
+});
+
+async function openQueueClearFixture(page:Page, owner:string|null) {
+  const prohibited:string[]=[];
+  await page.route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url()),method=request.method();
+    if(target.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+    prohibited.push(method+' '+target.origin+target.pathname);return route.abort();
+  });
+  // Seed once, retain persisted history through actual app reloads. No
+  // running persisted fixtures: reload legitimately marks those interrupted.
+  await page.addInitScript(currentSessionId=>{
+    if(localStorage.getItem('manus-task-queue-store'))return;
+    const now=Date.now();
+    const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+    save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[]});
+    save('manus-agent-store',{currentSessionId,sessions:[
+      {id:'clear-a',title:'Clear queue A',status:'idle',timestamp:now},
+      {id:'clear-b',title:'Clear queue B',status:'idle',timestamp:now-1},
+    ]});
+    const rows=['completed','queued','future-state','failed','paused','cancelled']
+      .flatMap((status,i)=>['a','b'].map((session,j)=>({
+        id:session+'-'+i,sessionId:'clear-'+session,title:session.toUpperCase()+' clear task '+i,
+        payload:'Synthetic objective '+session+' '+i,
+        status:session==='b'&&status==='future-state'?'COMPLETED':status,
+        createdAt:now-i*2-j,updatedAt:now-i*2-j,attempts:1,
+      })));
+    save('manus-task-queue-store',{runnerEnabled:false,tasks:rows});
+  },owner);
+  await page.goto(url);
+  const queue=page.getByRole('region',{name:'Run details'}).locator('section')
+    .filter({has:page.getByRole('heading',{name:'Task Queue',exact:true})});
+  await expect(queue.getByRole('button',{name:'Auto-run Off',exact:true})).toBeVisible();
+  const persisted=()=>page.evaluate(()=>{
+    const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+    return {queue:read('manus-task-queue-store'),
+      messages:read('manus-transcript-store')?.messagesBySession||{},
+      events:read('manus-transcript-store')?.eventsBySession||{},
+      approvals:read('manus-approval-store')?.requests||[],
+      recent:localStorage.getItem('manus-recent-objectives')};
+  });
+  const select=async(id:string)=>{
+    await page.locator('[data-session-id="'+id+'"]').click();
+    await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')!).state.currentSessionId)).toBe(id);
+  };
+  const assertRows=async(expected:string[])=>{
+    const rows=queue.locator('[data-task-queue-row]');
+    await expect(rows).toHaveCount(expected.length);
+    expect(await rows.locator('[data-task-queue-title]').allTextContents()).toEqual(expected);
+  };
+  const expectedAfter=(before:Awaited<ReturnType<typeof persisted>>,removed:string[])=>({
+    ...before,queue:{...before.queue,tasks:before.queue.tasks.filter((row:{id:string})=>!removed.includes(row.id))},
+  });
+  return {queue,prohibited,persisted,select,assertRows,expectedAfter};
+}
+
+test('Clear Finished in this session removes only that session’s exact terminal rows, through switch and reload',async({page})=>{
+  const {queue,prohibited,persisted,select,assertRows,expectedAfter}=await openQueueClearFixture(page,'clear-a');
+  const clear=queue.getByRole('button',{name:'Clear Finished (this session)',exact:true});
+  const older=queue.getByRole('button',{name:'Show older tasks',exact:true});
+  await expect(queue.getByText('This session',{exact:true})).toBeVisible();
+  await expect(queue.getByRole('button',{name:'Clear Finished (all sessions)',exact:true})).toHaveCount(0);
+  await assertRows(['A clear task 0','A clear task 1','A clear task 2','A clear task 3','A clear task 4']);
+  await older.click();
+  await assertRows(['A clear task 5']);
+  const before=await persisted();
+  const expected=expectedAfter(before,['a-0','a-3','a-5']);
+  await clear.click(); // old page is clamped after this owner’s history is cleared
+  await assertRows(['A clear task 1','A clear task 2','A clear task 4']);
+  await expect(queue.getByText('future-state',{exact:true})).toBeVisible();
+  await expect(clear).toBeDisabled();
+  await expect(older).toHaveCount(0);
+  expect(await persisted()).toEqual(expected);
+  await select('clear-b');
+  await assertRows(['B clear task 0','B clear task 1','B clear task 2','B clear task 3','B clear task 4']);
+  await expect(queue.getByText('COMPLETED',{exact:true})).toHaveCount(1); // unknown persisted status
+  await expect(clear).toBeEnabled();
+  await older.click();
+  await assertRows(['B clear task 5']);
+  await select('clear-a');
+  await assertRows(['A clear task 1','A clear task 2','A clear task 4']);
+  await page.reload();
+  await expect(queue.getByText('This session',{exact:true})).toBeVisible();
+  await assertRows(['A clear task 1','A clear task 2','A clear task 4']);
+  await expect(clear).toBeDisabled();
+  await select('clear-b');
+  await assertRows(['B clear task 0','B clear task 1','B clear task 2','B clear task 3','B clear task 4']);
+  await expect(clear).toBeEnabled();
+  expect(await persisted()).toEqual(expected);
+  expect(prohibited).toEqual([]);
+});
+
+test('the explicitly labelled all-session queue clear removes only exact terminal history across both sessions',async({page})=>{
+  const {queue,prohibited,persisted,select,assertRows,expectedAfter}=await openQueueClearFixture(page,null);
+  const clear=queue.getByRole('button',{name:'Clear Finished (all sessions)',exact:true});
+  await expect(queue.getByText('All sessions',{exact:true})).toBeVisible();
+  await expect(queue.getByRole('button',{name:'Clear Finished (this session)',exact:true})).toHaveCount(0);
+  await expect(clear).toBeEnabled();
+  const before=await persisted();
+  const expected=expectedAfter(before,['a-0','b-0','a-3','b-3','a-5','b-5']);
+  await clear.click();
+  await expect(clear).toBeDisabled();
+  await assertRows(['A clear task 1','B clear task 1','A clear task 2','B clear task 2','A clear task 4']);
+  await queue.getByRole('button',{name:'Show older tasks',exact:true}).click();
+  await assertRows(['B clear task 4']);
+  expect(await persisted()).toEqual(expected);
+  await page.reload();
+  await expect(queue.getByText('All sessions',{exact:true})).toBeVisible();
+  await expect(clear).toBeDisabled();
+  await select('clear-b');
+  await assertRows(['B clear task 1','B clear task 2','B clear task 4']);
+  await expect(queue.getByRole('button',{name:'Clear Finished (this session)',exact:true})).toBeDisabled();
+  expect(await persisted()).toEqual(expected);
+  expect(prohibited).toEqual([]);
 });
