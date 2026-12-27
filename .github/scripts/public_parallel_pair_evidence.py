@@ -1,0 +1,106 @@
+"""Whitelist-only typed native Parallel result projection, never raw data."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+from public_parallel_pair_scope import verify_environment,verified_source
+
+FLAGS=("loopback_private_runtime","compiled_worker_bound","native_owned_window","skipped_without_model",
+       "native_observer_installed","legacy_inert","configured_exact_plan","first_denied_no_final",
+       "second_denied_no_final","second_stopped_no_final","join_denied_no_final","ordered_final_exact",
+       "all_worker_barriers_exact","no_chat_transcript_activity","saved_inert_version3","observer_restored",
+       "reloaded_blank_inert","cleanup_verified")
+STAGES=("prepare","runtime-isolation","compiled-worker","owned-window","skip-setup","observer-install","import",
+        "configure","first-denial","second-denial","second-stop","join-denial","success","save","observer-restore",
+        "reload","close","complete")
+COUNTS={"worker_pairs":2,"created_native_workers":4,"prepare_posts":4,"trusted_ready_events":4,
+        "start_posts":4,"trusted_result_events":4,"native_terminate_calls_successful":4,"exact_inputs":4,
+        "exact_outputs":4,"observer_violations":0,"allow_once":7,"deny":3,"stop":1,"cases":5,
+        "exact_join_previews":2,"final_text_results":1}
+RECEIPT_KEYS={"source_commit","status","stage","flags","counts","deb_sha256","installed_exe_sha256"}
+
+def strict_json(raw):
+    def pairs(items):
+        result={}
+        for key,value in items:
+            if key in result:raise ValueError("duplicate key")
+            result[key]=value
+        return result
+    def invalid(_):raise ValueError("invalid constant")
+    return json.loads(raw.decode("utf-8",errors="strict"),object_pairs_hook=pairs,parse_constant=invalid)
+
+def identical(a,b):
+    if type(a) is not type(b):return False
+    if type(a) is dict:return set(a)==set(b) and all(identical(a[k],b[k]) for k in a)
+    if type(a) is list:return len(a)==len(b) and all(identical(x,y) for x,y in zip(a,b))
+    return a==b
+
+def checked_hash(path):
+    st=path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or not 0<st.st_size<=256*1024*1024:raise ValueError("invalid local package")
+    h=hashlib.sha256()
+    with path.open("rb") as stream:
+        before=os.fstat(stream.fileno())
+        if (before.st_dev,before.st_ino,before.st_size,before.st_nlink)!=(st.st_dev,st.st_ino,st.st_size,st.st_nlink):raise ValueError("changed local package")
+        for block in iter(lambda:stream.read(1024*1024),b""):h.update(block)
+        after=os.fstat(stream.fileno())
+        if (after.st_dev,after.st_ino,after.st_size,after.st_nlink)!=(st.st_dev,st.st_ino,st.st_size,st.st_nlink):raise ValueError("changed local package")
+    return h.hexdigest()
+
+def read_json(path,limit):
+    st=path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or not 0<st.st_size<=limit:raise ValueError("receipt bound")
+    data=path.read_bytes()
+    if len(data)!=st.st_size:raise ValueError("receipt changed")
+    result=strict_json(data)
+    if type(result) is not dict:raise ValueError("receipt object")
+    return result
+
+def validated(value,source,package,exe):
+    return (type(value) is dict and set(value)==RECEIPT_KEYS and value["source_commit"]==source and
+            value["status"]=="passed" and value["stage"]=="complete" and value["deb_sha256"]==package and
+            value["installed_exe_sha256"]==exe and identical(value["flags"],{name:True for name in FLAGS}) and
+            identical(value["counts"],COUNTS))
+
+def project(value,source,package,exe,exit_code):
+    result={"suite":"manual-parallel-dedicated-workers","passed":False,"source_commit":source,
+            "package_sha256":package,"installed_executable_sha256":exe}
+    if type(value) is dict:
+        stage=value.get("stage")
+        if type(stage) is str and stage in STAGES:result["stage"]=stage
+        counts=value.get("counts")
+        if type(counts) is dict:
+            result["counts"]={k:v for k,v in counts.items() if k in COUNTS and type(v) is int and 0<=v<=32}
+        flags=value.get("flags")
+        if type(flags) is dict:result["flags"]={k:v for k,v in flags.items() if k in FLAGS and type(v) is bool}
+        result["passed"]=type(exit_code) is int and exit_code==0 and validated(value,source,package,exe)
+    return result
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument("exit_code",type=int);args=parser.parse_args()
+    summary={"suite":"manual-parallel-dedicated-workers","passed":False}
+    try:
+        source=subprocess.check_output(["git","rev-parse","HEAD"],stderr=subprocess.DEVNULL,text=True).strip()
+        if re.fullmatch("[0-9a-f]{40}",source) is None:raise ValueError("source")
+        event=read_json(Path(os.environ["GITHUB_EVENT_PATH"]),2000000)
+        if not verify_environment(event,source,os.environ) or not verified_source():raise ValueError("scope")
+        stamp=Path("native-artifacts/source-commit.txt")
+        if stamp.is_symlink() or stamp.stat().st_size!=41 or stamp.read_text(encoding="ascii").strip()!=source:raise ValueError("stamp")
+        root=Path("native-artifacts");packs=list(root.glob("*.deb"))
+        if root.is_symlink() or len(packs)!=1 or {p.name for p in root.iterdir()}!={packs[0].name,stamp.name}:raise ValueError("package")
+        package=checked_hash(packs[0]);exe=checked_hash(Path("/usr/bin/manus-tauri"))
+        if exe!=checked_hash(Path(os.environ["RUNNER_TEMP"])/"manus-deb/usr/bin/manus-tauri"):raise ValueError("installed identity")
+        directory=Path("native-smoke-evidence")
+        if directory.is_symlink() or {p.name for p in directory.iterdir()}!={"linux-parallel-pair.json"}:raise ValueError("evidence directory")
+        summary=project(read_json(directory/"linux-parallel-pair.json",32768),source,package,exe,args.exit_code)
+    except Exception:summary["passed"]=False
+    print("ARTIFACT_FREE_NATIVE_PARALLEL",json.dumps(summary,sort_keys=True,separators=(",",":")))
+    return 0 if summary["passed"] else 1
+
+if __name__=="__main__":sys.exit(main())
