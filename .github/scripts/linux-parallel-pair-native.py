@@ -1,0 +1,380 @@
+"""Exact installed Linux manual Parallel pair acceptance; no model or OS action.
+
+Test-only. Only the fixed synthetic graph and text are entered in visible
+controls. A narrow passive native Worker observer records typed counts and
+exact fixture equality; no synthetic results, held delivery or app state seed.
+"""
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+import urllib.request
+
+from public_parallel_pair_evidence import FLAGS, STAGES, COUNTS, strict_json, identical
+
+GRAPH={"version":1,"nodes":[
+    {"id":"root","type":"UserMessage","position":{"x":200,"y":30},"data":{"label":"Input"}},
+    {"id":"pair","type":"Parallel","position":{"x":200,"y":150},"data":{"label":"Legacy parallel"}},
+],"edges":[{"id":"edge","source":"root","target":"pair"}]}
+PAIR={"first":"NormalizeWhitespace","second":"DeduplicateLines","join":"ordered-lf"}
+TEXT="  alpha-native-pair  \n beta-native-pair\n  alpha-native-pair  "
+FIRST="alpha-native-pair beta-native-pair alpha-native-pair"
+SECOND="  alpha-native-pair  \n beta-native-pair"
+FINAL=FIRST+"\n"+SECOND
+FIXTURE_MARKER="native-pair"
+OBSERVATIONS=("worker_pairs","created_native_workers","prepare_posts","trusted_ready_events","start_posts",
+              "trusted_result_events","native_terminate_calls_successful","exact_inputs","exact_outputs","observer_violations")
+PERMISSION="//dialog[@open and @role='dialog' and @aria-labelledby='permission-required-title']"
+FINAL_FIELD="//*[@aria-label='Final text' or @aria-label='Final branch results']"
+TOOLS={"first":"Workflow.normalizeWhitespace","second":"Workflow.deduplicateLines","join":"Workflow.joinText"}
+CASES=(
+    ("first-denial",(("first","Deny"),),"First branch was denied. Neither parallel worker was started.",0),
+    ("second-denial",(("first","Allow once"),("second","Deny")),"Second branch was denied. Neither parallel worker was started.",0),
+    ("second-stop",(("first","Allow once"),("second","Stop workflow")),"Workflow cancelled. No final result was returned.",0),
+    ("join-denial",(("first","Allow once"),("second","Allow once"),("join","Deny")),"The ordered join was denied. No final result was returned.",1),
+    ("success",(("first","Allow once"),("second","Allow once"),("join","Allow once")),None,2),
+)
+PLANS=("First branch · Normalize whitespace (approval before either worker starts)",
+       "Second branch · Remove duplicate lines (both approvals before joint start)",
+       "Join text · First, one LF, Second (separate approval after both results)")
+
+def require(condition):
+    if not condition: raise RuntimeError("native Parallel acceptance refused")
+
+def private_json(path,value):
+    path.write_text(json.dumps(value,sort_keys=True,separators=(",",":"))+"\n",encoding="utf-8")
+
+def ordinary_bytes(path,limit):
+    st=path.lstat()
+    require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and 0<st.st_size<=limit)
+    raw=path.read_bytes();require(len(raw)==st.st_size)
+    return raw
+
+def compiled_worker(repo):
+    """Recognize only the emitted fixed Vite worker asset and constructor pair.
+
+    Source explicitly names the two contexts. The locked Vite build may emit
+    module or fixed classic IIFE options for that asset; no alternate URL.
+    A different emitted syntax/asset/options is a blocked diagnostic, not a
+    license to infer, broaden or try a different Worker.
+    """
+    root=repo/"dist/assets";st=root.lstat()
+    require(stat.S_ISDIR(st.st_mode) and root.resolve()==root)
+    entries=list(root.iterdir());require(0<len(entries)<=2000)
+    asset_paths=[];bundles=[];total=0
+    for path in entries:
+        if not path.name.endswith(".js"):continue
+        raw=ordinary_bytes(path,32*1024*1024);total+=len(raw)
+        require(total<=128*1024*1024)
+        if re.fullmatch(r"parallelTextWorker-[A-Za-z0-9_-]{6,40}\.js",path.name):
+            asset_paths.append((path,hashlib.sha256(raw).hexdigest()))
+        if b"manus-parallel-first" in raw or b"manus-parallel-second" in raw:
+            bundles.append((path,raw))
+    require(len(asset_paths)==1 and len(bundles)==1)
+    worker,worker_hash=asset_paths[0];bundle,data=bundles[0]
+    require(worker!=bundle)
+    text=data.decode("utf-8",errors="strict")
+    asset="/assets/"+worker.name
+    # Exact emitted native constructor. Only recognized harmless syntax;
+    # no generic JS evaluator, dynamic path or searching arbitrary files.
+    pattern=r"""new\s+Worker\(\s*new\s+URL\(\s*(['"])(/assets/parallelTextWorker-[A-Za-z0-9_-]{6,40}\.js)\1\s*,\s*import\.meta\.url\s*\)\s*,\s*\{([^{}]{1,160})\}\s*\)"""
+    calls=list(re.finditer(pattern,text))
+    require(len(calls)==2 and text.count("manus-parallel-first")==text.count("manus-parallel-second")==1)
+    known={}
+    for match in calls:
+        require(match.group(2)==asset)
+        options={}
+        for fragment in match.group(3).split(","):
+            prop=re.fullmatch(r"""\s*(?:['"](?P<quoted>name|type)['"]|(?P<plain>name|type))\s*:\s*(['"])(?P<value>manus-parallel-first|manus-parallel-second|module|classic)\3\s*""",fragment)
+            require(prop is not None);key=prop.group("quoted") or prop.group("plain")
+            require(key not in options);options[key]=prop.group("value")
+        name=options.get("name")
+        require(name in ("manus-parallel-first","manus-parallel-second") and name not in known)
+        require(set(options) in ({"name"},{"name","type"}) and ("type" not in options or options["type"] in ("module","classic")))
+        known[name]=("implicit-classic" if "type" not in options else "module" if options["type"]=="module" else "explicit-classic")
+    require(set(known)=={"manus-parallel-first","manus-parallel-second"} and len(set(known.values()))==1)
+    return asset,next(iter(known.values())),worker_hash,hashlib.sha256(data).hexdigest()
+
+def saved_graph(raw):
+    require(type(raw) is str and 0<len(raw.encode("utf-8"))<=65536 and FIXTURE_MARKER not in raw)
+    graph=strict_json(raw.encode())
+    require(type(graph) is dict and set(graph)=={"version","format","nodes","edges"} and
+            type(graph["version"]) is int and graph["version"]==3 and graph["format"]=="bounded-parallel-text-pair")
+    nodes,edges=graph["nodes"],graph["edges"]
+    require(type(nodes) is list and len(nodes)==2 and type(edges) is list and len(edges)==1)
+    for node,source in zip(nodes,GRAPH["nodes"]):
+        require(type(node) is dict and set(node)=={"id","type","position","data"} and
+                node["id"]==source["id"] and node["type"]==source["type"])
+        pos=node["position"];require(type(pos) is dict and set(pos)=={"x","y"} and
+            all(type(v) in (int,float) and math.isfinite(v) and abs(v)<=100000 for v in pos.values()))
+        expected=source["data"] if source["id"]=="root" else {**source["data"],"parallelPair":PAIR}
+        require(identical(node["data"],expected))
+    edge=edges[0]
+    require(type(edge) is dict and set(edge)=={"id","source","target","sourceHandle","targetHandle","animated"} and
+            edge["id"]=="edge" and edge["source"]=="root" and edge["target"]=="pair" and
+            edge["sourceHandle"] is None and edge["targetHandle"] is None and edge["animated"] is False)
+    return True
+
+def expected_observer(pairs):
+    return {"worker_pairs":pairs, **{k:2*pairs for k in OBSERVATIONS[1:-1]},"observer_violations":0}
+
+def main():
+    from selenium import webdriver
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.common.keys import Keys
+    from selenium.webdriver.common.options import ArgOptions
+    from selenium.webdriver.support.select import Select
+    from selenium.common.exceptions import StaleElementReferenceException
+    if len(sys.argv)!=5:return 1
+    work,binary,report,repo=map(Path,sys.argv[1:5])
+    r=json.loads(report.read_text())
+    r.update(status="running",stage="prepare",flags={},counts={})
+    logs=[];processes=[];driver=None;pid=None;installed=False;success=False
+    approvals={"allow_once":0,"deny":0,"stop":0,"cases":0,"exact_join_previews":0,"final_text_results":0}
+    def save():private_json(report,r)
+    def stage(name):require(name in STAGES);r["stage"]=name;save()
+    def flag(name):require(name in FLAGS);r["flags"][name]=True;save()
+    def server(args,name):
+        handle=(work/name).open("xb");logs.append(handle)
+        proc=subprocess.Popen(args,stdout=handle,stderr=subprocess.STDOUT)
+        processes.append(proc);return proc
+    def wait(pred,seconds=25):
+        deadline=time.monotonic()+seconds
+        while time.monotonic()<deadline:
+            try:
+                found=pred()
+                if found:return found
+            except StaleElementReferenceException:pass
+            time.sleep(.25)
+        raise RuntimeError("native Parallel deadline")
+    def driver_ready(proc):
+        if proc.poll() is not None:raise RuntimeError("WebKit driver unavailable")
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:4445/status",timeout=2) as response:
+                raw=response.read(65537);require(0<len(raw)<=65536)
+                return response.status==200 and strict_json(raw).get("value",{}).get("ready") is True
+        except OSError:return False
+    def root_property(key):
+        raw=subprocess.check_output(["xprop","-root",key],text=True,timeout=5)
+        match=re.search(r"window id # (0x[0-9a-fA-F]+)",raw)
+        return int(match[1],16) if match else 0
+    def window_pid():
+        raw=subprocess.check_output(["xwininfo","-root","-tree"],text=True,timeout=5)
+        ids=re.findall(r'(0x[0-9a-fA-F]+) "Manus Agent"',raw)
+        require(len(ids)<=1)
+        if not ids:return None
+        props=subprocess.check_output(["xprop","-id",ids[0],"_NET_WM_PID"],text=True,timeout=5)
+        owner=int(props.rsplit("=",1)[-1].strip())
+        require(Path(f"/proc/{owner}/exe").resolve(strict=True)==binary.resolve(strict=True))
+        return owner if root_property("_NET_ACTIVE_WINDOW")==int(ids[0],16) else None
+    def owner():
+        require(driver is not None and pid is not None and len(driver.window_handles)==1 and
+                re.fullmatch(r"tauri://localhost(?:/[^?#]*)?",driver.current_url) is not None and window_pid()==pid)
+    def nodes(selector,root=None,by=By.XPATH):
+        return [e for e in (root or driver).find_elements(by,selector) if e.is_displayed()]
+    def visible(selector,root=None,by=By.XPATH,seconds=25):
+        def exactly():
+            target=nodes(selector,root,by);require(len(target)<=1);return target[0] if target else None
+        return wait(exactly,seconds)
+    def button(label,root=None):
+        predicate="[normalize-space(.)="+json.dumps(label)+" or @aria-label="+json.dumps(label)+"]"
+        return visible((".//button" if root else "//button")+predicate,root)
+    def click(el):
+        owner();require(wait(lambda:el.is_enabled() and el.is_displayed(),15))
+        owner();require(el.is_enabled() and el.is_displayed());el.click()
+    def press(name,root=None):click(button(name,root))
+    def field_value(element):require(element.is_displayed());return element.get_property("value")
+    def fill(element,value):
+        owner();require(element.is_enabled() and field_value(element)=="")
+        element.send_keys(value);require(field_value(element)==value)
+    def input_field():return visible("//textarea[@id='workflow-run-text']")
+    def pair_label(label):
+        return visible("//div[contains(concat(' ',normalize-space(@class),' '),' react-flow__node ') and .//div[normalize-space(.)="+json.dumps(label)+"]]")
+    def no_final():require(not driver.find_elements(By.XPATH,FINAL_FIELD))
+    def no_permission():require(not driver.find_elements(By.XPATH,PERMISSION))
+    def current_diagram():
+        owner();return driver.execute_script("return localStorage.getItem('manus-workflow-draft');")
+    def transcript_sizes():
+        owner()
+        value=driver.execute_script("""
+          const t=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+          const count=map=>Object.values(map||{}).reduce((n,items)=>n+(Array.isArray(items)?items.length:0),0);
+          return [count(t?.messagesBySession),count(t?.eventsBySession)];
+        """)
+        require(type(value) is list and len(value)==2 and all(type(x) is int and 0<=x<=32 for x in value))
+        return value
+    def observer(action,*args):
+        owner();return driver.execute_script(observer_source,action,*args)
+    def observe(pairs):
+        value=observer("snapshot")
+        require(identical(value,expected_observer(pairs)))
+        r["counts"]={**value,**approvals};save()
+    def exact_dialog(phase,pairs_before):
+        def find():
+            panels=nodes(PERMISSION)
+            require(len(panels)<=1)
+            if not panels:return None
+            pane=panels[0]
+            desc=pane.find_element(By.ID,"permission-required-description")
+            tool=desc.find_element(By.TAG_NAME,"span").text
+            label="join these two exact local results" if phase=="join" else "approve the "+phase.capitalize()+" branch"
+            if tool!=TOOLS[phase] or label not in desc.text:return None
+            return pane
+        pane=wait(find,20)
+        label="Exact parallel join inputs" if phase=="join" else "Exact parallel branch input"
+        preview=visible(".//textarea[@aria-label="+json.dumps(label)+"]",pane)
+        require(preview.get_property("readOnly") is True)
+        raw=field_value(preview);require(type(raw) is str and 0<len(raw.encode())<=65536)
+        expected={"first":FIRST,"second":SECOND} if phase=="join" else TEXT
+        require(identical(strict_json(raw.encode()),expected))
+        require(not pane.find_elements(By.XPATH,".//button[span[normalize-space(.)='Allow always' or normalize-space(.)='Allow this session']]"))
+        require("No text is sent to a model." in pane.text)
+        no_final();observe(pairs_before)
+        if phase=="join":approvals["exact_join_previews"]+=1
+        return pane
+    def grant(pane,label):
+        el=visible(".//button[span[normalize-space(.)="+json.dumps(label)+"]]",pane)
+        click(el)
+        key={"Allow once":"allow_once","Deny":"deny","Stop workflow":"stop"}[label]
+        approvals[key]+=1
+    def open_editor():
+        press("Workflows")
+        visible("//h1[normalize-space(.)='Local text workflow']")
+        require(field_value(input_field())=="")
+        no_permission();no_final()
+    def timeout(_sig,_frame):raise RuntimeError("native Parallel wall deadline")
+    signal.signal(signal.SIGALRM,timeout);signal.alarm(360)
+    try:
+        require(binary.resolve()==Path("/usr/bin/manus-tauri").resolve() and work.resolve()==work and repo.resolve()==repo)
+        stage("runtime-isolation")
+        require({name for _,name in socket.if_nameindex()}=={"lo"} and Path.home()==work/"home" and Path.cwd()==work/"home")
+        flag("loopback_private_runtime")
+        stage("compiled-worker")
+        worker_binding=compiled_worker(repo);asset,mode=worker_binding[:2]
+        observer_source=ordinary_bytes(repo/".github/scripts/parallel_pair_observer.js",65536).decode("utf-8",errors="strict")
+        flag("compiled_worker_bound")
+        stage("owned-window")
+        wm=server(["openbox","--sm-disable"],"openbox.log")
+        wait(lambda:wm.poll() is None and root_property("_NET_SUPPORTING_WM_CHECK"))
+        wd=server(["WebKitWebDriver","--port=4445","--host=127.0.0.1"],"webdriver.log")
+        wait(lambda:driver_ready(wd))
+        options=ArgOptions();options.set_capability("webkitgtk:browserOptions",{"binary":str(binary),"args":[]})
+        driver=webdriver.Remote(command_executor="http://127.0.0.1:4445",options=options)
+        pid=wait(window_pid);owner();flag("native_owned_window")
+        stage("skip-setup")
+        press("Skip Setup")
+        button("Workflows")
+        require(current_diagram() is None)
+        baseline=transcript_sizes();require(baseline==[0,0])
+        open_editor();flag("skipped_without_model")
+        stage("observer-install")
+        require(observer("install",asset,mode) is True);installed=True
+        observe(0);flag("native_observer_installed")
+        stage("import")
+        press("Transfer diagram")
+        pane=visible("//*[@role='dialog' and .//h2[normalize-space(.)='Transfer diagram']]")
+        press("Import JSON",pane)
+        box=visible(".//textarea[@placeholder='Paste workflow JSON']",pane)
+        fill(box,json.dumps(GRAPH,separators=(",",":")))
+        visible(".//p[@role='status' and starts-with(normalize-space(.),'Valid diagram: 2 nodes, 1 connections.')]",pane)
+        press("Replace diagram",pane)
+        wait(lambda:not nodes("//*[@role='dialog' and .//h2[normalize-space(.)='Transfer diagram']]"))
+        wait(lambda:len(driver.find_elements(By.CSS_SELECTOR,".react-flow__node"))==2 and len(driver.find_elements(By.CSS_SELECTOR,".react-flow__edge"))==1)
+        pair_label('Parallel · Diagram only')
+        require(not button("Run Now").is_enabled() and field_value(input_field())=="")
+        no_permission();no_final();observe(0);flag("legacy_inert")
+        stage("configure")
+        first=visible("//select[@aria-label='First operation 1']")
+        second=visible("//select[@aria-label='Second operation 1']")
+        owner();Select(first).select_by_value(PAIR["first"])
+        owner();Select(second).select_by_value(PAIR["second"])
+        require(first.get_property("value")==PAIR["first"] and second.get_property("value")==PAIR["second"])
+        press("Apply parallel text pair")
+        pair_label('Parallel text pair · Two workers')
+        require(not button("Run Now").is_enabled())
+        fill(input_field(),TEXT);require(wait(lambda:button("Run Now").is_enabled(),15))
+        click(visible("//summary[normalize-space(.)='Planned local operations (3)']"))
+        plan=visible("//ol[@aria-label='Planned local operation plan']")
+        require(tuple(e.text for e in plan.find_elements(By.TAG_NAME,"li"))==PLANS)
+        observe(0);flag("configured_exact_plan")
+        pairs_before=0
+        for name,choices,expected,pairs_after in CASES:
+            stage(name);require(field_value(input_field())==TEXT and button("Run Now").is_enabled())
+            no_permission();no_final();observe(pairs_before)
+            press("Run Now")
+            for phase,choice in choices:
+                p=exact_dialog(phase,pairs_after if phase=="join" else pairs_before)
+                grant(p,choice)
+            if expected is None:
+                final=visible("//*[@aria-label='Final text']")
+                require(final.get_property("readOnly") is True and field_value(final)==FINAL and
+                        len(driver.find_elements(By.XPATH,FINAL_FIELD))==1)
+                approvals["final_text_results"]+=1
+                flag("ordered_final_exact")
+            else:
+                visible("//*[@role='status' and normalize-space(.)="+json.dumps(expected)+"] | //p[normalize-space(.)="+json.dumps(expected)+"]")
+                no_final();flag({"first-denial":"first_denied_no_final","second-denial":"second_denied_no_final",
+                                 "second-stop":"second_stopped_no_final","join-denial":"join_denied_no_final"}[name])
+            wait(lambda:not driver.find_elements(By.XPATH,PERMISSION))
+            require(wait(lambda:button("Run Now").is_enabled(),15) and field_value(input_field())==TEXT and transcript_sizes()==baseline)
+            observe(pairs_after);pairs_before=pairs_after;approvals["cases"]+=1
+        observe(2);flag("all_worker_barriers_exact");flag("no_chat_transcript_activity")
+        stage("save")
+        press("Save");visible("//p[@role='status' and normalize-space(.)='Saved on this device']")
+        saved=current_diagram();require(saved_graph(saved));flag("saved_inert_version3")
+        stage("observer-restore")
+        observe(2);require(observer("restore") is True);installed=False
+        flag("observer_restored")
+        stage("reload")
+        owner();driver.refresh();wait(lambda:window_pid()==pid);owner()
+        open_editor()
+        pair_label('Parallel text pair · Two workers')
+        require(not button("Run Now").is_enabled() and current_diagram()==saved and transcript_sizes()==baseline)
+        require(compiled_worker(repo)==worker_binding)
+        flag("reloaded_blank_inert")
+        stage("close")
+        no_final();no_permission();driver.quit();driver=None
+        wait(lambda:not Path(f"/proc/{pid}").exists(),15)
+        success=True
+    except BaseException:
+        success=False
+    finally:
+        signal.alarm(0)
+        clean=True
+        if driver is not None:
+            if installed:
+                try:
+                    observed=observer("snapshot")
+                    if type(observed) is dict:r["counts"]={**observed,**approvals}
+                    clean=observer("restore") is True
+                except Exception:clean=False
+            try:driver.quit()
+            except Exception:clean=False
+        if pid is not None:clean=clean and not Path(f"/proc/{pid}").exists()
+        for proc in reversed(processes):
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=5)
+                clean=clean and proc.poll() is not None
+            except Exception:clean=False
+        for handle in logs:
+            try:handle.close()
+            except Exception:clean=False
+        if success and clean:flag("cleanup_verified")
+        r["counts"].update(approvals)
+        success=success and clean and identical(r["counts"],COUNTS) and set(r["flags"])==set(FLAGS)
+        if success:stage("complete")
+        r["status"]="passed" if success else "failed";save()
+    return 0 if success else 1
+
+if __name__=="__main__":sys.exit(main())
