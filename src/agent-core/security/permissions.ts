@@ -12,7 +12,7 @@ export interface PermissionRequest {
   actionDescription: string;
   signal?: AbortSignal;
   onceOnly?: boolean;
-  preview?: { kind?: 'file'; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string };
+  preview?: { kind?: 'file'; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string } | { kind: 'workspace-literal-search'; owner: string; content: string };
 }
 
 export type PermissionResponse = {
@@ -41,6 +41,28 @@ function snapshotPermissionResponse(response: unknown, onceOnly: boolean): Permi
   return {granted,scope};
 }
 
+// Only this new workspace search lane requires an immutable, exact
+// displayed-input receipt. Preserve existing permission requests unchanged.
+function exactLiteralPermissionRequest(toolName:string,category:string,actionDescription:string,signal:AbortSignal|undefined,
+  onceOnly:boolean,preview:PermissionRequest['preview']):PermissionRequest|undefined {
+  try {
+    if(toolName!=='Workspace.findLiteralLines'||category!=='workspace:find-literal-lines'||onceOnly!==true||
+      !(signal instanceof AbortSignal)||signal.aborted||typeof actionDescription!=='string'||!actionDescription||
+      actionDescription.length>4096||!preview||typeof preview!=='object'||
+      ![Object.prototype,null].includes(Object.getPrototypeOf(preview))||Reflect.ownKeys(preview).length!==3)return;
+    const read=(key:string)=>{
+      const d=Object.getOwnPropertyDescriptor(preview,key);
+      return d?.enumerable&&Object.hasOwn(d,'value')?d.value:undefined;
+    };
+    const kind=read('kind'),owner=read('owner'),content=read('content');
+    if(kind!=='workspace-literal-search'||typeof owner!=='string'||!owner||owner.length>256||
+      /[\p{Cc}\p{Cf}\u2028\u2029\uD800-\uDFFF]/u.test(owner)||typeof content!=='string'||!content||
+      content.length>8192||signal.aborted)return;
+    return Object.freeze({toolName,category,actionDescription,signal,onceOnly:true,
+      preview:Object.freeze({kind,owner,content})});
+  }catch{return;}
+}
+
 // In-memory representation for the UI simulation
 export class PermissionManager extends EventEmitter {
   private permissions: Map<string, ToolPermission> = new Map();
@@ -63,6 +85,9 @@ export class PermissionManager extends EventEmitter {
 
   async checkPermission(toolName: string, category: string, actionDescription: string, signal?: AbortSignal, onceOnly = false, preview?: PermissionRequest['preview']): Promise<boolean> {
     if (signal?.aborted) return false;
+    const literalLane=toolName==='Workspace.findLiteralLines'||category==='workspace:find-literal-lines';
+    const exactLiteralRequest=literalLane?exactLiteralPermissionRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
+    if(literalLane&&!exactLiteralRequest)return false;
     // 1. Check if 'always' granted
     const existing = Array.from(this.permissions.values()).find(
       p => p.tool_category === category && p.scope === 'always'
@@ -144,9 +169,9 @@ export class PermissionManager extends EventEmitter {
         // This new fixed manual operation carries a literal immutable review.
         // Do not let a listener replace its preview after the operation is
         // planned. Keep all prior permission request shapes unchanged.
-        const request:PermissionRequest=preview?.kind==='workflow-line-iteration'
+        const request:PermissionRequest=exactLiteralRequest??(preview?.kind==='workflow-line-iteration'
           ?Object.freeze({toolName,category,actionDescription,signal,onceOnly,preview:Object.freeze({...preview})})
-          :{toolName,category,actionDescription,signal,onceOnly,preview};
+          :{toolName,category,actionDescription,signal,onceOnly,preview});
         presented = this.emit('request',request,respond);
       } catch {
         // A broken handler cannot grant permission or keep the request pending.

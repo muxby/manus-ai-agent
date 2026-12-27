@@ -15,7 +15,8 @@ import { protocolRepairDisposition, protocolRepairInstruction, successfulObserva
 import { checkReport, reportMessages, utilityReport, type ReportValue } from './utilityReport';
 import { answerDirectScalar, directArithmeticScalar } from './directScalar';
 import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, noteDigitsUnavailable, requestedLocalNoteDigitsField, verifiedLocalNoteDigits, type NoteDigitsReport } from './noteDigitsReport';
-import { captureWorkspaceObservationCheck, getWorkspace, workspaceLineRecipient, workspaceObservationUnavailable, workspaceTools } from '../tools/workspace';
+import { captureWorkspaceObservationCheck, getWorkspace, workspaceLineRecipient, workspaceObservationUnavailable, workspaceTools, FindWorkspaceLiteralLinesTool, prepareWorkspaceLiteralSearch,
+  workspaceLiteralSearchCurrent, workspaceLiteralSearchInvalid, workspaceLiteralSearchOverflow, workspaceLiteralSearchFailure } from '../tools/workspace';
 import { requestedWorkspaceIntegerPath, matchesWorkspaceIntegerInput, workspaceIntegerReport, workspaceIntegerMessages, checkWorkspaceIntegerResponse,
   workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerMismatch, workspaceIntegerAbstained, WORKSPACE_INTEGER_WIRE_LIMIT, type WorkspaceIntegerReport } from './workspaceIntegerReport';
 import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, textVerbatimMessages, checkHtmlVerbatimReport,
@@ -199,7 +200,8 @@ export class Agent {
       (tool !== ReadAttachmentTool || activeAttachmentFiles(toolContext).length > 0)
       && (tool !== ReadMemoryNoteTool || !!activeMemoryNote(toolContext))
       && (tool !== CreateWorkspaceTextTool || (!!toolContext.runId && !!getOutputFolder(this.sessionId)))
-      && (!workspaceTools.includes(tool) || !!getWorkspace(this.sessionId)));
+      && (!workspaceTools.includes(tool) || !!getWorkspace(this.sessionId))
+      && (tool !== FindWorkspaceLiteralLinesTool || (!!toolContext.runId && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId)));
     const byName = new Map(available.map(tool => [tool.name, tool]));
     // The runner supplies the real user objective separately from UI boilerplate.
     // Only a leading, unquoted imperative naming an available tool qualifies.
@@ -516,6 +518,10 @@ export class Agent {
         duplicateWarned=false;
         lastPureKey=undefined;
         lastSuccess=false;
+        // The new literal search binds the exact proposed File and frozen
+        // input before any tool/status observer can replace the selection.
+        const literalSearch = offered === FindWorkspaceLiteralLinesTool
+          ? prepareWorkspaceLiteralSearch(step.actionInput, toolContext) : undefined;
         // Mark before the first event, even if the read is later denied. An
         // approved observation can influence every subsequent model step.
         if (isPrivateFileTool(step.action)) this.fileScopeActive = true;
@@ -534,12 +540,25 @@ export class Agent {
         // Recheck the pre-event capture, never silently capture a replacement
         // selected by a tool/status observer. The same check owns dispatch.
         integerWorkspaceCheck?.();
-        const candidateWorkspaceCheck = readsWorkspace
+        const selectedWorkspaceCheck = readsWorkspace
           ? integerWorkspaceCheck ?? captureWorkspaceObservationCheck(toolContext) : undefined;
+        const candidateWorkspaceCheck = literalSearch && selectedWorkspaceCheck
+          ? () => {
+              selectedWorkspaceCheck();
+              if (!workspaceLiteralSearchCurrent(literalSearch, toolContext)) throw Error(workspaceObservationUnavailable);
+            }
+          : selectedWorkspaceCheck;
         const recipientBeforeRead = step.action === ReadMemoryNoteTool.name ? memoryNoteRecipient(toolContext) : undefined;
         let result: ToolResult;
         try {
-          result = await this.registry.execute(step.action, step.actionInput, toolContext);
+          if (offered === FindWorkspaceLiteralLinesTool && (!literalSearch || !candidateWorkspaceCheck)) {
+            result = { success: false, output: null, error: workspaceLiteralSearchInvalid, duration_ms: 0 };
+          } else {
+            if (literalSearch) candidateWorkspaceCheck?.();
+            // The same frozen input retrieves the pre-event receipt in the
+            // registry; it cannot silently prepare a replacement grant.
+            result = await this.registry.execute(step.action, literalSearch?.input ?? step.actionInput, toolContext);
+          }
         } catch (e: any) {
           result = { success: false, output: null, error: e.message, duration_ms: 0 };
         }
@@ -553,7 +572,10 @@ export class Agent {
         if (result.success && readsWorkspace) {
           if (!candidateWorkspaceCheck) throw Error(workspaceObservationUnavailable);
           candidateWorkspaceCheck();
-          this.workspaceObservationCheck ??= candidateWorkspaceCheck;
+          if (literalSearch && this.workspaceObservationCheck) {
+            const prior = this.workspaceObservationCheck;
+            this.workspaceObservationCheck = () => { prior(); candidateWorkspaceCheck(); };
+          } else this.workspaceObservationCheck ??= candidateWorkspaceCheck;
         }
         if (result.success && step.action === ReadMemoryNoteTool.name) {
           if (!recipientBeforeRead || memoryNoteRecipient(toolContext) !== recipientBeforeRead || !activeMemoryNote(toolContext)) {
@@ -597,6 +619,11 @@ export class Agent {
           return message;
         }
 
+        if (step.action === FindWorkspaceLiteralLinesTool.name && !result.success) {
+          // A failed/overflowed/retired literal search is not an empty result
+          // and does not authorize a model retry on a replacement file.
+          throw Error(result.error === workspaceLiteralSearchOverflow ? workspaceLiteralSearchOverflow : workspaceLiteralSearchFailure);
+        }
         if(workspaceIntegerPath&&!result.success)throw Error(workspaceIntegerUnavailable);
 
         // A revocation triggered during result delivery must not send the

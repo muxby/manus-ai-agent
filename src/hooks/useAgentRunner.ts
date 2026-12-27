@@ -19,7 +19,7 @@ import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-cor
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { captureOwnedRunStop } from '../agent-core/ownedRunStop';
 import { fileActivityError, isPrivateFileTool } from '../agent-core/privateFileActivity';
-import { workspaceObservationUnavailable } from '../tools/workspace';
+import { workspaceObservationUnavailable, workspaceLiteralSearchFailure, workspaceLiteralSearchOverflow } from '../tools/workspace';
 import { htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, jsonVerbatimUnavailable, requestsUnavailableJsonVerbatim } from '../agent-core/htmlVerbatimReport';
 import { workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained } from '../agent-core/workspaceIntegerReport';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
@@ -485,7 +485,7 @@ export function useAgentRunner() {
             ? [memoryNoteUnavailable, memoryNoteNotRead, noteDigitsMismatch, noteDigitsUnavailable, conflictingPrivateSelection, workspaceObservationUnavailable].includes(err?.message) ? err.message
               : 'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.'
             : fileScopedRun
-              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable, htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, jsonVerbatimUnavailable, workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained].includes(err?.message) ? err.message : fileActivityError
+              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable, htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, jsonVerbatimUnavailable, workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained, workspaceLiteralSearchFailure, workspaceLiteralSearchOverflow].includes(err?.message) ? err.message : fileActivityError
               : err?.message || String(err),
           timestamp: Date.now(),
         });

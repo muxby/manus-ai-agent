@@ -90,12 +90,21 @@ test('manual no-key speech setup remains passive, in bounds and keyboard-dismiss
     await hitTargets();
     await expect.poll(()=>body.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
     await body.focus();await page.keyboard.press('End');
-    await expect.poll(()=>body.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);
+    await expect.poll(()=>body.evaluate(el=>el.scrollTop)).toBeGreaterThan(1);
     await hitTargets();
     await check.click();
     await expect(panel.getByRole('status')).toContainText('Checking the fixed local speech service');
-    await expect.poll(()=>body.evaluate(el=>el.scrollTop)).toBe(0);
+    // The layout effect resets the internal scroll to zero. Chromium has
+    // reported a one-CSS-pixel remainder after relayout at this compact size.
+    // Allow only that measurement tolerance and still test real visibility.
+    await expect.poll(()=>body.evaluate(el=>Math.abs(el.scrollTop))).toBeLessThanOrEqual(1);
     await expect(panel.getByRole('status')).toBeInViewport();
+    await expect.poll(()=>body.evaluate(el=>{
+      const status=el.querySelector('[role="status"]');
+      if(!status)return false;
+      const s=status.getBoundingClientRect(), b=el.getBoundingClientRect();
+      return s.top>=b.top-1&&s.top<b.bottom&&s.bottom>b.top;
+    })).toBe(true);
     await expect.poll(()=>requests).toEqual(['GET /health']);
     expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
     releaseHealth();

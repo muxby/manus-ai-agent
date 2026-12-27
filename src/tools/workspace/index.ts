@@ -1,6 +1,8 @@
 // Browser/WebView file capabilities, never OS paths. No directory contents are read eagerly.
 import type { Tool, ToolContext, ToolResult } from '../types';
-import { localOllamaEndpoint } from '../../providers/localOllama';
+import { localOllamaEndpoint, selectedOllamaTag } from '../../providers/localOllama';
+import { permissionManager } from '../../agent-core/security/permissions';
+import { LOOPBACK_READ_DISCLOSURE } from '../loopbackReadDisclosure';
 
 const MAX_INPUTS = 4096;
 const MAX_FILES = 512;
@@ -173,6 +175,187 @@ export const ReadWorkspaceLinesTool:Tool={
   async execute(){return fail(Error('Workspace line reads require interactive one-time consent.'));}
 };
 
+// A safe, intentionally narrower alternative to legacy shell-based search:
+// one selected immutable File, one exact literal, matching line positions
+// only. No glob, regex, directory enumeration or raw content transfer.
+export const MAX_WORKSPACE_LITERAL_MATCHES = 64;
+const MAX_LITERAL_UNITS = 128, MAX_LITERAL_BYTES = 256;
+const unsafeSearchLabel = /[\p{Cc}\p{Cf}\u2028\u2029\uD800-\uDFFF]/u;
+const literalSearchChanged = 'Workspace literal search selection or local recipient changed. Request access again.';
+export const workspaceLiteralSearchInvalid = 'Choose an active ordinary workspace task, local Ollama, one exact selected file and a valid single-line literal.';
+const literalSearchReadFailed = 'Could not read the selected literal-search file as bounded UTF-8 text.';
+export const workspaceLiteralSearchOverflow = 'More than 64 matching lines; use a more specific literal. No partial matches were returned.';
+export const workspaceLiteralSearchFailure = 'The selected workspace literal search did not complete. No matching line numbers were returned.';
+type LiteralSearchInput = Readonly<{ path: string; literal: string }>;
+type LiteralSearchRecipient = Readonly<{ provider: 'ollama'; model: string; endpoint: string }>;
+export type WorkspaceLiteralSearch = Readonly<{
+  grant: Grant; grantId: string; files: ReadonlyMap<string, File>; file: File; size: number; input: LiteralSearchInput; recipient: LiteralSearchRecipient; jsonPreview: string;
+  context: ToolContext; sessionId: string; runId: string; signal: AbortSignal; destination: NonNullable<ToolContext['workspaceDestination']>;
+}>;
+const preparedLiteralSearches = new WeakSet<WorkspaceLiteralSearch>();
+const consumedLiteralSearches = new WeakSet<WorkspaceLiteralSearch>();
+const reviewedLiteralSearches = new WeakSet<WorkspaceLiteralSearch>();
+const approvedLiteralSearches = new WeakSet<WorkspaceLiteralSearch>();
+// Agent pre-event preparation and registry consent use the same frozen
+// input object and thus the same exact receipt. Never remint a stale receipt
+// from the same internal input after grant/run/recipient replacement.
+const literalSearchByInput = new WeakMap<object, WorkspaceLiteralSearch>();
+export function retireWorkspaceLiteralSearch(prepared: WorkspaceLiteralSearch): void {
+  preparedLiteralSearches.delete(prepared);
+  approvedLiteralSearches.delete(prepared);
+}
+function searchData(object: unknown, key: string): unknown {
+  if (!object || typeof object !== 'object') return;
+  const descriptor = Object.getOwnPropertyDescriptor(object, key);
+  return descriptor && descriptor.enumerable && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+}
+function ordinarySearchContext(context: ToolContext): boolean {
+  // Optional private task markers may be absent or own data undefined, not
+  // an accessor, even if that accessor would return undefined.
+  return ['attachmentTaskId', 'memoryNoteTaskId'].every(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(context, key);
+    return !descriptor || (Object.hasOwn(descriptor, 'value') && descriptor.value === undefined);
+  });
+}
+function literalRecipient(context: ToolContext): LiteralSearchRecipient | undefined {
+  const destination = searchData(context, 'workspaceDestination');
+  if (typeof destination !== 'function') return;
+  const target = Reflect.apply(destination, context, []);
+  const provider = searchData(target, 'provider'), model = searchData(target, 'model'), endpoint = searchData(target, 'endpoint');
+  if (provider !== 'ollama' || typeof model !== 'string' || selectedOllamaTag(model) !== model ||
+      unsafeSearchLabel.test(model) || typeof endpoint !== 'string') return;
+  if (localOllamaEndpoint(endpoint) !== endpoint) return;
+  return Object.freeze({ provider, model, endpoint });
+}
+const sameLiteralRecipient = (a: LiteralSearchRecipient | undefined, b: LiteralSearchRecipient) =>
+  !!a && a.provider === b.provider && a.model === b.model && a.endpoint === b.endpoint;
+function literalSearchScopeCurrent(prepared: WorkspaceLiteralSearch, context: ToolContext): boolean {
+  const runCurrent = () => context === prepared.context && searchData(context, 'sessionId') === prepared.sessionId &&
+    searchData(context, 'runId') === prepared.runId && searchData(context, 'signal') === prepared.signal &&
+    searchData(context, 'workspaceDestination') === prepared.destination && ordinarySearchContext(context);
+  const grantCurrent = () => getWorkspace(prepared.sessionId) === prepared.grant &&
+    searchData(prepared.grant, 'id') === prepared.grantId && searchData(prepared.grant, 'files') === prepared.files;
+  return runCurrent() && !prepared.signal.aborted && grantCurrent() &&
+    Map.prototype.get.call(prepared.files, prepared.input.path) === prepared.file &&
+    !prepared.signal.aborted && runCurrent() && grantCurrent();
+}
+export function workspaceLiteralSearchCurrent(prepared: WorkspaceLiteralSearch, context: ToolContext): boolean {
+  try {
+    if (!preparedLiteralSearches.has(prepared) || !literalSearchScopeCurrent(prepared, context)) return false;
+    const currentRecipient = literalRecipient(context);
+    // The recipient callback may synchronously retire the grant/run. Recheck
+    // the exact File and context again after it returns.
+    return sameLiteralRecipient(currentRecipient, prepared.recipient) && literalSearchScopeCurrent(prepared, context) &&
+      preparedLiteralSearches.has(prepared);
+  } catch { return false; }
+}
+export function prepareWorkspaceLiteralSearch(input: unknown, context: ToolContext): WorkspaceLiteralSearch | undefined {
+  try {
+    if (!input || typeof input !== 'object') return;
+    const alreadyPrepared = literalSearchByInput.get(input);
+    if (alreadyPrepared) return !consumedLiteralSearches.has(alreadyPrepared) &&
+      workspaceLiteralSearchCurrent(alreadyPrepared, context) ? alreadyPrepared : undefined;
+    if (![Object.prototype, null].includes(Object.getPrototypeOf(input)) || Reflect.ownKeys(input).length !== 2 ||
+        !ordinarySearchContext(context)) return;
+    const sessionId = searchData(context, 'sessionId'), runId = searchData(context, 'runId'),
+      signal = searchData(context, 'signal'), lookup = searchData(context, 'workspaceDestination');
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 256 || unsafeSearchLabel.test(sessionId) ||
+        typeof runId !== 'string' || !runId || runId.length > 256 || unsafeSearchLabel.test(runId) ||
+        !(signal instanceof AbortSignal) || signal.aborted || typeof lookup !== 'function') return;
+    const destination = lookup as NonNullable<ToolContext['workspaceDestination']>;
+    const path = searchData(input, 'path'), literal = searchData(input, 'literal');
+    if (typeof path !== 'string' || !path || path.length > 512 || unsafeSearchLabel.test(path) ||
+        typeof literal !== 'string' || !literal.trim() || literal.length > MAX_LITERAL_UNITS ||
+        unsafeSearchLabel.test(literal) || new TextEncoder().encode(literal).byteLength > MAX_LITERAL_BYTES) return;
+    const selected = getWorkspace(sessionId);
+    if (!selected) return;
+    const grantId = searchData(selected, 'id'), files = searchData(selected, 'files');
+    if (typeof grantId !== 'string' || !grantId || !(files instanceof Map)) return;
+    const file = Map.prototype.get.call(files, path) as File | undefined;
+    if (!file) return;
+    const recipient = literalRecipient(context);
+    if (!recipient || getWorkspace(sessionId) !== selected || searchData(context, 'signal') !== signal || signal.aborted ||
+        searchData(context, 'runId') !== runId || searchData(context, 'sessionId') !== sessionId ||
+        searchData(context, 'workspaceDestination') !== destination || !ordinarySearchContext(context)) return;
+    const size = file.size;
+    if (!Number.isSafeInteger(size) || size < 0 || size > MAX_FILE) return;
+    const params = Object.freeze({ path, literal });
+    // The recipient, exact selected relative path and literal are inert review data.
+    const prepared: WorkspaceLiteralSearch = Object.freeze({ grant: selected, grantId, files: files as ReadonlyMap<string, File>, file, size, input: params, recipient,
+      jsonPreview: JSON.stringify({ ...params, recipient }, null, 2), context, sessionId, runId, signal, destination });
+    preparedLiteralSearches.add(prepared);
+    if (!workspaceLiteralSearchCurrent(prepared, context)) {
+      preparedLiteralSearches.delete(prepared);
+      return;
+    }
+    literalSearchByInput.set(params, prepared);
+    return prepared;
+  } catch { return; }
+}
+export async function requestWorkspaceLiteralSearchConsent(prepared: WorkspaceLiteralSearch, context: ToolContext): Promise<boolean> {
+  if (!preparedLiteralSearches.has(prepared) || reviewedLiteralSearches.has(prepared) ||
+      consumedLiteralSearches.has(prepared)) return false;
+  // Claim the one attempt before a potentially reentrant live-recipient
+  // callback, and before dispatching the real consent prompt.
+  reviewedLiteralSearches.add(prepared);
+  if (!workspaceLiteralSearchCurrent(prepared, context)) return false;
+  const target = prepared.recipient;
+  const granted = await permissionManager.checkPermission('Workspace.findLiteralLines', 'workspace:find-literal-lines',
+    `Search the one selected file “${prepared.input.path}” for the exact reviewed case-sensitive literal. Send only matching line numbers and their count to ollama/${target.model} (${target.endpoint}), not file line contents. These positions are file-derived and may appear in the conversation. ${LOOPBACK_READ_DISCLOSURE} Allow once only.`,
+    prepared.signal, true, Object.freeze({ kind: 'workspace-literal-search', owner: prepared.sessionId, content: prepared.jsonPreview }));
+  if (!granted || !workspaceLiteralSearchCurrent(prepared, context)) return false;
+  approvedLiteralSearches.add(prepared);
+  return true;
+}
+export async function readApprovedWorkspaceLiteralLines(prepared: WorkspaceLiteralSearch, context: ToolContext): Promise<ToolResult> {
+  // Even a trusted internal caller cannot read using preparation alone.
+  // Consume the actual exact approval before retrieving the read method.
+  if (!preparedLiteralSearches.has(prepared) || consumedLiteralSearches.has(prepared) ||
+      !approvedLiteralSearches.delete(prepared)) return fail(Error(literalSearchChanged));
+  // Consume before any getter/callback can re-enter. A stale claim is
+  // terminal and cannot become a later read when its owner returns.
+  consumedLiteralSearches.add(prepared);
+  if (!workspaceLiteralSearchCurrent(prepared, context)) return fail(Error(literalSearchChanged));
+  let bytes: ArrayBuffer | undefined;
+  try {
+    const read = prepared.file.arrayBuffer;
+    if (typeof read !== 'function' || !workspaceLiteralSearchCurrent(prepared, context)) return fail(Error(literalSearchChanged));
+    // Read the exact captured File, with its proper receiver and no new path.
+    const result: unknown = await Reflect.apply(read, prepared.file, []);
+    if (!(result instanceof ArrayBuffer)) return fail(Error(literalSearchReadFailed));
+    bytes = result;
+    if (!workspaceLiteralSearchCurrent(prepared, context)) return fail(Error(literalSearchChanged));
+    if (bytes.byteLength !== prepared.size || bytes.byteLength > MAX_FILE) return fail(Error(literalSearchReadFailed));
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (text.includes('\0')) return fail(Error(literalSearchReadFailed));
+    const lines = text.length ? text.split(/\r\n|\r|\n/) : [];
+    if (/[\r\n]$/.test(text)) lines.pop();
+    const matchingLines: number[] = [];
+    for (let index = 0; index < lines.length; index++) {
+      if (!lines[index].includes(prepared.input.literal)) continue;
+      if (matchingLines.length === MAX_WORKSPACE_LITERAL_MATCHES) return fail(Error(workspaceLiteralSearchOverflow));
+      matchingLines.push(index + 1);
+    }
+    const output = Object.freeze({ path: prepared.input.path, matchingLines: Object.freeze(matchingLines), count: matchingLines.length });
+    if (new TextEncoder().encode(JSON.stringify(output)).byteLength > 4096) return fail(Error(literalSearchReadFailed));
+    if (!workspaceLiteralSearchCurrent(prepared, context)) return fail(Error(literalSearchChanged));
+    return { success: true, output, duration_ms: 0 };
+  } catch {
+    // Do not return native decoder or hostile read errors containing data.
+    return fail(Error(literalSearchReadFailed));
+  } finally {
+    if (bytes) { try { new Uint8Array(bytes, 0, Math.min(bytes.byteLength, MAX_FILE)).fill(0); }
+      catch { /* best-effort release of the bounded local copy */ } }
+  }
+}
+export const FindWorkspaceLiteralLinesTool: Tool = {
+  name: 'Workspace.findLiteralLines', category: 'FileSystem', requiresConfirmation: true, isDestructive: false,
+  description: 'Locate a case-sensitive single-line literal (not a regular expression) in one exact relative file in the selected read-only workspace. After fresh one-time approval for the loopback Ollama recipient, return only matching 1-based line numbers and their count (maximum 64), not line contents. No other file is searched.',
+  schema: { type: 'object', properties: { path: { type: 'string', minLength: 1, maxLength: 512 },
+    literal: { type: 'string', minLength: 1, maxLength: MAX_LITERAL_UNITS } }, required: ['path', 'literal'], additionalProperties: false },
+  async execute() { return fail(Error('Workspace literal searches require interactive one-time consent.')); }
+};
+
 export const workspaceTools: Tool[] = [
   {
     name: 'Workspace.listFiles', category: 'FileSystem', requiresConfirmation: true, isDestructive: false,
@@ -207,4 +390,5 @@ export const workspaceTools: Tool[] = [
     },
   },
   ReadWorkspaceLinesTool,
+  FindWorkspaceLiteralLinesTool,
 ];

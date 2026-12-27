@@ -4,4 +4,4 @@ Assistant answers and streamed Markdown use the same local, inert renderer. Link
 
 Normal Markdown text, tables, lists and code remain readable and selectable. Fenced code is highlighted once when the language is supported; unknown or very long code is shown as literal code. The explicit **Copy response text** button copies the original message text, including Markdown syntax, to the clipboard only when clicked. The app reports a copy only after the browser's write succeeds, and does not read the clipboard.
 
-The separate execution graph's Mermaid/SVG pathway is not a Markdown renderer. It must not accept arbitrary model-authored diagrams without a separately verified inert diagram policy.
+The separate [recorded execution graph](recorded-execution.md) is a read-only activity view with fixed plain-text labels. It does not render model-authored Mermaid, SVG or other diagrams.

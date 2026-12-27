@@ -28,6 +28,12 @@ function describeAccess(tool: Tool, hasWorkspace: boolean, hasOutput: boolean, i
     ready: hasWorkspace && isLocalModel,
   };
 
+  if (tool.name === 'Workspace.findLiteralLines') return {
+    state: !isLocalModel ? 'Select local Ollama for literal search' : hasWorkspace ? 'Selected file literal search' : 'Choose a folder for literal search',
+    detail: 'One exact selected relative file, a case-sensitive literal, and one-time approval for the configured loopback Ollama recipient. Only up to 64 matching line numbers and their count are returned, not line contents. ' + LOOPBACK_READ_DISCLOSURE,
+    ready: hasWorkspace && isLocalModel,
+  };
+
   if (tool.name === 'Workspace.listFiles' || tool.name === 'Workspace.readText') return {
     state: hasWorkspace ? 'Workspace selected' : 'Choose a workspace folder',
     detail: tool.name === 'Workspace.readText'
