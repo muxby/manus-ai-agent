@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Request } from '@playwright/test';
 
 const app = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
 const service = 'http://127.0.0.1:8178';
@@ -832,4 +832,204 @@ test.describe('same-session explicit draft consumption and deferred dictation',(
       }
     }
   });
+});
+
+// FreeAPI tests never send a physical recording or make a live network call.
+// Exact known fixture routes override a restrictive same-origin-static-only
+// route. Record all prohibited requests without logging an audio body.
+const freeApiFixtureUrl='https://freeapi.pro/api/transcribe';
+type FreeApiFixturePost={keys:string[];format:boolean;credentials:boolean;metadata:boolean};
+async function freeApiFixture(page:Page,reply:(index:number)=>Promise<{text:string}>,localReady=false){
+  await syntheticMic(page);
+  const posts:FreeApiFixturePost[]=[],local:string[]=[],settled:number[]=[];
+  const attempted:string[]=[],observed:string[]=[],unexpected:string[]=[];let permitted=0;
+  const origin=new URL(app).origin;
+  const staticAsset=(request:Request)=>{
+    const url=new URL(request.url());
+    return url.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/i.test(url.pathname);
+  };
+  const isLocalFixture=(r:Request)=>(r.url()===service+'/health'&&r.method()==='GET')||
+    (localReady&&r.url()===service+'/inference'&&r.method()==='POST');
+  page.context().on('request',request=>{
+    if(request.url()===freeApiFixtureUrl){
+      observed.push(request.method());
+      if(!['POST','OPTIONS'].includes(request.method()))unexpected.push('observed unexpected FreeAPI method');
+      return;
+    }
+    if(!staticAsset(request)&&!isLocalFixture(request)&&/^https?:/.test(request.url()))
+      unexpected.push('observed unauthorized HTTP request');
+  });
+  await page.context().route('**/*',route=>{
+    if(staticAsset(route.request()))return route.continue();
+    unexpected.push('blocked unauthorized context route');return route.abort();
+  });
+  await page.route('**/*',route=>{
+    if(staticAsset(route.request()))return route.continue();
+    unexpected.push('blocked unauthorized page route');return route.abort();
+  });
+  const fixtureCors={...cors,'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'content-type'};
+  await page.route(service+'/health',route=>{
+    if(!isLocalFixture(route.request())){unexpected.push('invalid health fixture');return route.abort();}
+    local.push('GET /health');
+    return localReady?route.fulfill({headers:cors,json:{status:'ok'}}):route.abort();
+  });
+  if(localReady)await page.route(service+'/inference',route=>{
+    if(!isLocalFixture(route.request())){unexpected.push('invalid inference fixture');return route.abort();}
+    local.push('POST /inference');
+    return route.fulfill({status:500,headers:cors,json:{error:'synthetic local failure'}});
+  });
+  await page.route(freeApiFixtureUrl,async route=>{
+    const request=route.request();attempted.push(request.method());
+    if(permitted!==1){unexpected.push('FreeAPI attempt without a fresh fixture permit');return route.abort();}
+    if(request.method()==='OPTIONS')return route.fulfill({status:204,headers:fixtureCors});
+    if(request.method()!=='POST'){unexpected.push('invalid FreeAPI fixture');return route.abort();}
+    permitted=0;
+    const body=request.postDataJSON();
+    const headers=await request.allHeaders();
+    const canonical=typeof body.audio==='string'&&body.audio.startsWith('data:audio/wav;base64,');
+    const audio=canonical?Buffer.from(body.audio.slice('data:audio/wav;base64,'.length),'base64'):Buffer.alloc(0);
+    posts.push({keys:Object.keys(body).sort(),
+      format:audio.length>=8044&&audio.length<=960044&&audio.toString('ascii',0,4)==='RIFF'&&
+        audio.toString('ascii',8,16)==='WAVEfmt '&&audio.readUInt16LE(22)===1&&
+        audio.readUInt32LE(24)===16000&&audio.readUInt16LE(34)===16&&audio.readUInt32LE(40)===audio.length-44,
+      credentials:!!(headers.authorization||headers.cookie||headers.referer),
+      metadata:body.filename==='dictation.wav'&&body.mime==='audio/wav'&&body.language==='auto'&&body.model==='turbo',
+    });
+    const index=posts.length,answer=await reply(index);
+    try { await route.fulfill({headers:fixtureCors,json:answer}); } catch {/* cancelled/closed fixture */}
+    finally {settled.push(index);}
+  });
+  const permit=()=>{expect(permitted).toBe(0);permitted=1;};
+  const checkTraffic=(postCount:number)=>{
+    expect(permitted).toBe(0);expect(unexpected).toEqual([]);
+    expect(posts).toHaveLength(postCount);
+    expect(attempted.filter(method=>method==='POST')).toHaveLength(postCount);
+    expect(observed.filter(method=>method==='POST')).toHaveLength(postCount);
+    if(postCount===0){expect(attempted).toEqual([]);expect(observed).toEqual([]);}
+  };
+  return {posts,local,settled,checkTraffic,permit};
+}
+async function recordFreeApiReview(page:Page){
+  await page.getByRole('button',{name:'Record for FreeAPI review',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Stop recording',exact:true})).toBeVisible();
+  await page.waitForTimeout(850);
+  await page.getByRole('button',{name:'Stop recording',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Review FreeAPI cloud transfer',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>(window as any).__testTrack.readyState)).toBe('ended');
+}
+async function showFreeApiConsent(page:Page){
+  await page.getByRole('button',{name:'Review FreeAPI cloud transfer',exact:true}).click();
+  const panel=page.getByRole('region',{name:'FreeAPI cloud voice dictation'});
+  await expect(panel).toContainText(freeApiFixtureUrl);
+  await expect(panel).toContainText('your recording will leave this device');
+  await expect(panel).toContainText('cannot independently verify retention');
+  await expect(panel).toContainText('never submitted automatically');
+  return panel;
+}
+
+test('FreeAPI is an optional second-gesture transfer: inactive local service, capture, decline and synthetic click do not POST',async({page})=>{
+  const f=await freeApiFixture(page,async()=>({text:'fixture cloud words'}));
+  await open(page);
+  f.checkTraffic(0);expect(f.local).toEqual([]);
+  await page.getByRole('button',{name:'Check local model',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Local Whisper unavailable');
+  expect(f.local).toEqual(['GET /health']);f.checkTraffic(0);
+  expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
+  await recordFreeApiReview(page);
+  f.checkTraffic(0);expect(f.local).toEqual(['GET /health']);
+  let panel=await showFreeApiConsent(page);
+  f.checkTraffic(0);await draftAndQueueUnchanged(page);
+  await panel.getByRole('button',{name:"Don't send",exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('No new FreeAPI request was made');
+  f.checkTraffic(0);
+  panel=await showFreeApiConsent(page);
+  const send=panel.getByRole('button',{name:'Send this recording to FreeAPI',exact:true});
+  // Untrusted script clicks cannot satisfy the final affirmative gesture.
+  await send.evaluate(el=>{(el as HTMLButtonElement).click();(el as HTMLButtonElement).click();});
+  await expect(send).toBeVisible();f.checkTraffic(0);
+  f.permit();await send.click();
+  await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('Typed first. fixture cloud words');
+  f.checkTraffic(1);
+  expect(f.posts).toEqual([{keys:['audio','filename','language','mime','model'],format:true,credentials:false,metadata:true}]);
+  expect(f.local).toEqual(['GET /health']);
+  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+});
+
+test('FreeAPI cancellation retires the old response and a retry requires a fresh one-shot confirmation',async({page})=>{
+  let release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  const f=await freeApiFixture(page,async index=>{
+    if(index===1){await held;return {text:'OLD_CLOUD_TRANSCRIPT'};}
+    return {text:'fresh cloud words'};
+  });
+  try{
+    await open(page);await recordFreeApiReview(page);
+    let panel=await showFreeApiConsent(page);
+    f.permit();await panel.getByRole('button',{name:'Send this recording to FreeAPI',exact:true}).click();
+    await expect.poll(()=>f.posts.length).toBe(1);
+    await panel.getByRole('button',{name:'Cancel FreeAPI transcription',exact:true}).click();
+    await expect(page.getByRole('alert')).toContainText('may finish a request it already received');
+    await expect(page.getByRole('alert')).toContainText('retry requires new consent');
+    await draftAndQueueUnchanged(page);f.checkTraffic(1);
+    panel=await showFreeApiConsent(page);f.checkTraffic(1);
+    f.permit();await panel.getByRole('button',{name:'Send this recording to FreeAPI',exact:true}).click();
+    await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('Typed first. fresh cloud words');
+    release();await expect.poll(()=>f.settled).toContain(1);
+    await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('Typed first. fresh cloud words');
+    f.checkTraffic(2);expect(f.local).toEqual([]);
+    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks?.length||0)).toBe(0);
+  }finally{release();}
+});
+
+test('switching sessions while FreeAPI consent is displayed revokes the old clip without sending it',async({page})=>{
+  const f=await freeApiFixture(page,async()=>({text:'never'}));
+  await open(page);await recordFreeApiReview(page);await showFreeApiConsent(page);
+  const session=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state?.currentSessionId??null);
+  const old=await session();
+  await page.keyboard.press('Control+n');await expect.poll(session).not.toBe(old);
+  await expect(page.getByRole('region',{name:'FreeAPI cloud voice dictation'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Voice dictation',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Send this recording to FreeAPI'})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Play recording'})).toHaveCount(0);
+  f.checkTraffic(0);expect(f.local).toEqual([]);
+});
+
+test('a held FreeAPI response cannot enter a newly selected session',async({page})=>{
+  let release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve;});
+  const f=await freeApiFixture(page,async()=>{await held;return {text:'OLD_CLOUD_TRANSCRIPT'};});
+  try{
+    await open(page);await recordFreeApiReview(page);
+    const panel=await showFreeApiConsent(page);
+    f.permit();await panel.getByRole('button',{name:'Send this recording to FreeAPI',exact:true}).click();
+    await expect.poll(()=>f.posts.length).toBe(1);
+    const session=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state?.currentSessionId??null);
+    const old=await session();
+    await page.keyboard.press('Control+n');await expect.poll(session).not.toBe(old);
+    await expect(panel).toHaveCount(0);
+    const draft=page.getByPlaceholder('Describe your next objective...');
+    const newDraft=await draft.inputValue();
+    release();await expect.poll(()=>f.settled).toContain(1);
+    await expect(draft).toHaveValue(newDraft);
+    expect(newDraft).not.toContain('OLD_CLOUD_TRANSCRIPT');
+    await page.getByRole('button',{name:'Voice dictation',exact:true}).click();
+    await expect(page.getByRole('button',{name:'Send this recording to FreeAPI'})).toHaveCount(0);
+    f.checkTraffic(1);expect(f.local).toEqual([]);
+  }finally{release();}
+});
+
+test('a failed local transcription does not probe or fall back to the optional FreeAPI provider',async({page})=>{
+  const f=await freeApiFixture(page,async()=>({text:'never'}),true);
+  await open(page);
+  await page.getByRole('button',{name:'Check local model',exact:true}).click();
+  await page.getByRole('button',{name:'Record microphone',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Stop recording',exact:true})).toBeVisible();
+  await page.waitForTimeout(850);
+  await page.getByRole('button',{name:'Stop recording',exact:true}).click();
+  f.checkTraffic(0);
+  await page.getByRole('button',{name:'Transcribe to draft',exact:true}).click();
+  await expect(page.getByRole('alert')).toContainText('Your draft is unchanged');
+  await expect(page.getByRole('button',{name:'Review FreeAPI cloud transfer'})).toBeVisible();
+  f.checkTraffic(0);expect(f.local).toEqual(['GET /health','POST /inference']);
+  await draftAndQueueUnchanged(page);
 });

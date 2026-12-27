@@ -6,7 +6,8 @@ type Fixture = { surface: string | null; reject?: boolean; delay?: boolean; unav
   frameSizes?: { width: number; height: number }[] };
 // The picker itself is substituted, never the app. Only a locally drawn test
 // card enters Chromium's real media-stream -> video -> canvas pipeline.
-async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen?: (page: Page) => Promise<void>) {
+async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen?: (page: Page) => Promise<void>,
+  beforeNavigate?: (page: Page, origin: string) => Promise<void>) {
   await page.addInitScript((fixture: Fixture) => {
     const state = { calls: 0, stopped: 0, resolve: () => {}, args: {} as DisplayMediaStreamOptions };
     (window as any).__windowTest = state;
@@ -44,6 +45,7 @@ async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen
   const base = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
   const origin = new URL(base).origin;
   await page.route('**/*', r => new URL(r.request().url()).origin === origin ? r.continue() : r.abort());
+  await beforeNavigate?.(page, origin); // opt-in strict external-vision fixtures only
   await page.goto(base);
   await page.getByRole('button', { name: /skip setup/i }).click();
   if (seedOwners) {
@@ -882,4 +884,249 @@ for (const mode of ['view', 'session'] as const) test(`native status retry ignor
   await expect(fresh.getByLabel('Recognized window text')).toHaveCount(0);
   await expectOnlyStatusCalls(page, 4);
   expect(attempted).toEqual([]);
+});
+
+// The only new external path is intercepted here. Never fall through to a
+// real provider, even on unexpected methods, initial review, denial or stale
+// callbacks. Existing local preview fixtures above remain unchanged.
+const VISION_ENDPOINT = 'https://freeapi.pro/api/imgchat';
+const VISION_ANSWER = '<img src="https://invalid.example/not-a-load"> SYNTHETIC INERT RESULT';
+async function syntheticVisionNetwork(page: Page, origin: string) {
+  const attempted: string[] = [], unexpected: string[] = [];
+  const posts: {body:unknown; headers:Record<string,string>}[] = [];
+  let permitted = false;
+  const isLocalStatic = (url: string, method: string) => {
+    const parsed = new URL(url);
+    let path: string;
+    try { path = decodeURIComponent(parsed.pathname).toLowerCase(); } catch { return false; }
+    return parsed.origin === origin && ['GET','HEAD'].includes(method) &&
+      path !== '/api' && !path.startsWith('/api/');
+  };
+  page.context().on('request', request => {
+    const uri = new URL(request.url());
+    if (['http:', 'https:'].includes(uri.protocol) && !isLocalStatic(uri.href,request.method()))
+      attempted.push(uri.href === VISION_ENDPOINT ? 'vision:' + request.method() : 'unexpected');
+  });
+  // Context route is also fail-closed for requests not attributed to this page.
+  await page.context().route('**/*', route => {
+    if (isLocalStatic(route.request().url(),route.request().method())) return route.continue();
+    unexpected.push('blocked context route outside fixture page');
+    return route.abort();
+  });
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const url = request.url(), method = request.method();
+    if (isLocalStatic(url,method)) { await route.continue(); return; }
+    if (url !== VISION_ENDPOINT || !permitted || !['OPTIONS','POST'].includes(method)) {
+      unexpected.push('blocked outside exact confirmed fixture'); await route.abort(); return;
+    }
+    const cors = {'access-control-allow-origin':origin,'access-control-allow-methods':'POST, OPTIONS',
+      'access-control-allow-headers':'content-type, accept','cache-control':'no-store'};
+    if (method === 'OPTIONS') { await route.fulfill({status:204,headers:cors}); return; }
+    // No actual outbound connection is opened. Each POST allowance is consumed
+    // once and supplied only after the test observes the explicit review.
+    permitted = false;
+    posts.push({body:request.postDataJSON(),headers:await request.allHeaders()});
+    await route.fulfill({status:200,contentType:'application/json',headers:cors,
+      body:JSON.stringify({success:true,response:VISION_ANSWER})});
+  });
+  return {attempted,unexpected,posts,permit:()=>{permitted=true;}};
+}
+type PreviewDialog = ReturnType<Page['getByRole']>;
+async function openVision(page: Page, fixture: Fixture, seedOwners = false) {
+  let network!: Awaited<ReturnType<typeof syntheticVisionNetwork>>;
+  const preview = await open(page,fixture,seedOwners,undefined, async (p,origin) => {
+    network = await syntheticVisionNetwork(p,origin);
+  });
+  return {preview,network};
+}
+async function reviewVision(preview: PreviewDialog, text = '  Read only this synthetic image.  ') {
+  const panel = preview.getByRole('region',{name:'Optional external image analysis'});
+  await panel.getByRole('button',{name:'Analyze via FreeAPI (optional external service)'}).click();
+  const question = panel.getByLabel('Question for FreeAPI');
+  await question.fill(text);
+  await panel.getByRole('button',{name:'Review still and question (no upload)'}).click();
+  const image = panel.getByRole('img',{name:'Exact still proposed for FreeAPI'});
+  await expect(image).toBeVisible();
+  const send = panel.getByRole('button',{name:'Send this still and question to FreeAPI'});
+  await expect(send).toBeEnabled();
+  await expect(panel.getByLabel('Exact question to send')).toHaveText(text.trim());
+  return {panel,image,send};
+}
+
+test('FreeAPI sends one exact reviewed synthetic still after separate trusted confirmation; result stays inert and local to preview', async ({page}) => {
+  const {preview,network} = await openVision(page,{surface:'window',ocrText:'VISION FIXTURE 123'});
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  const frame = preview.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await expect(frame).toBeVisible();
+  const {panel,image,send} = await reviewVision(preview);
+  const reviewedDataUrl = await image.evaluate(async el => {
+    // This reads only the fixture-owned Blob, not a URL from the response.
+    const blob = await (await fetch((el as HTMLImageElement).src)).blob();
+    return new Promise<string>((resolve,reject)=>{
+      const reader=new FileReader(); reader.onload=()=>resolve(String(reader.result));reader.onerror=reject;reader.readAsDataURL(blob);
+    });
+  });
+  expect(network.attempted).toEqual([]);
+  await send.evaluate(button=>(button as HTMLButtonElement).click());
+  expect(network.attempted).toEqual([]); // untrusted DOM activation is not confirmation
+  network.permit();
+  await send.click();
+  const result = panel.getByLabel('FreeAPI image analysis result');
+  await expect(result).toHaveValue(VISION_ANSWER);
+  await expect(result).toHaveJSProperty('readOnly',true);
+  expect(network.posts).toHaveLength(1);
+  expect(network.posts[0].body).toEqual({userPrompt:'Read only this synthetic image.',image:reviewedDataUrl});
+  expect(network.posts[0].headers.authorization).toBeUndefined();
+  expect(network.posts[0].headers.cookie).toBeUndefined();
+  expect(network.posts[0].headers.referer).toBeUndefined();
+  expect(network.attempted.filter(x=>x==='vision:POST')).toHaveLength(1);
+  expect(network.attempted.every(x=>x==='vision:POST'||x==='vision:OPTIONS')).toBe(true);
+  expect(network.unexpected).toEqual([]);
+  await expect(image).toHaveCount(0); // disposed after completion
+  await expect(frame).toBeVisible();
+  const retained = await page.evaluate(value=>Object.values(localStorage).some(s=>s.includes(value)),VISION_ANSWER);
+  expect(retained).toBe(false);
+  await preview.getByRole('button',{name:'Discard snapshot'}).click();
+  await expect(result).toHaveCount(0);
+  await expect(frame).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([1,1]);
+});
+
+test('declining reviewed external analysis stays offline and genuine local OCR remains the default', async ({page}) => {
+  const {preview,network} = await openVision(page,{surface:'window',ocrText:'MANUS TEST 4271'});
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  const {panel,image} = await reviewVision(preview);
+  await panel.getByRole('button',{name:'Cancel external review (keep snapshot)'}).click();
+  await expect(image).toHaveCount(0);
+  await expect(panel.getByText('Review cancelled. Nothing was sent by this review.')).toBeVisible();
+  await expect(preview.getByRole('img',{name:'Local snapshot of the chosen window'})).toBeVisible();
+  await preview.getByRole('button',{name:'Read English text locally'}).click();
+  await expect(preview.getByLabel('Recognized window text')).toHaveValue('MANUS TEST 4271',{timeout:18_000});
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
+});
+
+async function heldVisionReply(page: Page) {
+  await page.addInitScript(endpoint=>{
+    const nativeFetch=window.fetch.bind(window);
+    const state={pending:false,delivered:false,aborted:false,release:()=>{}};
+    (window as any).__heldVisionReply=state;
+    window.fetch=async(input,init)=>{
+      const response=await nativeFetch(input,init);
+      if(String(input)!==endpoint) return response;
+      state.pending=true;
+      init?.signal?.addEventListener('abort',()=>{state.aborted=true;},{once:true});
+      if(init?.signal?.aborted) state.aborted=true;
+      await new Promise<void>(resolve=>{state.release=resolve;});
+      state.delivered=true;
+      return response; // intentionally late even if the old caller aborted
+    };
+  },VISION_ENDPOINT);
+}
+for (const mode of ['cancel','discard','replace','close','session','view','hidden','pagehide'] as const) test('held FreeAPI reply cannot reappear after '+mode,async({page})=>{
+  await heldVisionReply(page);
+  const {preview,network}=await openVision(page,{surface:'window'},true);
+  const choose=preview.getByRole('button',{name:'Choose a window'});
+  await choose.click();
+  const {panel,send}=await reviewVision(preview);
+  network.permit(); await send.click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__heldVisionReply.pending)).toBe(true);
+  const result=preview.getByLabel('FreeAPI image analysis result');
+  if(mode==='cancel') await panel.getByRole('button',{name:'Cancel external analysis (keep snapshot)'}).click();
+  else if(mode==='discard') await preview.getByRole('button',{name:'Discard snapshot'}).click();
+  else if(mode==='replace') await choose.click();
+  else if(mode==='close') await preview.getByRole('button',{name:'Close preview'}).click();
+  else if(mode==='session'||mode==='view') {
+    await transitionPreviewOwner(page,mode);
+  } else if(mode==='hidden') {
+    await page.evaluate(()=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete (document as any).hidden;
+    });
+  } else await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  await expect.poll(()=>page.evaluate(()=>(window as any).__heldVisionReply.aborted)).toBe(true);
+  if(['close','session','view','hidden','pagehide'].includes(mode)) await reopenEmptyPreview(page);
+  if(mode==='replace') await expect(preview.getByRole('img',{name:'Local snapshot of the chosen window'})).toBeVisible();
+  if(mode==='cancel') await expect(preview.getByRole('img',{name:'Local snapshot of the chosen window'})).toBeVisible();
+  await page.evaluate(()=>(window as any).__heldVisionReply.release());
+  await expect.poll(()=>page.evaluate(()=>(window as any).__heldVisionReply.delivered)).toBe(true);
+  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  await expect(result).toHaveCount(0);
+  await expect(preview.getByRole('img',{name:'Exact still proposed for FreeAPI'})).toHaveCount(0);
+  expect(network.posts).toHaveLength(1);
+  expect(network.attempted.filter(x=>x==='vision:POST')).toHaveLength(1);
+  expect(network.attempted.every(x=>x==='vision:POST'||x==='vision:OPTIONS')).toBe(true);
+  expect(network.unexpected).toEqual([]);
+});
+
+test('discard during held local PNG encoding suppresses stale consent without any external request', async({page})=>{
+  await page.addInitScript(()=>{
+    const original=HTMLCanvasElement.prototype.toBlob;
+    const state={pending:false,release:()=>{},delivered:false};
+    (window as any).__heldVisionEncode=state;
+    HTMLCanvasElement.prototype.toBlob=function(callback,...args){
+      return original.call(this,blob=>{
+        state.pending=true;
+        state.release=()=>{state.delivered=true;callback(blob);};
+      },...args);
+    };
+  });
+  const {preview,network}=await openVision(page,{surface:'window'});
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  const panel=preview.getByRole('region',{name:'Optional external image analysis'});
+  await panel.getByRole('button',{name:'Analyze via FreeAPI (optional external service)'}).click();
+  await panel.getByRole('button',{name:'Review still and question (no upload)'}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__heldVisionEncode.pending)).toBe(true);
+  await preview.getByRole('button',{name:'Discard snapshot'}).click();
+  await expect(panel).toHaveCount(0);
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  await page.evaluate(()=>(window as any).__heldVisionEncode.release());
+  await expect.poll(()=>page.evaluate(()=>(window as any).__heldVisionEncode.delivered)).toBe(true);
+  await expect(preview.getByRole('img',{name:'Local snapshot of the chosen window'})).toBeVisible();
+  await expect(panel.getByRole('button',{name:'Analyze via FreeAPI (optional external service)'})).toBeVisible();
+  await expect(panel.getByRole('button',{name:'Send this still and question to FreeAPI'})).toHaveCount(0);
+  await expect(panel.getByRole('img',{name:'Exact still proposed for FreeAPI'})).toHaveCount(0);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
+});
+
+
+// A generated still is shown at actual fractional CSS positions, without
+// border/padding or a transform. Exercise native Chromium click delivery,
+// not an injected coordinate or a mocked MouseEvent. External traffic stays
+// blocked by the existing strict synthetic fixture and is never permitted.
+test('canvas-local coordinates survive fractional viewport origin and CSS resizing', async ({page})=>{
+  const {preview,network}=await openVision(page,{surface:'window'});
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  const frame=preview.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await expect(frame).toBeVisible();
+  async function fractionalLayout(width:number,height:number){
+    const facts=await frame.evaluate((element,{width,height})=>{
+      const canvas=element as HTMLCanvasElement;
+      Object.assign(canvas.style,{width:width+'px',height:height+'px',position:'relative',left:'0px',top:'0px'});
+      const base=canvas.getBoundingClientRect();
+      canvas.style.left=(0.375-(base.left-Math.floor(base.left)))+'px';
+      canvas.style.top=(0.375-(base.top-Math.floor(base.top)))+'px';
+      const rect=canvas.getBoundingClientRect(), style=getComputedStyle(canvas);
+      const noEdge=['borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth',
+        'paddingTop','paddingRight','paddingBottom','paddingLeft'].every(key=>Number.parseFloat((style as any)[key])===0);
+      return {width:rect.width,height:rect.height,fractional:[rect.left,rect.top].every(value=>
+        Math.abs(value-Math.round(value))>0.1),noEdge,transform:style.transform};
+    },{width,height});
+    expect(facts).toEqual({width,height,fractional:true,noEdge:true,transform:'none'});
+  }
+  await fractionalLayout(320,180);
+  await frame.click({position:{x:40,y:45}});
+  await expect(preview.getByText('Frame position: 40, 45 · not a desktop click')).toBeVisible();
+  await fractionalLayout(160,90);
+  await frame.click({position:{x:20,y:22}});
+  await expect(preview.getByText('Frame position: 40, 44 · not a desktop click')).toBeVisible();
+  expect(await pickerCounts(page)).toEqual([1,1]);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
 });

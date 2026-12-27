@@ -60,7 +60,7 @@ src/
 │   ├── MessageFeed/     # Chat messages and inert output rendering
 │   ├── Browser/         # Manual reference viewer, not automation
 │   ├── screen/          # Local selected-window preview and OCR
-│   ├── voice/           # Explicit local dictation controls
+│   ├── voice/           # Explicit local-first dictation controls
 │   ├── workflows/       # Active manual text workflow editor/runner
 │   ├── settings/        # Settings panels (API keys, models, permissions)
 │   ├── onboarding/      # Onboarding wizard (5 steps)
@@ -402,7 +402,7 @@ The Playwright config starts a local test server. The browser cannot exercise a 
 | [Local workflows](README.md#local-text-workflows) | Explicit approved bounded text workflows, including Review, Split, Condition, fixed Repeat, ordered Join and a copied named Sub-Workflow snapshot. Parallel remains diagram-only; no arbitrary loops, schedules, webhooks, dynamic subflow links or model/network/shell execution. |
 | [MCP local HTTP](docs/local-mcp.md) | User-triggered Streamable HTTP discovery and schema inspection, and supported one-time manual scalar calls in Settings. No default agent/workflow registry, stdio spawning, remote or credentialed MCP servers. |
 | [Window preview / OCR](docs/window-preview.md) | Explicit selected-window still and local English OCR; supported native Windows 11 24H2+ path or separate supported window-share picker. No agent vision, coordinate-to-desktop action, Find and Click, unattended/global input, or native macOS/Linux capture backend. |
-| [Voice dictation](docs/local-voice.md) | Explicit microphone recording, local playback and optional transcription through a separately installed local Whisper service into an editable draft. No automatic Send, wake word, speech synthesis or bundled model. Physical microphone/runtime behavior needs its own test. |
+| [Voice dictation](docs/local-voice.md) | Explicit microphone recording, local playback and optional transcription through a separately installed local Whisper service, or a separately consented per-recording FreeAPI cloud request, into an editable draft. No automatic Send, wake word, speech synthesis or bundled model. Physical microphone/runtime behavior needs its own test. |
 | [Manual browser references](docs/local-browser-references.md) | Local image references and explicit packaged-system-browser opener, not in-app browsing or agent automation. |
 | [Local plugin inventory](docs/local-plugin-inventory.md) | Manifest metadata preview/save/forget/transfer only. No plugin installation, execution, marketplace or agent tools. |
 

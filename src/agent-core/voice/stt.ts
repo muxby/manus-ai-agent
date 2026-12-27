@@ -1,4 +1,4 @@
-// Manual dictation only. Audio never goes through an AI provider or a configured HTTP proxy in Manus.
+// Manual capture and fixed local Whisper only. Optional FreeAPI transcription has its own explicit review/consent path.
 export const VOICE_ORIGIN = 'http://127.0.0.1:8178';
 export const MAX_SECONDS = 30;
 const SAMPLE_RATE = 16_000;

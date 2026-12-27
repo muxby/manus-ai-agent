@@ -6,26 +6,33 @@ import { MAX_SECONDS, VOICE_ORIGIN, VoiceRecorder, checkSpeechService, transcrib
 
 import { useAgentStore } from '../../store/useAgentStore';
 import { VoiceRequestOwner } from '../../agent-core/voice/requestOwner';
+import { FREEAPI_TRANSCRIPTION_URL, FREEAPI_TIMEOUT_MS, FreeApiReviewConsent, FreeApiTranscriptionError, transcribeWithFreeApi } from '../../agent-core/voice/freeApiTranscription';
 import { VoicePlayback, type VoicePlaybackStatus } from '../../agent-core/voice/playback';
 import { isVoiceDictationShortcut, VOICE_DICTATION_SHORTCUT_LABEL } from '../../lib/appShortcuts';
 
-type State = 'setup' | 'checking' | 'ready' | 'starting' | 'recording' | 'review' | 'transcribing';
+type State = 'setup' | 'checking' | 'ready' | 'starting' | 'recording' | 'review' | 'transcribing' |
+  'freeapi-consent' | 'freeapi-transcribing';
+type RequestKind = 'check' | 'transcribe' | 'freeapi';
 // The owning composer may retire its own dictation on explicit consumption.
 // This handle cannot start a microphone, check a service or send speech.
 export interface VoiceInputHandle { readonly discard: () => void }
 export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (text: string) => void; ref?:Ref<VoiceInputHandle> }) {
   const [open, setOpen] = useState(false), [state, set] = useState<State>('setup'), [error, setError] = useState('');
+  const [freeApiReceipt,setFreeApiReceipt] = useState<number|null>(null);
   const [availability,setAvailability] = useState(voiceCaptureAvailability);
   const [playbackStatus,setPlaybackStatus] = useState<VoicePlaybackStatus>('idle'), [playbackIssue,setPlaybackIssue] = useState('');
   const playback = useRef(new VoicePlayback());
   const owner = useRef<{sessionId:string|null;view:string} | null>(null);
   const requests = useRef(new VoiceRequestOwner());
+  const freeApiConsent = useRef(new FreeApiReviewConsent());
+  const localReady = useRef(false);
   const recorder = useRef<VoiceRecorder | null>(null), audio = useRef<Blob | null>(null);
   const trigger = useRef<HTMLButtonElement>(null), group = useRef<HTMLDivElement>(null);
-  const panel=useRef<HTMLElement>(null), instructionBody=useRef<HTMLDivElement>(null), panelId=useId();
-  const focusedPanel=useRef(false);
+  const panel=useRef<HTMLElement>(null), instructionBody=useRef<HTMLDivElement>(null), panelId=useId(), freeApiConsentId=useId();
+  const focusedPanel=useRef(false), consentMessage=useRef<HTMLParagraphElement>(null);
   const [placement,setPlacement]=useState<VoicePanelPlacement|null>(null);
   const discard = useCallback(() => {
+    freeApiConsent.current.clear(); localReady.current=false;
     requests.current.invalidate(); owner.current=null;
     playback.current.stop();
     recorder.current?.cancel(); recorder.current = null; audio.current = null;
@@ -34,7 +41,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     playback.current.stop();
     setPlaybackStatus('idle');setPlaybackIssue('');
   },[]);
-  const close = useCallback(() => { discard(); setOpen(false); setPlacement(null); set('setup'); setError('');
+  const close = useCallback(() => { discard();setFreeApiReceipt(null); setOpen(false); setPlacement(null); set('setup'); setError('');
     setPlaybackStatus('idle');setPlaybackIssue(''); }, [discard]);
   useImperativeHandle(ref,()=>Object.freeze({discard:close}),[close]);
   const stillCurrent = useCallback((seq:number=requests.current.generation)=>{
@@ -58,7 +65,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     if (!active || !stillCurrent()) return;
     recorder.current = null;
     try { audio.current = active.stop(); set('review'); }
-    catch (e) { set('ready'); setError(voiceRecordingProblem(e)); }
+    catch (e) { set(localReady.current?'ready':'setup'); setError(voiceRecordingProblem(e)); }
   }, [stillCurrent]);
 
   useLayoutEffect(() => {
@@ -97,6 +104,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     // A new status/result must not be hidden under expanded installation help.
     // Only the internal panel scrolls, never the workspace or task composer.
     if(open&&instructionBody.current)instructionBody.current.scrollTop=0;
+    if(open&&state==='freeapi-consent')consentMessage.current?.focus({preventScroll:true});
   },[open,state,error]);
 
   useEffect(() => {
@@ -126,75 +134,111 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     window.addEventListener('keydown', hotkey); return () => window.removeEventListener('keydown', hotkey);
   }, [openPanel]);
 
-  async function run(kind: 'check' | 'transcribe') {
+  async function run(kind: RequestKind, receipt?:number|null) {
+    const clip=audio.current;
     if (!stillCurrent() || requests.current.pending || recorder.current ||
-        (kind === 'transcribe' ? !audio.current : !!audio.current)) return;
+        (kind === 'check' ? !!clip : !clip)) return;
     if (kind==='check') {
+      if(state!=='setup'&&state!=='ready')return;
       const supported=voiceCaptureAvailability();setAvailability(supported);
       if (!supported.available) return;
+      localReady.current=false;
+    } else if(kind==='transcribe') {
+      if(state!=='review'||!localReady.current)return;
+    } else {
+      // This handler is reachable only from a second affirmative gesture.
+      // Consume the offer synchronously, before encoding or starting a POST.
+      if(state!=='freeapi-consent'||document.hidden||
+          !freeApiConsent.current.take(receipt,clip!,requests.current.generation))return;
+      setFreeApiReceipt(null);
     }
     const ticket = requests.current.begin();
     if (!ticket) return;
     const { generation: seq, controller: ctrl } = ticket;
-    if (kind === 'transcribe') stopPlayback();
+    if (kind !== 'check') stopPlayback();
     const ownsRequest = () => stillCurrent(seq) && requests.current.owns(ticket);
-    const timeout = window.setTimeout(() => ctrl.abort(), kind === 'check' ? 5000 : 90000);
-    setError(''); set(kind === 'check' ? 'checking' : 'transcribing');
+    const ownsClip=()=>ownsRequest()&&audio.current===clip&&!document.hidden;
+    const timeout = window.setTimeout(() => ctrl.abort(), kind === 'check' ? 5000 : kind==='freeapi'?FREEAPI_TIMEOUT_MS:90000);
+    setError('');set(kind==='check'?'checking':kind==='freeapi'?'freeapi-transcribing':'transcribing');
     try {
       if (kind === 'check') {
         await checkSpeechService(ctrl.signal);
         ctrl.signal.throwIfAborted();
-        if (ownsRequest()) set('ready');
+        if (ownsRequest()) { localReady.current=true;set('ready'); }
       } else {
-        const text = await transcribeLocally(audio.current!, ctrl.signal);
+        const text = kind==='freeapi'
+          ? await transcribeWithFreeApi(clip!,ctrl.signal,ownsClip)
+          : await transcribeLocally(clip!,ctrl.signal);
         ctrl.signal.throwIfAborted();
-        if (ownsRequest()) { onTranscription(text); close(); trigger.current?.focus(); }
+        if (kind==='freeapi'?ownsClip():ownsRequest()) { onTranscription(text); close(); trigger.current?.focus(); }
       }
     } catch (e) {
-      if (ownsRequest()) {
-        const reason = e instanceof SpeechServiceError && !ctrl.signal.aborted ? e.message : 'Connection failed or timed out.';
+      if (kind==='freeapi'?ownsClip():ownsRequest()) {
+        const reason = (e instanceof SpeechServiceError || e instanceof FreeApiTranscriptionError) && !ctrl.signal.aborted
+          ? e.message : 'Connection failed or timed out.';
         setError(kind === 'check'
           ? (e instanceof SpeechServiceError && e.code==='loading' ? reason : 'Local Whisper unavailable. ' + reason)
-          : 'Transcription did not finish. Your draft is unchanged. ' + reason);
+          : kind === 'freeapi'
+            ? 'FreeAPI transcription did not finish. Your draft is unchanged. '+reason+' FreeAPI may have received the request. Any retry needs separate consent.'
+            : 'Transcription did not finish. Your draft is unchanged. '+reason);
         set(kind === 'check' ? 'setup' : 'review');
       }
     } finally { window.clearTimeout(timeout); requests.current.finish(ticket); }
   }
 
-  async function record() {
-    if (!stillCurrent() || requests.current.pending || recorder.current || audio.current || state !== 'ready') return;
+  function offerFreeApiConsent() {
+    const clip=audio.current;
+    if(state!=='review'||!clip||!stillCurrent()||document.hidden||requests.current.pending||recorder.current)return;
+    stopPlayback();setError('');
+    setFreeApiReceipt(freeApiConsent.current.offer(clip,requests.current.generation));
+    set('freeapi-consent');
+  }
+  function cancelFreeApiConsent(receipt:number|null) {
+    const clip=audio.current;
+    if(state!=='freeapi-consent'||!clip||!stillCurrent()||requests.current.pending||
+        !freeApiConsent.current.take(receipt,clip,requests.current.generation))return;
+    setFreeApiReceipt(null);set('review');setError('FreeAPI transfer not approved. No new FreeAPI request was made.');
+  }
+
+  async function record(cloudReview=false) {
+    if (!stillCurrent() || requests.current.pending || recorder.current || audio.current ||
+        (cloudReview?state!=='setup':state!=='ready'||!localReady.current)) return;
     const supported=voiceCaptureAvailability(); setAvailability(supported);
     if (!supported.available) return;
     const seq = requests.current.generation, rec = new VoiceRecorder(); recorder.current = rec;
-    setError(''); set('starting');
+    freeApiConsent.current.clear();setFreeApiReceipt(null);setError(''); set('starting');
     const failed = (e: unknown) => {
       if (!stillCurrent(seq) || recorder.current !== rec) return;
       recorder.current = null;
       audio.current = null;
       rec.cancel();
-      set('ready'); setError(voiceRecordingProblem(e));
+      set(localReady.current?'ready':'setup'); setError(voiceRecordingProblem(e));
     };
     try {
       await rec.start(finish, failed);
       if (stillCurrent(seq) && recorder.current === rec) set('recording');
     } catch (e) { failed(e); }
   }
-  function cancelRequest(kind: 'check' | 'transcribe') {
+  function cancelRequest(kind: RequestKind) {
     if (!stillCurrent() || !requests.current.pending) return;
+    freeApiConsent.current.clear();setFreeApiReceipt(null);
     requests.current.invalidate();
     set(kind === 'check' ? 'setup' : 'review');
     setError(kind === 'check' ? 'Model check cancelled. No microphone was accessed.' :
-      'Transcription cancelled in Manus. The local service may finish a request it already received. Your draft is unchanged; retry or discard the recording.');
+      kind==='freeapi'
+        ? 'FreeAPI transcription cancelled in Manus. The external service may finish a request it already received. Your draft is unchanged; a retry requires new consent.'
+        : 'Transcription cancelled in Manus. The local service may finish a request it already received. Your draft is unchanged; retry or discard the recording.');
   }
   function discardCapture() {
     if (!stillCurrent()) return;
     stopPlayback();
+    freeApiConsent.current.clear();setFreeApiReceipt(null);
     requests.current.invalidate();
     const active = recorder.current;
     recorder.current = null;
     audio.current = null;
     active?.cancel();
-    set('ready');
+    set(localReady.current?'ready':'setup');
     setError(state === 'starting' ?
       'Microphone request cancelled. Dismiss any open system prompt; a late granted track will be stopped.' :
       'Recording discarded. Your draft is unchanged.');
@@ -214,18 +258,25 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
   return <div className="relative flex items-center" ref={group}>
     <button type="button" ref={trigger} aria-label="Voice dictation" title={`Voice dictation (${VOICE_DICTATION_SHORTCUT_LABEL})`} aria-expanded={open} aria-controls={open?panelId:undefined}
       className="p-2.5 rounded-xl text-text-tertiary hover:text-text-secondary hover:bg-hover-overlay" onClick={() => open ? close() : openPanel()}><Mic size={18}/></button>
-    {open && placement && createPortal(<section id={panelId} ref={panel} tabIndex={-1} aria-label="Local voice dictation" style={placement}
+    {open && placement && createPortal(<section id={panelId} ref={panel} tabIndex={-1} aria-label={state==='freeapi-consent'||state==='freeapi-transcribing'?'FreeAPI cloud voice dictation':'Local voice dictation'} style={placement}
       className="fixed z-50 flex flex-col overflow-hidden rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-primary shadow-xl">
-      <div className="flex shrink-0 items-center justify-between gap-2"><strong>Local voice dictation</strong><button type="button" aria-label="Close and discard recording" onClick={() => {close(); trigger.current?.focus();}}><X size={16}/></button></div>
+      <div className="flex shrink-0 items-center justify-between gap-2"><strong>Voice dictation · local first</strong><button type="button" aria-label="Close and discard recording" onClick={() => {close(); trigger.current?.focus();}}><X size={16}/></button></div>
       <div ref={instructionBody} tabIndex={0} role="group" aria-label="Voice instructions and status" className="my-2 min-h-0 overflow-y-auto overscroll-contain pr-1 text-xs text-text-secondary focus:outline-accent-purple/40">
         <div role="status">
-          {state === 'setup' && <>Voice dictation uses a separate speech service, not your Ollama/Qwen chat model. No API key is needed. Manus does not install or download it. {error?'No current ready result; check again after resolving the issue.':<>The service at <code>{VOICE_ORIGIN}</code> has not been checked.</>}</>}
+          {state === 'setup' && <>Voice dictation uses a separate speech service, not your Ollama/Qwen chat model. No API key is needed. Manus does not install or download it. {error?'No current ready result; check again after resolving the issue.':<>The service at <code>{VOICE_ORIGIN}</code> has not been checked.</>} Local Whisper is the default. You may also record up to {MAX_SECONDS} seconds privately for an optional FreeAPI cloud transcription, with a separate confirmation after recording.</>}
           {state === 'checking' && <>Checking the fixed local speech service at <code>{VOICE_ORIGIN}</code>. This does not open your microphone, download a model, or run transcription.</>}
           {state === 'ready' && <>Last local speech service check reported the model ready. No transcription has been tested. This check does not verify your microphone or the service's model identity. Record up to {MAX_SECONDS} seconds using the default microphone. You choose whether to transcribe.</>}
           {state === 'starting' && 'Waiting for microphone access…'}
           {state === 'recording' && 'Recording. Stop when you finish, or close to discard.'}
-          {state === 'review' && <>Mic off. Transcribe sends this recording only to {VOICE_ORIGIN} and adds the result to your draft. It will not send a task. Manus cannot verify how the separate service handles the recording. You can play it locally first without sending audio. {playbackStatus==='starting'?'Starting local playback…':playbackStatus==='playing'?'Playing local recording…':''}</>}
+          {state === 'review' && <>{localReady.current
+            ? <>Mic off. Transcribe sends this recording only to {VOICE_ORIGIN} and adds the result to your draft. It will not send a task. Manus cannot verify how the separate service handles the recording.</>
+            : <>Mic off. Your clip remains in Manus memory. Local Whisper has not reported ready. You can choose to review the optional FreeAPI transfer or discard the clip and check local Whisper.</>} You can play it locally first without sending audio. {playbackStatus==='starting'?'Starting local playback…':playbackStatus==='playing'?'Playing local recording…':''}</>}
           {state === 'transcribing' && 'Mic off. Waiting for the local speech service…'}
+          {state === 'freeapi-consent' && <p id={freeApiConsentId} ref={consentMessage} tabIndex={-1} className="space-y-1 text-text-primary">
+            <strong className="block text-amber-400">External cloud transcription: your recording will leave this device.</strong>
+            Send this exact recording once to <code className="break-all">{FREEAPI_TRANSCRIPTION_URL}</code>. FreeAPI describes forwarding audio to a cloud speech engine; Manus cannot independently verify retention or downstream handling. The service receives normal connection metadata. Only this reviewed clip is sent, not chat history or your draft. The returned words will be added to your editable draft, never submitted automatically. Cancelling after transfer cannot recall audio already sent.
+          </p>}
+          {state === 'freeapi-transcribing' && <>Mic off. Waiting for FreeAPI cloud transcription at <code className="break-all">{FREEAPI_TRANSCRIPTION_URL}</code>. The audio may already have left your device; cancellation cannot recall it.</>}
         </div>
         {availability.available===false && <p role="alert" className="mb-2 text-xs text-amber-400">{availability.reason} This check does not access your microphone.</p>}
         {error && <p role="alert" className="mb-2 text-xs text-amber-400">{error}</p>}
@@ -248,9 +299,10 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
         {(state === 'setup' || state === 'checking') && <button type="button" className={button} disabled={state === 'checking' || !availability.available} onClick={() => run('check')}>Check local model</button>}
+        {state === 'setup' && <button type="button" className={secondary} disabled={!availability.available} onClick={()=>record(true)}>Record for FreeAPI review</button>}
         {state === 'checking' && <button type="button" className={secondary} onClick={() => cancelRequest('check')}>Cancel model check</button>}
         {state === 'ready' && <>
-          <button type="button" className={button} disabled={!availability.available} onClick={record}>Record microphone</button>
+          <button type="button" className={button} disabled={!availability.available} onClick={()=>record()}>Record microphone</button>
           <button type="button" className={secondary} onClick={() => run('check')}>Check local model again</button>
         </>}
         {state === 'starting' && <button type="button" className={secondary} onClick={discardCapture}>Cancel microphone request</button>}
@@ -258,13 +310,19 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
           <button type="button" className={button} onClick={finish}>Stop recording</button>
           <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>
         </>}
-        {(state === 'review' || state === 'transcribing') && <button type="button" className={button} disabled={state === 'transcribing'} onClick={() => run('transcribe')}>Transcribe to draft</button>}
+        {(state === 'review' || state === 'transcribing') && localReady.current && <button type="button" className={button} disabled={state === 'transcribing'} onClick={() => run('transcribe')}>Transcribe to draft</button>}
         {state === 'review' && <>
+          <button type="button" className={secondary} onClick={offerFreeApiConsent}>Review FreeAPI cloud transfer</button>
           {playbackStatus==='idle' ? <button type="button" className={secondary} onClick={playRecording}>Play recording</button>
             : <button type="button" className={secondary} onClick={stopPlayback}>Stop playback</button>}
           <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>
         </>}
         {state === 'transcribing' && <button type="button" className={secondary} onClick={() => cancelRequest('transcribe')}>Cancel transcription</button>}
+        {state === 'freeapi-consent' && <>
+          <button type="button" aria-describedby={freeApiConsentId} className={button} onClick={event=>{if(event.nativeEvent.isTrusted)void run('freeapi',freeApiReceipt);}}>Send this recording to FreeAPI</button>
+          <button type="button" className={secondary} onClick={()=>cancelFreeApiConsent(freeApiReceipt)}>Don't send</button>
+        </>}
+        {state === 'freeapi-transcribing' && <button type="button" className={secondary} onClick={()=>cancelRequest('freeapi')}>Cancel FreeAPI transcription</button>}
       </div>
     </section>,document.body)}
   </div>;

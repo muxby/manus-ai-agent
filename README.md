@@ -87,4 +87,4 @@ From the root, run `npm.cmd run lint` for TypeScript and `npm.cmd exec -- vitest
 MIT License. See LICENSE for details.
 
 
-For speech-to-text, see [local voice dictation](docs/local-voice.md).
+For speech-to-text, see [local-first voice dictation and optional FreeAPI transcription](docs/local-voice.md).

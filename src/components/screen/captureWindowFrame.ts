@@ -62,6 +62,17 @@ export function framePoint(x: number, y: number, rect: Pick<DOMRect, 'left' | 't
   return { x: Math.floor((x - left) / width * w), y: Math.floor((y - top) / height * h) };
 }
 
+// Native MouseEvent offsets are relative to the event target's padding edge,
+// independent of the viewport position of an untransformed, borderless canvas.
+// Retain the same bounded frame scaling/flooring as viewport inspection; use
+// only the rendered CSS size, not the potentially fractional viewport origin.
+// Missing, nonfinite or outside offsets fail closed.
+export function framePointFromCanvasOffset(
+  offsetX: number, offsetY: number, rect: Pick<DOMRect, 'width' | 'height'>, w: number, h: number,
+) {
+  return framePoint(offsetX, offsetY, { left: 0, top: 0, width: rect.width, height: rect.height }, w, h);
+}
+
 function waitForFrame(video: HTMLVideoElement, stream: MediaStream, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     const [track] = stream.getVideoTracks();
