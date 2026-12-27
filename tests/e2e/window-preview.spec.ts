@@ -2213,7 +2213,7 @@ test('a same-owner raw saved draft read that mutates the visible selected range 
     if(!(input instanceof HTMLTextAreaElement)||!input.isConnected||input.closest('dialog')!==button.closest('dialog'))
       throw Error('Expected exact synthetic selected PNG text field');
     const original=Storage.prototype.getItem;let armed=false;
-    const checkpoint={changed:false};(window as any).__pngDraftRangeProbe=checkpoint;
+    const checkpoint={changed:false,range:null as [number,number]|null};(window as any).__pngDraftRangeProbe=checkpoint;
     button.addEventListener('click',event=>{armed=event.isTrusted&&event.target===button&&button.isConnected;},{capture:true,once:true});
     Storage.prototype.getItem=function(selectedKey:string){
       const value=original.call(this,selectedKey);
@@ -2221,14 +2221,16 @@ test('a same-owner raw saved draft read that mutates the visible selected range 
         Storage.prototype.getItem=original;
         // Adverse fixture only: this is NOT a user action or a review.
         // No synthetic select/review event is dispatched to authorize a write.
-        input.setSelectionRange(0,3);checkpoint.changed=true;
+        input.setSelectionRange(0,3);
+        // Record the actual range while the raw storage accessor is still
+        // running. The host may restore the prior selection after the click.
+        checkpoint.range=[input.selectionStart,input.selectionEnd];checkpoint.changed=true;
       }
       return value;
     };
   },{key:pngDraftKey(A),input});
   await pngDraftConfirm(dialog).click();
-  expect(await page.evaluate(()=>(window as any).__pngDraftRangeProbe.changed)).toBe(true);
-  expect(await input.evaluate(el=>[(el as HTMLTextAreaElement).selectionStart,(el as HTMLTextAreaElement).selectionEnd])).toEqual([0,3]);
+  expect(await page.evaluate(()=>(window as any).__pngDraftRangeProbe)).toEqual({changed:true,range:[0,3]});
   await expect(pngDraftConfirm(dialog)).toHaveCount(0);expect(await history(page)).toBe(before);
   await reviewPngPrefix(page,dialog,recognized,3,'MAN');await pngDraftConfirm(dialog).click();
   await expect(pngDraftBridge(dialog).getByRole('status')).toContainText('Selected PNG text added to your locally saved draft');
