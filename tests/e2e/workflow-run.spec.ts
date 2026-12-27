@@ -1077,3 +1077,249 @@ test.describe('exact manual workflow final text fields', () => {
     expect(forbidden).toEqual([]);
   });
 });
+
+
+type ParallelTrace = {worker:string;kind:string;phase?:string;operation?:string}[];
+async function openRealParallelFixture(page:import('@playwright/test').Page){
+  const origin=new URL(url).origin;
+  const blocked:string[]=[],workerAssets:string[]=[],workers:import('@playwright/test').Worker[]=[];
+  let staticRequests=0;
+  // The Playwright server uses Vite dev modules. Count only the singular
+  // dedicated worker entry, never the eagerly loaded plural launcher.
+  const workerEntry='/src/components/workflows/parallelTextWorker.ts';
+  page.on('worker',worker=>{
+    const target=new URL(worker.url());
+    if(target.origin===origin&&target.pathname===workerEntry)workers.push(worker);
+  });
+  await page.context().route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url()),method=request.method();
+    let decoded:string|undefined;
+    try{decoded=decodeURIComponent(target.pathname);}catch{/* Ambiguous encoding is not static. */}
+    if(target.origin===origin&&['GET','HEAD'].includes(method)&&decoded!==undefined
+      && !/[\\%\u0000-\u001f]/.test(decoded)&&!/^\/+api(?:\/|$)/i.test(decoded)){
+      staticRequests++;
+      if(target.pathname===workerEntry)workerAssets.push(target.pathname);
+      return route.continue();
+    }
+    blocked.push(method+' '+target.origin+target.pathname);return route.abort();
+  });
+  await page.addInitScript(()=>{
+    if(!localStorage.getItem('ai-agent-settings'))localStorage.setItem('ai-agent-settings',JSON.stringify({
+      version:0,state:{onboarding_complete:true,shownTips:[],fallbackProviderIds:[]},
+    }));
+    if(!localStorage.getItem('manus-workflow-draft'))localStorage.setItem('manus-workflow-draft',JSON.stringify({
+      version:1,nodes:[
+        {id:'root',type:'UserMessage',position:{x:200,y:30},data:{label:'Input'}},
+        {id:'pair',type:'Parallel',position:{x:200,y:150},data:{label:'Legacy parallel'}},
+      ],edges:[{id:'edge',source:'root',target:'pair'}],
+    }));
+
+    // Observe actual native browser Worker construction and messages. Never
+    // substitute a result, a renderer transform, or a fake worker. A test
+    // can hold delivery of an actual completed reply to exercise Stop.
+    const NativeWorker=window.Worker;
+    const trace:Array<{worker:string;kind:string;phase?:string;operation?:string}>=[];
+    let holdResults=false;
+    const held:Array<()=>void>=[];
+    const observer={trace,setHold(value:boolean){holdResults=value;},release(){for(const deliver of held.splice(0))deliver();}};
+    (window as any).__parallelWorkerFixture=observer;
+    window.Worker=new Proxy(NativeWorker,{
+      construct(target,args){
+        const worker=Reflect.construct(target,args,target) as Worker;
+        const options=args[1] as WorkerOptions|undefined;
+        const name=options?.name;
+        if(name!=='manus-parallel-first'&&name!=='manus-parallel-second')return worker;
+        trace.push({worker:name,kind:'create'});
+        const send=worker.postMessage.bind(worker);
+        const stop=worker.terminate.bind(worker);
+        worker.postMessage=((message:any,...rest:any[])=>{
+          trace.push({worker:name,kind:'post',phase:message.kind,operation:message.operation});
+          Reflect.apply(send,worker,[message,...rest]);
+        }) as Worker['postMessage'];
+        worker.terminate=()=>{
+          trace.push({worker:name,kind:'terminate'});
+          stop();
+        };
+        worker.addEventListener('message',event=>{
+          const kind=event.data?.kind;
+          trace.push({worker:name,kind:'receive',phase:kind,operation:event.data?.operation});
+          if(holdResults&&kind==='result'){
+            // The exact reply already came from a real worker. Keep the
+            // renderer handler pending to test retired result delivery.
+            event.stopImmediatePropagation();
+            const deliver=worker.onmessage;
+            held.push(()=>deliver?.call(worker,event));
+          }
+        });
+        return worker;
+      },
+    });
+  });
+  await page.goto(url);
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  const input=page.getByLabel('Input text',{exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const dialog=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const trace=():Promise<ParallelTrace>=>page.evaluate(()=>(window as any).__parallelWorkerFixture.trace);
+  const selectPair=async()=>{
+    await expect(page.getByText('Parallel · Diagram only',{exact:true})).toBeVisible();
+    await expect(run).toBeDisabled();
+    await page.getByLabel('First operation 1',{exact:true}).selectOption('NormalizeWhitespace');
+    await page.getByLabel('Second operation 1',{exact:true}).selectOption('DeduplicateLines');
+    await page.getByRole('button',{name:'Apply parallel text pair',exact:true}).click();
+    await expect(page.getByText('Parallel text pair · Two workers',{exact:true})).toBeVisible();
+    await expect(run).toBeDisabled();
+  };
+  const approveBranch=async(phase:'First'|'Second',inputText:string)=>{
+    await expect(dialog.getByText(new RegExp('approve the '+phase+' branch','i'))).toBeVisible();
+    const preview=dialog.getByLabel('Exact parallel branch input',{exact:true});
+    await expect(preview).toBeVisible();
+    const encoded=await preview.inputValue();
+    expect(JSON.parse(encoded)).toBe(inputText);
+    expect(encoded).not.toMatch(/[\u007f-\u009f\u2028\u2029\p{Cf}]/u);
+    await expect(dialog.getByRole('button',{name:/^Allow always/})).toHaveCount(0);
+    await expect(dialog.getByRole('button',{name:/^Allow this session/})).toHaveCount(0);
+    await dialog.getByRole('button',{name:/^Allow once/}).click();
+  };
+  const setHold=(value:boolean)=>page.evaluate(value=>(window as any).__parallelWorkerFixture.setHold(value),value);
+  const release=()=>page.evaluate(()=>(window as any).__parallelWorkerFixture.release());
+  return {input,run,dialog,trace,workers,workerAssets,blocked,staticCount:()=>staticRequests,selectPair,approveBranch,setHold,release};
+}
+
+test.describe('configured manual Parallel text pair (actual dedicated workers)',()=>{
+test.use({serviceWorkers:'block'});
+test('explicit version-3 pair uses two real dedicated workers only after both previews, then joins exact outputs',async({page})=>{
+  const f=await openRealParallelFixture(page);
+  const text='  alpha\u200b  \n beta\u202e\u2028x\u2029y\n  alpha\u200b  ';
+  const first='alpha\u200b beta\u202e x y alpha\u200b',second='  alpha\u200b  \n beta\u202e\u2028x\u2029y';
+  await f.selectPair();
+  await f.input.fill(text);
+  await expect(f.run).toBeEnabled();
+  const plan=page.getByText('Planned local operations (3)',{exact:true});
+  await plan.click();
+  await expect(page.getByRole('list',{name:'Planned local operation plan',exact:true}).getByRole('listitem')).toHaveText([
+    'First branch · Normalize whitespace (approval before either worker starts)',
+    'Second branch · Remove duplicate lines (both approvals before joint start)',
+    'Join text · First, one LF, Second (separate approval after both results)',
+  ]);
+  expect(await f.trace()).toEqual([]);expect(f.workerAssets).toEqual([]);
+  await f.run.click();
+  await expect(f.dialog.getByText(/approve the First branch/)).toBeVisible();
+  expect(await f.trace()).toEqual([]);
+  await f.approveBranch('First',text);
+  await expect(f.dialog.getByText(/approve the Second branch/)).toBeVisible();
+  // First approval deliberately does not start either actual worker.
+  expect(await f.trace()).toEqual([]);expect(f.workerAssets).toEqual([]);
+  await f.approveBranch('Second',text);
+  const join=f.dialog.getByLabel('Exact parallel join inputs',{exact:true});
+  await expect(join).toBeVisible();
+  const joinPreview=await join.inputValue();
+  expect(JSON.parse(joinPreview)).toEqual({first,second});
+  expect(joinPreview).not.toMatch(/[\u007f-\u009f\u2028\u2029\p{Cf}]/u);
+  expect(joinPreview).toContain('\\u200b');expect(joinPreview).toContain('\\u202e');
+  expect(joinPreview).toContain('\\u2028');expect(joinPreview).toContain('\\u2029');
+  await expect(page.getByLabel('Final text',{exact:true})).toHaveCount(0);
+  await expect.poll(()=>f.workers.length).toBe(2);
+  expect(f.workers[0]).not.toBe(f.workers[1]);
+  expect(f.workerAssets.length).toBeGreaterThan(0);
+  const events=await f.trace();
+  const indices=(kind:string,phase?:string)=>events.flatMap((entry,i)=>entry.kind===kind&&(phase===undefined||entry.phase===phase)?[i]:[]);
+  expect(events.filter(entry=>entry.kind==='create').map(entry=>entry.worker)).toEqual(['manus-parallel-first','manus-parallel-second']);
+  expect(indices('post','prepare')).toHaveLength(2);
+  expect(indices('receive','ready')).toHaveLength(2);
+  expect(indices('post','start')).toHaveLength(2);
+  expect(indices('receive','result')).toHaveLength(2);
+  expect(Math.max(...indices('receive','ready'))).toBeLessThan(Math.min(...indices('post','start')));
+  expect(Math.max(...indices('post','start'))).toBeLessThan(Math.min(...indices('receive','result')));
+  expect(events.filter(entry=>entry.kind==='terminate').map(entry=>entry.worker).sort()).toEqual(['manus-parallel-first','manus-parallel-second']);
+  await f.dialog.getByRole('button',{name:/^Allow once/}).click();
+  await expect(page.getByLabel('Final text',{exact:true})).toHaveValue(first+'\n'+second);
+  await expect(f.dialog).toBeHidden();
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
+  expect(JSON.parse(saved)).toMatchObject({version:3,format:'bounded-parallel-text-pair',
+    nodes:[{type:'UserMessage'},{type:'Parallel',data:{parallelPair:{first:'NormalizeWhitespace',second:'DeduplicateLines',join:'ordered-lf'}}}]});
+  expect(saved).not.toContain('alpha');
+  await page.reload();
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(page.getByText('Parallel text pair · Two workers',{exact:true})).toBeVisible();
+  await expect(f.input).toHaveValue('');
+  await expect(f.run).toBeDisabled();
+  await expect(page.getByLabel('Final text',{exact:true})).toHaveCount(0);
+  expect(await f.trace()).toEqual([]);
+  expect(f.staticCount()).toBeGreaterThan(0);
+  expect(f.blocked).toEqual([]);
+});
+
+test('parallel denies, active cancellation and Join denial never publish partial text',async({page})=>{
+  test.setTimeout(60_000);
+  const f=await openRealParallelFixture(page);
+  const text='  alpha  \n beta\n  alpha  ';
+  await f.selectPair();
+  // If the view ABA causes an actual editor remount, restore the same
+  // explicitly saved inert configuration rather than the legacy node.
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByText('Saved on this device',{exact:true})).toBeVisible();
+  await f.input.fill(text);
+  await f.run.click();
+  await expect(f.dialog.getByText(/approve the First branch/)).toBeVisible();
+  await f.dialog.getByRole('button',{name:/^Deny/}).click();
+  await expect(page.getByText('First branch was denied. Neither parallel worker was started.',{exact:true})).toBeVisible();
+  expect(await f.trace()).toEqual([]);
+
+  await f.run.click();await f.approveBranch('First',text);
+  await expect(f.dialog.getByText(/approve the Second branch/)).toBeVisible();
+  await f.dialog.getByRole('button',{name:/^Deny/}).click();
+  await expect(page.getByText('Second branch was denied. Neither parallel worker was started.',{exact:true})).toBeVisible();
+  expect(await f.trace()).toEqual([]);
+
+  await f.run.click();await f.approveBranch('First',text);
+  await expect(f.dialog.getByText(/approve the Second branch/)).toBeVisible();
+  await f.dialog.getByRole('button',{name:/^Stop workflow/}).click();
+  await expect(page.getByText('Workflow cancelled. No final result was returned.',{exact:true})).toBeVisible();
+  expect(await f.trace()).toEqual([]);expect(f.workerAssets).toEqual([]);
+
+  await f.setHold(true);
+  await f.run.click();await f.approveBranch('First',text);await f.approveBranch('Second',text);
+  // Both real workers respond, but the actual reply delivery to the
+  // owning controller is held by the fixture until after Stop.
+  await expect.poll(async()=>(await f.trace()).filter(entry=>entry.kind==='receive'&&entry.phase==='result').length).toBe(2);
+  await expect(f.dialog).toHaveCount(0);
+  await page.getByRole('button',{name:'Stop Run',exact:true}).click();
+  await expect(page.getByText('Workflow cancelled. No final result was returned.',{exact:true})).toBeVisible();
+  await expect.poll(async()=>(await f.trace()).filter(entry=>entry.kind==='terminate').length).toBe(2);
+  await f.release();
+  await expect(f.dialog).toHaveCount(0);
+  await expect(page.getByLabel('Final text',{exact:true})).toHaveCount(0);
+
+  // The exact workflow owner retires synchronously on a view loss even
+  // when React observes the same view again before it renders. These are
+  // actual worker replies held for delivery, not fabricated computations.
+  await f.run.click();await f.approveBranch('First',text);await f.approveBranch('Second',text);
+  await expect.poll(async()=>(await f.trace()).filter(entry=>entry.kind==='receive'&&entry.phase==='result').length).toBe(4);
+  await page.evaluate(async()=>{
+    const module='/src/store/useAgentStore.ts';
+    const {useAgentStore}=await import(module);
+    const store=useAgentStore.getState();
+    store.setView('settings');
+    store.setView('workflows');
+  });
+  await expect.poll(async()=>(await f.trace()).filter(entry=>entry.kind==='terminate').length).toBe(4);
+  await f.release();await f.setHold(false);
+  await expect(f.dialog).toHaveCount(0);
+  await expect(page.getByLabel('Final text',{exact:true})).toHaveCount(0);
+  await f.input.fill(text);
+  await expect(f.run).toBeEnabled();
+
+  await f.run.click();await f.approveBranch('First',text);await f.approveBranch('Second',text);
+  await expect(f.dialog.getByLabel('Exact parallel join inputs',{exact:true})).toBeVisible();
+  await f.dialog.getByRole('button',{name:/^Deny/}).click();
+  await expect(page.getByText('The ordered join was denied. No final result was returned.',{exact:true})).toBeVisible();
+  await expect(f.dialog).toHaveCount(0);
+  await expect(page.getByLabel('Final text',{exact:true})).toHaveCount(0);
+  await expect.poll(()=>f.workers.length).toBe(6);
+  expect((await f.trace()).filter(entry=>entry.kind==='terminate')).toHaveLength(6);
+  expect(f.staticCount()).toBeGreaterThan(0);
+  expect(f.blocked).toEqual([]);
+});
+});

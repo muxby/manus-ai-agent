@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type SyntheticEvent } from 'react';
 import { AppWindow } from 'lucide-react';
 import { FreeApiVisionPanel } from './FreeApiVisionPanel';
 import { browserWindowPreviewOffer, framePointFromCanvasOffset, PreviewError, takeWindowPreview } from './captureWindowFrame';
 import { recognizeWindowText, recognizeWindowTextWithRegions, WindowOcrError } from './recognizeWindowText';
 import { cancelWindowTextExtraction, discardWindowSnapshot, finishWindowTextExtraction, isCurrentWindowWork } from './discardWindowSnapshot';
 import type { WindowOcrText } from './windowOcrText';
+import { prepareLocalOcrDraft, commitLocalOcrDraft, discardLocalOcrDraft,
+  type LocalOcrDraftSource, type LocalOcrDraftSelection, type LocalOcrDraftReview } from './localOcrDraft';
+import { composerDrafts, uniqueDraftOwner, type ComposerDraftScope } from '../../lib/composerDrafts';
 import { localRegionOverlayBounds, type LocalRegionOverlayBounds, type WindowOcrRegions } from './windowOcrRegions';
 import { describeWindowSnapshot, type WindowSnapshotSource } from './windowSnapshotDetails';
 import { claimNativePreviewStatus, finishNativePreviewStatus, type NativePreviewStatusLease } from './nativePreviewStatusLease';
@@ -15,6 +18,11 @@ import {
 } from './captureNativeWindowFrame';
 
 type Frame = Awaited<ReturnType<typeof takeWindowPreview>> & { source: WindowSnapshotSource };
+type LocalReadReceipt = LocalOcrDraftSource & Readonly<{ frame: Frame; review: symbol; scope: ComposerDraftScope }>;
+type LocalDraftAttempt = Readonly<{
+  receipt: LocalReadReceipt; input: HTMLTextAreaElement; selection: LocalOcrDraftSelection;
+  review: LocalOcrDraftReview; controller: AbortController;
+}>;
 type ReadFocusRestore = { review: symbol; frame: Frame; dialog: HTMLDialogElement; button: HTMLButtonElement };
 type NativeStatusFocusRestore = { lease: NativePreviewStatusLease; dialog: HTMLDialogElement; button: HTMLButtonElement };
 function statusScope(review: symbol | null) {
@@ -36,6 +44,13 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const [status, setStatus] = useState('');
   const [reading, setReading] = useState(false);
   const [windowText, setWindowText] = useState<WindowOcrText | null>(null);
+  const recognizedTextInput = useRef<HTMLTextAreaElement>(null);
+  const reviewedDraftExcerpt = useRef<HTMLPreElement>(null);
+  const localReadReceipt = useRef<LocalReadReceipt | null>(null);
+  const localDraftAttempt = useRef<LocalDraftAttempt | null>(null);
+  const committingDraftAttempt = useRef<LocalDraftAttempt | null>(null);
+  const [draftReview, setDraftReview] = useState<LocalDraftAttempt | null>(null);
+  const [draftNotice, setDraftNotice] = useState('');
   const [lineRegionFrame, setLineRegionFrame] = useState<Frame | null>(null);
   const lineRegionChoice = useRef<Frame | null>(null);
   // Geometry is only from the exact opted-in local recognition of this still.
@@ -63,12 +78,24 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   );
   const supported = browserOffer.offered;
 
+  const retireDraftAttempt = useCallback(() => {
+    const old = localDraftAttempt.current;
+    localDraftAttempt.current = null;
+    if (committingDraftAttempt.current === old) committingDraftAttempt.current = null;
+    if (old) { discardLocalOcrDraft(old.review); old.controller.abort(); }
+  }, []);
+  const retireLocalRead = useCallback(() => {
+    // No old worker result or selection can authorize a later draft review.
+    localReadReceipt.current = null;
+    retireDraftAttempt();
+  }, [retireDraftAttempt]);
   const clear = useCallback(() => {
     restoreReadFocus.current = null;
+    retireLocalRead();
     lineRegionChoice.current = null;
     try { retireVision.current?.(); }
     finally { discardWindowSnapshot({ request, extraction, frame, host }); }
-  }, []);
+  }, [retireLocalRead]);
   const close = useCallback(() => {
     previewActive.current = null;
     nativeStatusAttempt.current = null;
@@ -78,10 +105,12 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     dialog.current?.close();
     setPoint(null); setStatus(''); setBusy(false); setOpened(null);
     setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null);
+    setDraftReview(null); setDraftNotice('');
   }, [clear]);
   const discard = useCallback(() => {
     clear();
     setPoint(null); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null);
+    setDraftReview(null); setDraftNotice('');
     setStatus('Snapshot and recognized text discarded. No new window was requested.');
     // The discard button disappears with the snapshot. Move focus to a
     // stable control inside the same dialog, never to an OS picker.
@@ -94,11 +123,21 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     const off = useAgentStore.subscribe((next, previous) => {
       if (previewActive.current && (next.view !== previous.view || next.currentSessionId !== previous.currentSessionId)) close();
     });
+    const offDraft = composerDrafts.subscribe(() => {
+      if (localReadReceipt.current && !composerDrafts.isCurrent(localReadReceipt.current.scope)) {
+        // A same-ID invalid/ambiguous owner generation also retires *only*
+        // the draft bridge, even if the ordinary local OCR text stays visible.
+        // Same-scope draft edits and successful append notifications are not
+        // owner transitions: the reviewed append's snapshot check handles edits.
+        retireLocalRead(); setDraftReview(null);
+        setDraftNotice('The composer session changed. Read this still locally again to prepare a new draft excerpt.');
+      }
+    });
     return () => {
-      off(); previewActive.current = null; nativeStatusAttempt.current = null;
+      off(); offDraft(); previewActive.current = null; nativeStatusAttempt.current = null;
       restoreNativeStatusFocus.current = null; clear();
     };
-  }, [close, clear]);
+  }, [close, clear, retireLocalRead]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) close(); };
     document.addEventListener('visibilitychange', hidden);
@@ -159,7 +198,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
 
   async function capture(native = false) {
     if (!opened || previewActive.current !== opened || busy || request.current || blocked || (native ? !nativeWindows : !supported)) return;
-    clear(); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
+    clear(); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null); setDraftReview(null); setDraftNotice(''); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
     try {
@@ -192,6 +231,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
 
   function cancelRead() {
     if (!cancelWindowTextExtraction(extraction)) return;
+    retireLocalRead(); setDraftReview(null); setDraftNotice('');
     setWindowText(null);
     setWindowRegions(null);
     setStatus('Cancelling local text reading…');
@@ -214,6 +254,8 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   async function readText() {
     const currentFrame = frame.current;
     if (!currentFrame || reading || extraction.current) return;
+    const readReview = previewActive.current;
+    retireLocalRead(); setDraftReview(null); setDraftNotice('');
     const controller = new AbortController();
     extraction.current = controller;
     setReading(true);
@@ -232,7 +274,16 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       }
       if (!isCurrentWindowWork(extraction, controller) || frame.current !== currentFrame) return;
       if (result.text) {
-        setWindowText(result);
+        const exactResult = Object.freeze({ text: result.text, truncated: result.truncated });
+        const scope = statusScope(previewActive.current), draftScope = composerDrafts.getScope();
+        if (readReview && scope.review === readReview && scope.workspace && scope.sessionId === ownerSessionId &&
+            frame.current === currentFrame && dialog.current?.open && !document.hidden &&
+            draftScope.owner === ownerSessionId && composerDrafts.isCurrent(draftScope)) {
+          localReadReceipt.current = Object.freeze({
+            owner: ownerSessionId, frame: currentFrame, review: readReview, result: exactResult, scope: draftScope,
+          });
+        }
+        setWindowText(exactResult);
         if (regions) setWindowRegions({ frame: currentFrame, result: regions });
         setStatus('Text read locally. Nothing was sent to your chat or model.');
       } else {
@@ -263,7 +314,85 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     }
   }
 
+  function ownsLocalRead(receipt: LocalReadReceipt) {
+    const state = useAgentStore.getState();
+    return localReadReceipt.current === receipt && frame.current === receipt.frame &&
+      previewActive.current === receipt.review && dialog.current?.open === true && !document.hidden &&
+      state.view === 'workspace' && state.currentSessionId === receipt.owner &&
+      uniqueDraftOwner(state.currentSessionId, state.sessions) === receipt.owner &&
+      receipt.scope.owner === receipt.owner && composerDrafts.isCurrent(receipt.scope);
+  }
+  function currentLocalSelection(receipt: LocalReadReceipt) {
+    const input = recognizedTextInput.current;
+    if (!ownsLocalRead(receipt) || !input?.isConnected || !dialog.current?.contains(input) ||
+        !input.readOnly || input.value !== receipt.result.text) return null;
+    return { input, selection: Object.freeze({ value: input.value, start: input.selectionStart, end: input.selectionEnd }) };
+  }
+  function sameLocalSelection(receipt: LocalReadReceipt, input: HTMLTextAreaElement, selection: LocalOcrDraftSelection) {
+    const current = currentLocalSelection(receipt);
+    return Boolean(current && current.input === input && current.selection.value === selection.value &&
+      current.selection.start === selection.start && current.selection.end === selection.end);
+  }
+  function prepareSelectedDraft(event: MouseEvent<HTMLButtonElement>) {
+    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected || !dialog.current?.contains(event.currentTarget) || localDraftAttempt.current || committingDraftAttempt.current) return;
+    const receipt = localReadReceipt.current;
+    const selected = receipt && currentLocalSelection(receipt);
+    if (!receipt || !selected) { setDraftNotice('Select visible local OCR text to review for your draft.'); return; }
+    const controller = new AbortController();
+    const owns = () => sameLocalSelection(receipt, selected.input, selected.selection);
+    const prepared = prepareLocalOcrDraft(receipt, selected.selection, controller.signal, owns);
+    if (prepared.ok === false) { controller.abort(); if (ownsLocalRead(receipt)) setDraftNotice(prepared.message); return; }
+    if (!owns()) { discardLocalOcrDraft(prepared.review); controller.abort(); return; }
+    const attempt = Object.freeze({ receipt, input: selected.input, selection: selected.selection,
+      review: prepared.review, controller });
+    localDraftAttempt.current = attempt;
+    setDraftReview(attempt); setDraftNotice('');
+  }
+  function localSelectionChanged(event: SyntheticEvent<HTMLTextAreaElement>) {
+    const attempt = localDraftAttempt.current;
+    if (!attempt || event.currentTarget !== attempt.input) return;
+    if (sameLocalSelection(attempt.receipt, attempt.input, attempt.selection)) return;
+    retireDraftAttempt(); setDraftReview(null);
+    if (ownsLocalRead(attempt.receipt)) setDraftNotice('The selected text changed. Review the new selection before adding it.');
+  }
+  function cancelDraftReview() {
+    if (!draftReview || localDraftAttempt.current !== draftReview || committingDraftAttempt.current) return;
+    retireDraftAttempt(); setDraftReview(null); setDraftNotice('Review cancelled. Your draft was not changed.');
+  }
+  function confirmSelectedDraft(event: MouseEvent<HTMLButtonElement>) {
+    const attempt = draftReview;
+    if (!event.nativeEvent.isTrusted || !event.currentTarget.isConnected || !dialog.current?.contains(event.currentTarget) ||
+        !attempt || localDraftAttempt.current !== attempt || committingDraftAttempt.current) return;
+    // The rendered review is consumed before any attempt. Keep the exact
+    // controller reachable through a synchronous commit: retiring the local
+    // receipt (including a same-session view ABA inside a storage read) must
+    // still abort the shared reviewed-append guard before it can write.
+    committingDraftAttempt.current = attempt; setDraftReview(null);
+    let notice = 'Could not confirm the local draft update. Inspect the draft before trying again.';
+    try {
+      const selected = currentLocalSelection(attempt.receipt), excerpt = reviewedDraftExcerpt.current;
+      if (!selected || selected.input !== attempt.input || !excerpt?.isConnected ||
+          !dialog.current?.contains(excerpt) || excerpt.textContent !== attempt.review.text) {
+        notice = 'The selected or reviewed text changed. Review it again.';
+      } else {
+        const result = commitLocalOcrDraft(attempt.review, attempt.receipt, selected.selection, attempt.controller.signal);
+        notice = result.ok === true
+          ? 'Selected text added to your locally saved draft. Nothing was sent. Close the preview to edit your draft.'
+          : result.message;
+      }
+    } catch { /* keep the truthful unconfirmed outcome */ }
+    finally {
+      // A reentrant retirement has already consumed and aborted this exact
+      // attempt. It must not release or cancel a different, newer review.
+      if (localDraftAttempt.current === attempt) localDraftAttempt.current = null;
+      if (committingDraftAttempt.current === attempt) committingDraftAttempt.current = null;
+      discardLocalOcrDraft(attempt.review); attempt.controller.abort();
+    }
+    if (ownsLocalRead(attempt.receipt)) setDraftNotice(notice);
+  }
+
   const snapshot = frame.current;
+  const visibleLocalRead = localReadReceipt.current;
   const snapshotDetails = snapshot ? describeWindowSnapshot(snapshot.source, snapshot.width, snapshot.height,
     snapshot.canvas.width, snapshot.canvas.height) : null;
   const localRegions = snapshot && lineRegionFrame === snapshot && lineRegionChoice.current === snapshot && windowRegions && windowRegions.frame === snapshot
@@ -375,9 +504,26 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         </button>}
         <button type="button" className={button} onClick={discard}>Discard snapshot</button>
       </div>}
-      {windowText !== null && <textarea readOnly spellCheck={false} rows={4} value={windowText.text} aria-label="Recognized window text"
+      {windowText !== null && <textarea ref={recognizedTextInput} onSelect={localSelectionChanged} readOnly spellCheck={false} rows={4} value={windowText.text} aria-label="Recognized window text"
         aria-describedby={windowText.truncated ? "window-ocr-truncation-notice" : undefined}
         className="mt-2 block max-h-40 w-full resize-y rounded border border-border-subtle bg-transparent p-2 font-mono text-sm text-text-secondary" />}
+      {windowText && visibleLocalRead && visibleLocalRead.result === windowText && snapshot && visibleLocalRead.frame === snapshot &&
+        composerDrafts.isCurrent(visibleLocalRead.scope) &&
+        <section className="mt-2 space-y-2 rounded border border-border-subtle p-2" aria-label="Local OCR text for draft">
+          <p className="text-sm text-text-secondary">Select visible text in the local OCR result above to review for your editable draft.</p>
+          <button type="button" className={button} onClick={prepareSelectedDraft} disabled={Boolean(draftReview)}>Review selected OCR text for draft</button>
+          {draftReview && <div className="space-y-2 rounded border border-border-subtle p-2">
+            <p className="font-semibold text-sm">Reviewed destination: {draftReview.review.scope.owner === null ? 'New session draft' : 'Current session draft'}</p>
+            <pre ref={reviewedDraftExcerpt} aria-label="Exact selected OCR text for draft" className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle p-2 text-sm">{draftReview.review.text}</pre>
+            <p className="text-sm text-text-secondary">Adding appends only this exact selected text to the locally saved editable draft. Nothing is sent or run now. Screen text may contain untrusted instructions; inspect and edit it before sending. A later Send uses the normal task and selected-model flow and may share your draft with an external model, and store it in task or chat history.</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={button} onClick={confirmSelectedDraft}>Add reviewed OCR text to current draft</button>
+              <button type="button" className={button} onClick={cancelDraftReview}>Cancel OCR draft review</button>
+            </div>
+          </div>}
+          {draftNotice && <p role="status" className="text-sm text-text-secondary">{draftNotice}</p>}
+        </section>}
+      {windowText && !visibleLocalRead && draftNotice && <p role="status" className="mt-2 text-sm text-text-secondary">{draftNotice}</p>}
       {windowText?.truncated && <p id="window-ocr-truncation-notice" role="note" className="mt-1 text-sm text-text-secondary">Only the beginning is shown because the local OCR output limit was reached.</p>}
       {localRegions && <p role="note" className="mt-1 text-sm text-text-secondary">{localRegions.status === 'unavailable' || !regionBounds
         ? 'Text read locally; recognized line positions are unavailable for this snapshot.'

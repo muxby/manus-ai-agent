@@ -6,6 +6,8 @@ import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies, repeated
 import { validateWorkflowSplitOutput, type WorkflowSplitPort, type WorkflowSplitParts } from '../../lib/workflowSplit';
 import type { ToolResult } from '../../tools/types';
 import { readSubworkflow, MAX_SUBWORKFLOW_OPERATIONS } from './workflowSubworkflow';
+import { compileParallelPair, hasParallelPair, previewParallelPair, validParallelInput, PARALLEL_INPUT_PROBLEM } from './workflowParallelPair';
+import { executeParallelTextPair, type ParallelRunOwner } from './parallelTextPairRunner';
 
 export { MAX_WORKFLOW_INPUT };
 export const MAX_WORKFLOW_STEPS = MAX_SUBWORKFLOW_OPERATIONS;
@@ -253,6 +255,10 @@ function compileTextWorkflow(graph:WorkflowGraph):Plan {
 /** Exact bounded list from the same compiler used by Run. Each actual
  * repeat append and both conditional alternatives are visible beforehand. */
 export function previewTextWorkflow(graph:WorkflowGraph):readonly string[] {
+  if(hasParallelPair(graph)){
+    const parallel=compileParallelPair(graph);
+    return 'pair' in parallel?previewParallelPair(parallel.pair):[];
+  }
   const plan=compileTextWorkflow(graph);if(!('root' in plan))return [];
   return plan.steps.flatMap(step=>{
     const prefix=step.when==='match'?'Match only · ':step.when==='otherwise'?'Otherwise only · ':'';
@@ -262,7 +268,7 @@ export function previewTextWorkflow(graph:WorkflowGraph):readonly string[] {
 }
 
 export function validateTextWorkflow(graph: WorkflowGraph): string | null {
-  return compileTextWorkflow(graph).problem ?? null;
+  return (hasParallelPair(graph)?compileParallelPair(graph):compileTextWorkflow(graph)).problem ?? null;
 }
 
 type Value = { status: 'done'; words: number } | { status: 'text'; output: string };
@@ -271,7 +277,7 @@ type ConditionSummary = { selected: ConditionPath; skippedSteps: number };
 type Completed = (Value | { status: 'branches'; outputs: readonly BranchOutput[] }) & { condition?: ConditionSummary };
 type Outcome =
   | Completed
-  | { status: 'failed'; message: string }
+  | { status: 'failed'; message: string; stopUnconfirmed?:true }
   | { status: 'cancelled' };
 type StepProgress = { step: number; total: number; label: string; conditional?: boolean; expanded?: boolean };
 type OperationFailure = Extract<Outcome, { status: 'failed' | 'cancelled' }>;
@@ -291,8 +297,37 @@ export function stopTextWorkflow(signal?: AbortSignal): boolean {
 
 export function startTextWorkflow(
   graph: WorkflowGraph, text: string, onStep: (progress: StepProgress) => void = () => {},
+  parallelOwner?:ParallelRunOwner,
 ) {
   const controller = new AbortController();
+  if(hasParallelPair(graph)){
+    const parallel=compileParallelPair(graph);
+    if(!('pair' in parallel)||!validParallelInput(text)||!parallelOwner){
+      return {stop:()=>controller.abort(),outcome:Promise.resolve<Outcome>({status:'failed',
+        message:parallel.problem||(!validParallelInput(text)?PARALLEL_INPUT_PROBLEM:'Open the configured pair in the manual workflow editor.')})};
+    }
+    const signal=controller.signal;
+    activeRuns.set(signal,controller);
+    const outcome=(async():Promise<Outcome>=>{
+      let release:(()=>void)|undefined;
+      let result:Outcome={status:'cancelled'};
+      try{
+        // Register exact view/lifetime retirement before asking for consent.
+        release=parallelOwner.subscribeRetirement(()=>controller.abort());
+        if(!parallelOwner.current())controller.abort();
+        result=await executeParallelTextPair(parallel.pair,text,signal,()=>parallelOwner.current(),onStep);
+      }catch{
+        controller.abort();
+      }finally{
+        try{release?.();}catch{controller.abort();result={status:'failed',message:'The parallel run could not finish cleanly.'};}
+        activeRuns.delete(signal);
+      }
+      let owned=false;
+      try{owned=parallelOwner.current();}catch{/* Fail closed. */}
+      return result.status==='text'&&(signal.aborted||!owned)?{status:'cancelled'}:result;
+    })();
+    return {stop:()=>controller.abort(),outcome};
+  }
   // Work from the bounded, compiled copy. Edits or malformed imports can't
   // insert an unexpected operation once the user has started a run.
   const plan = compileTextWorkflow(graph);

@@ -3,6 +3,7 @@ import type { Connection, Edge, EdgeChange, Node, NodeChange } from '@xyflow/rea
 import { validWorkflowLiteral } from '../../lib/workflowLiteral';
 import { validWorkflowCopies } from '../../lib/workflowRepeat';
 import { readSubworkflow, SUBWORKFLOW_FORMAT, type SubworkflowSnapshot } from './workflowSubworkflow';
+import { readParallelPair, PARALLEL_PAIR_FORMAT, hasParallelPair, type ParallelPair } from './workflowParallelPair';
 
 export const WORKFLOW_DRAFT_KEY = 'manus-workflow-draft';
 export const MAX_DRAFT_BYTES = 256 * 1024;
@@ -10,13 +11,13 @@ export const MAX_DRAFT_NODES = 64;
 export const MAX_DRAFT_EDGES = 128;
 const MAX_LABEL_LENGTH = 256;
 export const MAX_DRAFT_POSITION = 1_000_000;
-const schemaError = 'Invalid workflow diagram. Use supported version 1 or named Sub-Workflow version 2 JSON with supported node types, valid IDs, positions, and connections only.';
+const schemaError = 'Invalid workflow diagram. Use supported version 1, named Sub-Workflow version 2, or configured Parallel pair version 3 JSON with supported node types, valid IDs, positions, and connections only.';
 const sizeError = 'Workflow JSON must be at most 256 KiB.';
 const incompatibleError = 'This saved workflow uses a different diagram version. Use a compatible app version; the stored diagram is unchanged.';
 const shapeError = 'Workflow diagrams support up to 64 nodes and 128 connections, with labels of at most 256 characters.';
 const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'ReviewText', 'SplitFirstLine', 'FilterLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
-type WorkflowNodeData = { label: string; filterLiteral?: string; conditionLiteral?: string; repeatCount?: number; subworkflow?: SubworkflowSnapshot };
+type WorkflowNodeData = { label: string; filterLiteral?: string; conditionLiteral?: string; repeatCount?: number; subworkflow?: SubworkflowSnapshot; parallelPair?: ParallelPair | null };
 type WorkflowNode = Node<WorkflowNodeData, WorkflowNodeKind>;
 export type WorkflowGraph = { nodes: WorkflowNode[]; edges: Edge[] };
 
@@ -45,8 +46,15 @@ function diagram({ nodes, edges }: WorkflowGraph): WorkflowGraph {
   return {
     nodes: nodes.map(({ id, type, position, data }) => {
       const key = literalKey(type);
+      const pairField=Object.getOwnPropertyDescriptor(data,'parallelPair');
+      const pairLabel=pairField?Object.getOwnPropertyDescriptor(data,'label'):undefined;
       return { id, type, position: { x: position.x, y: position.y },
-        data: key ? { label: data.label, [key]: Object.hasOwn(data, key) ? data[key] : '' }
+        data: pairField
+          ? {label:typeof pairLabel?.value==='string'?pairLabel.value:'',parallelPair:type==='Parallel'
+            &&Reflect.ownKeys(data).every(field=>field==='label'||field==='parallelPair')
+            &&pairLabel?.enumerable&&Object.hasOwn(pairLabel,'value')&&typeof pairLabel.value==='string'
+            &&pairField.enumerable&&Object.hasOwn(pairField,'value')?readParallelPair(pairField.value):null}
+          : key ? { label: data.label, [key]: Object.hasOwn(data, key) ? data[key] : '' }
           : type === 'Loop' && Object.hasOwn(data, 'repeatCount') && data.repeatCount !== undefined
             ? { label: data.label, repeatCount: data.repeatCount }
             : type === 'SubWorkflow' && Object.hasOwn(data,'subworkflow')
@@ -63,7 +71,8 @@ function diagram({ nodes, edges }: WorkflowGraph): WorkflowGraph {
 export function serializeDraft(graph: WorkflowGraph) {
   const canonical=diagram(graph);
   const configured=canonical.nodes.some(n=>n.type==='SubWorkflow'&&Object.hasOwn(n.data,'subworkflow'));
-  return JSON.stringify(configured?{version:2,format:SUBWORKFLOW_FORMAT,...canonical}:{version:1,...canonical});
+  return JSON.stringify(hasParallelPair(canonical)?{version:3,format:PARALLEL_PAIR_FORMAT,...canonical}
+    :configured?{version:2,format:SUBWORKFLOW_FORMAT,...canonical}:{version:1,...canonical});
 }
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -89,11 +98,13 @@ export function decodeDraft(raw: string): DraftRead {
   // app version without guessing its schema. It is not a corrupt v1 draft
   // that this older app is authorized to erase or replace.
   if (record(saved) && typeof saved.version === 'number' && Number.isSafeInteger(saved.version) &&
-      saved.version >= 0 && saved.version !== 1 && !(saved.version===2&&saved.format===SUBWORKFLOW_FORMAT)) {
-    return { ok: false, message: 'Unsupported workflow diagram version. This app reads version 1 and named Sub-Workflow version 2 only.', incompatibleVersion: true };
+      saved.version >= 0 && saved.version !== 1 && !(saved.version===2&&saved.format===SUBWORKFLOW_FORMAT)
+      && !(saved.version===3&&saved.format===PARALLEL_PAIR_FORMAT)) {
+    return { ok: false, message: 'Unsupported workflow diagram version. This app reads version 1, named Sub-Workflow version 2, and configured Parallel pair version 3 only.', incompatibleVersion: true };
   }
   const subflowVersion=record(saved)&&saved.version===2&&saved.format===SUBWORKFLOW_FORMAT;
-  if (!record(saved) || !only(saved, subflowVersion?['version','format','nodes','edges']:['version', 'nodes', 'edges']) || (saved.version !== 1&&!subflowVersion) ||
+  const parallelVersion=record(saved)&&saved.version===3&&saved.format===PARALLEL_PAIR_FORMAT;
+  if (!record(saved) || !only(saved, subflowVersion||parallelVersion?['version','format','nodes','edges']:['version', 'nodes', 'edges']) || (saved.version !== 1&&!subflowVersion&&!parallelVersion) ||
       !Array.isArray(saved.nodes) || !Array.isArray(saved.edges)) return failure(schemaError);
   if (saved.nodes.length > MAX_DRAFT_NODES || saved.edges.length > MAX_DRAFT_EDGES) return failure(shapeError);
 
@@ -106,7 +117,8 @@ export function decodeDraft(raw: string): DraftRead {
         !validId(n.id) || nodeIds.has(n.id) || !isWorkflowNodeKind(n.type) ||
         !validDraftPosition(n.position) || !record(n.data) ||
         !only(n.data, literalKey(n.type) ? ['label', literalKey(n.type)!]
-          : n.type === 'Loop' ? ['label', 'repeatCount'] : n.type==='SubWorkflow'&&subflowVersion?['label','subworkflow']:['label']) ||
+          : n.type === 'Loop' ? ['label', 'repeatCount'] : n.type==='SubWorkflow'&&subflowVersion?['label','subworkflow']
+          : n.type==='Parallel'&&parallelVersion?['label','parallelPair']:['label']) ||
         typeof n.data.label !== 'string' || /[\u0000-\u001f\u007f]/.test(n.data.label)) return failure(schemaError);
     if (n.data.label.length > MAX_LABEL_LENGTH) return failure(shapeError);
     const key = literalKey(n.type);
@@ -118,11 +130,14 @@ export function decodeDraft(raw: string): DraftRead {
     const hasSubflow=n.type==='SubWorkflow'&&Object.hasOwn(n.data,'subworkflow');
     const subflow=hasSubflow?readSubworkflow(n.data.subworkflow):null;
     if(hasSubflow&&!subflow)return failure(schemaError);
+    const hasPair=n.type==='Parallel'&&Object.hasOwn(n.data,'parallelPair');
+    const pair=hasPair?readParallelPair(n.data.parallelPair):null;
+    if(hasPair&&!pair)return failure(schemaError);
     nodeIds.add(n.id);
     nodes.push({ id: n.id, type: n.type, position: { x: n.position.x, y: n.position.y },
       data: key ? { label: n.data.label, [key]: literal }
         : hasRepeat && validWorkflowCopies(repeatCount) ? { label: n.data.label, repeatCount }
-        : subflow?{label:n.data.label,subworkflow:subflow}:{ label: n.data.label } });
+        : subflow?{label:n.data.label,subworkflow:subflow}:pair?{label:n.data.label,parallelPair:pair}:{ label: n.data.label } });
   }
   for (const e of saved.edges as unknown[]) {
     if (!record(e) || !only(e, ['id', 'source', 'target', 'sourceHandle', 'targetHandle', 'animated']) ||
@@ -135,6 +150,7 @@ export function decodeDraft(raw: string): DraftRead {
       sourceHandle: e.sourceHandle ?? null, targetHandle: e.targetHandle ?? null, animated: e.animated === true });
   }
   if(subflowVersion&&!nodes.some(n=>n.type==='SubWorkflow'&&n.data.subworkflow))return failure(schemaError);
+  if(parallelVersion&&nodes.filter(n=>n.type==='Parallel'&&n.data.parallelPair).length!==1)return failure(schemaError);
   return { ok: true, graph: { nodes, edges } };
 }
 
@@ -275,6 +291,7 @@ export function prepareManualConnection(graph: WorkflowGraph, source: string, ta
   if (!from || !to) return { message: 'Choose an existing source and destination step.' };
   if (source === target) return { message: 'A step cannot connect to itself.' };
   if (from.type === 'ToolCall' || to.type === 'UserMessage') return { message: 'Choose a source with an output and a destination with an input.' };
+  if (from.type==='Parallel'&&Object.hasOwn(from.data,'parallelPair'))return {message:'The configured parallel text pair is a terminal step.'};
   if (from.type === 'Condition') {
     if (sourcePort !== 'match' && sourcePort !== 'otherwise') return { message: 'Choose the Match or Otherwise condition output.' };
     if (graph.edges.some(edge => edge.source === source && edge.sourceHandle === sourcePort)) {
@@ -347,6 +364,7 @@ type Edit =
   | { type: 'filter-literal'; nodeId: string; literal: string }
   | { type: 'condition-literal'; nodeId: string; literal: string }
   | { type: 'repeat-count'; nodeId: string; count: number | undefined }
+  | { type: 'parallel-pair'; nodeId:string; pair:ParallelPair|undefined }
   | DeleteEdit
   | { type: 'undo' }
   | { type: 'redo' };
@@ -375,6 +393,16 @@ export function workflowReducer(state: WorkflowHistory, action: Edit): WorkflowH
     case 'add': return edit(state, { ...present, nodes: [...present.nodes, action.node] });
     case 'replace': return edit(state, diagram(action.graph));
     case 'reset': return createHistory(action.graph);
+    case 'parallel-pair': {
+      const configured=action.pair===undefined?undefined:readParallelPair(action.pair);
+      if(action.pair!==undefined&&!configured)return state;
+      if(present.nodes.filter(node=>node.id===action.nodeId&&node.type==='Parallel').length!==1)return state;
+      return edit(state,{...present,nodes:present.nodes.map(node=>{
+        if(node.id!==action.nodeId||node.type!=='Parallel')return node;
+        const {parallelPair:_previous,...rest}=node.data;
+        return {...node,data:configured?{...rest,parallelPair:configured}:rest};
+      })});
+    }
     case 'repeat-count': {
       if (action.count !== undefined && !validWorkflowCopies(action.count)) return state;
       if (!present.nodes.some(node => node.id === action.nodeId && node.type === 'Loop')) return state;

@@ -21,6 +21,20 @@ interface PermissionPromptOverlayProps {
   stopLabel?: (signal?: AbortSignal) => string;
 }
 
+function ParallelTextPreview({content,phase,requestId}:{content:string;phase:'first'|'second'|'join';requestId:string}) {
+  const join=phase==='join';
+  return <div className="mb-5 min-w-0 rounded-lg border border-border-subtle bg-bg-primary p-3">
+    <p className="text-xs text-text-tertiary">{join?'Exact First and Second local results':'Exact local input for the '+(phase==='first'?'First':'Second')+' branch'}</p>
+    <p id="permission-parallel-format" className="mt-1 text-xs text-text-tertiary">
+      {join?'Read-only JSON object shows the two exact strings in order, including escaped invisible characters.':'Read-only JSON string notation preserves exact line breaks, whitespace and escaped invisible characters.'}
+    </p>
+    <textarea key={requestId} aria-label={join?'Exact parallel join inputs':'Exact parallel branch input'} aria-describedby="permission-parallel-format"
+      readOnly tabIndex={0} rows={5} value={content} spellCheck={false} autoComplete="off" dir="ltr"
+      className="my-2 block w-full max-h-40 resize-none overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-transparent p-1 font-mono text-left text-xs text-text-primary focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent-purple" />
+    <p className="text-xs text-text-tertiary">{join?'Allow once joins First, one LF, then Second. Deny or Stop returns no final text.':'Allow once approves this branch only. Neither local worker starts until both branch approvals are given.'} No text is sent to a model.</p>
+  </div>;
+}
+
 function FileTextPreview({content,requestId}:{content:string;requestId:string}) {
   const preview=filePermissionPreview(content);
   return <>
@@ -164,7 +178,8 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
         </div>}
         {currentRequest.req.preview?.kind === 'workflow-review' && <WorkflowReviewTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />}
         {currentRequest.req.preview?.kind === 'workflow-split' && <WorkflowSplitTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />}
-        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && currentRequest.req.preview.kind !== 'workflow-split' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
+        {currentRequest.req.preview?.kind === 'workflow-parallel' && <ParallelTextPreview content={currentRequest.req.preview.content} phase={currentRequest.req.preview.phase} requestId={currentRequest.id} />}
+        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && currentRequest.req.preview.kind !== 'workflow-split' && currentRequest.req.preview.kind !== 'workflow-parallel' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact destination</p>
            <p className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
            <FileTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />
