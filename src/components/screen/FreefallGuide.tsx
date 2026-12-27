@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
+import {FreefallGuideAssist} from './FreefallGuideAssist';
 import { center, guideArrow, GUIDE_LIMIT, GUIDE_TEXT_LIMIT, parseGuide, type GuideStep, type Pixel } from './freefallGuideGeometry';
 import { localRegionOverlayBounds, type LocalRegionOverlayBounds } from './windowOcrRegions';
 
@@ -8,6 +9,7 @@ const btn = 'rounded border border-border-subtle px-2 py-1 hover:text-text-prima
 
 export function FreefallGuide({canvas, host, picked, current}: Props) {
   const [expanded, setExpanded] = useState(false);
+  const [assistantOpen,setAssistantOpen]=useState(false);
   const [text, setText] = useState('');
   const [steps, setSteps] = useState<GuideStep[]>([]);
   const [at, setAt] = useState(0);
@@ -52,10 +54,17 @@ export function FreefallGuide({canvas, host, picked, current}: Props) {
   const arrow = point && at > 0 ? guideArrow(center(steps[at-1]), point) : null;
   return <section data-freefall-guide="" className="mt-2 text-sm text-text-secondary" aria-label="Freefall window guide">
     <button type="button" className={btn} aria-expanded={expanded} onClick={e => {
-      if (!canAct(e)) return; clear(); setExpanded(!expanded);
+      if (!canAct(e)) return; clear(); setAssistantOpen(false); setExpanded(!expanded);
     }}>{expanded ? 'Close Freefall guide' : 'Open Freefall guide'}</button>
     {expanded && <>
-      <p>Rehearse up to {GUIDE_LIMIT} moves or clicks on this still. Nothing is sent, clicked, or typed in the actual window.</p>
+      <p>Rehearse up to {GUIDE_LIMIT} moves or clicks on this still. Manual rehearsal sends nothing. It never clicks or types in the actual window. Optional AI uses a separate text-only review.</p>
+      {!assistantOpen&&<button type="button" className={btn} disabled={Boolean(text)||Boolean(steps.length)}
+        onClick={e=>{if(canAct(e)&&!text&&!steps.length)setAssistantOpen(true);}}>Open local AI guide suggestion</button>}
+      {assistantOpen?<FreefallGuideAssist canvas={canvas} picked={picked} current={current}
+        onClose={()=>setAssistantOpen(false)} onUse={draft=>{
+          if(!current()||!parseGuide(draft,canvas.width,canvas.height))return;
+          resetReview();setText(draft);setAssistantOpen(false);
+        }} /> : <>
       <label>Guide steps
         <textarea className="block w-full rounded border border-border-subtle bg-bg-secondary p-2" rows={3}
           maxLength={GUIDE_TEXT_LIMIT} spellCheck={false} value={text} placeholder={'move 10 10\nclick 30 20'}
@@ -75,6 +84,7 @@ export function FreefallGuide({canvas, host, picked, current}: Props) {
         {text && <button type="button" className={btn} onClick={e => { if (canAct(e)) clear(); }}>Clear guide</button>}
       </div>
       {problem && <p role="note">{problem}</p>}
+      </>}
       {step && <><p aria-live="polite">Step {at + 1} of {steps.length}: {step.verb} at {step.x}, {step.y} (preview only).</p>
         <div className="flex gap-2">
           <button type="button" className={btn} disabled={at === 0} onClick={e => { if (canAct(e)) setAt(Math.max(0,at-1)); }}>Previous guide step</button>
