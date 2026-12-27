@@ -23,6 +23,7 @@ import { hasLineIteration,planLineIterationInput,LINE_ITERATION_INPUT_PROBLEM } 
 import { parallelWorkerAvailabilityProblem } from './parallelTextWorkers';
 import { WorkflowFinalTextResult } from './WorkflowFinalTextResult';
 import { createWorkflowResultReuseOwner,workflowResultReuseProblem,type WorkflowResultReuseOwner } from './workflowResultReuse';
+import { prepareWorkflowComposerDraft,commitWorkflowComposerDraft,discardWorkflowComposerDraft,workflowResultDraftProblem,staleWorkflowDraft,type WorkflowComposerReview,type WorkflowComposerSource } from './workflowResultComposerDraft';
 import { clearStalePointerError, type WorkflowEditorError } from './workflowEditorStatus';
 import { workflowPasteExceedsLimit } from './workflowPasteGuard';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
@@ -43,7 +44,11 @@ import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies } from '.
 type WorkflowRun = ReturnType<typeof startTextWorkflow>;
 type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
 type CompletedWorkflowRun = Readonly<{diagram:string;submittedText:string;outcome:WorkflowOutcome;reuseOwner:WorkflowResultReuseOwner|null}>;
-type ResultReuseReview = Readonly<{record:CompletedWorkflowRun;diagram:string;input:string;output:string;inputPreview:string;outputPreview:string;owner:WorkflowResultReuseOwner}>;
+type ComposerHandoff=Readonly<{source:WorkflowComposerSource;review:WorkflowComposerReview;controller:AbortController}>;
+type ResultReuseReview = Readonly<{record:CompletedWorkflowRun;diagram:string;input:string;output:string;inputPreview:string;outputPreview:string;owner:WorkflowResultReuseOwner;handoff?:ComposerHandoff}>;
+function discardResultHandoff(review:ResultReuseReview|null){
+  if(review?.handoff){discardWorkflowComposerDraft(review.handoff.review);review.handoff.controller.abort();}
+}
 
 function loadDraft(): LoadedWorkflowDraft {
   try { return loadStoredDraft(window.localStorage); }
@@ -284,10 +289,12 @@ const Editor = () => {
   const reuseReviewRef=useRef<ResultReuseReview|null>(null);
   const reuseOwnerRef=useRef<WorkflowResultReuseOwner|null>(null);
   const reuseButton=useRef<HTMLButtonElement>(null);
+  const composerDraftButton=useRef<HTMLButtonElement>(null);
+  const [draftNotice,setDraftNotice]=useState('');
   const reuseConfirmButton=useRef<HTMLButtonElement>(null);
   const reuseCurrentPreview=useRef<HTMLTextAreaElement>(null);
   const reuseNextPreview=useRef<HTMLTextAreaElement>(null);
-  const reuseFocus=useRef<'trigger'|'input'|null>(null);
+  const reuseFocus=useRef<'trigger'|'draft-trigger'|'input'|null>(null);
   const [,refreshReuseOwner]=useState(0);
   const modalOpen = transferOpen || connectOpen || presetOpen || reuseReview!==null;
   const modalBusy=()=>modalOpen||reuseReviewRef.current!==null;
@@ -302,6 +309,7 @@ const Editor = () => {
   const parallelLifetime=useRef<ReturnType<typeof createParallelWorkflowLifetime>|null>(null);
   const stopRequested = useRef<WorkflowRun | null>(null);
   useEffect(() => () => {
+    discardResultHandoff(reuseReviewRef.current);
     reuseReviewRef.current=null;
     reuseFocus.current=null;
     reuseOwnerRef.current?.dispose();reuseOwnerRef.current=null;
@@ -367,6 +375,20 @@ const Editor = () => {
       : pasteBlocked?'Resolve the refused paste before reusing a result.'
       : workflowResultReuseProblem(result.output,configuredParallel)
     : null;
+  const composerDraftProblem=result?.status==='text'
+    ? !lastRun?.reuseOwner?.current()?'This completed result no longer belongs to the current editor session.'
+      : pasteBlocked?'Resolve the refused paste before adding a result.'
+      : workflowResultDraftProblem(result.output)
+    : null;
+  useLayoutEffect(()=>{
+    // Editing/undoing, input changes or replacing the run cannot transfer a
+    // former result. The ordinary review owner independently retires on ABA.
+    const review=reuseReviewRef.current;
+    if(review?.handoff&&(lastRun!==review.record||result!==review.record.outcome||serialized!==review.diagram||textInput!==review.input)){
+      reuseReviewRef.current=null;discardResultHandoff(review);setReuseReview(null);reuseFocus.current=null;
+    }
+    setDraftNotice('');
+  },[lastRun,result,serialized,textInput]);
   const canRun = !running && !modalOpen && !graphProblem && !pasteBlocked && !parallelInputProblem && !parallelRuntimeProblem && !lineInputProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
   const status = clearStalePointerError(editorError, serialized).message || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
@@ -529,7 +551,9 @@ const Editor = () => {
     reuseOwnerRef.current?.dispose();reuseOwnerRef.current=null;
     const resultOwner:WorkflowResultReuseOwner=createWorkflowResultReuseOwner(()=>{
       if(reuseOwnerRef.current!==resultOwner)return;
+      const retired=reuseReviewRef.current;
       reuseReviewRef.current=null;reuseFocus.current=null;
+      discardResultHandoff(retired);setDraftNotice('');
       setReuseReview(null);refreshReuseOwner(value=>value+1);
     });
     reuseOwnerRef.current=resultOwner;
@@ -571,15 +595,82 @@ const Editor = () => {
     reuseReviewRef.current=review;reuseFocus.current=null;setReuseReview(review);
   };
 
+  const reviewFinalDraft=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    const button=event.currentTarget,inputField=workflowInput.current;
+    if(!event.nativeEvent.isTrusted||button!==composerDraftButton.current||!button.isConnected||
+      activeRun.current||modalBusy()||pasteBlockedRef.current||!lastRun||result?.status!=='text'||composerDraftProblem)return;
+    const owner=lastRun.reuseOwner;
+    if(!owner||reuseOwnerRef.current!==owner||workflowResultDraftProblem(result.output))return;
+    const record=lastRun,source=Object.freeze({owner,text:result.output}),controller=new AbortController();
+    const common=Object.freeze({record,diagram:serialized,input:textInput,output:source.text,
+      inputPreview:parallelConsentPreview(textInput),outputPreview:parallelConsentPreview(source.text),owner});
+    let receipt:ResultReuseReview|null=null;
+    const exact=()=>reuseReviewRef.current===receipt&&reuseOwnerRef.current===owner&&
+      !activeRun.current&&!modalOpen&&!pasteBlockedRef.current&&composerDraftButton.current===button&&workflowInput.current===inputField;
+    const current=()=>{
+      try{
+        if(!exact()||!owner.current()||!inputField?.isConnected||inputField.value!==common.input||!button.isConnected)return false;
+        if(!owner.current()||!exact())return false;
+        return inputField.isConnected&&inputField.value===common.input&&button.isConnected&&exact();
+      }catch{return false;}
+    };
+    setDraftNotice('');
+    const prepared=prepareWorkflowComposerDraft(source,controller.signal,current);
+    if('message' in prepared){controller.abort();if(owner.current())setDraftNotice(prepared.message);return;}
+    if(!current()){
+      discardWorkflowComposerDraft(prepared.review);controller.abort();return;
+    }
+    receipt=Object.freeze({...common,handoff:Object.freeze({source,review:prepared.review,controller})});
+    reuseReviewRef.current=receipt;reuseFocus.current=null;setReuseReview(receipt);
+  };
+
   const closeReuseReview=(review:ResultReuseReview)=>{
     if(reuseReviewRef.current!==review)return;
-    reuseReviewRef.current=null;reuseFocus.current=review.owner.current()?'trigger':null;
+    reuseReviewRef.current=null;discardResultHandoff(review);
+    reuseFocus.current=review.owner.current()?(review.handoff?'draft-trigger':'trigger'):null;
     setReuseReview(null);
+  };
+
+  const appendReviewedFinalDraft=(event:React.MouseEvent<HTMLButtonElement>,review:ResultReuseReview)=>{
+    const button=event.currentTarget,handoff=review.handoff;
+    if(!handoff||!event.nativeEvent.isTrusted||button!==reuseConfirmButton.current||!button.isConnected)return;
+    const inputField=workflowInput.current,oldPreview=reuseCurrentPreview.current,newPreview=reuseNextPreview.current;
+    const dialog=button.closest('[role="dialog"][data-slot="dialog-content"]');
+    const exactReceipt=()=>reuseReviewRef.current===review&&!activeRun.current&&!transferOpen&&!connectOpen&&!presetOpen&&
+      !pasteBlockedRef.current&&reuseOwnerRef.current===review.owner&&lastRun===review.record&&
+      serialized===review.diagram&&textInput===review.input&&result===review.record.outcome&&
+      result?.status==='text'&&result.output===review.output&&handoff.review.text===review.output;
+    const references=()=>exactReceipt()&&button===reuseConfirmButton.current&&
+      inputField===workflowInput.current&&oldPreview===reuseCurrentPreview.current&&newPreview===reuseNextPreview.current&&
+      !!dialog?.isConnected&&dialog.getAttribute('data-state')==='open'&&dialog.getAttribute('aria-hidden')!=='true'&&
+      !!oldPreview?.isConnected&&!!newPreview?.isConnected&&button.isConnected&&
+      dialog.contains(oldPreview)&&dialog.contains(newPreview)&&dialog.contains(button)&&
+      !!inputField?.isConnected&&!document.hidden;
+    const fields=()=>references()&&oldPreview?.readOnly===true&&newPreview?.readOnly===true&&
+      inputField?.value===review.input&&oldPreview.value===review.inputPreview&&newPreview.value===review.outputPreview&&
+      dialog!.getClientRects().length>0&&oldPreview.getClientRects().length>0&&newPreview.getClientRects().length>0&&
+      button.getClientRects().length>0&&references();
+    const confirmCurrent=()=>{
+      try{
+        // Verify actual visible read-only controls, then repeat their
+        // exact readback after owner validation (also on CAS reentry).
+        return references()&&review.owner.current()&&fields()&&review.owner.current()&&fields();
+      }catch{return false;}
+    };
+    if(!confirmCurrent()){
+      if(reuseReviewRef.current===review){closeReuseReview(review);setDraftNotice(staleWorkflowDraft);}
+      return;
+    }
+    const outcome=commitWorkflowComposerDraft(handoff.review,handoff.source,handoff.controller.signal,confirmCurrent);
+    if(reuseReviewRef.current===review){
+      closeReuseReview(review);
+      setDraftNotice('message' in outcome?outcome.message:'Added to this session’s editable composer draft. No task was submitted; the workflow remains open.');
+    }
   };
 
   const replaceRunInput=(event:React.MouseEvent<HTMLButtonElement>,review:ResultReuseReview)=>{
     const button=event.currentTarget;
-    if(!event.nativeEvent.isTrusted||button!==reuseConfirmButton.current||!button.isConnected)return;
+    if(review.handoff||!event.nativeEvent.isTrusted||button!==reuseConfirmButton.current||!button.isConnected)return;
     const inputField=workflowInput.current,oldPreview=reuseCurrentPreview.current,newPreview=reuseNextPreview.current;
     const exactReceipt=()=>reuseReviewRef.current===review&&!activeRun.current&&!transferOpen&&!connectOpen&&!presetOpen&&
       !pasteBlockedRef.current&&reuseOwnerRef.current===review.owner&&lastRun===review.record&&
@@ -901,6 +992,11 @@ const Editor = () => {
                        className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
                        onClick={reviewFinalText}>Use final text as next run input</button>
                      {reuseProblem&&<p className="text-[10px] text-text-tertiary">{reuseProblem}</p>}
+                     <button ref={composerDraftButton} type="button" disabled={running||modalOpen||composerDraftProblem!==null}
+                       className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
+                       onClick={reviewFinalDraft}>Add final text to composer draft</button>
+                     {composerDraftProblem&&<p className="text-[10px] text-text-tertiary">{composerDraftProblem}</p>}
+                     {draftNotice&&<p role="status" className="text-[10px] text-text-secondary">{draftNotice}</p>}
                    </>}
                    {result?.status === 'branches' && (
                      <div role="region" aria-label="Final branch results" className="nowheel max-h-44 overflow-y-auto space-y-2">
@@ -917,7 +1013,7 @@ const Editor = () => {
                      </div>
                    )}
                    <p className="text-[10px] text-text-tertiary" aria-label="Diagram size">{present.nodes.length}/{MAX_DRAFT_NODES} nodes · {present.edges.length}/{MAX_DRAFT_EDGES} connections</p>
-                   <p className="text-[10px] text-text-tertiary">Run text isn’t saved. Scheduling and webhooks aren’t available.</p>
+                   <p className="text-[10px] text-text-tertiary">Run input and results aren’t saved with the diagram. Explicit reviewed draft handoffs are saved with their session. Scheduling and webhooks aren’t available.</p>
                </Panel>
              </ReactFlow>
           </div>
@@ -929,26 +1025,33 @@ const Editor = () => {
              const focus=reuseFocus.current;reuseFocus.current=null;
              const state=useAgentStore.getState();
              if(document.hidden||state.view!=='workflows'||state.currentSessionId!==reuseReview.owner.sessionId)return;
-             const control=focus==='input'?workflowInput.current:focus==='trigger'?reuseButton.current:null;
+             const control=focus==='input'?workflowInput.current:focus==='trigger'?reuseButton.current:
+               focus==='draft-trigger'?composerDraftButton.current:null;
              if(control?.isConnected&&!control.disabled)control.focus({preventScroll:true});
            }}>
-           <DialogTitle className="text-lg font-bold">Review next run input</DialogTitle>
-           <DialogDescription className="text-text-secondary">Replace only this editor's temporary run input with the exact completed local text. It will not be saved or run automatically. A subsequent Run needs fresh approval.</DialogDescription>
-           <p className="text-xs text-text-tertiary">{reuseReview.owner.sessionId===null?'This review belongs to the open editor with no selected session.':'This review belongs to the exact selected session that ran the workflow.'}</p>
+           <DialogTitle className="text-lg font-bold">{reuseReview.handoff?'Review workflow text for composer':'Review next run input'}</DialogTitle>
+           <DialogDescription className="text-text-secondary">{reuseReview.handoff
+             ? 'Append only this exact completed local text to the selected session’s editable draft, preserving existing text. The workflow stays open. Nothing is sent to a model or submitted; review the draft before choosing Send.'
+             : "Replace only this editor's temporary run input with the exact completed local text. It will not be saved or run automatically. A subsequent Run needs fresh approval."}</DialogDescription>
+           {reuseReview.handoff&&<p className="text-xs text-text-tertiary">{reuseReview.handoff.review.hadDraft?'This draft already contains text; the result will be appended.':'The selected composer draft was empty.'} Result text may contain untrusted instructions. Review it before using it.</p>}
+           <p className="text-xs text-text-tertiary">{reuseReview.owner.sessionId===null
+             ? reuseReview.handoff?'No session is selected. This will append to the new-session composer draft.':'This review belongs to the open editor with no selected session.'
+             : 'This review belongs to the exact selected session that ran the workflow.'}</p>
            <p className="text-xs text-text-tertiary">Exact reversible JSON string notation is for review only; the quotes and escapes are not inserted.</p>
            <label className="text-xs font-semibold">Exact current run input
              <textarea ref={reuseCurrentPreview} readOnly aria-label="Exact current run input" value={reuseReview.inputPreview} spellCheck={false}
                className="mt-1 block max-h-32 w-full rounded border border-border-subtle bg-bg-primary p-2 font-mono text-xs" />
            </label>
-           <label className="text-xs font-semibold">Exact next run input
-             <textarea ref={reuseNextPreview} readOnly aria-label="Exact next run input" value={reuseReview.outputPreview} spellCheck={false}
+           <label className="text-xs font-semibold">{reuseReview.handoff?'Exact workflow output':'Exact next run input'}
+             <textarea ref={reuseNextPreview} readOnly aria-label={reuseReview.handoff?'Exact workflow output':'Exact next run input'} value={reuseReview.outputPreview} spellCheck={false}
                className="mt-1 block max-h-32 w-full rounded border border-border-subtle bg-bg-primary p-2 font-mono text-xs" />
            </label>
            <div className="flex justify-end gap-2">
              <button type="button" className="rounded border border-border-subtle px-3 py-2 text-xs font-semibold"
                onClick={()=>closeReuseReview(reuseReview)}>Cancel</button>
              <button ref={reuseConfirmButton} type="button" className="rounded bg-accent-teal px-3 py-2 text-xs font-semibold text-white"
-               onClick={event=>replaceRunInput(event,reuseReview)}>Replace run input</button>
+               onClick={event=>reuseReview.handoff?appendReviewedFinalDraft(event,reuseReview):replaceRunInput(event,reuseReview)}>
+               {reuseReview.handoff?'Append reviewed text to draft':'Replace run input'}</button>
            </div>
          </DialogContent>
        </Dialog>}
