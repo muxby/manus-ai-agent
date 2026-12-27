@@ -1093,3 +1093,40 @@ test('discard during held local PNG encoding suppresses stale consent without an
   expect(network.posts).toEqual([]);
   expect(network.unexpected).toEqual([]);
 });
+
+
+// A generated still is shown at actual fractional CSS positions, without
+// border/padding or a transform. Exercise native Chromium click delivery,
+// not an injected coordinate or a mocked MouseEvent. External traffic stays
+// blocked by the existing strict synthetic fixture and is never permitted.
+test('canvas-local coordinates survive fractional viewport origin and CSS resizing', async ({page})=>{
+  const {preview,network}=await openVision(page,{surface:'window'});
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  const frame=preview.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await expect(frame).toBeVisible();
+  async function fractionalLayout(width:number,height:number){
+    const facts=await frame.evaluate((element,{width,height})=>{
+      const canvas=element as HTMLCanvasElement;
+      Object.assign(canvas.style,{width:width+'px',height:height+'px',position:'relative',left:'0px',top:'0px'});
+      const base=canvas.getBoundingClientRect();
+      canvas.style.left=(0.375-(base.left-Math.floor(base.left)))+'px';
+      canvas.style.top=(0.375-(base.top-Math.floor(base.top)))+'px';
+      const rect=canvas.getBoundingClientRect(), style=getComputedStyle(canvas);
+      const noEdge=['borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth',
+        'paddingTop','paddingRight','paddingBottom','paddingLeft'].every(key=>Number.parseFloat((style as any)[key])===0);
+      return {width:rect.width,height:rect.height,fractional:[rect.left,rect.top].every(value=>
+        Math.abs(value-Math.round(value))>0.1),noEdge,transform:style.transform};
+    },{width,height});
+    expect(facts).toEqual({width,height,fractional:true,noEdge:true,transform:'none'});
+  }
+  await fractionalLayout(320,180);
+  await frame.click({position:{x:40,y:45}});
+  await expect(preview.getByText('Frame position: 40, 45 · not a desktop click')).toBeVisible();
+  await fractionalLayout(160,90);
+  await frame.click({position:{x:20,y:22}});
+  await expect(preview.getByText('Frame position: 40, 44 · not a desktop click')).toBeVisible();
+  expect(await pickerCounts(page)).toEqual([1,1]);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
+});

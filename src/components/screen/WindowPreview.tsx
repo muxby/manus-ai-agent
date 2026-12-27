@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AppWindow } from 'lucide-react';
 import { FreeApiVisionPanel } from './FreeApiVisionPanel';
-import { browserWindowPreviewOffer, framePoint, PreviewError, takeWindowPreview } from './captureWindowFrame';
+import { browserWindowPreviewOffer, framePointFromCanvasOffset, PreviewError, takeWindowPreview } from './captureWindowFrame';
 import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
 import { cancelWindowTextExtraction, discardWindowSnapshot, finishWindowTextExtraction, isCurrentWindowWork } from './discardWindowSnapshot';
 import type { WindowOcrText } from './windowOcrText';
@@ -269,7 +269,13 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         }}>{retryingNativeStatus ? 'Checking capture status…' : 'Check capture status again'}</button>}
       <div className="w-fit max-w-full" ref={host} onClick={event => {
         const f = frame.current;
-        if (f && event.target === f.canvas) setPoint(framePoint(event.clientX, event.clientY, f.canvas.getBoundingClientRect(), f.width, f.height));
+        // The captured canvas has no border, padding or transform. An exact
+        // canvas-target native offset is already in the local rendered image;
+        // it avoids subtracting a fractional viewport position from clientX/Y.
+        if (!f || event.target !== f.canvas || event.nativeEvent.target !== f.canvas ||
+            !opened || previewActive.current !== opened || !dialog.current?.open || !host.current?.contains(f.canvas)) return;
+        setPoint(framePointFromCanvasOffset(event.nativeEvent.offsetX, event.nativeEvent.offsetY,
+          f.canvas.getBoundingClientRect(), f.width, f.height));
       }}></div>
       {snapshotDetails && <p className="mt-2 text-sm text-text-secondary">{snapshotDetails}</p>}
       {frame.current && <div className="mt-3 flex flex-wrap gap-2">

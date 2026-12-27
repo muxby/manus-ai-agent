@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { browserWindowPreviewOffer, framePoint, isWindowOnly, previewSize } from '../../src/components/screen/captureWindowFrame';
+import { browserWindowPreviewOffer, framePoint, framePointFromCanvasOffset, isWindowOnly, previewSize } from '../../src/components/screen/captureWindowFrame';
 
 function fakeStream(surface?: string, count = 1, live = true, video = true): MediaStream {
   const track = { readyState: live ? 'live' : 'ended', getSettings: () => ({ displaySurface: surface }) };
@@ -65,5 +65,25 @@ describe('local read-only preview', () => {
     expect(framePoint(120, 100, r, 400, 200)).toEqual({ x: 200, y: 100 });
     expect(framePoint(219.9, 149.9, r, 400, 200)).toEqual({ x: 399, y: 199 });
     for (const [x, y] of [[19.9, 50], [220, 70], [20, 150], [NaN, 60]]) expect(framePoint(x, y, r, 400, 200)).toBe(null);
+  });
+
+  it('uses exact canvas-local CSS offsets independently of fractional viewport origin, keeping frame bounds and scaling', () => {
+    const fractional = { left: 103.375, top: 52.625, width: 320, height: 180 };
+    // A quantized viewport click *may* lose a pixel against a fractional
+    // origin. Native target-local offsets do not need that subtraction.
+    expect(framePoint(143, 97, fractional, 320, 180)).toEqual({ x: 39, y: 44 });
+    expect(framePointFromCanvasOffset(40, 45, fractional, 320, 180)).toEqual({ x: 40, y: 45 });
+    const shifted = { ...fractional, left: 14.625, top: 601.125 };
+    expect(framePointFromCanvasOffset(40, 45, shifted, 320, 180)).toEqual({ x: 40, y: 45 });
+
+    const reduced = { ...fractional, width: 160.5, height: 90.25 };
+    expect(framePointFromCanvasOffset(80.25, 45.125, reduced, 1440, 900)).toEqual({ x: 720, y: 450 });
+    expect(framePointFromCanvasOffset(160.499, 90.249, reduced, 1440, 900)).toEqual({ x: 1439, y: 899 });
+    expect(framePointFromCanvasOffset(0, 0, reduced, 1440, 900)).toEqual({ x: 0, y: 0 });
+    for (const [x,y] of [[-0.01,0],[0,-0.01],[160.5,0],[0,90.25],[NaN,0],[0,Infinity]]) {
+      expect(framePointFromCanvasOffset(x,y,reduced,1440,900)).toBeNull();
+    }
+    expect(framePointFromCanvasOffset(0,0,{width:0,height:90},1440,900)).toBeNull();
+    expect(framePointFromCanvasOffset(0,0,{width:160,height:90},0,900)).toBeNull();
   });
 });
