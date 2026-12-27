@@ -22,9 +22,10 @@ function savedPrimary(){
 type Owned=Readonly<{review:FreefallSuggestionReview; width:number;height:number;targets:readonly GuideTarget[];objective:string}>;
 type Attempt=Readonly<{owner:Owned; controller:AbortController}>;
 type Proposed=Readonly<{owner:Owned;result:FreefallSuggestionResult}>;
-type Props={canvas:HTMLCanvasElement;picked:Pixel|null;current:()=>boolean;onUse:(draft:string)=>void;onClose:()=>void};
+type Props={canvas:HTMLCanvasElement;picked:Pixel|null;current:()=>boolean;onUse:(draft:string)=>void;onClose:()=>void;
+  retireRef?:{current:(()=>void)|null}};
 
-export function FreefallGuideAssist({canvas,picked,current,onUse,onClose}:Props){
+export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireRef}:Props){
   const [label,setLabel]=useState('');
   const [objective,setObjective]=useState('');
   const [targets,setTargets]=useState<readonly GuideTarget[]>([]);
@@ -45,9 +46,14 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose}:Props)
     if(update){setOwner(undefined);setAttempt(undefined);setProposed(undefined);setNotice(message);}
   }
   function owns(exact:Owned){
-    if(ownerRef.current!==exact||!current()||document.hidden||canvas.width!==exact.width||canvas.height!==exact.height||
-      targetsRef.current!==exact.targets||objectiveRef.current!==exact.objective)return false;
-    try{return sameMcpSuggestionPrimary(savedPrimary(),exact.review.primary);}catch{return false;}
+    const live=()=>current()&&!document.hidden&&canvas.width===exact.width&&canvas.height===exact.height&&
+      targetsRef.current===exact.targets&&objectiveRef.current===exact.objective&&ownerRef.current===exact;
+    try{
+      if(!live()||!sameMcpSuggestionPrimary(savedPrimary(),exact.review.primary))return false;
+      // Saved settings access can synchronously revoke this selection. Check
+      // the same owner and exact request again after reading that state.
+      return live();
+    }catch{return false;}
   }
   useLayoutEffect(()=>{
     const invalidated=()=>{if(ownerRef.current||pending.current||resultRef.current)retire(true,'The guide review was cleared. Prepare a new review.');};
@@ -60,11 +66,14 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose}:Props)
     });
     const storage=(e:StorageEvent)=>{if(e.key===settingsKey||e.key===null)invalidated();};
     const hidden=()=>{if(document.hidden)invalidated();};
+    const stop=()=>retire(false);
+    if(retireRef)retireRef.current=stop;
     window.addEventListener('storage',storage);window.addEventListener('pagehide',invalidated);
     document.addEventListener('visibilitychange',hidden);
     return()=>{session();drafts();settings();window.removeEventListener('storage',storage);
-      window.removeEventListener('pagehide',invalidated);document.removeEventListener('visibilitychange',hidden);retire(false);};
-  },[canvas,current]);
+      window.removeEventListener('pagehide',invalidated);document.removeEventListener('visibilitychange',hidden);
+      if(retireRef?.current===stop)retireRef.current=null;retire(false);};
+  },[canvas,current,retireRef]);
   const editTargets=(value:readonly GuideTarget[])=>{retire();targetsRef.current=value;setTargets(value);};
   function add(e:MouseEvent<HTMLButtonElement>){
     if(!canAct(e)||pending.current||!picked||!validGuideLabel(label))return;
@@ -76,14 +85,17 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose}:Props)
     if(!canAct(e)||pending.current)return;
     retire();
     try{
+      const width=canvas.width,height=canvas.height,targets=targetsRef.current,objective=objectiveRef.current;
+      const sourceCurrent=()=>current()&&canvas.width===width&&canvas.height===height&&
+        targetsRef.current===targets&&objectiveRef.current===objective;
       const primary=savedPrimary();
+      if(!sourceCurrent())return;
       const settings=useSettingsStore.getState();
-      const review=prepareFreefallSuggestionReview(targetsRef.current,canvas.width,canvas.height,
-        settings.modelConfig,settings.providerAccessPoints,objectiveRef.current);
-      if(!sameMcpSuggestionPrimary(primary,review.primary)||!current()){
+      const review=prepareFreefallSuggestionReview(targets,width,height,settings.modelConfig,settings.providerAccessPoints,objective);
+      if(!sameMcpSuggestionPrimary(primary,review.primary)||!sourceCurrent()){
         discardFreefallSuggestion(review);return;
       }
-      const exact=Object.freeze({review,width:canvas.width,height:canvas.height,targets:targetsRef.current,objective:objectiveRef.current});
+      const exact=Object.freeze({review,width,height,targets,objective});
       ownerRef.current=exact;setOwner(exact);
     }catch{setNotice('Choose named points and a short objective; select an installed primary Ollama model with a saved loopback endpoint in Settings. No model was contacted.');}
   }

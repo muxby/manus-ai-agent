@@ -1,5 +1,8 @@
 import { useCallback,useEffect,useLayoutEffect,useRef,useState,type MouseEvent,type SyntheticEvent } from 'react';
 import { ImagePlus } from 'lucide-react';
+import { FreefallGuide } from './FreefallGuide';
+import type {Pixel} from './freefallGuideGeometry';
+import {framePointFromCanvasOffset} from './captureWindowFrame';
 import { FreeApiVisionPanel } from './FreeApiVisionPanel';
 import { prepareSelectedPng,selectedPngReviewAvailable,SelectedPngError,type SelectedPngFrame } from './selectedPngFrame';
 import { recognizeWindowText } from './recognizeWindowText';
@@ -11,7 +14,9 @@ import { prepareLocalOcrDraft,commitLocalOcrDraft,discardLocalOcrDraft,
 
 type Review=Readonly<{owner:string|null;token:symbol}>;
 type Picker=Readonly<{review:Review;input:HTMLInputElement;dispose:()=>void}>;
-type Preparation=Readonly<{review:Review;controller:AbortController}>;
+type Preparation=Readonly<{review:Review;controller:AbortController;guideScope:ComposerDraftScope}>;
+type GuideReceipt=Readonly<{review:Review;frame:SelectedPngFrame;scope:ComposerDraftScope;
+  root:HTMLDialogElement;wrapper:HTMLDivElement;host:HTMLDivElement;serial:number}>;
 type Reading=Readonly<{review:Review;frame:SelectedPngFrame;controller:AbortController}>;
 type DraftReceipt=LocalOcrDraftSource&Readonly<{read:Reading;scope:ComposerDraftScope}>;
 type DraftPreparation=Readonly<{
@@ -45,7 +50,38 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
   const reviewDraftButton=useRef<HTMLButtonElement>(null),confirmDraftButton=useRef<HTMLButtonElement>(null);
   const [draftReview,setDraftReview]=useState<DraftAttempt|null>(null),[draftNotice,setDraftNotice]=useState('');
   const [selectionReady,setSelectionReady]=useState(false);
+  const guideWrapper=useRef<HTMLDivElement>(null);
+  const guideIdentity=useRef<GuideReceipt|null>(null),guideSerial=useRef(0);
+  const retireGuideAi=useRef<(()=>void)|null>(null);
+  const [guide,setGuide]=useState<GuideReceipt|null>(null);
+  const [guidePick,setGuidePick]=useState<{receipt:GuideReceipt;point:Pixel}|null>(null);
   const supported=selectedPngReviewAvailable();
+
+  // Narrower than ordinary PNG display. No old File picker/decoder owner
+  // can mint guide authority for a newer same-ID composer generation.
+  const ownsGuide=useCallback((receipt:GuideReceipt)=>{
+    const {root,wrapper,host:target,frame:selected,review,scope}=receipt;
+    const exact=()=>guideIdentity.current===receipt&&frame.current===selected&&active.current===review&&
+      dialog.current===root&&guideWrapper.current===wrapper&&host.current===target;
+    try{
+      if(!exact())return false;
+      const state=useAgentStore.getState();
+      if(document.hidden||!root.open||!root.isConnected||!wrapper.isConnected||!target.isConnected||
+          !root.contains(wrapper)||!wrapper.contains(target)||!target.contains(selected.canvas)||
+          !frameIntact(selected)||state.view!=='workspace'||state.currentSessionId!==review.owner||
+          uniqueDraftOwner(state.currentSessionId,state.sessions)!==review.owner||
+          scope.owner!==review.owner||!composerDrafts.isCurrent(scope))return false;
+      return useAgentStore.getState()===state&&composerDrafts.isCurrent(scope)&&exact();
+    }catch{return false;}
+  },[]);
+  const currentGuide=useCallback(()=>Boolean(guide&&ownsGuide(guide)),[guide,ownsGuide]);
+  const retireGuide=useCallback(()=>{
+    // First revoke delivery and point ownership synchronously; abort any
+    // unsettled explicitly approved AI request before clearing the old frame.
+    guideIdentity.current=null;
+    const stop=retireGuideAi.current;retireGuideAi.current=null;
+    try{stop?.();}catch{/* identity remains revoked */}
+  },[]);
 
   const owns=useCallback((review:Review)=>active.current===review&&dialog.current?.open===true&&
     !document.hidden&&ownerCurrent(review.owner),[]);
@@ -69,15 +105,16 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
     const oldPicker=picker.current,oldConsuming=consuming.current,oldPreparation=preparation.current;
     const oldRead=reading.current,oldFrame=frame.current;
     picker.current=null;consuming.current=null;preparation.current=null;reading.current=null;frame.current=null;
+    retireGuide();
     try{retireLocalReceipt();}
     finally{try{oldPicker?.dispose();if(oldConsuming!==oldPicker)oldConsuming?.dispose();}
       finally{try{retireVision.current?.();}
         finally{try{oldPreparation?.controller.abort();}
           finally{try{oldRead?.controller.abort();}
             finally{discardFrame(oldFrame);host.current?.replaceChildren();}}}}}
-  },[retireLocalReceipt]);
+  },[retireLocalReceipt,retireGuide]);
   const reset=useCallback(()=>{
-    retire();setSnapshot(null);setText(null);setPhase('idle');setReading(false);setStatus('');
+    retire();setGuide(null);setGuidePick(null);setSnapshot(null);setText(null);setPhase('idle');setReading(false);setStatus('');
     setSelectionReady(false);setDraftReview(null);setDraftNotice('');
   },[retire]);
   const close=useCallback(()=>{
@@ -90,6 +127,14 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
           uniqueDraftOwner(next.currentSessionId,next.sessions)!==review.owner||!ownerCurrent(review.owner)))close();
     });
     const offDraft=composerDrafts.subscribe(()=>{
+      const oldGuide=guideIdentity.current;
+      if(oldGuide&&!composerDrafts.isCurrent(oldGuide.scope)){
+        const focused=document.activeElement;
+        retireGuide();setGuide(null);setGuidePick(null);
+        if(focused?.closest('[data-freefall-guide]')&&dialog.current?.contains(focused)){
+          chooseButton.current?.focus({preventScroll:true});
+        }
+      }
       const receipt=localReceipt.current;
       if(receipt&&!composerDrafts.isCurrent(receipt.scope)){
         // A same-ID ambiguous owner or a scope ABA invalidates only this
@@ -99,7 +144,7 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
       }
     });
     return ()=>{off();offDraft();active.current=null;retire();};
-  },[close,retire,retireLocalReceipt]);
+  },[close,retire,retireLocalReceipt,retireGuide]);
   useEffect(()=>{
     const hidden=()=>{if(document.hidden)close();};
     document.addEventListener('visibilitychange',hidden);window.addEventListener('pagehide',close);
@@ -129,7 +174,17 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
       prepared.canvas.setAttribute('role','img');prepared.canvas.setAttribute('aria-label','Local selected PNG image');
       target.replaceChildren(prepared.canvas);
       if(!current()||host.current!==target||!target.contains(prepared.canvas)){prepared.canvas.remove();discardFrame(prepared);return;}
-      frame.current=prepared;setSnapshot(prepared);setStatus('Selected PNG ready. Nothing was sent to your chat, model or an external service.');
+      frame.current=prepared;
+      const root=dialog.current,wrapper=guideWrapper.current;
+      if(root&&wrapper&&current()&&composerDrafts.isCurrent(attempt.guideScope)&&
+          attempt.guideScope.owner===attempt.review.owner){
+        const receipt=Object.freeze({review:attempt.review,frame:prepared,scope:attempt.guideScope,
+          root,wrapper,host:target,serial:++guideSerial.current});
+        guideIdentity.current=receipt;
+        if(ownsGuide(receipt))setGuide(receipt);else if(guideIdentity.current===receipt)retireGuide();
+      }
+      if(!current()||frame.current!==prepared)return;
+      setSnapshot(prepared);setStatus('Selected PNG ready. Nothing was sent to your chat, model or an external service.');
     }catch(error){
       if(current())setStatus(error instanceof SelectedPngError?error.message:'Could not prepare the selected PNG locally. No image was added.');
     }finally{
@@ -145,6 +200,9 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
     // input. Even a picker that never reports Cancel cannot grant a later
     // review access to its old selection.
     reset();if(!owns(review))return;
+    // The selected image can still be viewed if this owner is later retired,
+    // but its guide cannot acquire authority from the later FileList callback.
+    const guideScope=composerDrafts.getScope();
     const input=document.createElement('input');input.type='file';input.accept='image/png,.png';input.multiple=false;
     input.hidden=true;input.setAttribute('aria-label','Select one PNG file');
     let receipt!:Picker;
@@ -173,7 +231,7 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
         if(count!==1){setStatus('Select exactly one PNG file. No image was added.');return;}
         item=files?.item(0);if(!still())return;
         if(!item){setStatus('No PNG file was selected.');return;}
-        attempt=Object.freeze({review,controller:new AbortController()});preparation.current=attempt;
+        attempt=Object.freeze({review,controller:new AbortController(),guideScope});preparation.current=attempt;
       }catch{if(still())setStatus('Could not read that file selection. No image was added.');}
       finally{
         if(consuming.current===receipt)consuming.current=null;
@@ -341,6 +399,17 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
     if(ownsReceipt(attempt.receipt))setDraftNotice(notice);
   }
   const visibleReceipt=localReceipt.current;
+  function pickGuidePoint(event:MouseEvent<HTMLDivElement>){
+    const receipt=guideIdentity.current;
+    if(!receipt||!event.nativeEvent.isTrusted||event.currentTarget!==receipt.host||
+        event.target!==receipt.frame.canvas||event.nativeEvent.target!==receipt.frame.canvas||!ownsGuide(receipt))return;
+    try{
+      const canvas=receipt.frame.canvas;
+      const point=framePointFromCanvasOffset(event.nativeEvent.offsetX,event.nativeEvent.offsetY,
+        canvas.getBoundingClientRect(),receipt.frame.width,receipt.frame.height);
+      if(ownsGuide(receipt))setGuidePick(point?{receipt,point}:null);
+    }catch{if(ownsGuide(receipt))setGuidePick(null);}
+  }
   return <>
     <button ref={launch} type="button" className={button} onClick={open}><ImagePlus size={14}/>PNG review</button>
     {launchNotice&&<span role="status">{launchNotice}</span>}
@@ -349,16 +418,24 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
       className="m-auto w-[min(92vw,42rem)] max-h-[90vh] overflow-y-auto rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/50">
       <div className="mb-3 flex items-center justify-between gap-3"><h2 id="selected-png-review-heading" className="text-base font-semibold">Selected PNG review</h2>
         <button type="button" ref={closeButton} className={button} onClick={event=>{if(owns(opened)&&event.currentTarget===closeButton.current&&dialog.current?.contains(event.currentTarget))close();}}>Close PNG review</button></div>
-      <p className="mb-3 text-sm text-text-secondary">Choose one static local RGB or RGBA PNG (8 bits per channel, non-interlaced; up to 3 MB, 2,048 pixels per side and 2.5 million pixels). This is a local image review, not a window capture or an agent attachment. You can separately review selected locally recognized text for your editable draft; that does not send it. Nothing is sent unless you separately confirm the optional external analysis or later Send your draft.</p>
+      <p className="mb-3 text-sm text-text-secondary">Choose one static local RGB or RGBA PNG (8 bits per channel, non-interlaced; up to 3 MB, 2,048 pixels per side and 2.5 million pixels). This is a local image review, not a window capture or an agent attachment. You can separately review selected locally recognized text for your editable draft; that does not send it. Nothing is sent unless you separately confirm the optional external analysis, approve a text-only AI guide request, or later Send your draft. The selected image guide itself is a rehearsal, never desktop input.</p>
       {!supported&&<p role="note" className="mb-2 text-sm text-text-secondary">Bounded local PNG review is unavailable in this browser or desktop WebView. No alternative decoder will be used.</p>}
       <div className="flex flex-wrap gap-2">
         <button type="button" ref={chooseButton} className={button} onClick={event=>choose(opened,event)} disabled={!supported||phase==='preparing'}>Choose one PNG file</button>
         {(phase!=='idle'||snapshot)&&<button type="button" className={button} onClick={event=>clearSelection(opened,event)}>Discard selected PNG review</button>}
       </div>
       <p role="status" aria-label="PNG review status" className="my-2 text-sm text-text-secondary">{status}</p>
-      <div ref={host} className="w-fit max-w-full"/>
+      <div ref={guideWrapper} className="relative w-fit max-w-full overflow-hidden">
+        <div ref={host} className="w-fit max-w-full" onClick={pickGuidePoint}/>
+      </div>
       {snapshot&&opened===active.current&&<>
         <p className="mt-2 text-sm text-text-secondary">Selected PNG · original {snapshot.originalWidth} × {snapshot.originalHeight} px · local reviewed image {snapshot.width} × {snapshot.height} px. Metadata (including color and orientation information) removed; transparency flattened onto white. This displayed image is the local input, not desktop coordinates.</p>
+        {guide&&guide.frame===snapshot&&currentGuide()&&<>
+          {guidePick?.receipt===guide&&<p className="mt-2 text-sm text-text-secondary">Selected image point: {guidePick.point.x}, {guidePick.point.y} · local image pixels only</p>}
+          <FreefallGuide key={guide.serial} canvas={snapshot.canvas} host={guide.wrapper}
+            picked={guidePick?.receipt===guide?guidePick.point:null} current={currentGuide}
+            surface="selected-image" retireRef={retireGuideAi}/>
+        </>}
         <div className="mt-3 flex flex-wrap gap-2"><button type="button" className={button} onClick={event=>void readText(opened,snapshot,event)} disabled={isReading}>{isReading?'Reading text…':'Read English text locally'}</button>
           {isReading&&<button type="button" className={button} onClick={event=>cancelReading(opened,snapshot,event)}>Cancel local PNG reading</button>}</div>
         {text&&<><textarea ref={recognizedInput} onSelect={event=>selectionChanged(visibleReceipt,event)}
