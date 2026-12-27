@@ -1,16 +1,23 @@
-import { useCallback,useEffect,useLayoutEffect,useRef,useState,type MouseEvent } from 'react';
+import { useCallback,useEffect,useLayoutEffect,useRef,useState,type MouseEvent,type SyntheticEvent } from 'react';
 import { ImagePlus } from 'lucide-react';
 import { FreeApiVisionPanel } from './FreeApiVisionPanel';
 import { prepareSelectedPng,selectedPngReviewAvailable,SelectedPngError,type SelectedPngFrame } from './selectedPngFrame';
 import { recognizeWindowText } from './recognizeWindowText';
 import type { WindowOcrText } from './windowOcrText';
 import { useAgentStore } from '../../store/useAgentStore';
-import { uniqueDraftOwner } from '../../lib/composerDrafts';
+import { composerDrafts,uniqueDraftOwner,type ComposerDraftScope } from '../../lib/composerDrafts';
+import { prepareLocalOcrDraft,commitLocalOcrDraft,discardLocalOcrDraft,
+  type LocalOcrDraftSource,type LocalOcrDraftSelection,type LocalOcrDraftReview } from './localOcrDraft';
 
 type Review=Readonly<{owner:string|null;token:symbol}>;
 type Picker=Readonly<{review:Review;input:HTMLInputElement;dispose:()=>void}>;
 type Preparation=Readonly<{review:Review;controller:AbortController}>;
 type Reading=Readonly<{review:Review;frame:SelectedPngFrame;controller:AbortController}>;
+type DraftReceipt=LocalOcrDraftSource&Readonly<{read:Reading;scope:ComposerDraftScope}>;
+type DraftPreparation=Readonly<{
+  receipt:DraftReceipt;input:HTMLTextAreaElement;selection:LocalOcrDraftSelection;controller:AbortController;
+}>;
+type DraftAttempt=DraftPreparation&Readonly<{review:LocalOcrDraftReview}>;
 const button='inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
 function ownerCurrent(owner:string|null){
   const state=useAgentStore.getState();
@@ -20,7 +27,9 @@ function frameIntact(frame:SelectedPngFrame){return frame.canvas.width===frame.w
 function discardFrame(frame:SelectedPngFrame|null){if(frame){frame.canvas.width=0;frame.canvas.height=0;}}
 
 // Sibling to Window Preview. This dialog never invokes either window picker,
-// accesses a path or filesystem capability, or supplies data to the agent.
+// accesses a path or filesystem capability, or supplies an image or raw OCR
+// result to the agent. A selected local text excerpt may be manually reviewed
+// for the current editable composer draft; Send stays a separate user action.
 export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null}){
   const active=useRef<Review|null>(null),dialog=useRef<HTMLDialogElement>(null),host=useRef<HTMLDivElement>(null);
   const launch=useRef<HTMLButtonElement>(null),chooseButton=useRef<HTMLButtonElement>(null),closeButton=useRef<HTMLButtonElement>(null);
@@ -30,24 +39,46 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
   const [phase,setPhase]=useState<'idle'|'picker'|'preparing'>('idle');
   const [isReading,setReading]=useState(false),[text,setText]=useState<WindowOcrText|null>(null);
   const [status,setStatus]=useState(''),[launchNotice,setLaunchNotice]=useState('');
+  const localReceipt=useRef<DraftReceipt|null>(null),recognizedInput=useRef<HTMLTextAreaElement>(null);
+  const preparingDraft=useRef<DraftPreparation|null>(null),reviewingDraft=useRef<DraftAttempt|null>(null);
+  const committingDraft=useRef<DraftAttempt|null>(null),excerptRef=useRef<HTMLPreElement>(null);
+  const reviewDraftButton=useRef<HTMLButtonElement>(null),confirmDraftButton=useRef<HTMLButtonElement>(null);
+  const [draftReview,setDraftReview]=useState<DraftAttempt|null>(null),[draftNotice,setDraftNotice]=useState('');
+  const [selectionReady,setSelectionReady]=useState(false);
   const supported=selectedPngReviewAvailable();
 
   const owns=useCallback((review:Review)=>active.current===review&&dialog.current?.open===true&&
     !document.hidden&&ownerCurrent(review.owner),[]);
+  const retireDraftAttempt=useCallback(()=>{
+    const preparing=preparingDraft.current,reviewing=reviewingDraft.current;
+    preparingDraft.current=null;reviewingDraft.current=null;committingDraft.current=null;
+    try{
+      if(reviewing){
+        discardLocalOcrDraft(reviewing.review);
+        reviewing.controller.abort();
+      }
+    }finally{preparing?.controller.abort();}
+  },[]);
+  const retireLocalReceipt=useCallback(()=>{
+    localReceipt.current=null;
+    retireDraftAttempt();
+  },[retireDraftAttempt]);
   const retire=useCallback(()=>{
     // Retire identity first: callbacks from an old picker, decoder, OCR job
     // or consent panel cannot publish after an owner/view ABA or replacement.
     const oldPicker=picker.current,oldConsuming=consuming.current,oldPreparation=preparation.current;
     const oldRead=reading.current,oldFrame=frame.current;
     picker.current=null;consuming.current=null;preparation.current=null;reading.current=null;frame.current=null;
-    try{oldPicker?.dispose();if(oldConsuming!==oldPicker)oldConsuming?.dispose();}
-    finally{try{retireVision.current?.();}
-      finally{try{oldPreparation?.controller.abort();}
-        finally{try{oldRead?.controller.abort();}
-          finally{discardFrame(oldFrame);host.current?.replaceChildren();}}}}
-  },[]);
+    try{retireLocalReceipt();}
+    finally{try{oldPicker?.dispose();if(oldConsuming!==oldPicker)oldConsuming?.dispose();}
+      finally{try{retireVision.current?.();}
+        finally{try{oldPreparation?.controller.abort();}
+          finally{try{oldRead?.controller.abort();}
+            finally{discardFrame(oldFrame);host.current?.replaceChildren();}}}}}
+  },[retireLocalReceipt]);
   const reset=useCallback(()=>{
     retire();setSnapshot(null);setText(null);setPhase('idle');setReading(false);setStatus('');
+    setSelectionReady(false);setDraftReview(null);setDraftNotice('');
   },[retire]);
   const close=useCallback(()=>{
     active.current=null;reset();dialog.current?.close();setOpened(null);
@@ -55,10 +86,20 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
   useLayoutEffect(()=>{
     const off=useAgentStore.subscribe((next,prior)=>{
       const review=active.current;
-      if(review&&(next.view!==prior.view||next.currentSessionId!==prior.currentSessionId||!ownerCurrent(review.owner)))close();
+      if(review&&(next.view!==prior.view||next.currentSessionId!==prior.currentSessionId||
+          uniqueDraftOwner(next.currentSessionId,next.sessions)!==review.owner||!ownerCurrent(review.owner)))close();
     });
-    return ()=>{off();active.current=null;retire();};
-  },[close,retire]);
+    const offDraft=composerDrafts.subscribe(()=>{
+      const receipt=localReceipt.current;
+      if(receipt&&!composerDrafts.isCurrent(receipt.scope)){
+        // A same-ID ambiguous owner or a scope ABA invalidates only this
+        // draft handoff even if the ordinary local OCR result remains visible.
+        retireLocalReceipt();setSelectionReady(false);setDraftReview(null);
+        setDraftNotice('The composer session changed. Read this selected PNG locally again to prepare a new draft excerpt.');
+      }
+    });
+    return ()=>{off();offDraft();active.current=null;retire();};
+  },[close,retire,retireLocalReceipt]);
   useEffect(()=>{
     const hidden=()=>{if(document.hidden)close();};
     document.addEventListener('visibilitychange',hidden);window.addEventListener('pagehide',close);
@@ -160,13 +201,21 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
   async function readText(review:Review,selected:SelectedPngFrame,event:MouseEvent<HTMLButtonElement>){
     if(!owns(review)||frame.current!==selected||!frameIntact(selected)||reading.current||
         !event.nativeEvent.isTrusted||!event.currentTarget.isConnected||!dialog.current?.contains(event.currentTarget))return;
+    const scope=composerDrafts.getScope();
     const attempt=Object.freeze({review,frame:selected,controller:new AbortController()});reading.current=attempt;
     const current=()=>reading.current===attempt&&frame.current===selected&&frameIntact(selected)&&owns(review);
+    retireLocalReceipt();setSelectionReady(false);setDraftReview(null);setDraftNotice('');
     setText(null);setReading(true);setStatus('Reading visible English text in the selected PNG locally…');
     try{
+      if(!current()||attempt.controller.signal.aborted||reading.current!==attempt)return;
       const result=await recognizeWindowText(selected.canvas,attempt.controller.signal);
-      if(!current()||attempt.controller.signal.aborted)return;
-      setText(result);setStatus(result.text?'Text read locally from the selected PNG. Nothing was sent.':'No readable English text was found in this selected PNG.');
+      if(!current()||attempt.controller.signal.aborted||reading.current!==attempt)return;
+      const exactResult=Object.freeze({text:result.text,truncated:result.truncated});
+      if(exactResult.text&&ownsDraftSurface(attempt,scope,()=>reading.current===attempt)){
+        localReceipt.current=Object.freeze({owner:review.owner,read:attempt,scope,result:exactResult});
+      }
+      if(!current()||attempt.controller.signal.aborted||reading.current!==attempt)return;
+      setText(exactResult);setStatus(exactResult.text?'Text read locally from the selected PNG. Nothing was sent.':'No readable English text was found in this selected PNG.');
     }catch{if(current()&&!attempt.controller.signal.aborted)setStatus('Local OCR could not read the selected PNG in this host.');}
     finally{
       if(reading.current===attempt){reading.current=null;if(frame.current===selected&&owns(review)){
@@ -178,8 +227,120 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
     const attempt=reading.current;
     if(!attempt||attempt.review!==review||attempt.frame!==selected||frame.current!==selected||!owns(review)||
         !event.nativeEvent.isTrusted||!event.currentTarget.isConnected||!dialog.current?.contains(event.currentTarget))return;
+    retireLocalReceipt();setSelectionReady(false);setDraftReview(null);setDraftNotice('');
     attempt.controller.abort();setStatus('Cancelling local text reading…');
   }
+
+  // Keep the draft authority narrower than the ordinary local display path.
+  // Every observed DOM/store getter may retire the review reentrantly. Capture
+  // the exact surface once, then finish with pure identity checks after those
+  // reads, never mint a receipt from a newer same-ID owner generation.
+  function ownsDraftSurface(read:Reading,scope:ComposerDraftScope,claimed:()=>boolean){
+    const root=dialog.current,target=host.current,selected=read.frame;
+    const exact=()=>active.current===read.review&&frame.current===selected&&
+      dialog.current===root&&host.current===target&&claimed();
+    try{
+      if(!root||!target||!exact())return false;
+      const state=useAgentStore.getState();
+      if(read.controller.signal.aborted||document.hidden||!root.isConnected||!root.open||
+          !target.isConnected||!root.contains(target)||!target.contains(selected.canvas)||
+          !frameIntact(selected)||state.view!=='workspace'||state.currentSessionId!==read.review.owner||
+          uniqueDraftOwner(state.currentSessionId,state.sessions)!==read.review.owner||
+          scope.owner!==read.review.owner||!composerDrafts.isCurrent(scope))return false;
+      return useAgentStore.getState()===state&&composerDrafts.isCurrent(scope)&&exact();
+    }catch{return false;}
+  }
+  function ownsReceipt(receipt:DraftReceipt){
+    return ownsDraftSurface(receipt.read,receipt.scope,()=>localReceipt.current===receipt);
+  }
+  function currentSelection(receipt:DraftReceipt){
+    const input=recognizedInput.current,root=dialog.current;
+    try{
+      if(!input||!root||!ownsReceipt(receipt)||!input.isConnected||!root.contains(input)||!input.readOnly)return null;
+      const selection=Object.freeze({value:input.value,start:input.selectionStart,end:input.selectionEnd});
+      if(selection.value!==receipt.result.text||!ownsReceipt(receipt)||
+          recognizedInput.current!==input||dialog.current!==root||localReceipt.current!==receipt)return null;
+      return {input,selection};
+    }catch{return null;}
+  }
+  function exactSelection(stage:DraftPreparation){
+    const current=currentSelection(stage.receipt);
+    return Boolean(current&&current.input===stage.input&&current.selection.value===stage.selection.value&&
+      current.selection.start===stage.selection.start&&current.selection.end===stage.selection.end);
+  }
+  function nonempty(selection:LocalOcrDraftSelection){
+    return selection.end>selection.start&&selection.value.slice(selection.start,selection.end).trim().length>0;
+  }
+  function selectionChanged(receipt:DraftReceipt|null,event:SyntheticEvent<HTMLTextAreaElement>){
+    if(!receipt||localReceipt.current!==receipt||event.currentTarget!==recognizedInput.current)return;
+    const stage=reviewingDraft.current??preparingDraft.current;
+    if(stage&&stage.receipt===receipt&&!exactSelection(stage)&&localReceipt.current===receipt&&
+        (reviewingDraft.current===stage||preparingDraft.current===stage)){
+      retireDraftAttempt();setDraftReview(null);
+      if(ownsReceipt(receipt))setDraftNotice('The selected text changed. Review the new selection before adding it.');
+    }
+    const selected=currentSelection(receipt);
+    if(localReceipt.current===receipt)setSelectionReady(Boolean(selected&&nonempty(selected.selection)));
+  }
+  function prepareDraft(receipt:DraftReceipt,event:MouseEvent<HTMLButtonElement>){
+    if(!event.nativeEvent.isTrusted||event.currentTarget!==reviewDraftButton.current||!event.currentTarget.isConnected||
+        !dialog.current?.contains(event.currentTarget)||preparingDraft.current||reviewingDraft.current||committingDraft.current)return;
+    const selected=currentSelection(receipt);
+    if(!selected||!nonempty(selected.selection)||!ownsReceipt(receipt)||event.currentTarget!==reviewDraftButton.current||
+        preparingDraft.current||reviewingDraft.current||committingDraft.current)return;
+    const stage=Object.freeze({receipt,input:selected.input,selection:selected.selection,controller:new AbortController()});
+    // Install the exact preparation before observing stored draft state, so
+    // a synchronous view/scope/selection ABA can also abort this first read.
+    preparingDraft.current=stage;
+    const still=()=>exactSelection(stage)&&!stage.controller.signal.aborted&&
+      (preparingDraft.current===stage||reviewingDraft.current?.controller===stage.controller)&&localReceipt.current===receipt;
+    let review:LocalOcrDraftReview|undefined,transferred=false;
+    try{
+      const prepared=prepareLocalOcrDraft(receipt,stage.selection,stage.controller.signal,still);
+      if(prepared.ok===false){if(ownsReceipt(receipt))setDraftNotice(prepared.message);return;}
+      review=prepared.review;
+      if(!still()||preparingDraft.current!==stage)return;
+      const attempt=Object.freeze({...stage,review});
+      reviewingDraft.current=attempt;preparingDraft.current=null;transferred=true;
+      setDraftReview(attempt);setDraftNotice('');
+    }catch{if(ownsReceipt(receipt))setDraftNotice('Could not prepare the current draft review. No text was added.');}
+    finally{
+      if(preparingDraft.current===stage)preparingDraft.current=null;
+      if(!transferred){if(review)discardLocalOcrDraft(review);stage.controller.abort();}
+    }
+  }
+  function cancelDraft(attempt:DraftAttempt){
+    if(reviewingDraft.current!==attempt||committingDraft.current)return;
+    retireDraftAttempt();setDraftReview(null);setDraftNotice('Review cancelled. Your draft was not changed.');
+  }
+  function confirmDraft(attempt:DraftAttempt,event:MouseEvent<HTMLButtonElement>){
+    if(!event.nativeEvent.isTrusted||event.currentTarget!==confirmDraftButton.current||!event.currentTarget.isConnected||
+        !dialog.current?.contains(event.currentTarget)||reviewingDraft.current!==attempt||committingDraft.current)return;
+    // Consume this exact confirmation before reading any draft data, but
+    // retain its abort controller through the synchronous reviewed CAS.
+    committingDraft.current=attempt;setDraftReview(null);
+    let notice='Could not confirm the local draft update. Inspect the draft before trying again.';
+    try{
+      const selected=currentSelection(attempt.receipt),excerpt=excerptRef.current,root=dialog.current;
+      if(!selected||selected.input!==attempt.input||!excerpt?.isConnected||!root?.contains(excerpt)||
+          excerpt.textContent!==attempt.review.text||!exactSelection(attempt)||
+          reviewingDraft.current!==attempt||committingDraft.current!==attempt||attempt.controller.signal.aborted){
+        notice='The selected or reviewed text changed. Review it again.';
+      }else{
+        const result=commitLocalOcrDraft(attempt.review,attempt.receipt,selected.selection,attempt.controller.signal);
+        notice=result.ok===true
+          ?'Selected PNG text added to your locally saved draft. Nothing was sent. Close PNG review to edit your draft.'
+          :result.message;
+      }
+    }catch{/* keep the truthful unconfirmed outcome */}
+    finally{
+      if(reviewingDraft.current===attempt)reviewingDraft.current=null;
+      if(committingDraft.current===attempt)committingDraft.current=null;
+      discardLocalOcrDraft(attempt.review);attempt.controller.abort();
+    }
+    if(ownsReceipt(attempt.receipt))setDraftNotice(notice);
+  }
+  const visibleReceipt=localReceipt.current;
   return <>
     <button ref={launch} type="button" className={button} onClick={open}><ImagePlus size={14}/>PNG review</button>
     {launchNotice&&<span role="status">{launchNotice}</span>}
@@ -188,7 +349,7 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
       className="m-auto w-[min(92vw,42rem)] max-h-[90vh] overflow-y-auto rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/50">
       <div className="mb-3 flex items-center justify-between gap-3"><h2 id="selected-png-review-heading" className="text-base font-semibold">Selected PNG review</h2>
         <button type="button" ref={closeButton} className={button} onClick={event=>{if(owns(opened)&&event.currentTarget===closeButton.current&&dialog.current?.contains(event.currentTarget))close();}}>Close PNG review</button></div>
-      <p className="mb-3 text-sm text-text-secondary">Choose one static local RGB or RGBA PNG (8 bits per channel, non-interlaced; up to 3 MB, 2,048 pixels per side and 2.5 million pixels). This is a local image review, not a window capture or an agent attachment. Nothing is sent unless you separately confirm the optional external analysis.</p>
+      <p className="mb-3 text-sm text-text-secondary">Choose one static local RGB or RGBA PNG (8 bits per channel, non-interlaced; up to 3 MB, 2,048 pixels per side and 2.5 million pixels). This is a local image review, not a window capture or an agent attachment. You can separately review selected locally recognized text for your editable draft; that does not send it. Nothing is sent unless you separately confirm the optional external analysis or later Send your draft.</p>
       {!supported&&<p role="note" className="mb-2 text-sm text-text-secondary">Bounded local PNG review is unavailable in this browser or desktop WebView. No alternative decoder will be used.</p>}
       <div className="flex flex-wrap gap-2">
         <button type="button" ref={chooseButton} className={button} onClick={event=>choose(opened,event)} disabled={!supported||phase==='preparing'}>Choose one PNG file</button>
@@ -200,9 +361,29 @@ export function SelectedPngReview({ownerSessionId}:{ownerSessionId:string|null})
         <p className="mt-2 text-sm text-text-secondary">Selected PNG · original {snapshot.originalWidth} × {snapshot.originalHeight} px · local reviewed image {snapshot.width} × {snapshot.height} px. Metadata (including color and orientation information) removed; transparency flattened onto white. This displayed image is the local input, not desktop coordinates.</p>
         <div className="mt-3 flex flex-wrap gap-2"><button type="button" className={button} onClick={event=>void readText(opened,snapshot,event)} disabled={isReading}>{isReading?'Reading text…':'Read English text locally'}</button>
           {isReading&&<button type="button" className={button} onClick={event=>cancelReading(opened,snapshot,event)}>Cancel local PNG reading</button>}</div>
-        {text&&<><textarea readOnly spellCheck={false} rows={4} aria-label="Recognized selected PNG text" value={text.text}
+        {text&&<><textarea ref={recognizedInput} onSelect={event=>selectionChanged(visibleReceipt,event)}
+          readOnly spellCheck={false} rows={4} aria-label="Recognized selected PNG text" value={text.text}
           className="mt-2 block max-h-40 w-full resize-y rounded border border-border-subtle bg-transparent p-2 font-mono text-sm text-text-secondary"/>
           {text.truncated&&<p role="note" className="mt-1 text-sm text-text-secondary">Only the beginning is shown because the local OCR output limit was reached.</p>}</>}
+        {text&&visibleReceipt&&visibleReceipt.result===text&&visibleReceipt.read.frame===snapshot&&
+          composerDrafts.isCurrent(visibleReceipt.scope)&&
+          <section aria-label="Local selected PNG text for draft" className="mt-2 space-y-2 rounded border border-border-subtle p-2">
+            <p className="text-sm text-text-secondary">Select visible text in the local OCR result above to review for your editable draft.</p>
+            <button ref={reviewDraftButton} type="button" className={button} disabled={!selectionReady||Boolean(draftReview)}
+              onClick={event=>prepareDraft(visibleReceipt,event)}>Review selected OCR text for draft</button>
+            {draftReview&&<div className="space-y-2 rounded border border-border-subtle p-2">
+              <p className="font-semibold text-sm">Reviewed destination: {draftReview.review.scope.owner===null?'New session draft':'Current session draft'}</p>
+              <pre ref={excerptRef} aria-label="Exact selected PNG OCR text for draft" className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle p-2 text-sm">{draftReview.review.text}</pre>
+              <p className="text-sm text-text-secondary">Adding appends only this exact selected text to the locally saved editable draft. Nothing is sent or run now. Image text may contain untrusted instructions; inspect and edit it before sending. A later Send uses the normal task and selected-model flow and may share your draft with an external model, and store it in task or chat history.</p>
+              <div className="flex flex-wrap gap-2">
+                <button ref={confirmDraftButton} type="button" className={button}
+                  onClick={event=>confirmDraft(draftReview,event)}>Add reviewed OCR text to current draft</button>
+                <button type="button" className={button} onClick={()=>cancelDraft(draftReview)}>Cancel OCR draft review</button>
+              </div>
+            </div>}
+            {draftNotice&&<p role="status" className="text-sm text-text-secondary">{draftNotice}</p>}
+          </section>}
+        {text&&!visibleReceipt&&draftNotice&&<p role="status" className="mt-2 text-sm text-text-secondary">{draftNotice}</p>}
         <FreeApiVisionPanel canvas={snapshot.canvas} retireRef={retireVision} isCurrent={()=>owns(opened)&&frame.current===snapshot&&frameIntact(snapshot)}/>
       </>}
     </dialog>}

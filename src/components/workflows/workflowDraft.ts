@@ -4,6 +4,7 @@ import { validWorkflowLiteral } from '../../lib/workflowLiteral';
 import { validWorkflowCopies } from '../../lib/workflowRepeat';
 import { readSubworkflow, SUBWORKFLOW_FORMAT, type SubworkflowSnapshot } from './workflowSubworkflow';
 import { readParallelPair, PARALLEL_PAIR_FORMAT, hasParallelPair, type ParallelPair } from './workflowParallelPair';
+import { readLineIteration, LINE_ITERATION_FORMAT, hasLineIteration, FIXED_LINE_ITERATION, type LineIterationConfig } from './workflowLineIteration';
 
 export const WORKFLOW_DRAFT_KEY = 'manus-workflow-draft';
 export const MAX_DRAFT_BYTES = 256 * 1024;
@@ -11,13 +12,13 @@ export const MAX_DRAFT_NODES = 64;
 export const MAX_DRAFT_EDGES = 128;
 const MAX_LABEL_LENGTH = 256;
 export const MAX_DRAFT_POSITION = 1_000_000;
-const schemaError = 'Invalid workflow diagram. Use supported version 1, named Sub-Workflow version 2, or configured Parallel pair version 3 JSON with supported node types, valid IDs, positions, and connections only.';
+const schemaError = 'Invalid workflow diagram. Use supported version 1, named Sub-Workflow version 2, configured Parallel pair version 3, or fixed line iteration version 4 JSON with supported node types, valid IDs, positions, and connections only.';
 const sizeError = 'Workflow JSON must be at most 256 KiB.';
 const incompatibleError = 'This saved workflow uses a different diagram version. Use a compatible app version; the stored diagram is unchanged.';
 const shapeError = 'Workflow diagrams support up to 64 nodes and 128 connections, with labels of at most 256 characters.';
-const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'ReviewText', 'SplitFirstLine', 'FilterLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'Parallel', 'SubWorkflow'] as const;
+const kinds = ['UserMessage', 'ToolCall', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines', 'ReviewText', 'SplitFirstLine', 'FilterLines', 'CreateSlug', 'JoinText', 'Condition', 'Loop', 'ForEachLine', 'Parallel', 'SubWorkflow'] as const;
 export type WorkflowNodeKind = (typeof kinds)[number];
-type WorkflowNodeData = { label: string; filterLiteral?: string; conditionLiteral?: string; repeatCount?: number; subworkflow?: SubworkflowSnapshot; parallelPair?: ParallelPair | null };
+type WorkflowNodeData = { label: string; filterLiteral?: string; conditionLiteral?: string; repeatCount?: number; subworkflow?: SubworkflowSnapshot; parallelPair?: ParallelPair | null; lineIteration?: LineIterationConfig | null };
 type WorkflowNode = Node<WorkflowNodeData, WorkflowNodeKind>;
 export type WorkflowGraph = { nodes: WorkflowNode[]; edges: Edge[] };
 
@@ -29,6 +30,7 @@ function literalKey(kind: unknown): 'filterLiteral' | 'conditionLiteral' | undef
 }
 
 export function newWorkflowNodeData(kind: WorkflowNodeKind): WorkflowNodeData {
+  if(kind==='ForEachLine')return {label:'For each nonblank line',lineIteration:FIXED_LINE_ITERATION};
   const key = literalKey(kind);
   return key ? { label: `New ${kind}`, [key]: '' } : { label: `New ${kind}` };
 }
@@ -46,10 +48,18 @@ function diagram({ nodes, edges }: WorkflowGraph): WorkflowGraph {
   return {
     nodes: nodes.map(({ id, type, position, data }) => {
       const key = literalKey(type);
+      const lineField=Object.getOwnPropertyDescriptor(data,'lineIteration');
+      const lineNode=type==='ForEachLine'||lineField!==undefined;
+      const lineLabel=lineNode?Object.getOwnPropertyDescriptor(data,'label'):undefined;
       const pairField=Object.getOwnPropertyDescriptor(data,'parallelPair');
       const pairLabel=pairField?Object.getOwnPropertyDescriptor(data,'label'):undefined;
       return { id, type, position: { x: position.x, y: position.y },
-        data: pairField
+        data: lineNode
+          ? {label:typeof lineLabel?.value==='string'?lineLabel.value:'',lineIteration:type==='ForEachLine'
+            &&Reflect.ownKeys(data).every(field=>field==='label'||field==='lineIteration')
+            &&lineLabel?.enumerable&&Object.hasOwn(lineLabel,'value')&&typeof lineLabel.value==='string'
+            &&lineField?.enumerable&&Object.hasOwn(lineField,'value')?readLineIteration(lineField.value):null}
+          : pairField
           ? {label:typeof pairLabel?.value==='string'?pairLabel.value:'',parallelPair:type==='Parallel'
             &&Reflect.ownKeys(data).every(field=>field==='label'||field==='parallelPair')
             &&pairLabel?.enumerable&&Object.hasOwn(pairLabel,'value')&&typeof pairLabel.value==='string'
@@ -71,7 +81,8 @@ function diagram({ nodes, edges }: WorkflowGraph): WorkflowGraph {
 export function serializeDraft(graph: WorkflowGraph) {
   const canonical=diagram(graph);
   const configured=canonical.nodes.some(n=>n.type==='SubWorkflow'&&Object.hasOwn(n.data,'subworkflow'));
-  return JSON.stringify(hasParallelPair(canonical)?{version:3,format:PARALLEL_PAIR_FORMAT,...canonical}
+  return JSON.stringify(hasLineIteration(canonical)?{version:4,format:LINE_ITERATION_FORMAT,...canonical}
+    :hasParallelPair(canonical)?{version:3,format:PARALLEL_PAIR_FORMAT,...canonical}
     :configured?{version:2,format:SUBWORKFLOW_FORMAT,...canonical}:{version:1,...canonical});
 }
 
@@ -99,12 +110,13 @@ export function decodeDraft(raw: string): DraftRead {
   // that this older app is authorized to erase or replace.
   if (record(saved) && typeof saved.version === 'number' && Number.isSafeInteger(saved.version) &&
       saved.version >= 0 && saved.version !== 1 && !(saved.version===2&&saved.format===SUBWORKFLOW_FORMAT)
-      && !(saved.version===3&&saved.format===PARALLEL_PAIR_FORMAT)) {
-    return { ok: false, message: 'Unsupported workflow diagram version. This app reads version 1, named Sub-Workflow version 2, and configured Parallel pair version 3 only.', incompatibleVersion: true };
+      && !(saved.version===3&&saved.format===PARALLEL_PAIR_FORMAT)&&!(saved.version===4&&saved.format===LINE_ITERATION_FORMAT)) {
+    return { ok: false, message: 'Unsupported workflow diagram version. This app reads version 1, named Sub-Workflow version 2, configured Parallel pair version 3, and fixed line iteration version 4 only.', incompatibleVersion: true };
   }
   const subflowVersion=record(saved)&&saved.version===2&&saved.format===SUBWORKFLOW_FORMAT;
   const parallelVersion=record(saved)&&saved.version===3&&saved.format===PARALLEL_PAIR_FORMAT;
-  if (!record(saved) || !only(saved, subflowVersion||parallelVersion?['version','format','nodes','edges']:['version', 'nodes', 'edges']) || (saved.version !== 1&&!subflowVersion&&!parallelVersion) ||
+  const lineVersion=record(saved)&&saved.version===4&&saved.format===LINE_ITERATION_FORMAT;
+  if (!record(saved) || !only(saved, subflowVersion||parallelVersion||lineVersion?['version','format','nodes','edges']:['version', 'nodes', 'edges']) || (saved.version !== 1&&!subflowVersion&&!parallelVersion&&!lineVersion) ||
       !Array.isArray(saved.nodes) || !Array.isArray(saved.edges)) return failure(schemaError);
   if (saved.nodes.length > MAX_DRAFT_NODES || saved.edges.length > MAX_DRAFT_EDGES) return failure(shapeError);
 
@@ -114,11 +126,12 @@ export function decodeDraft(raw: string): DraftRead {
   const edgeIds = new Set<string>();
   for (const n of saved.nodes as unknown[]) {
     if (!record(n) || !only(n, ['id', 'type', 'position', 'data']) ||
-        !validId(n.id) || nodeIds.has(n.id) || !isWorkflowNodeKind(n.type) ||
+        !validId(n.id) || nodeIds.has(n.id) || !isWorkflowNodeKind(n.type) || (n.type==='ForEachLine'&&!lineVersion) ||
         !validDraftPosition(n.position) || !record(n.data) ||
         !only(n.data, literalKey(n.type) ? ['label', literalKey(n.type)!]
           : n.type === 'Loop' ? ['label', 'repeatCount'] : n.type==='SubWorkflow'&&subflowVersion?['label','subworkflow']
-          : n.type==='Parallel'&&parallelVersion?['label','parallelPair']:['label']) ||
+          : n.type==='Parallel'&&parallelVersion?['label','parallelPair']
+          : n.type==='ForEachLine'&&lineVersion?['label','lineIteration']:['label']) ||
         typeof n.data.label !== 'string' || /[\u0000-\u001f\u007f]/.test(n.data.label)) return failure(schemaError);
     if (n.data.label.length > MAX_LABEL_LENGTH) return failure(shapeError);
     const key = literalKey(n.type);
@@ -130,6 +143,8 @@ export function decodeDraft(raw: string): DraftRead {
     const hasSubflow=n.type==='SubWorkflow'&&Object.hasOwn(n.data,'subworkflow');
     const subflow=hasSubflow?readSubworkflow(n.data.subworkflow):null;
     if(hasSubflow&&!subflow)return failure(schemaError);
+    const iteration=n.type==='ForEachLine'?readLineIteration(n.data.lineIteration):null;
+    if(n.type==='ForEachLine'&&!iteration)return failure(schemaError);
     const hasPair=n.type==='Parallel'&&Object.hasOwn(n.data,'parallelPair');
     const pair=hasPair?readParallelPair(n.data.parallelPair):null;
     if(hasPair&&!pair)return failure(schemaError);
@@ -137,7 +152,8 @@ export function decodeDraft(raw: string): DraftRead {
     nodes.push({ id: n.id, type: n.type, position: { x: n.position.x, y: n.position.y },
       data: key ? { label: n.data.label, [key]: literal }
         : hasRepeat && validWorkflowCopies(repeatCount) ? { label: n.data.label, repeatCount }
-        : subflow?{label:n.data.label,subworkflow:subflow}:pair?{label:n.data.label,parallelPair:pair}:{ label: n.data.label } });
+        : subflow?{label:n.data.label,subworkflow:subflow}:pair?{label:n.data.label,parallelPair:pair}
+        :iteration?{label:n.data.label,lineIteration:iteration}:{ label: n.data.label } });
   }
   for (const e of saved.edges as unknown[]) {
     if (!record(e) || !only(e, ['id', 'source', 'target', 'sourceHandle', 'targetHandle', 'animated']) ||
@@ -151,6 +167,7 @@ export function decodeDraft(raw: string): DraftRead {
   }
   if(subflowVersion&&!nodes.some(n=>n.type==='SubWorkflow'&&n.data.subworkflow))return failure(schemaError);
   if(parallelVersion&&nodes.filter(n=>n.type==='Parallel'&&n.data.parallelPair).length!==1)return failure(schemaError);
+  if(lineVersion&&nodes.filter(n=>n.type==='ForEachLine'&&n.data.lineIteration).length!==1)return failure(schemaError);
   return { ok: true, graph: { nodes, edges } };
 }
 
@@ -292,6 +309,7 @@ export function prepareManualConnection(graph: WorkflowGraph, source: string, ta
   if (source === target) return { message: 'A step cannot connect to itself.' };
   if (from.type === 'ToolCall' || to.type === 'UserMessage') return { message: 'Choose a source with an output and a destination with an input.' };
   if (from.type==='Parallel'&&Object.hasOwn(from.data,'parallelPair'))return {message:'The configured parallel text pair is a terminal step.'};
+  if (from.type==='ForEachLine')return {message:'For each nonblank line is a terminal step.'};
   if (from.type === 'Condition') {
     if (sourcePort !== 'match' && sourcePort !== 'otherwise') return { message: 'Choose the Match or Otherwise condition output.' };
     if (graph.edges.some(edge => edge.source === source && edge.sourceHandle === sourcePort)) {

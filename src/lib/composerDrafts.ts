@@ -95,8 +95,11 @@ export class SessionComposerDrafts {
    * the in-memory copy. This is a synchronous observed-value guard, not a
    * cross-window atomic storage transaction.
    */
-  appendReviewed(scope:ComposerDraftScope,expected:ComposerDraftSnapshot,text:string,signal:AbortSignal):ReviewedDraftAppendOutcome {
-    if(signal.aborted||!this.isCurrent(scope)||this.snapshot(scope)!==expected)return 'stale';
+  appendReviewed(scope:ComposerDraftScope,expected:ComposerDraftSnapshot,text:string,signal:AbortSignal,
+    stillCurrent?:()=>boolean):ReviewedDraftAppendOutcome {
+    const current=()=>!signal.aborted&&this.isCurrent(scope)&&this.snapshot(scope)===expected&&
+      !signal.aborted&&this.isCurrent(scope);
+    if(!current())return 'stale';
     if(expected.issue)return 'storage-warning';
     const key=composerDraftKey(scope.owner)!;
     const next=expected.text?expected.text+'\n\n'+text:text;
@@ -104,10 +107,19 @@ export class SessionComposerDrafts {
     try{
       const storage=this.storage();
       if(!storage)return 'storage-failed';
+      // Resolve the actual setter before the observed-value read. Any
+      // reentrant scope/receipt retirement during that property access must
+      // fail before reading or writing the former owner's draft.
+      const write=storage.setItem;
+      if(!current())return 'stale';
       const saved=storage.getItem(key);
-      if(signal.aborted||!this.isCurrent(scope)||this.snapshot(scope)!==expected)return 'stale';
+      if(!current())return 'stale';
       if((saved??'')!==expected.text)return 'storage-changed';
-      storage.setItem(key,next);
+      // Local OCR also owns an exact visible selection. A reentrant raw
+      // storage accessor can change that selection without changing the
+      // composer generation or immediately delivering a selection event.
+      if(stillCurrent&&(!stillCurrent()||!current()))return 'stale';
+      Reflect.apply(write,storage,[key,next]);
     }catch{return 'storage-failed';}
     this.snapshots.set(key,Object.freeze({text:next,issue:''}));
     this.notify();

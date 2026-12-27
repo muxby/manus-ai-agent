@@ -8,6 +8,8 @@ import type { ToolResult } from '../../tools/types';
 import { readSubworkflow, MAX_SUBWORKFLOW_OPERATIONS } from './workflowSubworkflow';
 import { compileParallelPair, hasParallelPair, previewParallelPair, validParallelInput, PARALLEL_INPUT_PROBLEM } from './workflowParallelPair';
 import { executeParallelTextPair, type ParallelRunOwner } from './parallelTextPairRunner';
+import { compileLineIteration,hasLineIteration,planLineIterationInput,previewLineIteration,LINE_ITERATION_INPUT_PROBLEM } from './workflowLineIteration';
+import { executeLineIteration } from './lineIterationRunner';
 
 export { MAX_WORKFLOW_INPUT };
 export const MAX_WORKFLOW_STEPS = MAX_SUBWORKFLOW_OPERATIONS;
@@ -254,7 +256,11 @@ function compileTextWorkflow(graph:WorkflowGraph):Plan {
 
 /** Exact bounded list from the same compiler used by Run. Each actual
  * repeat append and both conditional alternatives are visible beforehand. */
-export function previewTextWorkflow(graph:WorkflowGraph):readonly string[] {
+export function previewTextWorkflow(graph:WorkflowGraph,text?:string):readonly string[] {
+  if(hasLineIteration(graph)){
+    const iteration=compileLineIteration(graph),lines=planLineIterationInput(text);
+    return 'config' in iteration&&lines?previewLineIteration(lines.length):[];
+  }
   if(hasParallelPair(graph)){
     const parallel=compileParallelPair(graph);
     return 'pair' in parallel?previewParallelPair(parallel.pair):[];
@@ -268,7 +274,7 @@ export function previewTextWorkflow(graph:WorkflowGraph):readonly string[] {
 }
 
 export function validateTextWorkflow(graph: WorkflowGraph): string | null {
-  return (hasParallelPair(graph)?compileParallelPair(graph):compileTextWorkflow(graph)).problem ?? null;
+  return (hasLineIteration(graph)?compileLineIteration(graph):hasParallelPair(graph)?compileParallelPair(graph):compileTextWorkflow(graph)).problem ?? null;
 }
 
 type Value = { status: 'done'; words: number } | { status: 'text'; output: string };
@@ -300,6 +306,35 @@ export function startTextWorkflow(
   parallelOwner?:ParallelRunOwner,
 ) {
   const controller = new AbortController();
+  if(hasLineIteration(graph)){
+    const iteration=compileLineIteration(graph);
+    if(!('config' in iteration)||!planLineIterationInput(text)||!parallelOwner){
+      return {stop:()=>controller.abort(),outcome:Promise.resolve<Outcome>({status:'failed',
+        message:iteration.problem||(!planLineIterationInput(text)?LINE_ITERATION_INPUT_PROBLEM:'Open the fixed line iteration in the manual workflow editor.')})};
+    }
+    const signal=controller.signal;
+    activeRuns.set(signal,controller);
+    const outcome=(async():Promise<Outcome>=>{
+      let release:(()=>void)|undefined;
+      let result:Outcome={status:'cancelled'};
+      try{
+        // Same structural owner contract as the terminal pair, but this
+        // separate bounded renderer-local iteration never starts workers.
+        release=parallelOwner.subscribeRetirement(()=>controller.abort());
+        if(!parallelOwner.current())controller.abort();
+        result=await executeLineIteration(iteration.config,text,signal,()=>parallelOwner.current(),onStep);
+      }catch{
+        controller.abort();
+      }finally{
+        try{release?.();}catch{controller.abort();result={status:'failed',message:'The local line iteration could not finish cleanly.'};}
+        activeRuns.delete(signal);
+      }
+      let owned=false;
+      try{owned=parallelOwner.current();}catch{/* Fail closed. */}
+      return signal.aborted||!owned?{status:'cancelled'}:result;
+    })();
+    return {stop:()=>controller.abort(),outcome};
+  }
   if(hasParallelPair(graph)){
     const parallel=compileParallelPair(graph);
     if(!('pair' in parallel)||!validParallelInput(text)||!parallelOwner){

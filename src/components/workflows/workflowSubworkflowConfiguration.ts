@@ -1,6 +1,7 @@
 import { decodeDraft, prepareDraft, serializeDraft, type WorkflowGraph } from './workflowDraft';
 import { inspectPresetChain } from './workflowPresetInsertion';
 import { readSubworkflow, subworkflowOperations, type SubworkflowSnapshot } from './workflowSubworkflow';
+import { hasLineIteration } from './workflowLineIteration';
 
 type Problem={ok:false;message:string};
 const fail=(message:string):Problem=>({ok:false,message});
@@ -25,6 +26,7 @@ export function prepareNamedSubworkflow(destination:WorkflowGraph,source:Workflo
   :{ok:true;graph:WorkflowGraph;snapshot:SubworkflowSnapshot;operations:number}|Problem {
   try{
     if(serializeDraft(destination)!==observed)return fail('The open diagram changed. Choose the Sub-Workflow step again.');
+    if(hasLineIteration(destination))return fail('For each nonblank line is terminal and cannot be combined with a named Sub-Workflow.');
     const prepared=prepareDraft(destination);if(!('json' in prepared))return fail(prepared.message);
     const copy=decodeDraft(prepared.json);if(!('graph' in copy))return fail(copy.message);
     const node=copy.graph.nodes.find(n=>n.id===target&&n.type==='SubWorkflow');

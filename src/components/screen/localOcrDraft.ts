@@ -90,7 +90,8 @@ export function commitLocalOcrDraft(
     // The shared reviewed append is the only write: it checks the same owner
     // scope, expected snapshot and observed saved value. It never overwrites
     // a changed draft or removes an old draft on a failed reviewed write.
-    const outcome=drafts.appendReviewed(review.scope,staged.expected,review.text,signal);
+    const outcome=drafts.appendReviewed(review.scope,staged.expected,review.text,signal,
+      ()=>ownsCurrent(source,review.scope,signal,staged.owns,drafts));
     switch(outcome) {
       case 'applied':return {ok:true};
       case 'storage-warning':return {ok:false,message:storageWarning};

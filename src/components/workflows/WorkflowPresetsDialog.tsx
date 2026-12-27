@@ -117,7 +117,7 @@ export function WorkflowPresetsDialog({graph,onLoad,onInsert,onClose,returnFocus
       <section className="space-y-2 rounded-lg border border-border-subtle p-3 text-xs text-text-secondary"
         aria-label="Save diagram copy">
         <h3 className="font-semibold text-text-primary">Save the open diagram as a new preset</h3>
-        <p>Configured filter/condition literals and named Sub-Workflow snapshots are included; do not store secrets in diagrams. Run text, results and approvals are never saved here. This does not replace the current saved draft.</p>
+        <p>Configured filter/condition literals, named Sub-Workflow snapshots, Parallel pairs and fixed line iteration configurations are included; do not store secrets in diagrams. Run text, results and approvals are never saved here. This does not replace the current saved draft.</p>
         <form className="space-y-2" onSubmit={save}>
           <label htmlFor={nameId} className="block font-semibold text-text-primary">Preset name</label>
           <input id={nameId} className={field} value={name} onChange={event=>setName(event.target.value)}

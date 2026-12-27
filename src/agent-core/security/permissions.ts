@@ -12,7 +12,7 @@ export interface PermissionRequest {
   actionDescription: string;
   signal?: AbortSignal;
   onceOnly?: boolean;
-  preview?: { kind?: 'file'; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string };
+  preview?: { kind?: 'file'; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string };
 }
 
 export type PermissionResponse = {
@@ -141,7 +141,13 @@ export class PermissionManager extends EventEmitter {
 
       let presented = false;
       try {
-        presented = this.emit('request', { toolName, category, actionDescription, signal, onceOnly, preview }, respond);
+        // This new fixed manual operation carries a literal immutable review.
+        // Do not let a listener replace its preview after the operation is
+        // planned. Keep all prior permission request shapes unchanged.
+        const request:PermissionRequest=preview?.kind==='workflow-line-iteration'
+          ?Object.freeze({toolName,category,actionDescription,signal,onceOnly,preview:Object.freeze({...preview})})
+          :{toolName,category,actionDescription,signal,onceOnly,preview};
+        presented = this.emit('request',request,respond);
       } catch {
         // A broken handler cannot grant permission or keep the request pending.
       }

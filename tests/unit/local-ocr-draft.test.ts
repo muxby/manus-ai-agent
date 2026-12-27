@@ -163,3 +163,54 @@ describe('local OCR selected-text review and owner-safe append',()=>{
     expect(f.counts()).toEqual([0,0]);
   });
 });
+
+describe('reviewed local draft bound setter',()=>{
+  it.each(['receipt','scope'] as const)('stops before the raw saved draft read/write when the setter getter retires the %s',mode=>{
+    const saved=new Map([[keyA,'A existing  \n'],[keyB,'B unchanged']]);
+    let reads=0,writes=0,removes=0,armed=false;
+    const controller=new AbortController();
+    const store:SessionComposerDrafts=new SessionComposerDrafts(()=>({
+      getItem(key){reads++;return saved.get(key)??null;},
+      get setItem(){
+        if(armed){
+          if(mode==='receipt')controller.abort();
+          else {store.selectOwner(b);store.selectOwner(a);}
+        }
+        return (key:string,value:string)=>{writes++;saved.set(key,value);};
+      },
+      removeItem(key){removes++;saved.delete(key);},
+    }));
+    store.selectOwner(a);
+    const s=source('VISIBLE PNG TEXT'),selection=range(s,0,7);
+    const prepared=prepareLocalOcrDraft(s,selection,controller.signal,()=>true,store);
+    if(prepared.ok===false)throw Error(prepared.message);
+    const priorReads=reads;armed=true;
+    expect(commitLocalOcrDraft(prepared.review,s,selection,controller.signal,store).ok).toBe(false);
+    expect(reads).toBe(priorReads);
+    expect([writes,removes]).toEqual([0,0]);
+    expect(saved.get(keyA)).toBe('A existing  \n');
+    expect(saved.get(keyB)).toBe('B unchanged');
+    expect(commitLocalOcrDraft(prepared.review,s,selection,controller.signal,store).ok).toBe(false);
+  });
+
+  it('refuses a same-owner visible selection change in the raw saved draft accessor without a scope change or abort',()=>{
+    const f=storageFixture(),s=source('VISIBLE PNG TEXT'),controller=new AbortController();
+    const original=range(s,0,7),changed=range(s,0,3);
+    let visible=original;
+    const scope=f.store.getScope();
+    const prepared=review(f,s,original,controller.signal,()=>visible===original);
+    f.onRead(()=>{visible=changed;});
+    expect(commitLocalOcrDraft(prepared,s,original,controller.signal,f.store).ok).toBe(false);
+    expect(controller.signal.aborted).toBe(false);expect(f.store.getScope()).toBe(scope);
+    expect(f.counts()).toEqual([0,0]);expect(f.saved.get(keyA)).toBe('A existing  \n');
+    expect(f.saved.get(keyB)).toBe('B unchanged');
+    // The consumed old review never authorizes a retry; a fresh explicitly
+    // reviewed current excerpt is the only permitted new append.
+    expect(commitLocalOcrDraft(prepared,s,original,controller.signal,f.store).ok).toBe(false);
+    f.onRead(()=>{});
+    const fresh=review(f,s,changed,controller.signal,()=>visible===changed);
+    expect(commitLocalOcrDraft(fresh,s,changed,controller.signal,f.store)).toEqual({ok:true});
+    expect(f.saved.get(keyA)).toBe('A existing  \n\n\nVIS');
+    expect(f.saved.get(keyB)).toBe('B unchanged');expect(f.counts()).toEqual([1,0]);
+  });
+});
