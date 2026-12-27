@@ -170,6 +170,7 @@ test('real local WASM recognizes visible English only when requested; output is 
   });
   await preview.getByRole('button', { name: 'Choose a window' }).click();
   await expect(preview.getByRole('img')).toBeVisible();
+  await expect(preview.getByRole('checkbox',{name:'Highlight recognized lines during the next local read'})).not.toBeChecked();
   const recognized = preview.getByLabel('Recognized window text');
   await expect(recognized).toHaveCount(0);
   expect(ocrAssets).toEqual([]);
@@ -180,6 +181,7 @@ test('real local WASM recognizes visible English only when requested; output is 
     await expect(recognized).toHaveValue(text, { timeout: 18_000 });
     await expect(recognized).toHaveJSProperty('readOnly', true);
     await expect(recognized).not.toBeEditable();
+    await expect(preview.getByTestId('window-ocr-line-regions')).toHaveCount(0);
   } catch (error) {
     const status = await preview.getByRole('status').allTextContents();
     throw new Error(`Local OCR fixture failed: ${JSON.stringify({navigations, status, ocrAssets})}`, {cause:error});
@@ -641,6 +643,200 @@ test('snapshot details distinguish reduced and replacement local images and reti
   await expect(fresh.getByText(/^Browser\/WebView still ·/)).toHaveCount(0);
   expect(await pickerCounts(page)).toEqual([2, 2]);
   expect(attempted).toEqual([]);
+});
+
+// Both newly integrated local-only geometry fixtures reuse the strict
+// pre-navigation synthetic route. Neither grants a FreeAPI POST allowance;
+// all non-static or external attempts are blocked and counted in both owners.
+// Real bundled OCR, not a synthetic worker reply: a user opts into geometry
+// on the same locally drawn fixture. Only approximate line position is tested.
+test('opted-in real local OCR highlights actual recognized line regions without changing the still', async ({ page }) => {
+  const text = 'MANUS TEST 4271';
+  const {preview,network} = await openVision(page, { surface: 'window', ocrText: text });
+  const vendor: Array<{path: string; type: string}> = [];
+  page.context().on('request', request => {
+    const url = new URL(request.url());
+    if (/worker\.min|traineddata|tesseract-core/.test(url.pathname)) vendor.push({ path: url.pathname, type: request.resourceType() });
+  });
+  await preview.getByRole('button', { name: 'Choose a window' }).click();
+  const frame = preview.getByRole('img', { name: 'Local snapshot of the chosen window' });
+  const option = preview.getByRole('checkbox', { name: 'Highlight recognized lines during the next local read' });
+  const overlay = preview.getByTestId('window-ocr-line-regions');
+  const recognized = preview.getByLabel('Recognized window text');
+  await expect(frame).toBeVisible();
+  await expect(option).not.toBeChecked();
+  await expect(overlay).toHaveCount(0);
+  expect(vendor).toEqual([]);
+  const pixels = () => frame.evaluate(async element => {
+    const canvas = element as HTMLCanvasElement;
+    const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(data))));
+  });
+  const before = await pixels();
+  await option.check();
+  expect(vendor).toEqual([]); // opting in does not run OCR
+  expect(await pickerCounts(page)).toEqual([1, 1]);
+  await preview.getByRole('button', { name: 'Read English text locally' }).click();
+  await expect(recognized).toHaveValue(text, { timeout: 20_000 });
+  await expect(overlay).toBeVisible();
+  await expect(overlay).toHaveAttribute('viewBox', '0 0 320 180');
+  await expect(overlay).toHaveAttribute('aria-hidden', 'true');
+  const boxes = await overlay.locator('rect').evaluateAll(nodes => nodes.map(node =>
+    ['x','y','width','height'].map(key => Number(node.getAttribute(key)))));
+  expect(boxes.length).toBeGreaterThan(0);
+  expect(boxes.length).toBeLessThanOrEqual(128);
+  expect(boxes.every(([x,y,w,h]) => [x,y,w,h].every(Number.isSafeInteger)
+    && x >= 0 && y >= 0 && w > 0 && h > 0 && x+w <= 320 && y+h <= 180)).toBe(true);
+  // The known drawn line begins at x24, baseline y102; test actual approximate
+  // local position, not an exact engine-specific rectangle or desktop target.
+  expect(boxes.some(([x,y,w,h]) => x >= 12 && x <= 60 && y >= 55 && y <= 102
+    && x+w >= 120 && y+h >= 90 && y+h <= 130)).toBe(true);
+  expect(await pixels()).toEqual(before);
+
+  const verifyGeometry = async () => {
+    await frame.evaluate(el => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect.poll(() => preview.evaluate(dialog => {
+      const canvas = dialog.querySelector('canvas')!;
+      const svg = dialog.querySelector<SVGSVGElement>('[data-testid="window-ocr-line-regions"]');
+      if (!svg) return { aligned: false, pointer: '', hitCanvas: false };
+      const c = canvas.getBoundingClientRect(), s = svg.getBoundingClientRect();
+      return { aligned: [c.left-s.left,c.top-s.top,c.width-s.width,c.height-s.height].every(delta => Math.abs(delta) <= 1),
+        pointer: getComputedStyle(svg).pointerEvents,
+        hitCanvas: document.elementFromPoint(c.left+c.width/2,c.top+c.height/2) === canvas };
+    })).toEqual({ aligned:true,pointer:'none',hitCanvas:true });
+  };
+  await verifyGeometry();
+  await page.setViewportSize({ width: 360, height: 420 });
+  await verifyGeometry();
+  expect(await pixels()).toEqual(before);
+  for (const marker of ['worker.min','tesseract-core','traineddata']) {
+    expect(vendor.filter(request => request.path.includes(marker)).map(request => request.type)).toEqual(['fetch']);
+  }
+  expect(await pickerCounts(page)).toEqual([1, 1]);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
+  await option.uncheck();
+  await expect(overlay).toHaveCount(0);
+  await expect(recognized).toHaveValue(text);
+  expect(await pixels()).toEqual(before);
+  await preview.getByRole('button', { name: 'Discard snapshot' }).click();
+  await expect(frame).toHaveCount(0);
+  await expect(overlay).toHaveCount(0);
+  await expect(option).toHaveCount(0);
+  await expect(recognized).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([1, 1]);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
+});
+
+test('opted-in local region replies retain text when unavailable and retire with exact snapshot ownership', async ({ page }) => {
+  // Substitute ONLY OCR worker replies; do not model a native picker or any
+  // actual capture of a user's screen. Track the same local worker/Blob lifetime.
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    const trace = { started: 0, terminated: 0, created: [] as string[], revoked: [] as string[],
+      requests: [] as unknown[], deliver: [] as ((result: unknown) => void)[] };
+    (window as any).__regionOcrTest = trace;
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (object: Blob | MediaSource) => {
+      const url = create(object);
+      if (object instanceof Blob && ['text/javascript','application/octet-stream'].includes(object.type)) trace.created.push(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url: string) => {
+      if (trace.created.includes(url)) trace.revoked.push(url);
+      revoke(url);
+    };
+    window.Worker = class extends NativeWorker {
+      private isOcr = false;
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options); this.isOcr = String(url).includes('windowOcrWorker');
+        if (this.isOcr) trace.started++;
+      }
+      postMessage(data: unknown, options?: StructuredSerializeOptions | Transferable[]) {
+        if (this.isOcr) {
+          trace.requests.push((data as { regionDimensions?: unknown }).regionDimensions);
+          trace.deliver.push(result => this.dispatchEvent(new MessageEvent('message', { data: result })));
+          return;
+        }
+        if (Array.isArray(options)) super.postMessage(data, options);
+        else super.postMessage(data, options);
+      }
+      terminate() { if (this.isOcr) trace.terminated++; super.terminate(); }
+    };
+  });
+  const {preview,network} = await openVision(page, { surface: 'window', frameSizes: [{ width:1440,height:900 }] }, true);
+  const choose = preview.getByRole('button', { name: 'Choose a window' });
+  await choose.click();
+  const frame = preview.getByRole('img', { name: 'Local snapshot of the chosen window' });
+  const option = preview.getByRole('checkbox', { name: 'Highlight recognized lines during the next local read' });
+  const read = preview.getByRole('button', { name: 'Read English text locally' });
+  const cancel = preview.getByRole('button', { name: 'Cancel reading (keep snapshot)' });
+  const overlay = preview.getByTestId('window-ocr-line-regions');
+  const recognized = preview.getByLabel('Recognized window text');
+  const dimensions = { width: 960, height: 600 }; // reduced local PNG, not 1440 x 900 captured frame
+  const validRegion = (text: string) => ({ text, truncated: false,
+    regions: { ...dimensions, status: 'available', rectangles: [{ x0:24,y0:76,x1:295,y1:104 }] } });
+  const counts = () => page.evaluate(() => {
+    const t = (window as any).__regionOcrTest;
+    return [t.started,t.terminated,t.deliver.length,t.created.length,t.revoked.length,
+      t.created.every((url: string) => t.revoked.includes(url)),t.requests];
+  });
+  const deliver = (index: number, result: unknown) => page.evaluate(({ index, result }) =>
+    (window as any).__regionOcrTest.deliver[index](result), { index, result });
+  await expect(frame).toBeVisible();
+  const original = (await frame.elementHandle())!;
+  await option.check();
+  await read.click();
+  await expect.poll(counts).toEqual([1,0,1,3,0,false,[dimensions]]);
+  await cancel.click();
+  await expect(preview.getByRole('status')).toHaveText('Text reading cancelled. Snapshot kept. No new window was requested.');
+  await expect.poll(counts).toEqual([1,1,1,3,3,true,[dimensions]]);
+  await expect(option).toBeChecked();
+  await expect(overlay).toHaveCount(0);
+  await expect(recognized).toHaveCount(0);
+  expect(await original.evaluate(el => [(el as HTMLCanvasElement).width, (el as HTMLCanvasElement).height])).toEqual([960,600]);
+
+  await read.click();
+  await expect.poll(counts).toEqual([2,1,2,6,3,false,[dimensions,dimensions]]);
+  await deliver(0, validRegion('OLD CANCELLED BOX'));
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(overlay).toHaveCount(0);
+  await expect(recognized).toHaveCount(0);
+  await deliver(1, { text: 'CURRENT TEXT WITHOUT POSITIONS', truncated: false,
+    regions: { ...dimensions, status: 'unavailable', rectangles: [] } });
+  await expect(recognized).toHaveValue('CURRENT TEXT WITHOUT POSITIONS');
+  await expect(preview.getByRole('note')).toHaveText('Text read locally; recognized line positions are unavailable for this snapshot.');
+  await expect(overlay).toHaveCount(0);
+  await expect.poll(counts).toEqual([2,2,2,6,6,true,[dimensions,dimensions]]);
+
+  await read.click();
+  await expect.poll(counts).toEqual([3,2,3,9,6,false,[dimensions,dimensions,dimensions]]);
+  await expect(recognized).toHaveCount(0);
+  await expect(overlay).toHaveCount(0);
+  await deliver(2, validRegion('CURRENT LOCAL BOX'));
+  await expect(recognized).toHaveValue('CURRENT LOCAL BOX');
+  await expect(overlay.locator('rect')).toHaveCount(1);
+  await expect(preview.getByRole('note')).toContainText('Showing 1 approximate recognized line region');
+  await expect.poll(counts).toEqual([3,3,3,9,9,true,[dimensions,dimensions,dimensions]]);
+  expect(await pickerCounts(page)).toEqual([1, 1]);
+  expect(await transitionPreviewOwner(page,'session')).toEqual({
+    before:{ open:true,size:[960,600] },retired:{ open:false,size:[0,0] },
+    after:{ open:false,size:[0,0] },current:PREVIEW_A,
+  });
+  const fresh = await reopenEmptyPreview(page);
+  await deliver(2, validRegion('RETIRED OWNER BOX'));
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(fresh.getByTestId('window-ocr-line-regions')).toHaveCount(0);
+  await expect(fresh.getByLabel('Recognized window text')).toHaveCount(0);
+  await expect(fresh.getByRole('checkbox',{name:'Highlight recognized lines during the next local read'})).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([1,1]);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
 });
 
 for (const mode of ['view', 'session'] as const) test(`${mode} ABA synchronously retires the local still and OCR but benign updates keep the review`, async ({ page }) => {
@@ -1128,5 +1324,172 @@ test('canvas-local coordinates survive fractional viewport origin and CSS resizi
   expect(await pickerCounts(page)).toEqual([1,1]);
   expect(network.attempted).toEqual([]);
   expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
+});
+
+
+// Cross-feature fixture: the actual bundled local OCR produces line boxes,
+// but the separate external preview freezes only the original canvas. The
+// synthetic endpoint is fulfilled by the strict existing route; no real
+// screenshot, provider call, file or agent context is transmitted.
+test('local line outlines never become pixels or extra fields in the separately confirmed FreeAPI still', async({page})=>{
+  test.setTimeout(45_000); // only this new combined case; existing OCR deadlines/assertions remain unchanged
+  const text='MANUS TEST 4271';
+  const question='Describe the synthetic card.';
+  const {preview,network}=await openVision(page,{surface:'window',ocrText:text});
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  const frame=preview.getByRole('img',{name:'Local snapshot of the chosen window'});
+  const option=preview.getByRole('checkbox',{name:'Highlight recognized lines during the next local read'});
+  const overlay=preview.getByTestId('window-ocr-line-regions');
+  const recognized=preview.getByLabel('Recognized window text');
+  await expect(frame).toBeVisible();
+  await expect(option).not.toBeChecked();
+  const canvasHash=()=>frame.evaluate(async element=>{
+    const canvas=element as HTMLCanvasElement;
+    const rgba=canvas.getContext('2d')!.getImageData(0,0,canvas.width,canvas.height).data;
+    return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(rgba))));
+  });
+  const original=await canvasHash();
+  await option.check();
+  await preview.getByRole('button',{name:'Read English text locally'}).click();
+  await expect(recognized).toHaveValue(text,{timeout:20_000});
+  await expect(overlay).toBeVisible();
+  expect(await canvasHash()).toEqual(original);
+  expect(network.attempted).toEqual([]);
+  const {panel,image,send}=await reviewVision(preview,'  '+question+'  ');
+  const reviewed=await image.evaluate(async element=>{
+    const img=element as HTMLImageElement;
+    // Re-decode the exact reviewed PNG to a separate fixture-owned canvas.
+    // Never use the rendered dialog, the passive SVG, or any DOM screenshot.
+    const canvas=document.createElement('canvas');
+    canvas.width=img.naturalWidth; canvas.height=img.naturalHeight;
+    const context=canvas.getContext('2d',{alpha:false})!;
+    context.drawImage(img,0,0);
+    const rgba=context.getImageData(0,0,canvas.width,canvas.height).data;
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(rgba))));
+    const blob=await (await fetch(img.src)).blob();
+    const dataUrl=await new Promise<string>((resolve,reject)=>{
+      const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=reject;reader.readAsDataURL(blob);
+    });
+    canvas.width=0;canvas.height=0;
+    return {hash,dataUrl};
+  });
+  expect(reviewed.hash).toEqual(original);
+  expect(await canvasHash()).toEqual(original);
+  await expect(overlay).toBeVisible();
+  await expect(recognized).toHaveValue(text);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  // This is the same existing explicit trusted button and synthetic route.
+  // A local OCR checkbox/read, reviewed still, or inspected region never sends.
+  await send.evaluate(button=>(button as HTMLButtonElement).click());
+  expect(network.attempted).toEqual([]);
+  network.permit();
+  await send.click();
+  const result=panel.getByLabel('FreeAPI image analysis result');
+  await expect(result).toHaveValue(VISION_ANSWER);
+  expect(network.posts).toHaveLength(1);
+  expect(network.posts[0].body).toEqual({userPrompt:question,image:reviewed.dataUrl});
+  expect(network.attempted.filter(x=>x==='vision:POST')).toHaveLength(1);
+  expect(network.attempted.every(x=>x==='vision:POST'||x==='vision:OPTIONS')).toBe(true);
+  expect(network.unexpected).toEqual([]);
+  await expect(overlay).toBeVisible();
+  await expect(recognized).toHaveValue(text);
+  expect(await canvasHash()).toEqual(original);
+  await preview.getByRole('button',{name:'Discard snapshot'}).click();
+  await expect(frame).toHaveCount(0);
+  await expect(overlay).toHaveCount(0);
+  await expect(recognized).toHaveCount(0);
+  await expect(result).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([1,1]);
+});
+
+test('a session ABA retires simultaneous local geometry and separately confirmed held FreeAPI requests',async({page})=>{
+  // Substitute only the local isolated OCR worker reply, holding a valid
+  // opt-in region reply until after owner retirement. Both the real local
+  // capture and the actual renderer's asset and object URL paths remain.
+  await page.addInitScript(()=>{
+    const NativeWorker=window.Worker;
+    const trace={started:0,terminated:0,requestDimensions:null as unknown,
+      deliver:undefined as ((result:unknown)=>void)|undefined,
+      tracking:false,createdLocal:[] as string[],createdExternal:[] as string[],revoked:[] as string[]};
+    (window as any).__crossVisionRegion=trace;
+    const create=URL.createObjectURL.bind(URL),revoke=URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL=(object:Blob|MediaSource)=>{
+      const url=create(object);
+      if(trace.tracking&&object instanceof Blob){
+        if(['text/javascript','application/octet-stream'].includes(object.type)) trace.createdLocal.push(url);
+        if(object.type==='image/png') trace.createdExternal.push(url);
+      }
+      return url;
+    };
+    URL.revokeObjectURL=(url:string)=>{
+      if(trace.createdLocal.includes(url)||trace.createdExternal.includes(url)) trace.revoked.push(url);
+      revoke(url);
+    };
+    window.Worker=class extends NativeWorker{
+      private isOcr=false;
+      constructor(url:string|URL,options?:WorkerOptions){
+        super(url,options);this.isOcr=String(url).includes('windowOcrWorker');
+        if(this.isOcr) trace.started++;
+      }
+      postMessage(data:unknown,options?:StructuredSerializeOptions|Transferable[]){
+        if(this.isOcr){
+          trace.requestDimensions=(data as {regionDimensions?:unknown}).regionDimensions;
+          trace.deliver=result=>this.dispatchEvent(new MessageEvent('message',{data:result}));
+          return;
+        }
+        if(Array.isArray(options)) super.postMessage(data,options);else super.postMessage(data,options);
+      }
+      terminate(){if(this.isOcr) trace.terminated++;super.terminate();}
+    };
+  });
+  await heldVisionReply(page);
+  const {preview,network}=await openVision(page,{surface:'window'},true);
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  const frame=preview.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await expect(frame).toBeVisible();
+  await page.evaluate(()=>(window as any).__crossVisionRegion.tracking=true);
+  const counts=()=>page.evaluate(()=>{
+    const t=(window as any).__crossVisionRegion;
+    return {started:t.started,terminated:t.terminated,dimensions:t.requestDimensions,
+      local:t.createdLocal.length,external:t.createdExternal.length,
+      revoked:t.revoked.length,allRevoked:[...t.createdLocal,...t.createdExternal].every((url:string)=>t.revoked.includes(url)),
+      deliver:typeof t.deliver==='function'};
+  });
+  const dimensions={width:320,height:180};
+  await preview.getByRole('checkbox',{name:'Highlight recognized lines during the next local read'}).check();
+  await preview.getByRole('button',{name:'Read English text locally'}).click();
+  await expect.poll(counts).toEqual({started:1,terminated:0,dimensions,local:3,external:0,revoked:0,allRevoked:false,deliver:true});
+  const {panel,send}=await reviewVision(preview,'Read this fixture.');
+  await expect.poll(counts).toEqual({started:1,terminated:0,dimensions,local:3,external:1,revoked:0,allRevoked:false,deliver:true});
+  expect(network.attempted).toEqual([]);
+  network.permit();await send.click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__heldVisionReply.pending)).toBe(true);
+  await expect(preview.getByRole('button',{name:'Cancel reading (keep snapshot)'})).toBeVisible();
+  await expect(panel.getByRole('button',{name:'Cancel external analysis (keep snapshot)'})).toBeVisible();
+  expect(await transitionPreviewOwner(page,'session')).toEqual({
+    before:{open:true,size:[320,180]},retired:{open:false,size:[0,0]},
+    after:{open:false,size:[0,0]},current:PREVIEW_A,
+  });
+  await expect.poll(()=>page.evaluate(()=>(window as any).__heldVisionReply.aborted)).toBe(true);
+  await expect.poll(counts).toEqual({started:1,terminated:1,dimensions,local:3,external:1,revoked:4,allRevoked:true,deliver:true});
+  const fresh=await reopenEmptyPreview(page);
+  await page.evaluate(dimensions=>{
+    (window as any).__crossVisionRegion.deliver({text:'STALE LOCAL BOX',truncated:false,
+      regions:{...dimensions,status:'available',rectangles:[{x0:24,y0:76,x1:295,y1:104}]}});
+    (window as any).__heldVisionReply.release();
+  },dimensions);
+  await expect.poll(()=>page.evaluate(()=>(window as any).__heldVisionReply.delivered)).toBe(true);
+  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  await expect(fresh.getByLabel('Recognized window text')).toHaveCount(0);
+  await expect(fresh.getByTestId('window-ocr-line-regions')).toHaveCount(0);
+  await expect(fresh.getByRole('checkbox',{name:'Highlight recognized lines during the next local read'})).toHaveCount(0);
+  await expect(fresh.getByLabel('FreeAPI image analysis result')).toHaveCount(0);
+  await expect(fresh.getByRole('region',{name:'Optional external image analysis'})).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([1,1]);
+  expect(network.posts).toHaveLength(1);
+  expect(network.attempted.filter(x=>x==='vision:POST')).toHaveLength(1);
+  expect(network.attempted.every(x=>x==='vision:POST'||x==='vision:OPTIONS')).toBe(true);
   expect(network.unexpected).toEqual([]);
 });

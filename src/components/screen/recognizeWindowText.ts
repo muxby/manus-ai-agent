@@ -5,6 +5,8 @@ import coreAsset from 'tesseract.js-core/tesseract-core-lstm.wasm.js?url';
 import englishAsset from '@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz?url';
 import { DEV_OCR_ASSET_PATHS, OCR_ASSET_DIGESTS, readExactOcrAsset, type LocalOcrAsset } from './localOcrAsset';
 import { readWindowOcrText, type WindowOcrText } from './windowOcrText';
+import { readWindowOcrDimensions, readWindowOcrRegionReply, type WindowOcrDimensions,
+  type WindowOcrRegionRead } from './windowOcrRegions';
 
 export class WindowOcrError extends Error {}
 
@@ -25,6 +27,23 @@ const OCR_ASSETS: readonly LocalOcrAsset[] = [
 // Reads only the current, user-captured local canvas. Own the worker and all
 // object URLs, so closing the dialog stops loading and the entire OCR job.
 export async function recognizeWindowText(canvas: HTMLCanvasElement, signal: AbortSignal): Promise<WindowOcrText> {
+  return recognizeWindowReview(canvas, signal, undefined);
+}
+
+export async function recognizeWindowTextWithRegions(
+  canvas: HTMLCanvasElement, signal: AbortSignal,
+): Promise<WindowOcrRegionRead> {
+  signal.throwIfAborted();
+  const dimensions = readWindowOcrDimensions({ width: canvas.width, height: canvas.height });
+  if (!dimensions) throw new WindowOcrError('No snapshot is available to read.');
+  return recognizeWindowReview(canvas, signal, dimensions);
+}
+
+function recognizeWindowReview(canvas: HTMLCanvasElement, signal: AbortSignal, dimensions: undefined): Promise<WindowOcrText>;
+function recognizeWindowReview(canvas: HTMLCanvasElement, signal: AbortSignal, dimensions: WindowOcrDimensions): Promise<WindowOcrRegionRead>;
+async function recognizeWindowReview(
+  canvas: HTMLCanvasElement, signal: AbortSignal, dimensions: WindowOcrDimensions | undefined,
+): Promise<WindowOcrText | WindowOcrRegionRead> {
   signal.throwIfAborted();
   const controller = new AbortController();
   const urls: string[] = [];
@@ -42,11 +61,12 @@ export async function recognizeWindowText(canvas: HTMLCanvasElement, signal: Abo
   });
   if (signal.aborted) cancelled();
 
+  const sameDimensions = () => !dimensions || (canvas.width === dimensions.width && canvas.height === dimensions.height);
   const work = async () => {
     localSignal.throwIfAborted();
     const image = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
     localSignal.throwIfAborted();
-    if (!image || !image.size || image.size > 3_000_000) {
+    if (!image || !image.size || image.size > 3_000_000 || !sameDimensions()) {
       throw new WindowOcrError('No snapshot is available to read.');
     }
     let blobs: Blob[];
@@ -74,10 +94,10 @@ export async function recognizeWindowText(canvas: HTMLCanvasElement, signal: Abo
       throw new WindowOcrError('Local OCR isolated worker could not start.');
     }
     const activeWorker = worker;
-    return new Promise<WindowOcrText>((resolve, reject) => {
+    return new Promise<WindowOcrText | WindowOcrRegionRead>((resolve, reject) => {
       activeWorker.onmessage = ({ data }: MessageEvent<unknown>) => {
-        const result = readWindowOcrText(data);
-        if (result) { resolve(result); return; }
+        const result = dimensions ? readWindowOcrRegionReply(data, dimensions) : readWindowOcrText(data);
+        if (result && sameDimensions()) { resolve(result); return; }
         // Fixed diagnostic values only; no raw response data is displayed.
         const error = data && typeof data === 'object' ? Object.getOwnPropertyDescriptor(data, 'error')?.value : undefined;
         if (error === 'engine-init') reject(new WindowOcrError('Local OCR could not initialize its packaged engine.'));
@@ -93,10 +113,12 @@ export async function recognizeWindowText(canvas: HTMLCanvasElement, signal: Abo
         // The pinned Tesseract API recognizes a core path ending in "js" and
         // appends /eng.traineddata.gz to langPath. URL fragments meet both
         // conventions without changing the Blob resource being loaded.
+        if (!sameDimensions()) throw new WindowOcrError('No snapshot is available to read.');
         activeWorker.postMessage({
           image, workerPath,
           corePath: corePath + '#manus-ocr-core.js',
           langPath: langPath + '#manus-ocr-english',
+          ...(dimensions ? { regionDimensions: dimensions } : {}),
         });
       } catch {
         reject(new WindowOcrError('The current snapshot could not be read locally.'));
