@@ -8,7 +8,7 @@ import { ToolContext, ToolResult } from '../tools/types';
 import { buildSystemPrompt } from './prompts/system';
 import { WorkingMemory } from './memory/working';
 import { VectorMemory } from './memory/vector';
-import { AgentEvent } from './types';
+import { AgentEvent, type Tool } from './types';
 import { agentConfigService } from './AgentConfigService';
 import { parseReactStepWithProtocol, type ParsedReactStep } from './reactStep';
 import { protocolRepairDisposition, protocolRepairInstruction, successfulObservationNotice } from './protocolRepair';
@@ -24,6 +24,7 @@ import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, te
   textVerbatimUnavailable, textVerbatimMismatch, requestsUnavailableJsonVerbatim, jsonVerbatimUnavailable, MAX_HTML_VERBATIM_WIRE_BYTES, type HtmlVerbatimReport } from './htmlVerbatimReport';
 import { prepareUtilityInput } from '../tools/utilityInput';
 import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralArgs } from './namedUtility';
+import { parseReviewedUtilityInput, requireUtilityInputReviewTool, suggestUtilityInput, utilityInputDisagreed, utilityInputReviewerId, utilityInputReviewFailed, utilityInputReviewUnavailable } from './utilityInputReview';
 import { pureCallKey } from './pureObservation';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 import { activeAttachmentFiles, attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent,
@@ -76,7 +77,7 @@ export class Agent {
    */
   async run(
     task: string, context: Partial<ToolContext> = {}, history: readonly PriorConversationMessage[] = [],
-    objective: string = task,
+    objective: string = task, utilityInputReview?: Tool,
   ): Promise<string> {
     if (context.attachmentTaskId && context.memoryNoteTaskId) throw Error(conflictingPrivateSelection);
     if (this.attachmentScopeActive || this.noteScopeActive || this.fileScopeActive
@@ -87,7 +88,7 @@ export class Agent {
     // run retains its check until the owner publishes its deferred answer.
     this.workspaceObservationCheck = undefined;
     if (!context.attachmentTaskId && !context.memoryNoteTaskId) {
-      try { return await this.runInternal(task,context,history,objective); }
+      try { return await this.runInternal(task,context,history,objective,utilityInputReview); }
       finally {
         // Workspace reads can become private mid-task. Their observations
         // and derived answer must not survive if this Agent is reused.
@@ -106,7 +107,7 @@ export class Agent {
   }
 
   private async runInternal(task:string, context:Partial<ToolContext>,
-    history:readonly PriorConversationMessage[], objective:string):Promise<string> {
+    history:readonly PriorConversationMessage[], objective:string, utilityInputReview?: Tool):Promise<string> {
     this.sessionId = context.sessionId || `session_${Date.now()}`;
     const config = agentConfigService.getConfig(this.sessionId);
     const maxIterations = config.maxIterations;
@@ -166,6 +167,10 @@ export class Agent {
     // Explicit note requests may not fall through to unrelated ordinary tools
     // when the composer did not bind a selected note for this task.
     if (!toolContext.memoryNoteTaskId && requestsMemoryNote(objective)) throw Error(memoryNoteSelectionRequired);
+    // Recheck the exact static tool captured by the runner before its
+    // availability check. Reject substitution before either model request.
+    if(utilityInputReview&&requireUtilityInputReviewTool(objective,this.registry.getAll(),name=>this.registry.getByName(name))!==utilityInputReview)
+      throw Error(utilityInputReviewUnavailable);
     this._abortCtrl = { controller: internalCtrl, signal: activeSignal };
 
     this.emit({ type: 'status_change', status: 'thinking' });
@@ -173,7 +178,7 @@ export class Agent {
     // Stay in the normal agent and review lifecycle, but do not expose tools
     // for a closed, self-contained numeric-only question. Never apply this
     // path when the user selected private attachments or a note.
-    const directType = !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId
+    const directType = !utilityInputReview && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId
       ? directArithmeticScalar(objective) : undefined;
     if (directType) {
       try {
@@ -188,7 +193,7 @@ export class Agent {
 
     // Retrieve relevant memories
     let memories: any[] = [];
-    if (this.vectorMemory && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId) {
+    if (this.vectorMemory && !utilityInputReview && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId) {
       try {
         memories = await this.vectorMemory.retrieve(task, 5);
       } catch {
@@ -224,6 +229,35 @@ export class Agent {
     let literalArgs: ReturnType<typeof literalUtilityArguments>;
     try { literalArgs = literalUtilityArguments(firstTool, objective); }
     catch (error) { this._abortCtrl = null; throw error; }
+    // Only the typed runner can opt in from an explicit team request on
+    // checked local Ollama. Private selected-file/note tasks stay excluded.
+    const reviewTool=utilityInputReview;
+    const reviewToolCurrent=()=>!reviewTool||(firstTool===reviewTool
+      &&this.registry.getAll().includes(reviewTool)&&this.registry.getByName(reviewTool.name)===reviewTool);
+    if(!reviewToolCurrent()){
+      this._abortCtrl=null;throw Error(utilityInputReviewUnavailable);
+    }
+    let reviewedInput:Awaited<ReturnType<typeof suggestUtilityInput>>|undefined;
+    if(reviewTool){
+      try{
+        this.emit({type:'orchestrator_event',eventType:'sub_agent_spawned',agentId:utilityInputReviewerId,
+          task:'Suggesting arguments for the named utility; no tool access'});
+        activeSignal.throwIfAborted();
+        if(!reviewToolCurrent())throw Error(utilityInputReviewUnavailable);
+        reviewedInput=await suggestUtilityInput(this.provider,reviewTool,objective,activeSignal,literalArgs);
+        activeSignal.throwIfAborted();
+        if(!reviewToolCurrent())throw Error(utilityInputReviewFailed);
+        this.emit({type:'orchestrator_event',eventType:'sub_agent_completed',agentId:utilityInputReviewerId,
+          task:'Input suggestion received; primary agreement and approval still required'});
+        activeSignal.throwIfAborted();
+      }catch{
+        this._abortCtrl=null;
+        activeSignal.throwIfAborted();
+        this.emit({type:'orchestrator_event',eventType:'sub_agent_failed',agentId:utilityInputReviewerId,
+          task:'No usable input suggestion; no tool ran'});
+        throw Error(utilityInputReviewFailed);
+      }
+    }
     const systemPrompt = buildSystemPrompt(available, memories, null);
     const firstPrompt = firstTool ? buildSystemPrompt([firstTool], memories, null) +
       (toolContext.memoryNoteTaskId ? '\nThe user selected a private note. Ask for its read permission first by returning two lines: Action: '
@@ -248,6 +282,9 @@ export class Agent {
         this.emit({ type: 'error', message: 'Agent aborted by user' });
         this._abortCtrl = null;
         return 'Agent execution was aborted.';
+      }
+      if(reviewedInput&&!reviewToolCurrent()){
+        this._abortCtrl=null;throw Error(utilityInputReviewFailed);
       }
       // Do not replay an approved note observation after its selection ends.
       if (toolContext.memoryNoteTaskId && (!activeMemoryNote(toolContext)
@@ -288,6 +325,10 @@ export class Agent {
 
       checkAttachmentScope();
       this.assertWorkspaceObservationCurrent();
+      if(reviewedInput){
+        activeSignal.throwIfAborted();
+        if(!reviewToolCurrent()){this._abortCtrl=null;throw Error(utilityInputReviewFailed);}
+      }
       let responseText = '';
       try {
         const stream = integerReport
@@ -330,6 +371,7 @@ export class Agent {
         throw Error(memoryNoteUnavailable);
       }
       let step: ParsedReactStep;
+      let acceptedActionInputJson:string|undefined;
       let rejectedObservationOnly=false;
       let verifiedVerbatimFinal=false;
       if(integerReport){
@@ -404,7 +446,8 @@ export class Agent {
           continue;
         }
       } else {
-        const parsed = parseReactStepWithProtocol(responseText);
+        const parsed = parseReactStepWithProtocol(responseText,reviewedInput!==undefined);
+        acceptedActionInputJson=parsed.acceptedActionInputJson;
         step = parsed.step;
         rejectedObservationOnly = parsed.rejectedObservationOnly;
       }
@@ -412,6 +455,22 @@ export class Agent {
       const unavailable = step.kind === 'action' && (!offered || (firstTool !== undefined && firstTool !== offered));
       const preview = step.kind === 'action' && offered && !unavailable
         ? prepareUtilityInput(offered, step.actionInput) : undefined;
+      if(reviewedInput){
+        // Independent proposals; no helper response or instructions enter the
+        // primary model prompt. Agreement is not permission or execution.
+        let checkedPrimary:typeof reviewedInput|undefined;
+        try{
+          if(reviewTool)checkedPrimary=parseReviewedUtilityInput(reviewTool,acceptedActionInputJson,literalArgs);
+        }catch{/* rejected wire data never leaves the current step */}
+        if(step.kind!=='action'||offered!==reviewTool||unavailable||!preview||!('input' in preview)
+          ||!checkedPrimary||!sameLiteralArgs(reviewedInput,checkedPrimary)
+          ||!sameLiteralArgs(checkedPrimary,preview.input)){
+          this._abortCtrl=null;throw Error(utilityInputDisagreed);
+        }
+        step={...step,actionInput:checkedPrimary};
+      }else if(reviewTool&&step.kind==='action'){
+        this._abortCtrl=null;throw Error('The reviewed utility already ran. This input-review task permits only its single approved action.');
+      }
       // The registry validates again and binds a frozen snapshot to actual consent.
       // Here malformed proposals are corrected without publishing or prompting for them.
       const literalMismatch = firstTool && literalArgs && preview && 'input' in preview
@@ -534,6 +593,12 @@ export class Agent {
         });
 
         this.emit({ type: 'status_change', status: 'acting' });
+        if(reviewedInput&&reviewTool){
+          activeSignal.throwIfAborted();
+          if(!reviewToolCurrent()){
+            this._abortCtrl=null;throw Error(utilityInputReviewFailed);
+          }
+        }
         checkAttachmentScope();
         this.assertWorkspaceObservationCurrent();
         const readsWorkspace = !!offered && workspaceTools.includes(offered);
@@ -619,6 +684,9 @@ export class Agent {
           return message;
         }
 
+        if(reviewedInput&&!result.success){
+          this._abortCtrl=null;throw Error('The reviewed utility did not complete. No additional action was run.');
+        }
         if (step.action === FindWorkspaceLiteralLinesTool.name && !result.success) {
           // A failed/overflowed/retired literal search is not an empty result
           // and does not authorize a model retry on a replacement file.
@@ -679,6 +747,7 @@ export class Agent {
           report = noteReport||verbatimReport||integerReport ? undefined : utilityReport(firstTool, result.output, objective);
           firstTool = undefined;
           literalArgs = undefined;
+          reviewedInput = undefined;
         }
         lastSuccess=result.success;
         if (result.success) lastPureKey=key;

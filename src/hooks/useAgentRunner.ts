@@ -9,6 +9,7 @@ import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
 import { composerAttachmentCount, planAgentTask } from '../agent-core/composerBrief';
 import { selectTeam, reviewDraft } from '../agent-core/reviewTeam';
+import { requireUtilityInputReviewTool, utilityInputReviewerId } from '../agent-core/utilityInputReview';
 import { createRunProvider } from '../agent-core/os/runProvider';
 import { globalRegistry } from '../tools/registry';
 import { activeAttachmentFiles, attachmentLocalRequired, attachmentMarkupUnsupported, attachmentRecipient, attachmentScopeCurrent, attachmentUnavailable,
@@ -262,6 +263,11 @@ export function useAgentRunner() {
           if(!exactAttachmentSelection())throw Error(attachmentUnavailable);
           throw Error(jsonVerbatimUnavailable);
         }
+        // Check exact current named tool prior to any model traffic,
+        // including the local model availability request.
+        const utilityInputReview=plan.utilityInputReview&&!textOnly&&!attachmentTaskId&&!noteTaskId&&primaryConfig.provider==='ollama'
+          ? requireUtilityInputReviewTool(plan.objective,globalRegistry.getAll(),name=>globalRegistry.getByName(name))
+          : undefined;
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
@@ -423,9 +429,12 @@ export function useAgentRunner() {
         let heldFinal: Extract<AgentEvent, {type: 'final_answer'}> | undefined;
         let heldError: Extract<AgentEvent, {type: 'error'}> | undefined;
         let usedTools = false;
+        let usedInputReviewer = false;
         let failedTool: string | undefined;
         const agent = new Agent(provider, globalRegistry, null, (event: AgentEvent) => {
           if (!isCurrent()) return;
+          if(event.type==='orchestrator_event'&&event.eventType==='sub_agent_spawned'&&event.agentId===utilityInputReviewerId)
+            usedInputReviewer=true;
           if (event.type === 'tool_call' || event.type === 'tool_result') {
             usedTools = true;
             if (isPrivateFileTool(event.toolName)) fileScopedRun = true;
@@ -453,7 +462,7 @@ export function useAgentRunner() {
           sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
-        }, history, plan.objective);
+        }, history, plan.objective, checkedLocal?utilityInputReview:undefined);
         if (!isCurrent()) return;
         if (heldError) {
           await emitIfCurrent(heldError);
@@ -461,7 +470,10 @@ export function useAgentRunner() {
         }
         if (!heldFinal) return;
         const final = heldFinal;
-        if (!plan.reviewers.length || attachmentTaskId || noteTaskId || final.privateFileTask) {
+        // The input reviewer occupied the first helper's slot; a panel
+        // may still have its second text reviewer, never a third helper.
+        const remainingPlan=usedInputReviewer?{...plan,reviewers:plan.reviewers.slice(1)}:plan;
+        if (!remainingPlan.reviewers.length || attachmentTaskId || noteTaskId || final.privateFileTask) {
           // No helper receives private note or file content. Rebind the exact
           // scope and recipient immediately before deferred bridge publication.
           await emitIfCurrent(final, noteTaskId ? () => {
@@ -474,7 +486,7 @@ export function useAgentRunner() {
         // that might reframe them as successful.
         const content = failedTool
           ? final.content + '\n\nAt least one '+failedTool+' attempt did not complete; additional review skipped.'
-          : await reviewDraft(plan, final.content, provider, ac.signal,
+          : await reviewDraft(remainingPlan, final.content, provider, ac.signal,
               emitIfCurrent, usedTools);
         if (isCurrent()) await emitIfCurrent({...final, content, timestamp: Date.now()});
       } catch (err: any) {
