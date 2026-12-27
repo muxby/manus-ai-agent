@@ -534,7 +534,15 @@ const Editor = () => {
 
   const close = () => {
     if (activeRun.current || modalOpen) return;
-    if (dirty && !window.confirm('Discard unsaved changes to this workflow?')) return;
+    const hasRunInput = textInput.length > 0;
+    const message = dirty
+      ? hasRunInput
+        ? 'Discard unsaved changes to this workflow and its temporary run input and results? Run text is not saved.'
+        : 'Discard unsaved changes to this workflow?'
+      : hasRunInput
+        ? 'Discard this workflow’s temporary run input and results? Run text is not saved.'
+        : '';
+    if (message && !window.confirm(message)) return;
     setView('workspace');
   };
 

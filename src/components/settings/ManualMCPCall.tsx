@@ -1,14 +1,15 @@
 import React,{useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react';
 import {executeManualMCP,type MCPManualResult} from '../../agent-core/mcp';
 import {prepareManualProposal,type ManualManifest,type ManualProposal} from '../../agent-core/mcp/ManualToolContract';
+import { ManualMcpSuggestion } from './ManualMcpSuggestion';
 import { composerDrafts } from '../../lib/composerDrafts';
 import { useAgentStore } from '../../store/useAgentStore';
 import { prepareManualMcpDraft, discardManualMcpDraft, type CommitManualMcpDraft, type ManualMcpDraftReview } from '../../lib/manualMcpComposerDraft';
 
 const action='rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-xs font-semibold text-text-secondary hover:text-text-primary disabled:opacity-40';
 
-export function ManualMCPCall({manifest,selectionSignal,onClose,onComposerDraft}:{
-  manifest:ManualManifest;selectionSignal:AbortSignal;onClose:()=>void;onComposerDraft?:CommitManualMcpDraft;
+export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose,onComposerDraft}:{
+  manifest:ManualManifest;selectionSignal:AbortSignal;selectionCurrent:()=>boolean;onClose:()=>void;onComposerDraft?:CommitManualMcpDraft;
 }) {
   const [args,setArgs]=useState('{}');
   const [proposal,setProposal]=useState<ManualProposal>();
@@ -17,6 +18,9 @@ export function ManualMCPCall({manifest,selectionSignal,onClose,onComposerDraft}
   const [result,setResult]=useState<MCPManualResult>();
   const [status,setStatus]=useState('');
   const active=useRef<AbortController|null>(null);
+  const suggestionEpoch=useRef(0);
+  const [suggestionGeneration,setSuggestionGeneration]=useState(0);
+  function retireSuggestion(){suggestionEpoch.current++;setSuggestionGeneration(suggestionEpoch.current);}
   const scope=useSyncExternalStore(composerDrafts.subscribe,composerDrafts.getScope,composerDrafts.getScope);
   const selectedSessionTitle=useAgentStore(state=>state.sessions.find(session=>session.id===state.currentSessionId)?.title);
   const [helpReview,setHelpReview]=useState<ManualMcpDraftReview|null>(null);
@@ -44,6 +48,7 @@ export function ManualMCPCall({manifest,selectionSignal,onClose,onComposerDraft}
   },[scope]);
   function prepareHelp(){
     if(!canPrepareHelp||active.current)return;
+    retireSuggestion();
     clearHelp();setHelpNotice('');
     try{
       const reviewed=prepareManualMcpDraft(manifest,selectionSignal);
@@ -62,7 +67,7 @@ export function ManualMCPCall({manifest,selectionSignal,onClose,onComposerDraft}
       'message' in added?added.message:'Could not add the reviewed summary.');
   }
   function prepare() {
-    clearHelp();setHelpNotice('');
+    retireSuggestion();clearHelp();setHelpNotice('');
     setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');
     try {
       // Reject over-budget drafts before JSON.parse; the contract additionally
@@ -75,7 +80,7 @@ export function ManualMCPCall({manifest,selectionSignal,onClose,onComposerDraft}
   }
   async function run() {
     if(!proposal || !trusted || active.current || selectionSignal.aborted)return;
-    clearHelp();setHelpNotice('');
+    retireSuggestion();clearHelp();setHelpNotice('');
     const exact=proposal, controller=new AbortController();
     active.current=controller;setBusy(true);setProposal(undefined);setTrusted(false);setStatus('Rechecking the exact local MCP contract…');
     try{
@@ -99,7 +104,7 @@ export function ManualMCPCall({manifest,selectionSignal,onClose,onComposerDraft}
     <p className="break-all">Server: {manifest.serverName} · {manifest.serverVersion} · MCP {manifest.protocolVersion}</p>
     <p className="break-all">Tool: <span className="font-mono">{manifest.toolName}</span></p>
     <p>Server read-only and nondestructive annotations are claims, not guarantees. Only use a local server you trust. Calls may have effects and cannot be undone by Manus.</p>
-    <p>Arguments must match the supported schema. No argument or result is saved by Manus or handed to the agent or any model by this panel.</p>
+    <p>Arguments must match the supported schema. No manual argument or server result is saved or handed to the agent or model. The separate optional suggestion only sends a reviewed objective and structural schema to your selected local model.</p>
     <ul className="space-y-1">{manifest.fields.map(field=><li key={field.key} className="break-all">
       <span className="font-mono">{field.key}</span> · {field.type} · {field.required?'required':'optional'}
       {field.enum && ' · choices: '+JSON.stringify(field.enum).replace(/[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))}
@@ -122,14 +127,22 @@ export function ManualMCPCall({manifest,selectionSignal,onClose,onComposerDraft}
       </div>}
       {helpNotice&&<p role="status">{helpNotice}</p>}
     </div>
+    {args==='{}'&&!proposal&&!trusted&&!result&&!busy&&!helpReview&&!selectionSignal.aborted&&
+      <ManualMcpSuggestion key={suggestionGeneration} manifest={manifest} selectionSignal={selectionSignal}
+        selectionCurrent={selectionCurrent}
+        panelCurrent={()=>suggestionEpoch.current===suggestionGeneration&&!active.current}
+        onUse={json=>{
+          if(suggestionEpoch.current!==suggestionGeneration||active.current||selectionSignal.aborted||!selectionCurrent())return false;
+          retireSuggestion();clearHelp();setHelpNotice('');setArgs(json);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');return true;
+        }}/>}
     <label className="block space-y-1">Tool arguments (JSON)
       <textarea rows={4} className="w-full rounded-lg border border-border-subtle bg-bg-tertiary p-2 font-mono" value={args}
-        disabled={busy} onChange={event=>{clearHelp();setHelpNotice('');setArgs(event.target.value);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');}} />
+        disabled={busy} onChange={event=>{retireSuggestion();clearHelp();setHelpNotice('');setArgs(event.target.value);setProposal(undefined);setTrusted(false);setResult(undefined);setStatus('');}} />
     </label>
     <div className="flex flex-wrap gap-2">
       <button type="button" className={action} disabled={busy} onClick={prepare}>Validate and preview call</button>
       {busy && <button type="button" className={action} onClick={cancel}>Cancel manual call</button>}
-      <button type="button" className={action} disabled={busy} onClick={onClose}>Close manual call</button>
+      <button type="button" className={action} disabled={busy} onClick={()=>{retireSuggestion();onClose();}}>Close manual call</button>
     </div>
     {proposal && <div className="space-y-2 rounded-lg border border-accent-purple/40 p-3">
       <p className="font-semibold">Exact call to {proposal.manifest.endpoint}</p>
