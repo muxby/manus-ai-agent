@@ -1,6 +1,7 @@
 import { selectTeam, type TeamPlan } from './reviewTeam';
 import { MAX_ATTACHMENT_FILES } from '../tools/attachments';
 import { ATTACHMENT_COMPOSER_NOTICE } from '../tools/loopbackReadDisclosure';
+import { decodeTextOnly } from './textOnly';
 
 const BRIEF_FAMILY = 'Manus composer payload: agent-brief/';
 const BRIEF_V1 = BRIEF_FAMILY + 'v1\n';
@@ -10,6 +11,20 @@ export interface ComposerBrief {
   context: string;
   reviewMode?: 'Review' | 'Research';
   attachmentCount?: number;
+}
+
+export const composerDirectiveObjectiveRequired = 'Enter an objective after the team or text-only command. Your draft is unchanged.';
+
+// Composer-only preflight. Apply the runner's existing normalization to
+// the actual objective or its already encoded text-only request, never a
+// new directive grammar or the surrounding UI/attachment context.
+export function composerDirectiveProblem(objective:string,textOnlyPayload:string|undefined):string|undefined {
+  if(!objective.trim())return;
+  const textOnly=textOnlyPayload?decodeTextOnly(textOnlyPayload):undefined;
+  const normalized=textOnly
+    ? selectTeam(textOnly.objective,{composerMode:textOnly.reviewMode})
+    : selectTeam(objective);
+  if(!normalized.objective)return composerDirectiveObjectiveRequired;
 }
 
 export function encodeComposerBrief(brief: ComposerBrief): string {

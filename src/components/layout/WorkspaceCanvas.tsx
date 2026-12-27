@@ -76,7 +76,7 @@ import { AgentProfileSelector } from '../agent/AgentProfileSelector';
 import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
 import { transcriptText } from '../../lib/sessionTranscriptExport';
 import { captureCurrentTranscript, copyScopedText, ownsWorkspaceCopy } from '../../lib/scopedTranscriptActions';
-import { encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
+import { composerDirectiveProblem, encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
 import { composerTextOnly } from '../../agent-core/textOnly';
 import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
 import { showHtmlVerbatimPlainText } from '../../agent-core/htmlVerbatimReport';
@@ -816,6 +816,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const handleSend = () => {
      if(!objective||draftScope.owner!==currentSessionId||!composerDrafts.isCurrent(draftScope)||
         useAgentStore.getState().currentSessionId!==currentSessionId||composerDrafts.snapshot(draftScope).text!==inputValue)return;
+     if(composerDirectiveProblem(objective,textOnlyTask))return;
      // The displayed primary may change before a key/click handler runs.
      // Do not enqueue a task that necessarily lacks attachment access.
      if (attachmentSubmissionProblem(useSettingsStore.getState().modelConfig.provider,
@@ -997,10 +998,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   };
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
+  const directiveProblem = composerDirectiveProblem(objective,textOnlyTask);
   const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask, objective)
     || exactAttachmentSelectionProblem(attachedFiles,objective,!!textOnlyTask);
   const queueProblem = queueHasSubmissionRoom(tasks) ? undefined : queueCapacityMessage;
-  const submissionProblem = attachmentProblem || queueProblem;
+  const submissionProblem = directiveProblem || attachmentProblem || queueProblem;
   const queueNotice = queueProblem || (queueRefusal?.scope === draftScope ? queueRefusal.message : undefined);
   // The helper is an explicit editable draft action, never a file read,
   // task submission, approval, or transfer. Preserve even whitespace drafts.
@@ -1594,6 +1596,7 @@ ${objective}` +
           {attachedFiles.length === 0 && attachmentProblem && (
             <p role="status" className="mb-2 shrink-0 text-xs text-amber-300">{attachmentProblem}</p>
           )}
+          {directiveProblem && <p role="status" className="mb-2 shrink-0 text-xs text-amber-300">{directiveProblem}</p>}
           {queueNotice && <p role="status" className="mb-2 shrink-0 text-xs text-amber-300">{queueNotice}</p>}
           <div className="flex min-h-[44px] shrink-0 items-end gap-3">
              <button
@@ -1678,6 +1681,7 @@ ${objective}` +
                 <div>
                   <div className="text-sm font-semibold text-text-primary">Command Brief Preview</div>
                   <div className="text-xs text-text-tertiary">This is the exact structured payload that will be sent to the agent.</div>
+                  {directiveProblem && <div role="status" className="text-xs text-amber-300">{directiveProblem}</div>}
                   {attachmentProblem && <div role="status" className="text-xs text-amber-300">{attachmentProblem}</div>}
                   {queueNotice && <div role="status" className="text-xs text-amber-300">{queueNotice}</div>}
                 </div>

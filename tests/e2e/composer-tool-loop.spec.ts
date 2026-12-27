@@ -343,3 +343,307 @@ test('coordination shows actual terminal receipts, preserves completed reviewers
     releaseLate();releaseNext();
   }
 });
+
+test('directive-only objectives preserve a new or existing draft before submission; valid file-only and text-only work still queue explicitly',async({page})=>{
+  const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(app).origin;
+  const endpoint='http://127.0.0.1:11989',name='directive-fixture.txt';
+  const blocked:string[]=[];
+  await page.route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url());
+    if(target.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+    blocked.push(request.method()+' '+target.origin+target.pathname);return route.abort();
+  });
+  await page.addInitScript(({endpoint,name})=>{
+    const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+    save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'directive-fixture',baseUrl:endpoint,maxTokens:256,temperature:0},
+      providerAccessPoints:{ollama:endpoint}});
+    save('manus-agent-store',{sessions:[],currentSessionId:null});
+    save('manus-task-queue-store',{runnerEnabled:false,tasks:[]});
+    // Synthetic browser File method observer for this test only.
+    const original=File.prototype.arrayBuffer,prior=Object.getOwnPropertyDescriptor(File.prototype,'arrayBuffer');
+    (window as any).__directiveFixtureReads=0;
+    Object.defineProperty(File.prototype,'arrayBuffer',{configurable:true,writable:true,value:function(this:File){
+      if(this.name===name)(window as any).__directiveFixtureReads++;
+      return original.call(this);
+    }});
+    (window as any).__restoreDirectiveFileReads=()=>{
+      if(prior)Object.defineProperty(File.prototype,'arrayBuffer',prior);
+      else Reflect.deleteProperty(File.prototype,'arrayBuffer');
+    };
+  },{endpoint,name});
+  const records=()=>page.evaluate(()=>{
+    const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+    const settings=read('ai-agent-settings');
+    return {
+      agent:read('manus-agent-store'),tasks:read('manus-task-queue-store')?.tasks||[],
+      messages:read('manus-transcript-store')?.messagesBySession||{},
+      events:read('manus-transcript-store')?.eventsBySession||{},
+      approvals:read('manus-approval-store')?.requests||[],
+      recent:JSON.parse(localStorage.getItem('manus-recent-objectives')||'[]'),
+      recipient:settings?.modelConfig,access:settings?.providerAccessPoints,
+    };
+  });
+  const readCount=()=>page.evaluate(()=>(window as any).__directiveFixtureReads);
+  const savedDraft=(owner:string|null)=>page.evaluate(id=>localStorage.getItem('manus-composer-draft-v2:'+(id===null?'new':'session:'+encodeURIComponent(id))),owner);
+  await page.goto(app);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  const send=page.getByRole('button',{name:'Send objective',exact:true});
+  const preview=page.getByRole('button',{name:'Preview Brief',exact:true});
+  const message='Enter an objective after the team or text-only command. Your draft is unchanged.';
+  const warning=page.getByRole('status').filter({hasText:message});
+  const permission=page.getByRole('dialog',{name:'Permission Required'});
+  await expect(page.getByRole('button',{name:'Auto-run Off',exact:true})).toBeVisible();
+  await expect(send).toBeDisabled();await expect(warning).toHaveCount(0);
+  const before=await records();
+  expect(before.agent.currentSessionId).toBeNull();expect(before.agent.sessions).toEqual([]);
+  expect(before.tasks).toEqual([]);
+
+  for(const directive of ['/solo','  /review  ','/PANEL\n','/text','/text-only','/solo /text','/review\t/TEXT-only','/text /panel']){
+    await editor.fill(directive);await expect(warning).toBeVisible();await expect(send).toBeDisabled();
+    await editor.press('Enter');await expect(editor).toHaveValue(directive);
+    await expect(send).toBeDisabled();
+    expect(await savedDraft(null)).toBe(directive);
+    expect(await records()).toEqual(before);
+    expect(await readCount()).toBe(0);expect(blocked).toEqual([]);
+    await expect(permission).toHaveCount(0);
+  }
+  if(!await preview.isVisible())await page.getByRole('button',{name:'Options',exact:true}).click();
+  await preview.click();
+  await expect(page.getByRole('button',{name:'Run Brief',exact:true})).toBeDisabled();
+  await expect(warning.last()).toBeVisible();
+  await page.getByRole('button',{name:'Continue Editing',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Run Brief',exact:true})).toHaveCount(0);
+  expect(await records()).toEqual(before);
+
+  // Having a selected file does not turn an explicit empty directive into
+  // the file-only default. The selected File and typed words remain intact.
+  await page.getByLabel('Attach text files',{exact:true}).setInputFiles({name,mimeType:'text/plain',buffer:Buffer.from('SYNTHETIC_DIRECTIVE_FILE_NEVER_READ')});
+  await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
+  await editor.fill('/solo');await expect(warning).toBeVisible();await expect(send).toBeDisabled();
+  await editor.press('Enter');await expect(editor).toHaveValue('/solo');
+  await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
+  expect(await records()).toEqual(before);expect(await readCount()).toBe(0);expect(blocked).toEqual([]);
+
+  // Explicitly clearing the command restores the existing file-only default.
+  // Auto-run is off, so the actual accepted submission queues and stages the
+  // file without contacting any provider or obtaining content approval.
+  await editor.fill('');await expect(warning).toHaveCount(0);await expect(send).toBeEnabled();
+  await send.click();
+  await expect(page.getByRole('button',{name:'Revoke '+name,exact:true})).toBeVisible();
+  await expect(editor).toHaveValue('');await expect(permission).toHaveCount(0);
+  const queued=await records();
+  expect(queued.agent.sessions).toHaveLength(1);expect(queued.tasks).toHaveLength(1);
+  const first=queued.tasks[0],briefPrefix='Manus composer payload: agent-brief/v1\n';
+  expect(first.status).toBe('queued');expect(first.attachmentCount).toBe(1);
+  expect(first.payload.startsWith(briefPrefix)).toBe(true);
+  expect(JSON.parse(first.payload.slice(briefPrefix.length))).toMatchObject({objective:'Review the attached file references.',attachmentCount:1});
+  expect(first.payload).not.toContain('SYNTHETIC_DIRECTIVE_FILE_NEVER_READ');
+  expect(await savedDraft(null)).toBeNull();
+  expect(await readCount()).toBe(0);expect(blocked).toEqual([]);
+
+  // Same exact refusal also preserves the current existing session and its
+  // prior accepted task. Nonempty literal/no-tools objectives are unchanged.
+  await editor.fill('/review /text-only');await expect(warning).toBeVisible();await expect(send).toBeDisabled();
+  await editor.press('Enter');await expect(editor).toHaveValue('/review /text-only');
+  expect(await savedDraft(queued.agent.currentSessionId)).toBe('/review /text-only');
+  expect(await records()).toEqual(queued);
+  await editor.fill('/review.csv');await expect(warning).toHaveCount(0);await expect(send).toBeEnabled();
+  await editor.fill('No tools.');await expect(warning).toHaveCount(0);await expect(send).toBeEnabled();
+  const textOnly='/solo /text Explain these supplied words.';
+  await editor.fill(textOnly);await expect(warning).toHaveCount(0);await expect(send).toBeEnabled();
+  await send.click();await expect(editor).toHaveValue('');
+  await expect.poll(async()=>(await records()).tasks.length).toBe(2);
+  const recovered=await records();
+  expect(recovered.agent.sessions).toHaveLength(1);
+  expect(recovered.agent.currentSessionId).toBe(queued.agent.currentSessionId);
+  expect(recovered.tasks.find((task:{id:string})=>task.id===first.id)).toEqual(first);
+  const latest=recovered.tasks[0],textPrefix='Manus composer payload: text-only/v1\n';
+  expect(latest.status).toBe('queued');expect(latest.attachmentCount).toBeUndefined();
+  expect(latest.payload.startsWith(textPrefix)).toBe(true);
+  expect(JSON.parse(latest.payload.slice(textPrefix.length))).toMatchObject({objective:'/solo Explain these supplied words.',omittedAttachments:false});
+  expect(await savedDraft(queued.agent.currentSessionId)).toBeNull();
+  expect(await readCount()).toBe(0);expect(blocked).toEqual([]);
+  await expect(permission).toHaveCount(0);
+  await page.evaluate(()=>{
+    (window as any).__restoreDirectiveFileReads();
+    Reflect.deleteProperty(window,'__restoreDirectiveFileReads');
+    Reflect.deleteProperty(window,'__directiveFixtureReads');
+  });
+});
+
+test('explicitly inspect an exact recorded utility result without any new tool, provider or private result access',async({page})=>{
+  const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(app).origin;
+  const provider='http://127.0.0.1:11981';
+  const owner='recorded-result-a',other='recorded-result-b';
+  const data=Object.fromEntries(Array.from({length:24},(_,i)=>['field'+i,
+    i===23?'<img src="https://fixture.invalid/inert" />':'recorded-value-'+i]));
+  const input=JSON.stringify(data),expected=JSON.stringify(data,null,2);
+  const objective='Use Utility.prettyJson with arguments: '+JSON.stringify({input});
+  const final='The JSON formatting is complete.';
+  const posts:string[]=[];const unexpected:string[]=[];
+  await page.setViewportSize({width:1720,height:980});
+  await page.addInitScript(({owner,other,provider})=>{
+    const now=Date.now(),save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+    save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'fixture',baseUrl:provider,maxTokens:4096,temperature:0},
+      providerAccessPoints:{ollama:provider}});
+    save('manus-agent-store',{currentSessionId:owner,sessions:[
+      {id:owner,title:'Recorded result A',status:'idle',timestamp:now},
+      {id:other,title:'Recorded result B',status:'idle',timestamp:now-1},
+    ]});
+    // Synthetic existing redacted/unsupported activity records, not actual
+    // file/note reads. None is eligible for the new utility disclosure.
+    const make=(id:string,label:string,detail:string,success:boolean)=>({
+      id,sessionId:other,type:'tool_result',label,detail,timestamp:now,success,
+    });
+    save('manus-transcript-store',{messagesBySession:{},summariesBySession:{},eventsBySession:{
+      [other]:[
+        make('file-redacted','Result: Utility.prettyJson','Selected-file task result withheld from activity log.',true),
+        make('note-redacted','Result: Utility.prettyJson','Private note-task result withheld from activity log.',true),
+        make('note-failed','Result: Utility.wordCount','A tool did not complete in this note task.',false),
+        make('legacy','Result: Utility.generatePassword','Synthetic unsupported legacy activity',true),
+        make('file-tool','Result: Workspace.readText','Selected-file task result withheld from activity log.',true),
+      ],
+    }});
+  },{owner,other,provider});
+  await page.route('**/*',async route=>{
+    const request=route.request(),target=new URL(request.url()),method=request.method();
+    if(target.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+    if(target.origin!==provider||!['/api/tags','/api/chat'].includes(target.pathname)){
+      unexpected.push(method+' '+target.origin+target.pathname);return route.abort();
+    }
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(method==='OPTIONS')return route.fulfill({headers,status:204});
+    if(method==='GET'&&target.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'fixture'}]}});
+    if(method!=='POST'||target.pathname!=='/api/chat'||posts.length>=2){
+      unexpected.push(method+' '+target.pathname);return route.abort();
+    }
+    const body=request.postDataJSON();
+    posts.push(body.messages.at(-1).content);
+    const content=posts.length===1
+      ? 'Action: Utility.prettyJson\nAction Input: '+JSON.stringify({input})
+      : 'Final Answer: '+final;
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+      JSON.stringify({done:false,message:{role:'assistant',content}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  await page.goto(app);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  await editor.fill(objective);
+  await editor.press('Enter');
+  const dialog=page.getByRole('dialog',{name:'Permission Required'});
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('Execute tool Utility.prettyJson',{exact:true})).toBeVisible();
+  expect(JSON.parse((await dialog.getByLabel('Exact utility input').textContent())!)).toEqual({input});
+  expect(posts).toHaveLength(1);
+  await dialog.getByRole('button',{name:/^Allow once/}).click();
+  await expect(page.locator('[data-index] .prose').getByText(final,{exact:true}).last()).toBeVisible();
+  expect(posts).toEqual([expect.stringContaining(objective),'Observation: '+expected]);
+  const timeline=page.getByRole('region',{name:'Run timeline',exact:true});
+  const show=timeline.getByRole('button',{name:'Show recorded result for Utility.prettyJson',exact:true});
+  const hide=timeline.getByRole('button',{name:'Hide recorded result for Utility.prettyJson',exact:true});
+  const detail=timeline.locator('pre[aria-label="Recorded utility result"]');
+  const snapshot=()=>page.evaluate(()=>{
+    const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+    return {transcript:read('manus-transcript-store'),queue:read('manus-task-queue-store'),
+      approvals:read('manus-approval-store')?.requests||[]};
+  });
+  await expect.poll(async()=>(await snapshot()).queue.tasks.find((task:{sessionId:string})=>task.sessionId===owner)?.status).toBe('completed');
+  const actual=await snapshot();
+  const events=actual.transcript.eventsBySession[owner];
+  const result=events.filter((event:{type:string;label:string})=>event.type==='tool_result'&&event.label==='Result: Utility.prettyJson');
+  expect(result).toHaveLength(1);
+  expect(result[0]).toMatchObject({sessionId:owner,success:true,detail:expected});
+  const assertOpen=async(text:string)=>{
+    await expect(detail).toBeVisible();
+    expect(await detail.textContent()).toBe(text);
+    await expect(detail.locator('img')).toHaveCount(0);
+  };
+  await expect(show).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  await show.click();
+  await assertOpen(expected);
+  await expect(hide).toHaveAttribute('aria-expanded','true');
+  expect(await detail.evaluate(el=>{
+    const style=getComputedStyle(el);return {scroll:el.scrollHeight>el.clientHeight,select:style.userSelect,overflow:style.overflowY};
+  })).toEqual({scroll:true,select:'text',overflow:'auto'});
+  await hide.click();
+  await expect(detail).toHaveCount(0);
+  expect(await snapshot()).toEqual(actual);
+
+  // Session switch clears disclosure; recorded redaction stays visible only
+  // in its previous preview, with no expandable output in that other owner.
+  const select=async(id:string)=>{
+    await page.locator('[data-session-id="'+id+'"]').click();
+    await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')!).state.currentSessionId)).toBe(id);
+  };
+  await show.click();
+  await assertOpen(expected);
+  await select(other);
+  await expect(timeline.getByText('Selected-file task result withheld from activity log.',{exact:true}).first()).toBeVisible();
+  await expect(timeline.getByRole('button',{name:/Show recorded result/})).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
+  await select(owner);
+  await expect(show).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  expect(await snapshot()).toEqual(actual);
+  // Workspace ownership also retires the local disclosure when its view
+  // is hidden by Settings, even though the transcript remains retained.
+  await show.click();await assertOpen(expected);
+  await page.getByRole('button',{name:'Application settings',exact:true}).click();
+  await expect(timeline).toBeHidden();
+  await page.getByRole('button',{name:'Back to workspace',exact:true}).click();
+  await expect(show).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  expect(await snapshot()).toEqual(actual);
+
+  // The existing replay frame can disclose only its exact utility result.
+  const index=events.findIndex((event:{id:string})=>event.id===result[0].id);
+  expect(index).toBeGreaterThanOrEqual(0);expect(index).toBeLessThan(events.length-1);
+  const step=timeline.getByRole('button',{name:'Step replay',exact:true});
+  const frame=timeline.getByRole('region',{name:'Replay frame',exact:true});
+  for(let i=0;i<=index;i++)await step.press('Enter');
+  await expect(frame.getByRole('button',{name:'Show recorded result for Utility.prettyJson'})).toBeVisible();
+  await expect(show).toHaveCount(1);
+  await frame.getByRole('button',{name:'Show recorded result for Utility.prettyJson'}).click();
+  await assertOpen(expected);
+  await step.press('Enter');
+  await expect(detail).toHaveCount(0);
+  await timeline.getByRole('button',{name:'Reset replay',exact:true}).click();
+  await expect(show).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  expect(await snapshot()).toEqual(actual);
+
+  // Test-only synthetic store remove/reinsert of the same exact original
+  // object within one task: no automatic restoration of its disclosure.
+  await show.click();await assertOpen(expected);
+  await page.evaluate(async({owner,id})=>{
+    const module='/src/store/useTranscriptStore.ts';
+    const {useTranscriptStore}=await import(module);
+    const state=useTranscriptStore.getState();
+    const events=state.eventsBySession[owner];
+    useTranscriptStore.setState({eventsBySession:{...state.eventsBySession,[owner]:events.filter((event:{id:string})=>event.id!==id)}});
+    useTranscriptStore.setState({eventsBySession:state.eventsBySession});
+  },{owner,id:result[0].id});
+  await expect(show).toBeVisible();await expect(detail).toHaveCount(0);
+  expect(await snapshot()).toEqual(actual);
+
+  // A synthetic newly stored record with the same ID is a different
+  // object; old disclosure retires, new value requires a separate click.
+  await show.click();await assertOpen(expected);
+  await page.evaluate(async({owner,id})=>{
+    const module='/src/store/useTranscriptStore.ts';
+    const {useTranscriptStore}=await import(module);
+    const state=useTranscriptStore.getState();
+    const old=state.eventsBySession[owner].find((event:{id:string})=>event.id===id);
+    state.addEvent(owner,{...old,detail:'Synthetic replacement record'});
+  },{owner,id:result[0].id});
+  await expect(show).toBeVisible();await expect(detail).toHaveCount(0);
+  await show.click();await assertOpen('Synthetic replacement record');
+  const after=await snapshot();
+  expect(after.queue).toEqual(actual.queue);
+  expect(after.approvals).toEqual(actual.approvals);
+  expect(after.transcript.messagesBySession).toEqual(actual.transcript.messagesBySession);
+  expect(after.transcript.eventsBySession[other]).toEqual(actual.transcript.eventsBySession[other]);
+  expect(posts).toHaveLength(2);expect(unexpected).toEqual([]);
+});

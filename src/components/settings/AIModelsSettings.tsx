@@ -6,6 +6,7 @@ import { Network, Zap, CheckCircle2, ChevronRight, Activity } from 'lucide-react
 import { useSettingsStore, useCredentialActivityStore } from '../../store/useSettingsStore';
 import { localInferenceOptions } from '../../providers/localInferenceOptions';
 import { providerRegistry } from '../../providers/ProviderRegistry';
+import { potentialProviderOrder } from './potentialProviderOrder';
 import { secretManager } from '../../secrets/SecretManager';
 import { checkModelSetup, modelChoiceNotice, type ModelSetupResult, type ModelSetupEndpoint, type ModelSetupScope, ModelSetupCheckOwner, sameModelSetupScope } from './checkModelSetup';
 import { DEFAULT_OLLAMA_ENDPOINT, OllamaCatalogError, checkOllamaAvailability, discoverOllamaCatalog, ollamaCatalogMessage, selectedOllamaTag, resolveOllamaEndpointChoice, OllamaProbeOwner, availabilityFromCatalog, availabilityFromCatalogFailure, canonicalOllamaTag, type OllamaAvailability } from '../../providers/localOllama';
@@ -68,6 +69,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
   };
 
   const fallbackProviders = ['anthropic', 'openai', 'google', 'ollama'];
+  const potentialOrder = potentialProviderOrder(modelConfig.provider, fallbackProviderIds);
   const toggleFallbackProvider = (provider: string) => {
     setFallbackProviderIds(
       fallbackProviderIds.includes(provider)
@@ -343,6 +345,20 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
         searchQuery={searchQuery}
       >
         <div className="flex w-full flex-col gap-2">
+          <div role="group" aria-label="Potential provider order for current primary" className="space-y-1 rounded-lg border border-border-subtle p-2 text-xs text-text-secondary">
+            <p className="font-semibold text-text-primary">Potential provider order</p>
+            {potentialOrder ? <>
+              <ol className="list-decimal space-y-1 pl-4">
+                {potentialOrder.map((provider, index) => <li key={provider}>
+                  <span className="font-medium capitalize">{provider}</span> · {index === 0 ? 'primary' : 'fallback'}
+                </li>)}
+              </ol>
+              <p>{isLocal ? 'Ollama primary considers only Ollama. Saved fallback preferences below do not apply to this primary.'
+                : 'Primary appears once, even if saved below. Unsupported saved providers are omitted.'}</p>
+            </> : <p>Choose a supported primary provider before previewing an order.</p>}
+            <p className="text-text-tertiary">This is a settings preview, not a readiness check or authorization to send a task. Actual runs may skip candidates or stop; endpoint validity, model access and downstream inference are not verified here.</p>
+          </div>
+          <p className="text-xs text-text-tertiary">Saved fallback preferences</p>
           <div className="grid grid-cols-2 gap-2">
             {fallbackProviders.map((provider) => {
               const enabled = fallbackProviderIds.includes(provider);
