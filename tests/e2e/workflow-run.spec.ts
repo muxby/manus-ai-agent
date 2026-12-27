@@ -1638,3 +1638,100 @@ test('v4 terminal normalizes exact nonblank lines only after separate real appro
   expect(staticRequests).toBeGreaterThan(0);expect(blocked).toEqual([]);
 });
 });
+
+test('explicit completed workflow text becomes a reviewed current-session composer draft, never a task',async({page})=>{
+  const origin=new URL(url).origin,blocked:string[]=[];
+  let staticRequests=0;
+  await page.context().route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url());
+    if(target.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(target.pathname)){
+      staticRequests++;return route.continue();
+    }
+    blocked.push(request.method()+' '+target.origin+target.pathname);return route.abort();
+  });
+  const keys={a:'manus-composer-draft-v2:session:handoff-a',b:'manus-composer-draft-v2:session:handoff-b'};
+  const existing='existing draft  \n',other='other session only';
+  await page.addInitScript(({keys,existing,other})=>{
+    if(!localStorage.getItem('ai-agent-settings'))localStorage.setItem('ai-agent-settings',JSON.stringify({
+      version:0,state:{onboarding_complete:true,shownTips:[],fallbackProviderIds:[]},
+    }));
+    if(!localStorage.getItem('manus-agent-store'))localStorage.setItem('manus-agent-store',JSON.stringify({
+      version:0,state:{sessions:[{id:'handoff-a',title:'Handoff A',status:'idle',timestamp:1},{id:'handoff-b',title:'Handoff B',status:'idle',timestamp:2}],currentSessionId:'handoff-a'},
+    }));
+    if(!localStorage.getItem('manus-workflow-draft'))localStorage.setItem('manus-workflow-draft',JSON.stringify({
+      version:1,nodes:[
+        {id:'input',type:'UserMessage',position:{x:200,y:30},data:{label:'Input'}},
+        {id:'normalize',type:'NormalizeWhitespace',position:{x:200,y:150},data:{label:'Normalize'}},
+      ],edges:[{id:'edge',source:'input',target:'normalize'}],
+    }));
+    if(localStorage.getItem(keys.a)===null)localStorage.setItem(keys.a,existing);
+    if(localStorage.getItem(keys.b)===null)localStorage.setItem(keys.b,other);
+  },{keys,existing,other});
+  await page.goto(url);
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  const input=page.getByLabel('Input text',{exact:true}),run=page.getByRole('button',{name:'Run Now',exact:true});
+  const approval=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const result=page.getByLabel('Final text',{exact:true});
+  const action=page.getByRole('button',{name:'Add final text to composer draft',exact:true});
+  const review=page.getByRole('dialog',{name:'Review workflow text for composer',exact:true});
+  const preview=review.getByLabel('Exact workflow output',{exact:true});
+  const confirm=review.getByRole('button',{name:'Append reviewed text to draft',exact:true});
+  const task='  workflow-draft-canary α\n beta   ',output='workflow-draft-canary α beta';
+  const fixed=()=>page.evaluate(()=>['manus-workflow-draft','manus-transcript-store','manus-task-queue-store']
+    .map(k=>localStorage.getItem(k)));
+  const values=()=>page.evaluate(keys=>[localStorage.getItem(keys.a),localStorage.getItem(keys.b)],keys);
+  const doRun=async()=>{
+    await run.click();await expect(approval).toBeVisible();
+    await expect(approval.getByText('Workflow.normalizeWhitespace',{exact:true})).toBeVisible();
+    await approval.getByRole('button',{name:/^Allow once/}).click();
+    await expect(result).toHaveValue(output);await expect(action).toBeEnabled();
+    await expect(approval).toHaveCount(0);
+  };
+  const openReview=async()=>{
+    await action.click();await expect(review).toBeVisible();
+    expect(JSON.parse(await preview.inputValue())).toBe(output);
+    await expect(input).toBeDisabled();await expect(page.locator('button').filter({hasText:/^\s*Run Now\s*$/})).toBeDisabled();
+    await expect(approval).toHaveCount(0);
+  };
+  await input.fill(task);await doRun();
+  let before=await fixed();
+  await action.evaluate(element=>(element as HTMLButtonElement).click());
+  await expect(review).toHaveCount(0);expect(await values()).toEqual([existing,other]);
+  await openReview();
+  await review.getByRole('button',{name:'Cancel',exact:true}).click();
+  await expect(review).toHaveCount(0);expect(await values()).toEqual([existing,other]);
+  await openReview();
+  await preview.evaluate(element=>{(element as HTMLTextAreaElement).value='"tampered workflow output"';});
+  await confirm.click();await expect(review).toHaveCount(0);
+  await expect(page.getByText(/reviewed workflow result, session or composer draft changed/i)).toBeVisible();
+  expect(await values()).toEqual([existing,other]);expect(await fixed()).toEqual(before);
+  await openReview();
+  await page.evaluate(({key})=>localStorage.setItem(key,'external changed draft'),{key:keys.a});
+  await confirm.click();await expect(review).toHaveCount(0);
+  await expect(page.getByText(/saved composer draft changed/i)).toBeVisible();
+  expect(await values()).toEqual(['external changed draft',other]);expect(await fixed()).toEqual(before);
+  await page.evaluate(({key,existing})=>localStorage.setItem(key,existing),{key:keys.a,existing});
+  await openReview();
+  await page.evaluate(async()=>{
+    const modulePath='/src/store/useAgentStore.ts';
+    const {useAgentStore}=await import(modulePath);
+    if(useAgentStore.getState().currentSessionId!=='handoff-a')throw Error('Wrong synthetic session');
+    useAgentStore.getState().setCurrentSession('handoff-b');
+    useAgentStore.getState().setCurrentSession('handoff-a');
+  });
+  await expect(review).toHaveCount(0);await expect(action).toBeDisabled();await expect(result).toHaveValue(output);
+  expect(await values()).toEqual([existing,other]);await expect(approval).toHaveCount(0);
+  await doRun();before=await fixed();await openReview();
+  await confirm.evaluate(element=>(element as HTMLButtonElement).click());
+  await expect(review).toBeVisible();expect(await values()).toEqual([existing,other]);
+  await confirm.click();await expect(review).toHaveCount(0);
+  await expect(page.getByText(/Added to this session’s editable composer draft/)).toBeVisible();
+  await expect(input).toHaveValue(task);await expect(result).toHaveValue(output);
+  const expected=existing+'\n\n'+output;
+  expect(await values()).toEqual([expected,other]);expect(await fixed()).toEqual(before);
+  await expect(approval).toHaveCount(0);expect(blocked).toEqual([]);expect(staticRequests).toBeGreaterThan(0);
+  await page.getByRole('button',{name:'Close',exact:true}).click();
+  await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue(expected);
+  expect(await values()).toEqual([expected,other]);expect(await fixed()).toEqual(before);
+  expect(blocked).toEqual([]);
+});
