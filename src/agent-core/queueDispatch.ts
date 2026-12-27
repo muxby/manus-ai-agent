@@ -11,8 +11,18 @@ export class QueueSubmissionRefusal extends Error {
   }
 }
 
-function isFinishedQueueRecord(task: TaskQueueItem): boolean {
+export function isFinishedQueueRecord(task: TaskQueueItem): boolean {
   return task?.status === 'completed' || task?.status === 'failed' || task?.status === 'cancelled';
+}
+
+export type ClearFinishedQueueScope = { kind: 'session'; sessionId: string } | { kind: 'all-sessions' };
+
+/** Clearing visible history never removes another session's records unless the
+ * caller explicitly chose the all-session scope. Unknown persisted statuses
+ * are not evidence that work is finished; preserve them as under capacity pruning. */
+export function clearFinishedQueueRecords(tasks: readonly TaskQueueItem[], scope: ClearFinishedQueueScope): TaskQueueItem[] {
+  return tasks.filter(task => !isFinishedQueueRecord(task) ||
+    !(scope.kind === 'all-sessions' || (scope.kind === 'session' && task.sessionId === scope.sessionId)));
 }
 
 /** Unknown persisted states are protected too: only known terminal history

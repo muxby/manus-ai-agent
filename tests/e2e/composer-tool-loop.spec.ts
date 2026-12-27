@@ -647,3 +647,180 @@ test('explicitly inspect an exact recorded utility result without any new tool, 
   expect(after.transcript.eventsBySession[other]).toEqual(actual.transcript.eventsBySession[other]);
   expect(posts).toHaveLength(2);expect(unexpected).toEqual([]);
 });
+
+
+test('actual same-millisecond utility records survive separate calls, runs, session switch and reload',async({page})=>{
+  const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000';
+  const origin=new URL(app).origin,provider='http://127.0.0.1:11981';
+  const owner='event-id-a',other='event-id-b',timestamp=1700000000000;
+  const legacyId='event_'+timestamp+'_tool_result_Utility.wordCount';
+  const objective='Use Utility.wordCount on alpha beta, then on red green blue and tell me both counts.';
+  const followUp='Use Utility.wordCount on one two three four and explain the count.';
+  const firstAnswer='First count: 2; second count: 3.';
+  const secondAnswer='Third count: 4.';
+  const phrases=['alpha beta','red green blue','one two three four'];
+  const action=(text:string)=>'Action: Utility.wordCount\nAction Input: '+JSON.stringify({text});
+  const wire=[action(phrases[0]),action(phrases[1]),'Final Answer: '+firstAnswer,action(phrases[2]),'Final Answer: '+secondAnswer];
+  const posts:string[]=[],unexpected:string[]=[],contextBlocked:string[]=[],errors:string[]=[];
+  let contextStaticFallbacks=0;
+  page.on('pageerror',error=>errors.push(error.message));
+  // Fix the wall clock, not timers or agent behavior. Both genuine local
+  // utility calls and the later run therefore have exactly the same ms.
+  await page.clock.setFixedTime(new Date(timestamp));
+  await page.addInitScript(({owner,other,provider,timestamp,legacyId})=>{
+    if(localStorage.getItem('manus-agent-store'))return;
+    const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+    save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'fixture',baseUrl:provider,maxTokens:4096,temperature:0},
+      providerAccessPoints:{ollama:provider}});
+    save('manus-agent-store',{currentSessionId:owner,sessions:[
+      {id:owner,title:'Event identity A',status:'idle',timestamp},
+      {id:other,title:'Event identity B',status:'idle',timestamp:timestamp-1},
+    ]});
+    save('manus-task-queue-store',{runnerEnabled:true,tasks:[]});
+    const legacy=(sessionId:string,detail:string)=>({
+      id:legacyId,sessionId,type:'tool_result',label:'Result: Utility.wordCount',detail,timestamp,success:true,
+    });
+    save('manus-transcript-store',{messagesBySession:{},summariesBySession:{},
+      eventsBySession:{[owner]:[legacy(owner,'41')],[other]:[legacy(other,'97')]}});
+  },{owner,other,provider,timestamp,legacyId});
+  // Context-wide fail-closed fallback is registered before navigation and
+  // the page-only fake provider. Requests from another page cannot use the
+  // fake provider, and same-origin API requests are not static assets.
+  await page.context().route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url()),method=request.method();
+    if(target.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(target.pathname)){
+      contextStaticFallbacks++;return route.continue();
+    }
+    contextBlocked.push(method+' '+target.origin+target.pathname);return route.abort();
+  });
+  // Only the model's wire responses are scripted; use actual app send,
+  // approval, registry, tool, event stream, persistence and result view.
+  await page.route('**/*',async route=>{
+    const request=route.request(),target=new URL(request.url()),method=request.method();
+    if(target.origin!==provider)return route.fallback();
+    if(target.search||target.hash||!['/api/tags','/api/chat'].includes(target.pathname)){
+      unexpected.push(method+' '+target.origin+target.pathname);return route.fallback();
+    }
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(method==='OPTIONS')return route.fulfill({headers,status:204});
+    if(method==='GET'&&target.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'fixture'}]}});
+    if(method!=='POST'||target.pathname!=='/api/chat'||posts.length>=wire.length){
+      unexpected.push(method+' '+target.pathname);return route.fallback();
+    }
+    posts.push(request.postDataJSON().messages.at(-1).content);
+    const content=wire[posts.length-1];
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+      JSON.stringify({done:false,message:{role:'assistant',content}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  await page.goto(app);
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  const dialog=page.getByRole('dialog',{name:'Permission Required'});
+  const timeline=page.getByRole('region',{name:'Run timeline',exact:true});
+  const detail=timeline.locator('pre[aria-label="Recorded utility result"]');
+  const show=timeline.getByRole('button',{name:'Show recorded result for Utility.wordCount',exact:true});
+  type Row={id:string;sessionId:string;type:string;label:string;detail:string;timestamp:number;success?:boolean};
+  const stored=():Promise<{events:Record<string,Row[]>;tasks:Array<{sessionId:string;status:string}>}>=>page.evaluate(()=>{
+    const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+    return {events:read('manus-transcript-store').eventsBySession,tasks:read('manus-task-queue-store').tasks};
+  });
+  const approve=async(text:string)=>{
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('Execute tool Utility.wordCount',{exact:true})).toBeVisible();
+    // A later consent can replace the first dialog quickly. Wait for its
+    // exact displayed input rather than relying on an intermediate hidden frame.
+    await expect.poll(async()=>{
+      try{return JSON.parse((await dialog.getByLabel('Exact utility input').textContent({timeout:1000}))!);}
+      catch{return undefined;}
+    }).toEqual({text});
+    await dialog.getByRole('button',{name:/^Allow once/}).click();
+  };
+  const submit=async(text:string)=>{
+    await editor.fill(text);
+    await editor.press('Enter');
+  };
+  const completion=async(answer:string,count:number)=>{
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('[data-index] .prose').getByText(answer,{exact:true}).last()).toBeVisible();
+    await expect.poll(async()=>(await stored()).tasks.filter(task=>task.sessionId===owner).map(task=>task.status)).toEqual(Array(count).fill('completed'));
+  };
+  await submit(objective);
+  await approve(phrases[0]);
+  await approve(phrases[1]);
+  await completion(firstAnswer,1);
+  expect(posts).toEqual([expect.stringContaining(objective),'Observation: 2','Observation: 3']);
+  await submit(followUp);
+  await approve(phrases[2]);
+  await completion(secondAnswer,2);
+  expect(posts).toEqual([expect.stringContaining(objective),'Observation: 2','Observation: 3',
+    expect.stringContaining(followUp),'Observation: 4']);
+  const snapshot=await stored();
+  const events=snapshot.events[owner],results=events.filter(record=>record.type==='tool_result'&&record.label==='Result: Utility.wordCount');
+  const calls=events.filter(record=>record.type==='tool_call'&&record.label==='Tool: Utility.wordCount');
+  expect(results.map(record=>record.detail)).toEqual(['41','2','3','4']);
+  expect(calls.map(record=>JSON.parse(record.detail).text)).toEqual(phrases);
+  expect(results[0].id).toBe(legacyId);
+  expect(results.every(record=>record.sessionId===owner&&record.timestamp===timestamp&&record.success===true)).toBe(true);
+  expect(calls.every(record=>record.sessionId===owner&&record.timestamp===timestamp)).toBe(true);
+  expect(new Set(events.map(record=>record.id)).size).toBe(events.length);
+  const parseAccepted=(record:Row)=>{
+    const prefix='run_event:';
+    expect(record.id.startsWith(prefix)).toBe(true);
+    const tuple:unknown=JSON.parse(record.id.slice(prefix.length));
+    if(!Array.isArray(tuple)||tuple.length!==2)throw Error('Expected an exact run/ordinal tuple.');
+    const [runId,ordinal]=tuple;
+    expect(typeof runId).toBe('string');
+    expect(runId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(Number.isSafeInteger(ordinal)).toBe(true);
+    expect(ordinal).toBeGreaterThanOrEqual(0);
+    return {runId:runId as string,ordinal:ordinal as number};
+  };
+  const toolIds=[calls[0],results[1],calls[1],results[2],calls[2],results[3]].map(parseAccepted);
+  const firstRun=toolIds[0].runId,secondRun=toolIds[4].runId;
+  expect(firstRun).not.toBe(secondRun);
+  expect(toolIds.slice(0,4).map(identity=>identity.runId)).toEqual(Array(4).fill(firstRun));
+  expect(toolIds.slice(4).map(identity=>identity.runId)).toEqual(Array(2).fill(secondRun));
+  // Inspect every actual accepted record, leaving only the existing queue
+  // runner notices and untouched seeded legacy row out of the new ID format.
+  const accepted=events.filter(record=>record.id!==legacyId
+    && !(record.type==='orchestrator_event'&&record.label==='Queue Runner')).map(parseAccepted);
+  const first=accepted.filter(identity=>identity.runId===firstRun);
+  const second=accepted.filter(identity=>identity.runId===secondRun);
+  expect(first.length).toBeGreaterThan(4);
+  expect(second.length).toBeGreaterThan(2);
+  expect(accepted.map(identity=>identity.runId)).toEqual([...Array(first.length).fill(firstRun),...Array(second.length).fill(secondRun)]);
+  for(const run of [first,second]){
+    expect(run[0].ordinal).toBe(0);
+    for(let i=1;i<run.length;i++)expect(run[i].ordinal).toBeGreaterThan(run[i-1].ordinal);
+  }
+  for(const run of [toolIds.slice(0,4),toolIds.slice(4)]){
+    for(let i=1;i<run.length;i++)expect(run[i].ordinal).toBeGreaterThan(run[i-1].ordinal);
+  }
+  expect(snapshot.events[other]).toEqual([{id:legacyId,sessionId:other,type:'tool_result',label:'Result: Utility.wordCount',
+    detail:'97',timestamp,success:true}]);
+  // The latest genuinely recorded result remains expandable. The exact
+  // stored earlier results survive even outside the live eight-row view.
+  await show.first().click();
+  await expect(detail).toHaveText('4');
+  const select=async(id:string)=>{
+    await page.locator('[data-session-id="'+id+'"]').click();
+    await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')!).state.currentSessionId)).toBe(id);
+  };
+  await select(other);
+  await expect(detail).toHaveCount(0);
+  await show.click();
+  await expect(detail).toHaveText('97');
+  await select(owner);
+  await expect(detail).toHaveCount(0);
+  await page.reload();
+  await expect(show.first()).toBeVisible();
+  await expect(detail).toHaveCount(0);
+  await show.first().click();
+  await expect(detail).toHaveText('4');
+  expect(await stored()).toEqual(snapshot);
+  expect(posts).toHaveLength(5);
+  expect(contextStaticFallbacks).toBeGreaterThan(0);
+  expect(contextBlocked).toEqual([]);
+  expect(unexpected).toEqual([]);
+  expect(errors).toEqual([]);
+});
