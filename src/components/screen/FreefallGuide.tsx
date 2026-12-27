@@ -4,10 +4,12 @@ import {FreefallGuideAssist} from './FreefallGuideAssist';
 import { center, guideArrow, GUIDE_LIMIT, GUIDE_TEXT_LIMIT, parseGuide, type GuideStep, type Pixel } from './freefallGuideGeometry';
 import { localRegionOverlayBounds, type LocalRegionOverlayBounds } from './windowOcrRegions';
 
-type Props = { canvas: HTMLCanvasElement; host: HTMLDivElement; picked: Pixel | null; current: () => boolean };
+type Props = { canvas: HTMLCanvasElement; host: HTMLDivElement; picked: Pixel | null; current: () => boolean;
+  surface?:'window'|'selected-image'; retireRef?:{current:(()=>void)|null} };
 const btn = 'rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
 
-export function FreefallGuide({canvas, host, picked, current}: Props) {
+export function FreefallGuide({canvas, host, picked, current, surface='window', retireRef}: Props) {
+  const imageGuide=surface==='selected-image';
   const [expanded, setExpanded] = useState(false);
   const [assistantOpen,setAssistantOpen]=useState(false);
   const [text, setText] = useState('');
@@ -15,8 +17,8 @@ export function FreefallGuide({canvas, host, picked, current}: Props) {
   const [at, setAt] = useState(0);
   const [problem, setProblem] = useState('');
   const [bounds, setBounds] = useState<LocalRegionOverlayBounds | null>(null);
-  const canAct = (e: MouseEvent<HTMLButtonElement>) => e.nativeEvent.isTrusted && current() &&
-    !document.hidden && host.isConnected && host.contains(canvas);
+  const canAct = (e: MouseEvent<HTMLButtonElement>) => e.nativeEvent.isTrusted && e.currentTarget.isConnected && current() &&
+    !document.hidden && host.isConnected && host.contains(canvas) && current();
 
   useLayoutEffect(() => {
     setBounds(null);
@@ -52,15 +54,16 @@ export function FreefallGuide({canvas, host, picked, current}: Props) {
   const step = steps[at];
   const point = step && center(step);
   const arrow = point && at > 0 ? guideArrow(center(steps[at-1]), point) : null;
-  return <section data-freefall-guide="" className="mt-2 text-sm text-text-secondary" aria-label="Freefall window guide">
+  return <section data-freefall-guide="" className="mt-2 text-sm text-text-secondary" aria-label={imageGuide?"Selected image guide":"Freefall window guide"}>
     <button type="button" className={btn} aria-expanded={expanded} onClick={e => {
       if (!canAct(e)) return; clear(); setAssistantOpen(false); setExpanded(!expanded);
-    }}>{expanded ? 'Close Freefall guide' : 'Open Freefall guide'}</button>
+    }}>{imageGuide ? (expanded?'Close selected image guide':'Open selected image guide') : (expanded?'Close Freefall guide':'Open Freefall guide')}</button>
     {expanded && <>
-      <p>Rehearse up to {GUIDE_LIMIT} moves or clicks on this still. Manual rehearsal sends nothing. It never clicks or types in the actual window. Optional AI uses a separate text-only review.</p>
+      {imageGuide ? <p>Rehearse up to {GUIDE_LIMIT} points or hypothetical clicks on this static selected image. No live window or screen is captured, and no desktop input is delivered. Manual rehearsal sends nothing. Optional AI uses a separate text-only review.</p>
+        : <p>Rehearse up to {GUIDE_LIMIT} moves or clicks on this still. Manual rehearsal sends nothing. It never clicks or types in the actual window. Optional AI uses a separate text-only review.</p>}
       {!assistantOpen&&<button type="button" className={btn} disabled={Boolean(text)||Boolean(steps.length)}
         onClick={e=>{if(canAct(e)&&!text&&!steps.length)setAssistantOpen(true);}}>Open local AI guide suggestion</button>}
-      {assistantOpen?<FreefallGuideAssist canvas={canvas} picked={picked} current={current}
+      {assistantOpen?<FreefallGuideAssist canvas={canvas} picked={picked} current={current} retireRef={retireRef}
         onClose={()=>setAssistantOpen(false)} onUse={draft=>{
           if(!current()||!parseGuide(draft,canvas.width,canvas.height))return;
           resetReview();setText(draft);setAssistantOpen(false);

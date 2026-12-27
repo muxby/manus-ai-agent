@@ -2275,6 +2275,165 @@ test('a separately confirmed synthetic FreeAPI result never becomes selected loc
   expect(network.unexpected).toEqual([]);expect(network.staticCount()).toBeGreaterThan(0);
 });
 
+test('selected image guide uses reviewed raster pixels, never paints the PNG, and retires on same-file replacement',async({page})=>{
+  const {dialog,network}=await open(page),before=await history(page);
+  // Large, synthetic valid image; browser PNG encoder creates compressed
+  // raster bytes, then the existing trusted selected-file path reviews them.
+  const bytes=Buffer.from(await page.evaluate(()=>{
+    const c=document.createElement('canvas');c.width=1280;c.height=720;
+    const ctx=c.getContext('2d')!;ctx.fillStyle='#fff';ctx.fillRect(0,0,1280,720);
+    ctx.fillStyle='#168a57';ctx.fillRect(600,300,680,420);
+    return c.toDataURL('image/png').split(',')[1];
+  }),'base64');
+  await select(page,dialog,bytes);
+  const image=frame(dialog);
+  await expect(image).toBeVisible();
+  expect(await image.evaluate(el=>[(el as HTMLCanvasElement).width,(el as HTMLCanvasElement).height])).toEqual([960,540]);
+  const original=await image.evaluate(el=>(el as HTMLCanvasElement).toDataURL());
+  const launch=dialog.getByRole('button',{name:'Open selected image guide'});
+  await launch.click();
+  const guide=dialog.getByRole('region',{name:'Selected image guide'});
+  await expect(guide).toContainText('No live window or screen is captured');
+  const add=guide.getByRole('button',{name:'Add click here'});
+  await image.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:20,clientY:25})));
+  await expect(add).toBeDisabled();
+  // Independently witness the actual native offset and layout used by the
+  // browser; avoid guessing its rounded CSS position on fractional scaling.
+  const rect=await image.boundingBox();expect(rect).not.toBeNull();
+  await image.evaluate(el=>{
+    el.addEventListener('click',event=>{
+      const e=event as MouseEvent,c=el as HTMLCanvasElement,r=c.getBoundingClientRect();
+      (window as any).__pngGuidePoint={trusted:e.isTrusted,x:Math.floor(e.offsetX/r.width*c.width),
+        y:Math.floor(e.offsetY/r.height*c.height)};
+    },{once:true});
+  });
+  await image.click({position:{x:Math.floor(rect!.width)-8,y:Math.floor(rect!.height)-8}});
+  const p=await page.evaluate(()=>(window as any).__pngGuidePoint as {trusted:boolean;x:number;y:number});
+  expect(p.trusted).toBe(true);expect(p.x).toBeGreaterThan(900);expect(p.x).toBeLessThan(960);
+  expect(p.y).toBeGreaterThan(480);expect(p.y).toBeLessThan(540);
+  await expect(dialog.getByText('Selected image point: '+p.x+', '+p.y+' · local image pixels only',{exact:true})).toBeVisible();
+  const draft=guide.getByRole('textbox',{name:'Guide steps'});
+  await draft.fill('click 1279 719');await guide.getByRole('button',{name:'Preview guide'}).click();
+  const overlay=dialog.getByTestId('freefall-guide-overlay');await expect(overlay).toHaveCount(0);
+  await guide.getByRole('button',{name:'Clear guide'}).click();await add.click();
+  await expect(draft).toHaveValue('click '+p.x+' '+p.y);
+  await guide.getByRole('button',{name:'Preview guide'}).click();
+  await expect(overlay).toHaveAttribute('viewBox','0 0 960 540');
+  await expect(overlay.locator('circle').first()).toHaveAttribute('cx',String(p.x+.5));
+  await expect(overlay.locator('circle').first()).toHaveAttribute('cy',String(p.y+.5));
+  expect(await overlay.evaluate(el=>getComputedStyle(el).pointerEvents)).toBe('none');
+  expect(await image.evaluate(el=>(el as HTMLCanvasElement).toDataURL())).toBe(original);
+  const stale=(await image.elementHandle())!;
+  await select(page,dialog,bytes);
+  await expect(launch).toBeVisible();await expect(overlay).toHaveCount(0);
+  expect(await stale.evaluate(el=>[(el as HTMLCanvasElement).width,(el as HTMLCanvasElement).height])).toEqual([0,0]);
+  await launch.click();await expect(draft).toHaveValue('');await expect(add).toBeDisabled();
+  await expect(dialog.getByText(/^Selected image point:/)).toHaveCount(0);
+  await dialog.getByRole('button',{name:'Discard selected PNG review'}).click();
+  await expect(launch).toHaveCount(0);
+  expect(await history(page)).toBe(before);offline(network);
+});
+
+test('selected image guide revokes a pending-picker generation and an existing guide on same-ID scope ABA',async({page})=>{
+  const {dialog,network}=await open(page),before=await history(page);
+  const resetScope=()=>page.evaluate(async owner=>{
+    const path='/src/lib/composerDrafts.ts';const {composerDrafts}=await import(path);
+    composerDrafts.selectOwner(undefined);composerDrafts.selectOwner(owner);
+  },A);
+  const pending=await chooser(page,dialog);
+  await resetScope();await selectOwnedFile(pending,tiny());
+  await expect(frame(dialog)).toBeVisible();
+  const launch=dialog.getByRole('button',{name:'Open selected image guide'});
+  await expect(launch).toHaveCount(0);
+  await select(page,dialog,tiny());await expect(launch).toBeVisible();await launch.click();
+  const guide=dialog.getByRole('region',{name:'Selected image guide'});
+  await guide.getByRole('textbox',{name:'Guide steps'}).fill('click 1 0');
+  await guide.getByRole('button',{name:'Preview guide'}).click();
+  const overlay=dialog.getByTestId('freefall-guide-overlay');await expect(overlay).toHaveCount(1);
+  await resetScope();
+  await expect(guide).toHaveCount(0);await expect(overlay).toHaveCount(0);await expect(frame(dialog)).toBeVisible();
+  await select(page,dialog,tiny());await expect(launch).toBeVisible();
+  await transition(page,'session');await expect(dialog).toHaveCount(0);
+  expect(await history(page)).toBe(before);offline(network);
+});
+
+test('selected image guide sends only separately approved manual labels and ignores a late proposal after replacement',async({page})=>{
+  const origin='http://127.0.0.1:11984',model='qwen2.5:1.5b';
+  const calls:{method:string;body:string|null}[]=[],unexpected:string[]=[];
+  let budget=0,hold=false;
+  let release:()=>void=()=>{};
+  const {dialog,network}=await open(page,async()=>{
+    await page.evaluate(async({origin,model})=>{
+      const path='/src/store/useSettingsStore.ts';const {useSettingsStore}=await import(path);
+      const s=useSettingsStore.getState();s.setModelConfig({provider:'ollama',model,maxTokens:2048,baseUrl:origin});
+      s.setProviderAccessPoint('ollama',origin);
+    },{origin,model});
+    await page.route(origin+'/**',async route=>{
+      const req=route.request(),method=req.method();
+      const tags=req.url()===origin+'/api/tags',chat=req.url()===origin+'/api/chat';
+      if((!tags&&!chat)||budget<=0){unexpected.push(method+' '+req.url());return route.abort();}
+      const headers={'access-control-allow-origin':new URL(page.url()).origin,
+        'access-control-allow-methods':'GET,POST,OPTIONS','access-control-allow-headers':'content-type,accept'};
+      if(method==='OPTIONS')return route.fulfill({status:204,headers});
+      if(tags&&method==='GET'){calls.push({method,body:req.postData()});return route.fulfill({headers,json:{models:[{name:model,model}]}});}
+      if(chat&&method==='POST'){
+        budget--;calls.push({method,body:req.postData()});
+        if(hold)await new Promise<void>(r=>{release=r;});
+        try{return await route.fulfill({headers,json:{model,done:true,done_reason:'stop',message:{role:'assistant',content:'{"guide":"focus #1\\nclick #2"}'}}});}
+        catch(error){if(!hold)throw error;return;}
+      }
+      unexpected.push(method+' '+req.url());return route.abort();
+    });
+  });
+  const before=await history(page),bytes=await textPng(page);
+  await select(page,dialog,bytes);
+  const image=frame(dialog),launch=dialog.getByRole('button',{name:'Open selected image guide'});
+  const guide=dialog.getByRole('region',{name:'Selected image guide'});
+  async function prepare(){
+    await launch.click();await guide.getByRole('button',{name:'Open local AI guide suggestion'}).click();
+    for(const point of [{x:40,y:45,label:'First'},{x:70,y:85,label:'Second'}]){
+      await image.click({position:{x:point.x,y:point.y}});
+      await guide.getByRole('textbox',{name:'Guide target label'}).fill(point.label);
+      await guide.getByRole('button',{name:'Save named point'}).click();
+    }
+    await guide.getByRole('textbox',{name:'Guide objective'}).fill('Mark First then click Second');
+    await guide.getByRole('button',{name:'Review AI guide request'}).click();
+    return await guide.getByLabel('Exact AI guide request').textContent();
+  }
+  const review=await prepare();expect(review).toBeTruthy();expect(calls).toEqual([]);
+  const send=guide.getByRole('button',{name:'Send reviewed guide once'});
+  await send.evaluate(el=>(el as HTMLButtonElement).click());expect(calls).toEqual([]);expect(unexpected).toEqual([]);
+  budget=1;await send.click();
+  const proposal=guide.getByLabel('Reviewed AI guide proposal');
+  await expect(proposal).toHaveText('focus #1\nclick #2');
+  expect(calls.map(c=>c.method)).toEqual(['GET','POST']);
+  expect(calls[1].body).toBe(review);
+  expect(JSON.parse(JSON.parse(review!).messages[1].content)).toEqual({objective:'Mark First then click Second',
+    targets:[{id:'#1',label:'First'},{id:'#2',label:'Second'}]});
+  expect(review).not.toMatch(/MANUS TEST 4271|PRIVATE_PNG_|data:image|base64/);
+  const overlay=dialog.getByTestId('freefall-guide-overlay');
+  await expect(overlay).toHaveCount(0);
+  await guide.getByRole('button',{name:'Use reviewed steps in draft'}).click();
+  await expect(guide.getByRole('textbox',{name:'Guide steps'})).toHaveValue('move 40 45\nclick 70 85');
+  await expect(overlay).toHaveCount(0);
+  await guide.getByRole('button',{name:'Preview guide'}).click();
+  await expect(overlay).toHaveCount(1);
+  await guide.getByRole('button',{name:'Clear guide'}).click();
+  await guide.getByRole('button',{name:'Close selected image guide'}).click();
+  await prepare();
+  hold=true;budget=1;
+  try{
+    await send.click();
+    await expect.poll(()=>calls.filter(c=>c.method==='POST').length).toBe(2);
+    await select(page,dialog,bytes);
+  }finally{release();}
+  await expect(launch).toBeVisible();await expect(proposal).toHaveCount(0);await expect(overlay).toHaveCount(0);
+  expect(calls.map(c=>c.method)).toEqual(['GET','POST','GET','POST']);
+  expect(await history(page)).toBe(before);
+  expect(network.posts).toEqual([]);expect(network.unexpected).toEqual([]);expect(unexpected).toEqual([]);
+  expect(network.staticCount()).toBeGreaterThan(0);
+});
+
 });
 
 test('Freefall dry-run accepts a manual plan on a chosen still, shows pixel centers and never sends input', async ({page}) => {
