@@ -6,6 +6,14 @@ mod agent_lifecycle;
 mod credential_scope;
 mod external_browser;
 mod native_window_preview;
+// Exercise the actual upstream mapping + Windows bitmap sampler on all hosted
+// platforms' normal cargo test --bin manus-tauri run (no OS calls required).
+#[cfg(test)]
+#[path = "../windows-window-preview/src/freefall_mapping.rs"]
+mod freefall_mapping;
+#[cfg(test)]
+#[path = "../windows-window-preview/src/freefall_sample.rs"]
+mod freefall_sample;
 mod safe_archive;
 mod scoped_text;
 mod workspace_origin;

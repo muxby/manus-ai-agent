@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type SyntheticEvent } from 'react';
 import { AppWindow } from 'lucide-react';
+import { FreefallGuide } from './FreefallGuide';
 import { FreeApiVisionPanel } from './FreeApiVisionPanel';
 import { browserWindowPreviewOffer, framePointFromCanvasOffset, PreviewError, takeWindowPreview } from './captureWindowFrame';
 import { recognizeWindowText, recognizeWindowTextWithRegions, WindowOcrError } from './recognizeWindowText';
@@ -17,7 +18,7 @@ import {
   readNativeWindowPreviewState, takeNativeWindowPreview, type NativePreviewState,
 } from './captureNativeWindowFrame';
 
-type Frame = Awaited<ReturnType<typeof takeWindowPreview>> & { source: WindowSnapshotSource };
+type Frame = Awaited<ReturnType<typeof takeWindowPreview>> & { source: WindowSnapshotSource; guideSerial: number; guideScope: ComposerDraftScope };
 type LocalReadReceipt = LocalOcrDraftSource & Readonly<{ frame: Frame; review: symbol; scope: ComposerDraftScope }>;
 type LocalDraftAttempt = Readonly<{
   receipt: LocalReadReceipt; input: HTMLTextAreaElement; selection: LocalOcrDraftSelection;
@@ -61,6 +62,9 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const regionHost = useRef<HTMLDivElement>(null);
   const extraction = useRef<AbortController | null>(null);
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
+  const guideSerial = useRef(0);
+  const [guideRevoked, setGuideRevoked] = useState(false);
+  const [guidePick, setGuidePick] = useState<{frame: Frame; x: number; y: number} | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -91,6 +95,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   }, [retireDraftAttempt]);
   const clear = useCallback(() => {
     restoreReadFocus.current = null;
+    setGuidePick(null);
     retireLocalRead();
     lineRegionChoice.current = null;
     try { retireVision.current?.(); }
@@ -124,6 +129,12 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       if (previewActive.current && (next.view !== previous.view || next.currentSessionId !== previous.currentSessionId)) close();
     });
     const offDraft = composerDrafts.subscribe(() => {
+      if (frame.current && !composerDrafts.isCurrent(frame.current.guideScope)) {
+        if (dialog.current?.contains(document.activeElement) && document.activeElement?.closest('[data-freefall-guide]')) {
+          closeButton.current?.focus({preventScroll:true});
+        }
+        setGuideRevoked(true); setGuidePick(null);
+      }
       if (localReadReceipt.current && !composerDrafts.isCurrent(localReadReceipt.current.scope)) {
         // A same-ID invalid/ambiguous owner generation also retires *only*
         // the draft bridge, even if the ordinary local OCR text stays visible.
@@ -198,15 +209,19 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
 
   async function capture(native = false) {
     if (!opened || previewActive.current !== opened || busy || request.current || blocked || (native ? !nativeWindows : !supported)) return;
-    clear(); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null); setDraftReview(null); setDraftNotice(''); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
+    clear(); setGuideRevoked(false); setGuidePick(null); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null); setDraftReview(null); setDraftNotice(''); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
+    // Bind the guide to the owner at the actual picker request, not a later
+    // same-ID generation that might exist when the picker returns.
+    const guideScope = composerDrafts.getScope();
     try {
       const result = await (native ? takeNativeWindowPreview : takeWindowPreview)(controller.signal);
       if (!isCurrentWindowWork(request, controller) || !dialog.current?.open || !host.current) {
         result.canvas.width = 0; result.canvas.height = 0; return;
       }
       frame.current = { canvas: result.canvas, width: result.width, height: result.height,
+        guideSerial: ++guideSerial.current, guideScope,
         source: native ? 'windows-native' : 'browser-webview' };
       result.canvas.className = 'block max-h-[46vh] max-w-full';
       result.canvas.setAttribute('role', 'img');
@@ -392,6 +407,13 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   }
 
   const snapshot = frame.current;
+  const guideIsCurrent = useCallback(() => {
+    const scope = statusScope(previewActive.current);
+    return Boolean(!guideRevoked && snapshot && opened && scope.review === opened && scope.workspace &&
+      scope.sessionId === ownerSessionId && snapshot.guideScope.owner === ownerSessionId &&
+      composerDrafts.isCurrent(snapshot.guideScope) && frame.current === snapshot &&
+      dialog.current?.open && !document.hidden && host.current?.contains(snapshot.canvas));
+  }, [guideRevoked, snapshot, opened, ownerSessionId]);
   const visibleLocalRead = localReadReceipt.current;
   const snapshotDetails = snapshot ? describeWindowSnapshot(snapshot.source, snapshot.width, snapshot.height,
     snapshot.canvas.width, snapshot.canvas.height) : null;
@@ -471,6 +493,11 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
           // it avoids subtracting a fractional viewport position from clientX/Y.
           if (!f || event.target !== f.canvas || event.nativeEvent.target !== f.canvas ||
               !opened || previewActive.current !== opened || !dialog.current?.open || !host.current?.contains(f.canvas)) return;
+          if (event.nativeEvent.isTrusted && guideIsCurrent()) {
+            const p = framePointFromCanvasOffset(event.nativeEvent.offsetX, event.nativeEvent.offsetY,
+              f.canvas.getBoundingClientRect(), f.canvas.width, f.canvas.height);
+            setGuidePick(p ? {frame:f,x:p.x,y:p.y} : null);
+          }
           setPoint(framePointFromCanvasOffset(event.nativeEvent.offsetX, event.nativeEvent.offsetY,
             f.canvas.getBoundingClientRect(), f.width, f.height));
         }}></div>
@@ -483,6 +510,9 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
             fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />)}
         </svg>}
       </div>
+      {snapshot && regionHost.current && guideIsCurrent() && <FreefallGuide key={snapshot.guideSerial}
+        canvas={snapshot.canvas} host={regionHost.current} current={guideIsCurrent}
+        picked={guidePick?.frame === snapshot ? guidePick : null} />}
       {snapshotDetails && <p className="mt-2 text-sm text-text-secondary">{snapshotDetails}</p>}
       {snapshot && <label className="mt-2 flex items-start gap-2 text-sm text-text-secondary">
         <input type="checkbox" checked={lineRegionFrame === snapshot} disabled={reading}

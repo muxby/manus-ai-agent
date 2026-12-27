@@ -1,0 +1,18 @@
+# Freefall dry-run on a selected window still
+
+In Workspace → Window preview, choose one window. Once capture stops, open **Freefall guide**, select a point and add a move/click, or type up to six lines such as:
+
+```text
+move 12 10
+click 46 32
+```
+
+Choose **Preview guide**, then **Next guide step**. A ring marks the selected step and a curved arrow points to it from the preceding step. Coordinates belong to the bounded local image (up to 960 × 640), not to the desktop or original window. The guide uses no provider, network request, clipboard, storage, continuous capture or OS input. A new capture, closing the guide/preview, or a revoked owner discards the plan. Editing the draft invalidates its prior preview. If the local bitmap cannot be aligned, the marker is not drawn.
+
+## What comes directly from Freefall
+
+Pinned source: [walidboulanouar/freefall at 9c899c04](https://github.com/walidboulanouar/freefall/tree/9c899c04a16f013cac4e5ec325580dcf4c4253e4). MIT, Copyright (c) 2026 Freefall contributors. The [complete MIT notice](../public/licenses/freefall-mit.txt) ships under `licenses/freefall-mit.txt` in the frontend distribution.
+
+- The production Windows still sampler uses the **verbatim Rust** `Mapping` / `Mapping::to_global` excerpt from [clients/core/src/plan.rs (lines 8–30)](https://github.com/walidboulanouar/freefall/blob/9c899c04a16f013cac4e5ec325580dcf4c4253e4/clients/core/src/plan.rs#L8-L30), blob `06bef5d2db899b80a2ed3b03e7493c062cf5a85e`. Despite that upstream function name, the only supplied rectangle is the already selected source bitmap at origin (0,0). Each downsampled pixel uses the center of its source cell rather than the top-left corner.
+- The guide directly adapts Freefall's [DrawGeometry.swift arrowControl/headAngle/headCorners](https://github.com/walidboulanouar/freefall/blob/9c899c04a16f013cac4e5ec325580dcf4c4253e4/app/Sources/FreefallCore/DrawGeometry.swift#L138-L163), blob `ee66edd095d45acc6ec8c0d6b58cd96f2e15b6b3`, to an SVG clipped to this preview. Short segments use a smaller head.
+- The strictly bounded Manus text adapter supports only integer `move X Y` and `click X Y` in this dry-run. It is not Freefall’s general command parser, production brain or desktop client. No Enigo command, global coordinate or OS input can be produced by this guide. Selected-window action delivery still needs separate target-bound implementation and native verification.
