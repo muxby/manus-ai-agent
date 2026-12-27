@@ -18,6 +18,8 @@ import { WorkflowRunPreflight } from './WorkflowRunPreflight';
 import { ParallelPairConfigurator } from './ParallelPairConfigurator';
 import { hasParallelPair,readParallelPair,validParallelInput,parallelConsentPreview,PARALLEL_INPUT_PROBLEM,type ParallelPair } from './workflowParallelPair';
 import { createParallelWorkflowLifetime } from './parallelWorkflowOwner';
+import { createLineIterationLifetime } from './lineIterationOwner';
+import { hasLineIteration,planLineIterationInput,LINE_ITERATION_INPUT_PROBLEM } from './workflowLineIteration';
 import { parallelWorkerAvailabilityProblem } from './parallelTextWorkers';
 import { WorkflowFinalTextResult } from './WorkflowFinalTextResult';
 import { createWorkflowResultReuseOwner,workflowResultReuseProblem,type WorkflowResultReuseOwner } from './workflowResultReuse';
@@ -70,6 +72,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
     { type: 'ToolCall', label: 'Word count', icon: Terminal, color: 'text-purple-500' },
     { type: 'Condition', label: 'If text contains', icon: GitBranch, color: 'text-amber-500' },
     { type: 'Loop', label: 'Repeat text (fixed count)', icon: Repeat, color: 'text-accent-teal' },
+    { type: 'ForEachLine', label: 'For each nonblank line', icon: Repeat, color: 'text-accent-teal' },
     { type: 'Parallel', label: 'Parallel Form', icon: SplitSquareHorizontal, color: 'text-pink-500', configurablePair: true },
     { type: 'SubWorkflow', label: 'Sub-Workflow', icon: Workflow, color: 'text-slate-500' },
   ];
@@ -106,7 +109,7 @@ const nodeLabels: Record<string, string> = {
   UserMessage: 'Text input', ToolCall: 'Word count', NormalizeWhitespace: 'Normalize whitespace',
   CreateSlug: 'Create slug', JoinText: 'Join text', TrimNonblankLines: 'Trim nonblank lines',
   DeduplicateLines: 'Remove duplicate lines', ReviewText: 'Review text (checkpoint)', SplitFirstLine: 'Split first line', FilterLines: 'Keep matching lines', Condition: 'If text contains', Loop: 'Repeat text (fixed count)',
-  Parallel: 'Parallel Form', SubWorkflow: 'Sub-Workflow',
+  ForEachLine: 'For each nonblank line', Parallel: 'Parallel Form', SubWorkflow: 'Sub-Workflow',
 };
 
 function labelledSteps(graph: WorkflowGraph) {
@@ -151,7 +154,7 @@ function ConnectionDialog({ graph, onConnect, onClose, returnFocus }: {
           <label htmlFor={sourceId} className="text-xs font-semibold">From step</label>
           <select id={sourceId} className={field} value={source} onChange={event => { setSource(event.target.value); setSourcePort(''); setError(''); }}>
             <option value="">Choose output</option>
-            {choices.filter(node => node.type !== 'ToolCall').map(node =>
+            {choices.filter(node => node.type !== 'ToolCall'&&node.type!=='ForEachLine').map(node =>
               <option key={node.id} value={node.id}>{node.label}</option>)}
           </select>
         </div>
@@ -351,17 +354,20 @@ const Editor = () => {
   const subflowNodes = present.nodes.filter(node => node.type === 'SubWorkflow');
   const parallelNodes=present.nodes.filter(node=>node.type==='Parallel');
   const configuredParallel=hasParallelPair(present);
+  const configuredIteration=hasLineIteration(present);
+  const lineInputProblem=configuredIteration&&textInput.length>0&&!planLineIterationInput(textInput)?LINE_ITERATION_INPUT_PROBLEM:undefined;
   const parallelInputProblem=configuredParallel&&textInput.length>0&&!validParallelInput(textInput)?PARALLEL_INPUT_PROBLEM:undefined;
   const parallelRuntimeProblem=configuredParallel?parallelWorkerAvailabilityProblem():null;
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
-  const operationPlan = useMemo(() => previewTextWorkflow(present), [present]);
+  const planInput=configuredIteration?textInput:undefined;
+  const operationPlan = useMemo(() => previewTextWorkflow(present,planInput), [present,planInput]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
   const reuseProblem=result?.status==='text'
     ? !lastRun?.reuseOwner?.current()?'This completed result no longer belongs to the current editor session.'
       : pasteBlocked?'Resolve the refused paste before reusing a result.'
       : workflowResultReuseProblem(result.output,configuredParallel)
     : null;
-  const canRun = !running && !modalOpen && !graphProblem && !pasteBlocked && !parallelInputProblem && !parallelRuntimeProblem && Boolean(textInput.trim());
+  const canRun = !running && !modalOpen && !graphProblem && !pasteBlocked && !parallelInputProblem && !parallelRuntimeProblem && !lineInputProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
   const status = clearStalePointerError(editorError, serialized).message || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
 
@@ -527,7 +533,7 @@ const Editor = () => {
       setReuseReview(null);refreshReuseOwner(value=>value+1);
     });
     reuseOwnerRef.current=resultOwner;
-    const lifetime=configuredParallel?createParallelWorkflowLifetime():null;
+    const lifetime=configuredIteration?createLineIterationLifetime():configuredParallel?createParallelWorkflowLifetime():null;
     parallelLifetime.current=lifetime;
     const job = startTextWorkflow(present, textInput, setProgress,lifetime?.owner);
     activeRun.current = job;
@@ -605,7 +611,7 @@ const Editor = () => {
   };
 
   const applyParallelPair=(id:string,pair:ParallelPair|undefined)=>{
-    if(activeRun.current||modalBusy())return;
+    if(activeRun.current||modalBusy()||hasLineIteration(present))return;
     setError('');
     dispatch({type:'parallel-pair',nodeId:id,pair});
   };
@@ -761,8 +767,8 @@ const Editor = () => {
                      className="mb-1 rounded border border-border-subtle bg-bg-primary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50">Workflow presets</button>
                    <RemovalControl key={removalGeneration} graph={present} diagram={serialized} disabled={running || modalOpen} onRemove={removeManualItem} />
                    <WorkflowRunPreflight problem={graphProblem} running={running} modalOpen={modalOpen}
-                     hasInput={Boolean(textInput.trim())} inputProblem={pasteBlocked ? 'Resolve the refused paste before running.' : parallelInputProblem??parallelRuntimeProblem??undefined}
-                     plan={operationPlan} showOrdinaryPlan={!subflowNodes.length} maxSteps={MAX_WORKFLOW_STEPS} parallel={configuredParallel} />
+                     hasInput={Boolean(textInput.trim())} inputProblem={pasteBlocked ? 'Resolve the refused paste before running.' : lineInputProblem??parallelInputProblem??parallelRuntimeProblem??undefined}
+                     plan={operationPlan} showOrdinaryPlan={!subflowNodes.length} maxSteps={MAX_WORKFLOW_STEPS} parallel={configuredParallel} lineIteration={configuredIteration} />
                    <details className="text-[10px] text-text-tertiary">
                      <summary className="cursor-pointer">Line cleanup steps</summary>
                      <p>Trim nonblank lines trims each line and removes blank lines. Remove duplicate lines keeps the first exact occurrence in original order; case and spaces matter. Both use LF line breaks.</p>
@@ -835,8 +841,9 @@ const Editor = () => {
                    {parallelNodes.map((node,index)=>{
                      const configured=readParallelPair(node.data.parallelPair);
                      return <ParallelPairConfigurator key={node.id+':'+JSON.stringify(configured)} index={index+1}
-                       configured={configured} disabled={running||modalOpen} onApply={pair=>applyParallelPair(node.id,pair)} />;
+                       configured={configured} disabled={running||modalOpen||configuredIteration} onApply={pair=>applyParallelPair(node.id,pair)} />;
                    })}
+                   {configuredIteration&&<p className="rounded border border-border-subtle p-2 text-[10px] text-text-tertiary">For each nonblank line · fixed Normalize whitespace. Use exactly 2–5 nonblank LF-separated lines. Blank lines are skipped. Each line and the ordered join require separate fresh approval; no partial result is returned. This is a terminal local step, not a programmable loop.</p>}
                    <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>
                    <textarea
                      id="workflow-run-text"

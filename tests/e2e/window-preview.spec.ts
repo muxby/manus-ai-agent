@@ -1850,7 +1850,7 @@ async function networkFixture(page:Page,origin:string){
   });
   return {attempted,unexpected,posts,permit:()=>{permit=true;},staticCount:()=>staticCount};
 }
-async function open(page:Page){
+async function open(page:Page,setup?:()=>Promise<void>){
   const base=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000';
   const network=await networkFixture(page,new URL(base).origin);
   await page.goto(base);await page.getByRole('button',{name:/skip setup/i}).click();
@@ -1858,7 +1858,7 @@ async function open(page:Page){
     const path='/src/store/useAgentStore.ts';const {useAgentStore}=await import(path);const state=useAgentStore.getState();
     state.addSession({id:A,title:'Synthetic PNG A',status:'idle',timestamp:1});state.addSession({id:B,title:'Synthetic PNG B',status:'idle',timestamp:2});state.setCurrentSession(A);
   },{A,B});
-  await paint(page);await page.getByRole('button',{name:'PNG review',exact:true}).click();
+  await paint(page);if(setup)await setup();await page.getByRole('button',{name:'PNG review',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'Selected PNG review'});await expect(dialog).toBeVisible();
   return {dialog,network};
 }
@@ -1937,7 +1937,10 @@ test('real selected PNG and actual bundled local OCR remain local, read-only, an
   await dialog.getByRole('button',{name:'Read English text locally'}).click();
   await expect(dialog.getByLabel('Recognized selected PNG text')).toHaveValue('MANUS TEST 4271',{timeout:20_000});
   await expect(dialog.getByLabel('Recognized selected PNG text')).toHaveJSProperty('readOnly',true);
-  await expect(dialog.getByRole('button',{name:/review selected OCR text for draft/i})).toHaveCount(0);
+  // The explicit selected-text review is available only after a local
+  // selection; the previous no-automatic-handoff guarantee is unchanged.
+  await expect(dialog.getByRole('button',{name:/review selected OCR text for draft/i})).toBeDisabled();
+  await expect(dialog.getByRole('button',{name:'Add reviewed OCR text to current draft'})).toHaveCount(0);
   expect(await history(page)).toBe(before);offline(network);
   await dialog.getByRole('button',{name:'Discard selected PNG review'}).click();
   await expect(frame(dialog)).toHaveCount(0);await expect(dialog.getByLabel('Recognized selected PNG text')).toHaveCount(0);
@@ -2063,6 +2066,213 @@ test('host without bounded deflate support offers no file chooser or fallback',a
   const {dialog,network}=await open(page);await expect(dialog.getByRole('note')).toContainText('unavailable');
   await expect(dialog.getByRole('button',{name:'Choose one PNG file'})).toBeDisabled();
   await expect(frame(dialog)).toHaveCount(0);await expect(dialog.getByRole('region',{name:'Optional external image analysis'})).toHaveCount(0);offline(network);
+});
+
+
+
+const pngDraftKey=(owner:string)=>'manus-composer-draft-v2:session:'+encodeURIComponent(owner);
+const readPngDrafts=(page:Page)=>page.evaluate(({a,b})=>[localStorage.getItem(a),localStorage.getItem(b)],
+  {a:pngDraftKey(A),b:pngDraftKey(B)});
+async function openPngDraft(page:Page){
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  const fixture=await open(page,async()=>{
+    await editor.fill('A existing  \n');
+    await page.evaluate(key=>localStorage.setItem(key,'B unchanged'),pngDraftKey(B));
+  });
+  return {...fixture,editor};
+}
+const pngDraftBridge=(dialog:Dialog)=>dialog.getByRole('region',{name:'Local selected PNG text for draft'});
+const pngDraftPrepare=(dialog:Dialog)=>pngDraftBridge(dialog).getByRole('button',{name:'Review selected OCR text for draft'});
+const pngDraftConfirm=(dialog:Dialog)=>pngDraftBridge(dialog).getByRole('button',{name:'Add reviewed OCR text to current draft'});
+const pngDraftExcerpt=(dialog:Dialog)=>pngDraftBridge(dialog).getByLabel('Exact selected PNG OCR text for draft');
+async function realPngText(page:Page,dialog:Dialog){
+  await select(page,dialog,await textPng(page));
+  await expect(frame(dialog)).toBeVisible();
+  await dialog.getByRole('button',{name:'Read English text locally'}).click();
+  const recognized=dialog.getByLabel('Recognized selected PNG text');
+  await expect(recognized).toHaveValue('MANUS TEST 4271',{timeout:20_000});
+  return recognized;
+}
+async function reviewPngPrefix(page:Page,dialog:Dialog,recognized:ReturnType<Page['getByLabel']>,length:number,expected:string){
+  await selectVisibleOcrPrefix(page,recognized,length);
+  await expect(pngDraftPrepare(dialog)).toBeEnabled();
+  await pngDraftPrepare(dialog).click();
+  await expect(pngDraftExcerpt(dialog)).toHaveText(expected);
+}
+
+test('actual local selected PNG OCR excerpt becomes only one manually reviewed editable session draft',async({page})=>{
+  test.setTimeout(45_000);
+  const {dialog,network,editor}=await openPngDraft(page);
+  const before=JSON.parse(await history(page)),recognized=await realPngText(page,dialog);
+  await expect(pngDraftPrepare(dialog)).toBeDisabled();await expect(pngDraftConfirm(dialog)).toHaveCount(0);
+  expect(await readPngDrafts(page)).toEqual(['A existing  \n','B unchanged']);offline(network);
+  await selectVisibleOcrPrefix(page,recognized,5);
+  await expect(pngDraftPrepare(dialog)).toBeEnabled();
+  // Even an enabled button cannot prepare a review from a script-only click.
+  await pngDraftPrepare(dialog).evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(pngDraftConfirm(dialog)).toHaveCount(0);
+  await pngDraftPrepare(dialog).click();
+  await expect(pngDraftExcerpt(dialog)).toHaveText('MANUS');
+  await expect(pngDraftBridge(dialog).getByText(/locally saved editable draft/)).toBeVisible();
+  expect(JSON.parse(await history(page))).toEqual(before);offline(network);
+  const old=(await pngDraftConfirm(dialog).elementHandle())!;
+  await pngDraftConfirm(dialog).evaluate(el=>(el as HTMLButtonElement).click());
+  expect(JSON.parse(await history(page))).toEqual(before);
+  await pngDraftConfirm(dialog).click();
+  const expected='A existing  \n\n\nMANUS';
+  await expect(pngDraftBridge(dialog).getByRole('status')).toContainText('Selected PNG text added to your locally saved draft');
+  await expect(pngDraftConfirm(dialog)).toHaveCount(0);
+  expect(await readPngDrafts(page)).toEqual([expected,'B unchanged']);
+  const after=JSON.parse(await history(page));
+  expect(after).toEqual({...before,drafts:before.drafts.map((item:[string,string|null])=>item[0]===pngDraftKey(A)?[item[0],expected]:item)});
+  await old.evaluate(el=>(el as HTMLButtonElement).click());expect(JSON.parse(await history(page))).toEqual(after);
+  await dialog.getByRole('button',{name:'Close PNG review'}).click();
+  await expect(editor).toHaveValue(expected);await page.reload();await expect(editor).toHaveValue(expected);
+  expect(await readPngDrafts(page)).toEqual([expected,'B unchanged']);offline(network);
+});
+
+test('selected PNG draft review cancels, retires on changed range and reread, and refuses a newer raw saved draft',async({page})=>{
+  test.setTimeout(45_000);
+  const {dialog,network}=await openPngDraft(page),before=JSON.parse(await history(page));
+  const recognized=await realPngText(page,dialog);
+  await reviewPngPrefix(page,dialog,recognized,5,'MANUS');
+  await pngDraftBridge(dialog).getByRole('button',{name:'Cancel OCR draft review'}).click();
+  await expect(pngDraftConfirm(dialog)).toHaveCount(0);expect(JSON.parse(await history(page))).toEqual(before);
+  await reviewPngPrefix(page,dialog,recognized,5,'MANUS');
+  await selectVisibleOcrPrefix(page,recognized,3);
+  await expect(pngDraftConfirm(dialog)).toHaveCount(0);expect(JSON.parse(await history(page))).toEqual(before);
+  await reviewPngPrefix(page,dialog,recognized,5,'MANUS');
+  const old=(await pngDraftConfirm(dialog).elementHandle())!;
+  await dialog.getByRole('button',{name:'Read English text locally'}).click();
+  await expect(recognized).toHaveValue('MANUS TEST 4271',{timeout:20_000});
+  await expect(pngDraftPrepare(dialog)).toBeDisabled();await expect(pngDraftConfirm(dialog)).toHaveCount(0);
+  await old.evaluate(el=>(el as HTMLButtonElement).click());
+  expect(JSON.parse(await history(page))).toEqual(before);
+  await reviewPngPrefix(page,dialog,recognized,5,'MANUS');
+  // Synthetic tampering of only the shown frozen excerpt must not save.
+  await pngDraftExcerpt(dialog).evaluate(el=>{el.textContent='ALTERED';});
+  await pngDraftConfirm(dialog).click();
+  await expect(pngDraftBridge(dialog).getByRole('status')).toContainText('selected or reviewed text changed');
+  expect(JSON.parse(await history(page))).toEqual(before);
+  await reviewPngPrefix(page,dialog,recognized,5,'MANUS');
+  await page.evaluate(key=>localStorage.setItem(key,'A newer saved draft'),pngDraftKey(A));
+  await pngDraftConfirm(dialog).click();
+  await expect(pngDraftBridge(dialog).getByRole('status')).toContainText('saved composer draft changed');
+  expect(await readPngDrafts(page)).toEqual(['A newer saved draft','B unchanged']);
+  expect(JSON.parse(await history(page))).toEqual({...before,drafts:before.drafts.map((item:[string,string|null])=>
+    item[0]===pngDraftKey(A)?[item[0],'A newer saved draft']:item)});
+  offline(network);
+});
+
+for(const stage of ['getItem','setItem getter'] as const) test('selected PNG confirmation retires during same-session '+stage+' view ABA before writing',async({page})=>{
+  test.setTimeout(45_000);
+  const {dialog,network}=await openPngDraft(page),before=await history(page);
+  const recognized=await realPngText(page,dialog);await reviewPngPrefix(page,dialog,recognized,5,'MANUS');
+  await pngDraftConfirm(dialog).evaluate(async(button,{key,stage})=>{
+    const storePath='/src/store/useAgentStore.ts',draftPath='/src/lib/composerDrafts.ts';
+    const {useAgentStore}=await import(storePath),{composerDrafts}=await import(draftPath);
+    const checkpoint={triggered:false,sameScope:false};(window as any).__pngDraftSetterProbe=checkpoint;
+    let armed=false;
+    // Only the exact live synthetic fixture's real confirm click arms the
+    // injected storage accessor; unrelated app reads/writes beforehand do not.
+    button.addEventListener('click',event=>{armed=event.isTrusted&&event.target===button&&button.isConnected;},{capture:true,once:true});
+    const change=()=>{
+      checkpoint.triggered=true;const scope=composerDrafts.getScope(),state=useAgentStore.getState();
+      state.setView('settings');state.setView('workspace');checkpoint.sameScope=composerDrafts.getScope()===scope;
+    };
+    if(stage==='getItem'){
+      const original=Storage.prototype.getItem;
+      Storage.prototype.getItem=function(selectedKey:string){
+        const value=original.call(this,selectedKey);
+        if(armed&&selectedKey===key){Storage.prototype.getItem=original;change();}
+        return value;
+      };
+    }else{
+      const descriptor=Object.getOwnPropertyDescriptor(Storage.prototype,'setItem');
+      if(!descriptor?.configurable||typeof descriptor.value!=='function')throw Error('Missing fixture setter');
+      Object.defineProperty(Storage.prototype,'setItem',{configurable:true,get(){
+        if(armed){Object.defineProperty(Storage.prototype,'setItem',descriptor);change();}
+        return descriptor.value;
+      }});
+    }
+  },{key:pngDraftKey(A),stage});
+  await pngDraftConfirm(dialog).click();
+  expect(await page.evaluate(()=>(window as any).__pngDraftSetterProbe)).toEqual({triggered:true,sameScope:true});
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button',{name:'PNG review',exact:true}).click();
+  await expect(dialog).toBeVisible();await expect(pngDraftBridge(dialog)).toHaveCount(0);
+  expect(await history(page)).toBe(before);offline(network);
+});
+
+test('a same-owner raw saved draft read that mutates the visible selected range cannot append the former excerpt',async({page})=>{
+  test.setTimeout(45_000);
+  const {dialog,network}=await openPngDraft(page),before=await history(page);
+  const recognized=await realPngText(page,dialog);await reviewPngPrefix(page,dialog,recognized,5,'MANUS');
+  const input=(await recognized.elementHandle())!;
+  await pngDraftConfirm(dialog).evaluate((button,{key,input})=>{
+    if(!(input instanceof HTMLTextAreaElement)||!input.isConnected||input.closest('dialog')!==button.closest('dialog'))
+      throw Error('Expected exact synthetic selected PNG text field');
+    const original=Storage.prototype.getItem;let armed=false;
+    const checkpoint={changed:false,range:null as [number,number]|null};(window as any).__pngDraftRangeProbe=checkpoint;
+    button.addEventListener('click',event=>{armed=event.isTrusted&&event.target===button&&button.isConnected;},{capture:true,once:true});
+    Storage.prototype.getItem=function(selectedKey:string){
+      const value=original.call(this,selectedKey);
+      if(armed&&selectedKey===key){
+        Storage.prototype.getItem=original;
+        // Adverse fixture only: this is NOT a user action or a review.
+        // No synthetic select/review event is dispatched to authorize a write.
+        input.setSelectionRange(0,3);
+        // Record the actual range while the raw storage accessor is still
+        // running. The host may restore the prior selection after the click.
+        checkpoint.range=[input.selectionStart,input.selectionEnd];checkpoint.changed=true;
+      }
+      return value;
+    };
+  },{key:pngDraftKey(A),input});
+  await pngDraftConfirm(dialog).click();
+  expect(await page.evaluate(()=>(window as any).__pngDraftRangeProbe)).toEqual({changed:true,range:[0,3]});
+  await expect(pngDraftConfirm(dialog)).toHaveCount(0);expect(await history(page)).toBe(before);
+  await reviewPngPrefix(page,dialog,recognized,3,'MAN');await pngDraftConfirm(dialog).click();
+  await expect(pngDraftBridge(dialog).getByRole('status')).toContainText('Selected PNG text added to your locally saved draft');
+  expect(await readPngDrafts(page)).toEqual(['A existing  \n\n\nMAN','B unchanged']);offline(network);
+});
+
+test('selected PNG excerpt review retires on composer scope ABA and subsequent session ABA',async({page})=>{
+  test.setTimeout(45_000);
+  const {dialog,network}=await openPngDraft(page),before=await history(page);
+  const recognized=await realPngText(page,dialog);await reviewPngPrefix(page,dialog,recognized,5,'MANUS');
+  const old=(await pngDraftConfirm(dialog).elementHandle())!;
+  await page.evaluate(async a=>{
+    const path='/src/lib/composerDrafts.ts';const {composerDrafts}=await import(path);
+    const scope=composerDrafts.getScope();composerDrafts.selectOwner(undefined);composerDrafts.selectOwner(a);
+    if(composerDrafts.getScope()===scope)throw Error('Expected different same-owner draft scope');
+  },A);
+  await expect(recognized).toHaveValue('MANUS TEST 4271');await expect(pngDraftBridge(dialog)).toHaveCount(0);
+  await old.evaluate(el=>(el as HTMLButtonElement).click());expect(await history(page)).toBe(before);
+  await dialog.getByRole('button',{name:'Read English text locally'}).click();
+  await expect(recognized).toHaveValue('MANUS TEST 4271',{timeout:20_000});
+  await reviewPngPrefix(page,dialog,recognized,5,'MANUS');
+  const fresh=(await pngDraftConfirm(dialog).elementHandle())!;
+  await transition(page,'session');await expect(dialog).toHaveCount(0);
+  await fresh.evaluate(el=>(el as HTMLButtonElement).click());
+  await page.getByRole('button',{name:'PNG review',exact:true}).click();
+  await expect(dialog).toBeVisible();await expect(pngDraftBridge(dialog)).toHaveCount(0);
+  expect(await history(page)).toBe(before);offline(network);
+});
+
+test('a separately confirmed synthetic FreeAPI result never becomes selected local PNG OCR draft text',async({page})=>{
+  const {dialog,network}=await openPngDraft(page),before=await history(page);
+  await select(page,dialog,tiny());await expect(frame(dialog)).toBeVisible();
+  const panel=dialog.getByRole('region',{name:'Optional external image analysis'});
+  await panel.getByRole('button',{name:'Analyze via FreeAPI (optional external service)'}).click();
+  await panel.getByRole('button',{name:'Review still and question (no upload)'}).click();
+  const send=panel.getByRole('button',{name:'Send this still and question to FreeAPI'});await expect(send).toBeEnabled();
+  network.permit();await send.click();await expect(panel.getByLabel('FreeAPI image analysis result')).toHaveValue(answer);
+  await expect(pngDraftBridge(dialog)).toHaveCount(0);await expect(dialog.getByLabel('Recognized selected PNG text')).toHaveCount(0);
+  expect(await history(page)).toBe(before);expect(network.posts).toHaveLength(1);
+  expect(network.attempted.filter(name=>name==='vision:POST')).toHaveLength(1);
+  expect(network.attempted.every(name=>name==='vision:POST'||name==='vision:OPTIONS')).toBe(true);
+  expect(network.unexpected).toEqual([]);expect(network.staticCount()).toBeGreaterThan(0);
 });
 
 });

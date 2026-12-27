@@ -6,6 +6,7 @@ import {
 } from './workflowDraft';
 import { validateTextWorkflow } from './textWorkflow';
 import { hasParallelPair } from './workflowParallelPair';
+import { hasLineIteration } from './workflowLineIteration';
 
 type Step = WorkflowGraph['nodes'][number];
 type Problem = { ok:false; message:string };
@@ -61,6 +62,7 @@ export function inspectPresetChain(source:WorkflowGraph):Chain {
 }
 
 export function presetInsertionAnchors(graph:WorkflowGraph):readonly {id:string;label:string}[]{
+  if(hasLineIteration(graph))return [];
   return graph.nodes.flatMap((node,index)=>{
     const label=Object.hasOwn(anchors,node.type)?anchors[node.type]:undefined;
     return label?[{id:node.id,label:`${index+1}. ${label} (x ${Math.round(node.position.x)}, y ${Math.round(node.position.y)})`}]:[];
@@ -90,6 +92,7 @@ export function preparePresetInsertion(
   try{
     if(serializeDraft(destination)!==observedDestination)return problem('The open diagram changed. Choose the insertion step again.');
     if(hasParallelPair(destination))return problem('The configured parallel text pair is terminal. Load or edit another diagram to insert steps.');
+    if(hasLineIteration(destination))return problem('For each nonblank line is terminal. Load or edit another diagram to insert steps.');
     if(!isRootOnly(destination)){
       const issue=validateTextWorkflow(destination);
       if(issue)return problem('Finish the open diagram before inserting steps. '+issue);

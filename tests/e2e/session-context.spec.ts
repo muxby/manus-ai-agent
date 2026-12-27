@@ -187,3 +187,266 @@ test('same-endpoint model change and legacy scope omit prior chat without hiding
   expect(requests[2].messages).toContainEqual({role:'assistant',content:'B answer: '+b});
   expect(JSON.stringify(requests[2].messages)).not.toMatch(new RegExp(legacy+'|'+a+'|Earlier chat context was limited'));
 });
+
+test.describe('temporary workspace message pins, no provider access', () => {
+  test.use({ serviceWorkers: 'block' });
+  const A = 'temporary_pin_fixture_a', B = 'temporary_pin_fixture_b';
+  const label = (i: number) => 'SYNTHETIC PIN ROW A ' + String(i).padStart(2, '0');
+  const id = (i: number) => 'pin-row-' + i;
+  async function setup(page: import('@playwright/test').Page, context: import('@playwright/test').BrowserContext) {
+    const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000', origin = new URL(url).origin;
+    const attempted: string[] = [];
+    let staticCount = 0;
+    await context.route('**/*', route => {
+      const request = route.request(), target = new URL(request.url());
+      let path: string;
+      try { path = decodeURIComponent(target.pathname); } catch { path = '\u0000'; }
+      if (target.origin === origin && ['GET','HEAD'].includes(request.method()) &&
+          !/[\u0000-\u0020\u007f%\\]/.test(path) && !path.split('/').some(part => part === '.' || part === '..') &&
+          !/^\/+api(?:\/|$)/i.test(path)) { staticCount++; return route.continue(); }
+      attempted.push(request.method() + ' ' + target.origin + target.pathname);
+      return route.abort();
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.addInitScript(({ A, B }) => {
+      if (localStorage.getItem('temporary-pin-fixture-initialized')) return;
+      const now = Date.now();
+      localStorage.setItem('temporary-pin-fixture-initialized', '1');
+      localStorage.setItem('ai-agent-settings', JSON.stringify({ state: {
+        onboarding_complete: true, shownTips: [], fallbackProviderIds: [],
+        modelConfig: { provider: 'ollama', model: 'synthetic-pin-fixture', baseUrl: 'http://127.0.0.1:11993', maxTokens: 256, temperature: 0 },
+      }, version: 0 }));
+      localStorage.setItem('manus-agent-store', JSON.stringify({ state: {
+        sessions: [{ id: A, title: 'Temporary pin fixture A', status: 'completed', timestamp: now },
+          { id: B, title: 'Temporary pin fixture B', status: 'completed', timestamp: now + 1 }], currentSessionId: A,
+      }, version: 0 }));
+      const ordinary = (i: number, owner: string) => ({
+        id: 'pin-row-' + i, role: i % 2 ? 'user' : 'assistant', source: i % 2 ? 'composer' : 'agent',
+        timestamp: now + i, taskId: 'synthetic-pin-task-' + i,
+        content: 'SYNTHETIC PIN ROW ' + owner + ' ' + String(i).padStart(2, '0'),
+      });
+      const raw = Array.from({ length: 40 }, (_, i) => ordinary(i, 'A'));
+      const special = [
+        { ...ordinary(40, 'A'), role: 'system', source: 'agent' },
+        { ...ordinary(41, 'A'), taskId: undefined },
+        { ...ordinary(42, 'A'), privateNoteTask: true },
+        { ...ordinary(43, 'A'), privateFileTask: true },
+        { ...ordinary(44, 'A'), source: 'verified-note-lookup', privateNoteTask: true },
+        { ...ordinary(45, 'A'), source: 'diagnostic' },
+        { ...ordinary(46, 'A'), htmlVerbatimReport: true, privateFileTask: true },
+        { ...ordinary(47, 'A'), textVerbatimReport: true, privateFileTask: true },
+      ];
+      localStorage.setItem('manus-transcript-store', JSON.stringify({ state: {
+        messagesBySession: { [A]: [...raw, ...special], [B]: [ordinary(0, 'B')] },
+        eventsBySession: {}, summariesBySession: {},
+      }, version: 0 }));
+    }, { A, B });
+    await page.goto(url);
+    await expect(page.getByPlaceholder('Describe your next objective...')).toBeVisible();
+    // The actual feed is the immediate grandparent of a virtual row; it
+    // cannot accidentally resolve a timeline or a pin preview.
+    const actualFeed = page.locator('div[data-index][data-message-id]').first().locator('xpath=../..');
+    const row = (index: number) => page.locator('div[data-index][data-message-id="' + id(index) + '"]');
+    const panel = page.getByRole('region', { name: 'Temporary pinned messages' });
+    const settled = () => page.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const atTop = async () => {
+      await expect(actualFeed).toBeVisible();
+      await expect.poll(() => actualFeed.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
+      // Ensure a real position change and corresponding scroll event. If
+      // initial mount is still at zero, its queued auto-tail cannot win
+      // after an optimistic no-op scroll to zero.
+      await actualFeed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await settled();
+      await actualFeed.evaluate(el => { el.scrollTop = 0; });
+      await settled();
+      await expect(row(0)).toBeVisible();
+      await expect.poll(() => actualFeed.evaluate(el => el.scrollTop)).toBeLessThanOrEqual(2);
+    };
+    const atTail = async () => {
+      await actualFeed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await settled();
+      await actualFeed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await settled();
+      await expect(row(47)).toBeVisible();
+      await expect(row(0)).toHaveCount(0);
+    };
+    const rawStorage = () => page.evaluate(() => localStorage.getItem('manus-transcript-store'));
+    return { row, panel, actualFeed, atTop, atTail, rawStorage, verifyNetwork: () => {
+      expect(staticCount).toBeGreaterThan(0); expect(attempted).toEqual([]);
+    } };
+  }
+
+  test('pins exact visible rows and jumps to a genuinely unmounted virtual row, then unpins without rewriting chat', async ({ page, context }) => {
+    test.setTimeout(60_000);
+    const f = await setup(page, context);
+    await f.atTop();
+    const first = f.row(0), before = await f.rawStorage();
+    await expect(first.getByText(label(0), { exact: true })).toBeVisible();
+    const pin = first.getByRole('button', { name: 'Pin message', exact: true });
+    await expect(pin).toBeVisible();
+    await pin.evaluate(button => (button as HTMLButtonElement).click());
+    await expect(f.panel).toHaveCount(0); // synthetic click is not authorization
+    await pin.click();
+    await expect(f.panel.getByRole('button', { name: '1 of 8 temporary pins' })).toBeVisible();
+    await expect(first.getByRole('button', { name: 'Unpin message' })).toHaveAttribute('aria-pressed', 'true');
+    await f.panel.getByRole('button', { name: '1 of 8 temporary pins' }).click();
+    await expect(f.panel.getByText(label(0), { exact: true })).toBeVisible();
+    await f.atTail();
+    // The pinned preview remains but its real virtual row is not mounted.
+    await expect(first).toHaveCount(0);
+    await f.panel.getByRole('button', { name: 'Jump to pinned message 1' }).click();
+    await expect(f.panel.getByRole('status')).toHaveText('Focused the pinned message.');
+    await expect(first).toBeFocused();
+    await expect(first.getByText(label(0), { exact: true })).toBeVisible();
+    expect(await first.evaluate(el => {
+      const r = el.getBoundingClientRect(), f = el.parentElement!.parentElement!.getBoundingClientRect();
+      const l = Math.max(0, r.left, f.left), t = Math.max(0, r.top, f.top);
+      const rr = Math.min(innerWidth, r.right, f.right), bb = Math.min(innerHeight, r.bottom, f.bottom);
+      const hit = document.elementFromPoint((l + rr) / 2, (t + bb) / 2);
+      return document.activeElement === el && rr > l && bb - t >= 24 && !!hit && el.contains(hit);
+    })).toBe(true);
+    await f.panel.getByRole('button', { name: 'Unpin pinned message 1' }).click();
+    await expect(f.panel).toHaveCount(0);
+    await expect(first.getByText(label(0), { exact: true })).toBeVisible();
+    await expect(first.getByRole('button', { name: 'Pin message' })).toBeVisible();
+    expect(await f.rawStorage()).toBe(before);
+    expect(await page.evaluate(() => Object.keys(localStorage).filter(key => /pin/i.test(key)))).toEqual(['temporary-pin-fixture-initialized']);
+    f.verifyNetwork();
+  });
+
+  test('caps pins, excludes private and legacy roles, and retires same-id session, view, hide, and transcript transitions', async ({ page, context }) => {
+    test.setTimeout(60_000);
+    const f = await setup(page, context);
+    await f.atTop();
+    for (let i = 0; i < 8; i++) await f.row(i).getByRole('button', { name: 'Pin message', exact: true }).click();
+    await expect(f.panel.getByRole('button', { name: '8 of 8 temporary pins' })).toBeVisible();
+    await expect(f.row(8).getByRole('button', { name: 'Pin message', exact: true })).toBeDisabled();
+    await f.panel.getByRole('button', { name: '8 of 8 temporary pins' }).click();
+    await f.atTail();
+    for (let i = 40; i < 48; i++) {
+      // Overscan mounts these eight tail records; no ineligible record
+      // exposes the Pin even though it still renders in the conversation.
+      await expect(f.row(i)).toHaveCount(1);
+      await expect(f.row(i).getByRole('button', { name: /^(Unpin|Pin) message$/ })).toHaveCount(0);
+    }
+    await page.evaluate(async ({ A, B }) => {
+      const module = '/src/store/useAgentStore.ts', { useAgentStore } = await import(module);
+      const state = useAgentStore.getState();
+      state.setCurrentSession(B); state.setCurrentSession(A);
+    }, { A, B });
+    await expect(f.panel).toHaveCount(0);
+    await page.evaluate(async B => {
+      const module = '/src/store/useAgentStore.ts', { useAgentStore } = await import(module);
+      useAgentStore.getState().setCurrentSession(B);
+    }, B);
+    await expect(f.row(0).getByText('SYNTHETIC PIN ROW B 00', { exact: true })).toBeVisible();
+    await expect(f.panel).toHaveCount(0);
+    await f.row(0).getByRole('button', { name: 'Pin message' }).click();
+    await expect(f.panel).toBeVisible();
+    await page.evaluate(async A => {
+      const module = '/src/store/useAgentStore.ts', { useAgentStore } = await import(module);
+      useAgentStore.getState().setCurrentSession(A);
+    }, A);
+    await expect(f.panel).toHaveCount(0);
+    await f.atTop();
+    await f.row(0).getByRole('button', { name: 'Pin message' }).click();
+    await expect(f.panel).toBeVisible();
+    await page.evaluate(async () => {
+      const module = '/src/store/useAgentStore.ts', { useAgentStore } = await import(module);
+      const state = useAgentStore.getState();
+      state.setView('settings'); state.setView('workspace');
+    });
+    await expect(f.panel).toHaveCount(0);
+    await f.atTop();
+    await f.row(0).getByRole('button', { name: 'Pin message' }).click();
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await expect(f.panel).toHaveCount(0);
+    await f.row(0).getByRole('button', { name: 'Pin message' }).click();
+    await page.evaluate(async A => {
+      const module = '/src/store/useTranscriptStore.ts', { useTranscriptStore } = await import(module);
+      const state = useTranscriptStore.getState(), records = state.messagesBySession[A];
+      useTranscriptStore.setState({ messagesBySession: { ...state.messagesBySession, [A]: records.slice(1) } });
+      useTranscriptStore.setState({ messagesBySession: state.messagesBySession });
+    }, A);
+    await expect(f.panel).toHaveCount(0);
+    await f.atTop();
+    await f.row(0).getByRole('button', { name: 'Pin message' }).click();
+    await page.reload();
+    await expect(f.panel).toHaveCount(0);
+    await f.atTop();
+    await expect(f.row(0).getByRole('button', { name: 'Pin message' })).toBeVisible();
+    f.verifyNetwork();
+  });
+
+  test('does not claim a covered row or deliver an old scheduled focus after a real owner ABA', async ({ page, context }) => {
+    test.setTimeout(60_000);
+    const f = await setup(page, context);
+    await f.atTop();
+    const first = f.row(0);
+    await first.getByRole('button', { name: 'Pin message' }).click();
+    await f.panel.getByRole('button', { name: '1 of 8 temporary pins' }).click();
+    // The fixture leaves the Jump control uncovered but covers the exact
+    // feed, just as an unrelated overlay would. Mounted is not visible.
+    await f.actualFeed.evaluate(el => {
+      const rect = el.getBoundingClientRect(), cover = document.createElement('div');
+      cover.id = 'disposable-test-pin-cover';
+      Object.assign(cover.style, { position: 'fixed', zIndex: '2147483647', background: 'black',
+        left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' });
+      document.body.appendChild(cover);
+    });
+    await f.panel.getByRole('button', { name: 'Jump to pinned message 1' }).click();
+    await expect(f.panel.getByRole('status')).toHaveText('Could not focus the pinned message. Try Jump again.');
+    await expect(first).not.toBeFocused();
+    await page.evaluate(() => document.getElementById('disposable-test-pin-cover')?.remove());
+    await f.atTail();
+    // Hold the actual controller's named animation-frame callback after
+    // the pending status is rendered. The successful fixture above runs
+    // the same code without interception. Here deliberately deliver even
+    // a canceled callback, to exercise the stale receipt check.
+    await page.evaluate(() => {
+      const state = { held: [] as Array<{ id: number; callback: FrameRequestCallback; cancelled: boolean }>,
+        request: window.requestAnimationFrame.bind(window), cancel: window.cancelAnimationFrame.bind(window) };
+      (window as any).__pinHeldFrame = state;
+      let nextId = 1_500_000_000;
+      window.requestAnimationFrame = (callback: FrameRequestCallback) => {
+        const status = document.querySelector('[aria-label="Temporary pinned messages"] [role="status"]');
+        if (callback.name === 'run' && status?.textContent === 'Finding the pinned message…') {
+          const id = nextId++; state.held.push({ id, callback, cancelled: false }); return id;
+        }
+        return state.request(callback);
+      };
+      window.cancelAnimationFrame = id => {
+        const held = state.held.find(entry => entry.id === id);
+        if (held) held.cancelled = true; else state.cancel(id);
+      };
+    });
+    await f.panel.getByRole('button', { name: 'Jump to pinned message 1' }).click();
+    await expect(f.panel.getByRole('status')).toHaveText('Finding the pinned message…');
+    expect(await page.evaluate(() => (window as any).__pinHeldFrame.held.length)).toBe(1);
+    await page.evaluate(async ({ A, B }) => {
+      const module = '/src/store/useAgentStore.ts', { useAgentStore } = await import(module);
+      const state = useAgentStore.getState(); state.setCurrentSession(B); state.setCurrentSession(A);
+    }, { A, B });
+    await expect(f.panel).toHaveCount(0);
+    const before = await f.actualFeed.evaluate(el => el.scrollTop);
+    const held = await page.evaluate(() => {
+      const state = (window as any).__pinHeldFrame;
+      const cancelled = state.held.every((entry: { cancelled: boolean }) => entry.cancelled);
+      window.requestAnimationFrame = state.request; window.cancelAnimationFrame = state.cancel;
+      const callbacks = state.held.splice(0);
+      for (const entry of callbacks) entry.callback(performance.now());
+      delete (window as any).__pinHeldFrame;
+      return { count: callbacks.length, cancelled };
+    });
+    expect(held).toEqual({ count: 1, cancelled: true });
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(f.panel).toHaveCount(0);
+    await expect(first).toHaveCount(0);
+    expect(await f.actualFeed.evaluate(el => el.scrollTop)).toBe(before);
+    f.verifyNetwork();
+  });
+});

@@ -1499,3 +1499,142 @@ test('parallel denies, active cancellation and Join denial never publish partial
   expect(f.blocked).toEqual([]);
 });
 });
+
+
+test.describe('fixed manual For each nonblank line (local sequential iteration)',()=>{
+test.use({serviceWorkers:'block'});
+test('v4 terminal normalizes exact nonblank lines only after separate real approvals and ordered join',async({page})=>{
+  test.setTimeout(60_000);
+  const origin=new URL(url).origin,blocked:string[]=[];
+  let staticRequests=0;
+  await page.context().route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url()),method=request.method();
+    let decoded:string|undefined;
+    try{decoded=decodeURIComponent(target.pathname);}catch{/* Reject ambiguous encoding. */}
+    if(target.origin===origin&&['GET','HEAD'].includes(method)&&decoded!==undefined
+      && !/[\\%\u0000-\u001f\u007f]/.test(decoded)&&!/^\/+api(?:\/|$)/i.test(decoded)
+      && !decoded.split('/').some(segment=>segment==='.'||segment==='..')){
+      staticRequests++;return route.continue();
+    }
+    blocked.push(method+' '+target.origin+target.pathname);return route.abort();
+  });
+  await page.addInitScript(()=>{
+    if(!localStorage.getItem('ai-agent-settings'))localStorage.setItem('ai-agent-settings',JSON.stringify({
+      version:0,state:{onboarding_complete:true,shownTips:[],fallbackProviderIds:[]},
+    }));
+    if(!localStorage.getItem('manus-workflow-draft'))localStorage.setItem('manus-workflow-draft',JSON.stringify({
+      version:1,nodes:[{id:'root',type:'UserMessage',position:{x:200,y:30},data:{label:'Input'}}],edges:[],
+    }));
+  });
+  await page.goto(url);
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await page.getByRole('button',{name:'Add For each nonblank line',exact:true}).click();
+  await expect(page.getByText('For each nonblank line · Normalize whitespace',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Connect steps',exact:true}).click();
+  const connect=page.getByRole('dialog',{name:'Connect steps',exact:true});
+  await connect.getByLabel('From step',{exact:true}).selectOption('root');
+  const target=connect.getByLabel('To step',{exact:true}).locator('option').filter({hasText:/^2\. For each nonblank line \(x -?\d+, y -?\d+\)$/});
+  await expect(target).toHaveCount(1);
+  const destination=await target.getAttribute('value');expect(destination).toBeTruthy();
+  await connect.getByLabel('To step',{exact:true}).selectOption(destination!);
+  await connect.getByRole('button',{name:'Add connection',exact:true}).click();
+  const input=page.getByLabel('Input text',{exact:true}),run=page.getByRole('button',{name:'Run Now',exact:true});
+  const prompt=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const preview=prompt.getByLabel('Exact line iteration input',{exact:true});
+  const final=page.getByLabel('Final text',{exact:true});
+  const once=prompt.getByRole('button',{name:/^Allow once/});
+  const deny=prompt.getByRole('button',{name:/^Deny/});
+  const lines=['  line-iteration-canary α\t beta','  δεύτερη\u200b  line',' third '];
+  const text=lines[0]+'\n\n'+lines[1]+'\n \n'+lines[2];
+  const mapped=['line-iteration-canary α beta','δεύτερη\u200b line','third'];
+  await input.fill('one');await expect(run).toBeDisabled();
+  await expect(page.getByText(/Enter 2–5 nonblank LF-separated lines/)).toBeVisible();
+  await input.fill('a\nb\nc\nd\ne\nf');await expect(run).toBeDisabled();
+  await input.fill(text);await expect(run).toBeEnabled();
+  await page.getByText('Planned local operations (4)',{exact:true}).click();
+  await expect(page.getByRole('list',{name:'Planned local operation plan',exact:true}).getByRole('listitem')).toHaveText([
+    'Line 1 of 3 · Normalize whitespace (separate approval)',
+    'Line 2 of 3 · Normalize whitespace (separate approval)',
+    'Line 3 of 3 · Normalize whitespace (separate approval)',
+    'Join normalized lines in input order with one LF (separate approval)',
+  ]);
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByText('Saved on this device',{exact:true})).toBeVisible();
+  const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
+  expect(JSON.parse(saved)).toMatchObject({version:4,format:'bounded-manual-line-iteration',
+    nodes:[{type:'UserMessage'},{type:'ForEachLine',data:{lineIteration:{operation:'NormalizeWhitespace',join:'ordered-lf',maxLines:5}}}]});
+  expect(saved).not.toContain('line-iteration-canary');
+  const review=async(index:number)=>{
+    await expect(prompt.getByText(new RegExp('exact nonblank line '+(index+1)+' of '+lines.length))).toBeVisible();
+    await expect(preview).toBeVisible();
+    await expect(preview).not.toBeEditable();
+    const encoded=await preview.inputValue();
+    expect(JSON.parse(encoded)).toBe(lines[index]);
+    expect(encoded).not.toMatch(/[\u007f-\u009f\u2028\u2029\p{Cf}]/u);
+    await expect(prompt.getByRole('button',{name:/^Allow always/})).toHaveCount(0);
+    await expect(prompt.getByRole('button',{name:/^Allow this session/})).toHaveCount(0);
+    await expect(final).toHaveCount(0);
+  };
+  await run.click();await review(0);
+  // A synthetic click must not consume the exact human approval.
+  await once.evaluate(button=>(button as HTMLButtonElement).click());
+  await review(0);
+  // Dom tampering cannot approve a line different from the review.
+  await preview.evaluate(field=>{(field as HTMLTextAreaElement).value='"different"';});
+  await once.click();
+  await expect(page.getByText('First line was denied. Nothing was run.',{exact:true})).toBeVisible();
+  await expect(final).toHaveCount(0);
+
+  // Denial after an actual completed line must not publish partial text.
+  await run.click();await review(0);await once.click();await review(1);await deny.click();
+  await expect(page.getByText('Line 2 was denied. No final result was returned.',{exact:true})).toBeVisible();
+  await expect(final).toHaveCount(0);
+
+  await run.click();await review(0);await once.click();await review(1);
+  await prompt.getByRole('button',{name:/^Stop workflow/}).click();
+  await expect(page.getByText('Workflow cancelled. No final result was returned.',{exact:true})).toBeVisible();
+  await expect(final).toHaveCount(0);
+
+  // The same editor view after a synchronous A→B→A does not revive the
+  // retired exact consent, even when React never paints the middle view.
+  await run.click();await review(0);await once.click();await review(1);
+  await page.evaluate(async()=>{
+    const module='/src/store/useAgentStore.ts';
+    const {useAgentStore}=await import(module);
+    const store=useAgentStore.getState();
+    store.setView('settings');store.setView('workflows');
+  });
+  await expect(prompt).toHaveCount(0);
+  await expect(final).toHaveCount(0);
+  await input.fill(text);await expect(run).toBeEnabled();
+
+  const join=prompt.getByLabel('Exact line iteration join inputs',{exact:true});
+  const reviewJoin=async()=>{
+    await expect(join).toBeVisible();await expect(join).not.toBeEditable();
+    const encoded=await join.inputValue();
+    expect(JSON.parse(encoded)).toEqual(mapped);
+    expect(encoded).toContain('\\u200b');
+    await expect(final).toHaveCount(0);
+    await expect(prompt.getByRole('button',{name:/^Allow always/})).toHaveCount(0);
+    await expect(prompt.getByRole('button',{name:/^Allow this session/})).toHaveCount(0);
+  };
+  await run.click();for(let i=0;i<lines.length;i++){await review(i);await once.click();}
+  await reviewJoin();await deny.click();
+  await expect(page.getByText('The ordered line join was denied. No final result was returned.',{exact:true})).toBeVisible();
+  await expect(final).toHaveCount(0);
+  await run.click();for(let i=0;i<lines.length;i++){await review(i);await once.click();}
+  await reviewJoin();await once.click();
+  await expect(final).toHaveValue(mapped.join('\n'));
+  await expect(final).not.toBeEditable();
+  await expect(prompt).toHaveCount(0);
+  expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBe(saved);
+  const stored=await page.evaluate(()=>Object.values({...localStorage,...sessionStorage}).join('\n'));
+  expect(stored).not.toContain('line-iteration-canary');
+  await page.reload();
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  await expect(page.getByText('For each nonblank line · Normalize whitespace',{exact:true})).toBeVisible();
+  await expect(input).toHaveValue('');await expect(run).toBeDisabled();
+  await expect(final).toHaveCount(0);
+  expect(staticRequests).toBeGreaterThan(0);expect(blocked).toEqual([]);
+});
+});

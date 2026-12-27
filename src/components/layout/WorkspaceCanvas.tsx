@@ -73,6 +73,7 @@ import { conflictingPrivateSelection, eligibleMemoryNote, isCurrentMemoryNote, m
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { MessageFeed, TokenUsageDashboard, MessageSearch, PinnedMessages } from '../MessageFeed';
 import { ordinaryReadAloudAnswer, useWorkspaceReadAloud } from '../MessageFeed/readAloudOwner';
+import { useWorkspaceMessagePins } from '../MessageFeed/messagePinOwner';
 import { RunTimeline } from '../agent/RunTimeline';
 import { TaskQueuePanel } from '../agent/TaskQueuePanel';
 import { AgentProfileSelector } from '../agent/AgentProfileSelector';
@@ -374,16 +375,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   });
   const [activeRunSessionId, setActiveRunSessionId] = useState<string | null>(null);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  // Starts empty: this used to be seeded with a hardcoded sample pin, which
-  // showed every user a fabricated "key insight" they never pinned.
-  const [pinnedMessages, setPinnedMessages] = useState<Array<{
-    id: string;
-    messageId: string;
-    content: string;
-    author: string;
-    pinnedAt: number;
-    pinnedBy: string;
-  }>>([]);
+  const messagePins = useWorkspaceMessagePins();
   const { session, messages: persistedMessages } = useSession(currentSessionId || '');
   const { events, currentThought, status: agentStatus, isRunning, streamReady, canStart, executeTask, abort } = useAgentStream();
   // File references belong to the selected File objects, not to the persisted, editable draft.
@@ -1236,11 +1228,8 @@ ${objective}` +
       </div>
 
       {/* Pinned Messages */}
-      {flags.enablePinnedMessages && pinnedMessages.length > 0 && (
-        <PinnedMessages
-          pinnedMessages={pinnedMessages}
-          onUnpin={(id) => setPinnedMessages(prev => prev.filter(pin => pin.id !== id))}
-        />
+      {flags.enablePinnedMessages && (
+        <PinnedMessages key={activeSessionId ?? 'no-session'} controller={messagePins} owner={activeSessionId} />
       )}
 
       {/* Message Search */}
@@ -1307,6 +1296,9 @@ ${objective}` +
             messages={mappedMessages}
             ownerSessionId={activeSessionId}
             readAloud={readAloud}
+            pins={messagePins}
+            pinSessionId={activeSessionId}
+            pinRecords={transcriptMessages}
             isLoading={status === 'thinking' || status === 'acting'}
           />
         </>

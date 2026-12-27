@@ -35,6 +35,18 @@ function ParallelTextPreview({content,phase,requestId}:{content:string;phase:'fi
   </div>;
 }
 
+function LineIterationPreview({content,phase,requestId,field}:{content:string;phase:'line'|'join';requestId:string;field:React.RefObject<HTMLTextAreaElement|null>}){
+  const join=phase==='join';
+  return <div className="mb-5 min-w-0 rounded-lg border border-border-subtle bg-bg-primary p-3">
+    <p className="text-xs text-text-tertiary">{join?'Exact ordered normalized lines':'Exact nonblank line before Normalize whitespace'}</p>
+    <p id="permission-iteration-format" className="mt-1 text-xs text-text-tertiary">{join?'Read-only JSON array shows every line in original nonblank line order.':'Read-only JSON string preserves exact whitespace and escaped invisibles.'}</p>
+    <textarea ref={field} key={requestId} aria-label={join?'Exact line iteration join inputs':'Exact line iteration input'} aria-describedby="permission-iteration-format"
+      readOnly tabIndex={0} rows={5} value={content} spellCheck={false} autoComplete="off" dir="ltr"
+      className="my-2 block w-full max-h-40 resize-none overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-transparent p-1 font-mono text-left text-xs text-text-primary focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent-purple" />
+    <p className="text-xs text-text-tertiary">{join?'Allow once joins the exact normalized lines with one LF between lines. Deny or Stop returns no final result.':'Allow once approves this exact line only. Each later line and the ordered join need fresh approval.'} No text is sent to a model.</p>
+  </div>;
+}
+
 function FileTextPreview({content,requestId}:{content:string;requestId:string}) {
   const preview=filePermissionPreview(content);
   return <>
@@ -55,6 +67,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
 
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const lineIterationField=useRef<HTMLTextAreaElement>(null);
   const currentRequest = requests[0];
   const showing = currentRequest !== undefined;
   const requestId = currentRequest?.id;
@@ -179,14 +192,15 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
         {currentRequest.req.preview?.kind === 'workflow-review' && <WorkflowReviewTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />}
         {currentRequest.req.preview?.kind === 'workflow-split' && <WorkflowSplitTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />}
         {currentRequest.req.preview?.kind === 'workflow-parallel' && <ParallelTextPreview content={currentRequest.req.preview.content} phase={currentRequest.req.preview.phase} requestId={currentRequest.id} />}
-        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && currentRequest.req.preview.kind !== 'workflow-split' && currentRequest.req.preview.kind !== 'workflow-parallel' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
+        {currentRequest.req.preview?.kind === 'workflow-line-iteration' && <LineIterationPreview content={currentRequest.req.preview.content} phase={currentRequest.req.preview.phase} requestId={currentRequest.id} field={lineIterationField} />}
+        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && currentRequest.req.preview.kind !== 'workflow-split' && currentRequest.req.preview.kind !== 'workflow-parallel' && currentRequest.req.preview.kind !== 'workflow-line-iteration' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact destination</p>
            <p className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
            <FileTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />
            <p className="text-xs text-text-tertiary">{currentRequest.req.preview.followup}</p>
         </div>}
         <div className="grid grid-cols-1 gap-3">
-           {!currentRequest.req.onceOnly && <>
+           {!currentRequest.req.onceOnly && currentRequest.req.preview?.kind!=='workflow-line-iteration' && <>
            <button
              type="button"
              onClick={() => handleRespond(true, 'always')}
@@ -206,7 +220,20 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
            </>}
            <button
              type="button"
-             onClick={() => handleRespond(true, 'once')}
+             onClick={event => {
+               const preview=currentRequest.req.preview;
+               if(preview?.kind==='workflow-line-iteration'){
+                 if(!event.nativeEvent.isTrusted)return;
+                 const node=dialog.current,field=lineIterationField.current,button=event.currentTarget;
+                 let exact=false;
+                 try{exact=!!node?.open&&node.matches(':modal')&&button.isConnected&&node.contains(button)&&!!field?.isConnected&&node.contains(field)&&field.readOnly&&field.value===preview.content;}catch{/* Refuse an unreadable preview. */}
+                 // A reentrant abort or replaced prompt cannot grant the old operation.
+                 if(!exact||currentRequest.req.signal?.aborted||!pending.current.has(currentRequest.id)||node!==dialog.current||field!==lineIterationField.current){
+                   handleRespond(false,'once');return;
+                 }
+               }
+               handleRespond(true,'once');
+             }}
              className="w-full text-left p-3 rounded-lg border border-border-subtle bg-bg-primary hover:border-accent-purple hover:bg-accent-purple/10 flex flex-col transition-colors"
            >
               <span className="font-bold text-sm">Allow once</span>

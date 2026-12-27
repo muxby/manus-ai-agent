@@ -7,6 +7,7 @@ import { hasVerifiedLocalNoteLookupSource } from '../../agent-core/noteDigitsRep
 
 interface MessageItemProps {
   readAloud?: React.ReactNode;
+  pinControl?: React.ReactNode;
   message: {
     role: 'user' | 'assistant';
     content: string;
@@ -18,7 +19,7 @@ interface MessageItemProps {
   };
 }
 
-export const MessageItem: React.FC<MessageItemProps> = ({ message, readAloud }) => {
+export const MessageItem: React.FC<MessageItemProps> = ({ message, readAloud, pinControl }) => {
   const isUser = message.role === 'user';
 
   return (
@@ -120,6 +121,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({ message, readAloud }) 
           <span>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
           {!isUser&&<CopyMessageText text={message.content}/>}
           {!isUser&&readAloud}
+          {pinControl}
         </div>
       </div>
     </div>

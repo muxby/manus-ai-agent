@@ -130,6 +130,10 @@ export const LoopNode: React.FC = () => (
   <BaseNode title="Repeat text (fixed count)" icon={Repeat} colorClass="border-l-accent-teal" />
 );
 
+export const ForEachLineNode: React.FC = () => (
+  <BaseNode title="For each nonblank line · Normalize whitespace" icon={Repeat} colorClass="border-l-accent-teal" isEnd />
+);
+
 // A legacy or imported custom label cannot enable execution. Only an exact
 // configured pair gains the terminal two-worker presentation.
 export const ParallelNode: React.FC<any> = ({data}) => {
@@ -155,6 +159,7 @@ export const nodeTypes = {
   JoinText: JoinTextNode,
   Condition: ConditionNode,
   Loop: LoopNode,
+  ForEachLine: ForEachLineNode,
   Parallel: ParallelNode,
   SubWorkflow: SubWorkflowNode,
 };
