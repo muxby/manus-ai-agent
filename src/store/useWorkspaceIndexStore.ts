@@ -55,7 +55,9 @@ function boundedIndex(documents: WorkspaceIndexDocument[]): WorkspaceIndexDocume
 }
 
 function tokenize(text: string): string[] {
-  return text.toLowerCase().split(/[^a-z0-9_./-]+/).filter(Boolean);
+  // Keep path punctuation compatible with previous queries. Marks may continue,
+  // but not start, a token: a stand-alone accent must not match arbitrary notes.
+  return text.toLowerCase().match(/[\p{L}\p{N}_./-][\p{L}\p{N}\p{M}_./-]*/gu) ?? [];
 }
 
 // Snippets are from the original body, not positions in a concatenated or

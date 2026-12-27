@@ -103,7 +103,22 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
     release?.();
     await expect(panel.getByRole('status')).toContainText('Cancelled locally');
     expect(records.filter(x=>x.method==='tools/call')).toHaveLength(1);
-    hold=false;
+    // Same-page inventory writes do not deliver a StorageEvent to this
+    // view. Park the fresh contract check, retire its saved inventory and
+    // then require an actual pre-dispatch failure (no new tools/call).
+    hold=true;
+    const missingInventory=new Promise<void>(resolve=>{announce=resolve;});
+    await prepare();await approve();await missingInventory;
+    const priorInventory=await page.evaluate(()=>{
+      const key='manus-local-mcp-v1',prior=localStorage.getItem(key)!;
+      localStorage.setItem(key,'[]');return prior;
+    });
+    hold=false;release?.();
+    await expect(panel.getByRole('status')).toContainText('call owner changed');
+    await expect(panel.getByLabel('Actual MCP tool result')).toHaveCount(0);
+    expect(records.filter(x=>x.method==='tools/call')).toHaveLength(1);
+    await page.evaluate(value=>localStorage.setItem('manus-local-mcp-v1',value),priorInventory);
+    await expect(panel.getByRole('button',{name:'Run approved call once'})).toHaveCount(0);
     await prepare();
     await panel.getByRole('checkbox').check();
     await page.getByRole('button',{name:'Remove Synthetic echo'}).click();
@@ -710,12 +725,15 @@ async function openResultSummaryFixture(page:import('@playwright/test').Page){
     await page.getByRole('button',{name:'Application settings'}).click();
     await page.getByRole('button',{name:'MCP Servers',exact:true}).click();await discover();
   };
-  const call=async()=>{
+  const call=async(expectActual=true)=>{
     await args.fill(argsJson);await panel.getByRole('button',{name:'Validate and preview call'}).click();
     await expect(actual).toHaveCount(0);
     const run=panel.getByRole('button',{name:'Run approved call once'});
     await expect(run).toBeDisabled();await panel.getByRole('checkbox').check();
-    arm('manual');await run.click();await expect(actual).toBeVisible();expect(fixture.mode).toBe('');
+    arm('manual');await run.click();
+    if(expectActual)await expect(actual).toBeVisible();
+    else await expect(panel.getByRole('status')).toContainText('No confirmed tool result');
+    expect(fixture.mode).toBe('');
   };
   const reviewQuestion=async(value=question)=>{await input.fill(value);await review.click();await expect(body).toBeVisible();};
   const confirm=async()=>{
@@ -904,7 +922,7 @@ test('reentrant raw-storage reads cannot revive result or model permission after
   // Park the actual synthetic manual response. During receipt ownership
   // minting, return the old inventory value *after* session A→B→A.
   f.fixture.holdManual=true;const manualWaiting=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
-  const manual=f.call();await manualWaiting;
+  const manual=f.call(false);await manualWaiting;
   await page.evaluate(async()=>{
     const mod='/src/store/useAgentStore.ts';const {useAgentStore}=await import(mod);
     const hook=window as unknown as {__resultSummaryInventoryABA?:boolean};
@@ -921,8 +939,9 @@ test('reentrant raw-storage reads cannot revive result or model permission after
   });
   f.fixture.holdManual=false;f.fixture.release?.();await manual;
   await expect.poll(()=>page.evaluate(()=>(window as unknown as {__resultSummaryInventoryABA?:boolean}).__resultSummaryInventoryABA)).toBe(true);
-  await expect(f.actual).toBeVisible();await expect(f.summary).toHaveCount(0);
+  await expect(f.actual).toHaveCount(0);await expect(f.summary).toHaveCount(0);
   expect(f.modelRequests).toEqual([]);
+  expect(f.mcpRequests.filter(x=>x==='tools/call')).toHaveLength(1);
   // A new actual approved result, then a parked model answer. Reentrant
   // preference change in the raw saved-primary read must not publish it.
   await f.call();await f.reviewQuestion();
@@ -949,5 +968,35 @@ test('reentrant raw-storage reads cannot revive result or model permission after
   expect(f.modelRequests.map(r=>r.method)).toEqual(['GET','POST']);
   expect(f.mcpRequests.filter(x=>x==='tools/call')).toHaveLength(2);
   expect(f.blocked).toEqual([]);
+});
+
+test('an approved preview cannot migrate to a replacement session during its final inventory read',async({page})=>{
+  const f=await openResultSummaryFixture(page);
+  await f.args.fill(f.argsJson);
+  await f.panel.getByRole('button',{name:'Validate and preview call'}).click();
+  await f.panel.getByRole('checkbox').check();
+  const approved=f.panel.getByRole('button',{name:'Run approved call once',exact:true});
+  await expect(approved).toBeEnabled();
+  const calls=f.mcpRequests.slice();
+  await page.evaluate(async()=>{
+    const path='/src/store/useAgentStore.ts';const {useAgentStore}=await import(path);
+    const getter=Storage.prototype.getItem;
+    Storage.prototype.getItem=function(key){
+      const raw=getter.call(this,key);
+      if(key==='manus-local-mcp-v1'){
+        Storage.prototype.getItem=getter;
+        const state=useAgentStore.getState();state.setCurrentSession('result_b');state.setCurrentSession('result_a');
+      }
+      return raw;
+    };
+  });
+  await approved.click();
+  await expect(f.panel.getByRole('status')).toContainText('call owner changed');
+  await expect(f.actual).toHaveCount(0);
+  await expect(f.summary).toHaveCount(0);
+  await expect(approved).toHaveCount(0);
+  expect(f.mcpRequests).toEqual(calls);expect(f.modelRequests).toEqual([]);expect(f.blocked).toEqual([]);
+  await f.call();
+  expect(f.mcpRequests.filter(method=>method==='tools/call')).toHaveLength(1);
 });
 });

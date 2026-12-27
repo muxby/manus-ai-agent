@@ -5,12 +5,13 @@ const endpoint='http://127.0.0.1:8765/mcp';
 const metadata={name:'echo_count',description:'Synthetic echo',inputSchema:{type:'object',properties:{text:{type:'string',maxLength:60}},required:['text'],additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}};
 const info={name:'Sample fixture',version:'1'};
 type Mode='normal'|'changed'|'cancel'|'large'|'rpc-error';
-function fixture(mode:Mode='normal',abort?:AbortController) {
+function fixture(mode:Mode='normal',abort?:AbortController,onRequest?:(method:string,session:number)=>void) {
   const calls:Array<{method:string;url:string;params:unknown;headers:Headers;credentials:RequestCredentials|undefined;redirect:RequestRedirect|undefined}>=[];
   let session=0;
   vi.stubGlobal('fetch',vi.fn(async(url:string,init:RequestInit)=>{
     const rpc=JSON.parse(String(init.body)),headers=new Headers(init.headers);
     calls.push({method:rpc.method,url,params:rpc.params,headers,credentials:init.credentials,redirect:init.redirect});
+    onRequest?.(rpc.method,session);
     const reply=(result:unknown)=>Response.json({jsonrpc:'2.0',id:rpc.id,result});
     if(rpc.method==='initialize'){
       session++;
@@ -63,6 +64,40 @@ describe('manual local MCP execution',()=>{
     const proposal=prepareManualProposal((await discoverLocalMCP(endpoint)).tools[0].manual!,{text:'approved'});
     await expect(executeManualMCP(proposal,controller.signal)).rejects.toThrow();
     expect(calls.some(x=>x.method==='tools/call')).toBe(false);
+  });
+  it('consumes a revoked one-time proposal without any new network request',async()=>{
+    const calls=fixture();
+    const proposal=prepareManualProposal((await discoverLocalMCP(endpoint)).tools[0].manual!,{text:'approved'});
+    const before=calls.length;let valid=false;
+    await expect(executeManualMCP(proposal,undefined,()=>valid)).rejects.toThrow(/owner changed.*Nothing was called/);
+    expect(calls).toHaveLength(before);
+    valid=true;
+    await expect(executeManualMCP(proposal,undefined,()=>valid)).rejects.toThrow(/already used/);
+    expect(calls).toHaveLength(before);
+  });
+  it.each(['initialize','notifications/initialized','tools/list'] as const)(
+    'rechecks current owner before the next dispatch when retired during %s',async(retireAt)=>{
+      let armed=false,valid=true;
+      const calls=fixture('normal',undefined,method=>{if(armed&&method===retireAt)valid=false;});
+      const proposal=prepareManualProposal((await discoverLocalMCP(endpoint)).tools[0].manual!,{text:'approved'});
+      armed=true;
+      await expect(executeManualMCP(proposal,undefined,()=>valid)).rejects.toThrow(/owner changed.*Nothing was called/);
+      expect(calls.filter(x=>x.method==='tools/call')).toHaveLength(0);
+      const ordered=['initialize','notifications/initialized','tools/list'];
+      expect(calls.slice(3).map(x=>x.method)).toEqual(ordered.slice(0,ordered.indexOf(retireAt)+1));
+      valid=true;
+      await expect(executeManualMCP(proposal,undefined,()=>valid)).rejects.toThrow(/already used/);
+      expect(calls.filter(x=>x.method==='tools/call')).toHaveLength(0);
+  });
+  it('discard late result after a dispatched tool retires its owner, and never retry',async()=>{
+    let valid=true;
+    const calls=fixture('normal',undefined,method=>{if(method==='tools/call')valid=false;});
+    const proposal=prepareManualProposal((await discoverLocalMCP(endpoint)).tools[0].manual!,{text:'approved'});
+    await expect(executeManualMCP(proposal,undefined,()=>valid)).rejects.toThrow(/server may already have run/);
+    expect(calls.filter(x=>x.method==='tools/call')).toHaveLength(1);
+    valid=true;
+    await expect(executeManualMCP(proposal,undefined,()=>valid)).rejects.toThrow(/already used/);
+    expect(calls.filter(x=>x.method==='tools/call')).toHaveLength(1);
   });
   it.each(['large','rpc-error'] as const)('does not retry when dispatched outcome has %s',async mode=>{
     const calls=fixture(mode);

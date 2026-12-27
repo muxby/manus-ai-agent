@@ -121,3 +121,28 @@ describe('local index body-only search excerpts',()=>{
     expect(storage.get(key)).toBe(before);
   });
 });
+
+describe('Unicode queries in the local workspace index',()=>{
+  it('finds Urdu body text and ranks an Urdu title above a body without changing saved text',async()=>{
+    const body='پہلا سبق اردو ہے';
+    const {store,storage}=await setup([
+      {id:'memory:body',source:'memory',title:'Local fixture',content:body,updatedAt:1},
+      {id:'memory:title',source:'memory',title:'اردو',content:'Unrelated body',updatedAt:2},
+    ]);
+    const before=storage.get(key);
+    const hits=store.getState().search('اردو');
+    expect(hits.map(hit=>[hit.document.id,hit.score,hit.highlights])).toEqual([
+      ['memory:title',3,[]],['memory:body',1,[body]],
+    ]);
+    expect(storage.get(key)).toBe(before);
+  });
+
+  it('keeps combining marks and path punctuation, without broadening to fuzzy or mark-only matches',async()=>{
+    const {store}=await setup();
+    const state=store.getState();
+    const first=state.saveMemoryNote('fixture A','دَرْس 課題/۲.txt');
+    state.saveMemoryNote('fixture B','دُرْس 課題/۳.txt');
+    for(const query of ['دَرْس','課題/۲.txt'])expect(state.search(query).map(hit=>hit.document.id)).toEqual([first]);
+    for(const query of ['َ','،！？','🙂'])expect(state.search(query)).toEqual([]);
+  });
+});

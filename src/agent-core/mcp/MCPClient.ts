@@ -224,14 +224,15 @@ export async function discoverLocalMCP(value: string, signal?: AbortSignal, stil
 
 /** Called only by the explicit manual Settings approval button. Never register this
  * in the agent or workflow tool registry. Each validated proposal is single-use,
- * and execution re-negotiates the exact contract in the actual call session. */
-export async function executeManualMCP(proposal:ManualProposal,signal?:AbortSignal):Promise<MCPManualResult> {
+ * and execution re-negotiates the exact contract in the actual call session.
+ * The authority-owning UI supplies its live selection/owner guard. */
+export async function executeManualMCP(proposal:ManualProposal,signal?:AbortSignal,stillSelected?:()=>boolean):Promise<MCPManualResult> {
   if(!proposal || !stillSameManualContract(proposal,proposal.manifest) || consumedManualProposals.has(proposal)) {
     throw Error('This proposal is not current or was already used. Prepare and approve a new preview.');
   }
   consumedManualProposals.add(proposal);
   const endpoint=manualMCPEndpoint(proposal.manifest.endpoint);
-  const result=await exchangeLocalMCP(endpoint,signal,proposal);
+  const result=await exchangeLocalMCP(endpoint,signal,proposal,stillSelected);
   if(!('resultJson' in result))throw Error('The manual tool did not run.');
   return result;
 }
@@ -247,7 +248,9 @@ async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:Manua
     if (!stillSelected) return;
     let valid=false;
     try { valid=stillSelected()===true; } catch { /* no longer verified */ }
-    if (!valid) throw Error('Saved MCP endpoints changed. Review the latest list before discovering again.');
+    if (!valid) throw Error(proposal
+      ? 'The selected MCP endpoint or call owner changed. Nothing was called. Prepare and approve a new preview.'
+      : 'Saved MCP endpoints changed. Review the latest list before discovering again.');
   }
   async function post(method: 'initialize' | 'notifications/initialized' | 'tools/list' | 'tools/call', body: ObjectValue) {
     const headers = new Headers({Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json'});
@@ -255,7 +258,8 @@ async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:Manua
     if (session) headers.set('MCP-Session-Id', session);
     let response: Response;
     // A same-view storage update has no storage event. Recheck the explicit
-    // discovery selection before every network request, not just initial UI.
+    // selected discovery/call owner before every network request, including
+    // the post-consent exact contract check and the actual tool dispatch.
     verifySelection();
     try {
       requestSignal.throwIfAborted();
@@ -283,6 +287,9 @@ async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:Manua
   try {
     const result = await runDiscovery();
     verifySelection();
+    // A retired/aborted call cannot publish a result. The dispatched catch
+    // below preserves the existing uncertain-outcome/no-retry disclosure.
+    if(proposal)requestSignal.throwIfAborted();
     return result;
   } catch (error) {
     if(dispatched)throw Error('No confirmed tool result. The server may already have run the call; no retry was sent.');

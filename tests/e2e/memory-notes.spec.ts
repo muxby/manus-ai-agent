@@ -368,3 +368,45 @@ test.describe('local search result excerpts',()=>{
     expect(blocked).toEqual([]);
   });
 });
+
+test.describe('multilingual local memory search',()=>{
+  test.use({serviceWorkers:'block'});
+  test('a manually saved note is discoverable by Urdu text without running an agent or contacting a model',async({page})=>{
+    const blocked:string[]=[];
+    await page.route('**/*',route=>{
+      const req=route.request(),u=new URL(req.url()),method=req.method();
+      if(u.origin===origin&&['GET','HEAD'].includes(method)&&!/^\/api(?:\/|$)/.test(u.pathname))return route.continue();
+      blocked.push(method+' '+u.origin+u.pathname);return route.abort();
+    });
+    await page.addInitScript(({provider})=>{
+      localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+        onboarding_complete:true,shownTips:['tip1','tip2','tip3'],fallbackProviderIds:[],
+        modelConfig:{provider:'ollama',model:'memory-fixture',baseUrl:provider,maxTokens:256,temperature:0},
+        providerAccessPoints:{ollama:provider},
+      }}));
+    },{provider});
+    await page.goto(url);await settings(page);
+    const group=page.getByRole('group',{name:'Manage manual memory notes'});
+    const title='Local multilingual fixture',body='سبق میں اردو لکھی ہے';
+    await group.getByLabel('Memory title').fill(title);
+    await group.getByLabel('Memory text').fill(body);
+    await group.getByRole('button',{name:'Add memory note'}).click();
+    await expect(group.getByRole('status')).toHaveText('Memory note added.');
+    await page.getByRole('button',{name:'Back to workspace'}).click();
+    await page.getByRole('button',{name:'Ops',exact:true}).click();
+    const index=()=>page.evaluate(()=>localStorage.getItem('manus-workspace-index'));
+    const before=await index();
+    const search=page.getByPlaceholder('Search all transcripts and indexed workspace memory...');
+    const row=page.getByRole('button').filter({has:page.getByText(title,{exact:true})});
+    await search.fill('اردو');
+    await expect(row).toHaveCount(1);
+    await expect(row.locator('p')).toHaveText(body);
+    await search.fill('غائب');
+    await expect(row).toHaveCount(0);
+    await expect(page.getByText('No matching indexed files, sessions, or memory notes.',{exact:true})).toBeVisible();
+    await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('');
+    await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+    expect(await index()).toBe(before);
+    expect(blocked).toEqual([]);
+  });
+});
