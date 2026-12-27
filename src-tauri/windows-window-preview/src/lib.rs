@@ -13,9 +13,8 @@ use windows::{
     Foundation::Metadata::ApiInformation,
     Graphics::Capture::GraphicsCaptureSession,
     Win32::{
-        Foundation::{CloseHandle, FILETIME, HANDLE, HWND},
+        Foundation::HWND,
         Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
-        System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         UI::WindowsAndMessaging::{
             GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowTextLengthW, GetWindowTextW,
             GetWindowThreadProcessId, IsIconic, IsWindow,
@@ -35,6 +34,8 @@ use windows_capture::{
 
 mod freefall_mapping;
 mod freefall_sample;
+mod selected_process;
+use selected_process::creation_time;
 
 const MAX_SOURCE_PIXELS: usize = 16_000_000;
 const MAX_SOURCE_SIDE: u32 = 8192;
@@ -60,13 +61,6 @@ pub fn reserve_capture() -> Result<Reservation<'static>, &'static str> {
     CAPTURE_GATE.reserve()
 }
 
-struct Process(HANDLE);
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.0) };
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct WindowIdentity {
     hwnd: isize,
@@ -76,16 +70,6 @@ struct WindowIdentity {
     title: String,
     class: String,
     bounds: [i32; 4],
-}
-
-fn creation_time(process_id: u32) -> Option<u64> {
-    let p = Process(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()? });
-    let mut birth = FILETIME::default();
-    let mut exit = FILETIME::default();
-    let mut kernel = FILETIME::default();
-    let mut user = FILETIME::default();
-    unsafe { GetProcessTimes(p.0, &mut birth, &mut exit, &mut kernel, &mut user).ok()? };
-    Some((u64::from(birth.dwHighDateTime) << 32) | u64::from(birth.dwLowDateTime))
 }
 
 fn identity(window: Window) -> Option<WindowIdentity> {
