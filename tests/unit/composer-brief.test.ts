@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composerAttachmentCount, encodeComposerBrief, planAgentTask, renderComposerBrief } from '../../src/agent-core/composerBrief';
+import { composerAttachmentCount, composerDirectiveObjectiveRequired, composerDirectiveProblem, encodeComposerBrief, planAgentTask, renderComposerBrief } from '../../src/agent-core/composerBrief';
 import { encodeQueuedRun, decodeQueuedRun } from '../../src/agent-core/sessionHistory';
 import { composerTextOnly, decodeTextOnly } from '../../src/agent-core/textOnly';
 import { ATTACHMENT_COMPOSER_NOTICE } from '../../src/tools/loopbackReadDisclosure';
@@ -66,5 +66,45 @@ describe('typed composer metadata',()=>{
     expect(request.omittedAttachments).toBe(true);
     expect(request.objective).toBe('/panel Draft a summary.');
     expect(selectTeam(request.objective,{composerMode:request.reviewMode}).reviewers).toEqual(['reviewer','alternative']);
+  });
+});
+
+
+describe('composer refuses only an objective emptied by the existing directive normalization',()=>{
+  const runnerObjective=(objective:string,textOnlyPayload:string|undefined)=>{
+    const textOnly=textOnlyPayload?decodeTextOnly(textOnlyPayload):undefined;
+    return textOnly
+      ? selectTeam(textOnly.objective,{composerMode:textOnly.reviewMode}).objective
+      : planAgentTask(encodeComposerBrief({objective,context:'Only actual objective'}),source).objective;
+  };
+  it.each([
+    '/solo','  /review  ','/PANEL\n','/text',' /TEXT-only ',
+    '/solo /text','/review\t/TEXT-only','/panel\n/text',
+    '/text /solo','/text-only /review','/TEXT /PANEL',
+  ])('preserves the directive-only draft %j',raw=>{
+    for(const mode of ['Execute','Review','Research'])for(const selection of [false,true]){
+      const objective=raw.trim();
+      const payload=composerTextOnly(objective,mode,selection);
+      expect(runnerObjective(objective,payload)).toBe('');
+      expect(composerDirectiveProblem(objective,payload)).toBe(composerDirectiveObjectiveRequired);
+    }
+  });
+  it.each([
+    'Ordinary request','No tools.','/solo No tools.','/review.csv','/textual',
+    'Review the attached file references.','Review the selected memory note.',
+    '/panel Compare these references.','/text Explain these words.',
+    '/solo /text Draft a summary.','/text /review Draft a summary.',
+    '/solo /review','/text /solo /panel',
+    'Explain the literal phrase "/text"','/solo:','/',
+  ])('leaves nonempty normalized objectives, file-only/note defaults and no-tools requests unchanged: %j',objective=>{
+    for(const mode of ['Execute','Review','Research'])for(const selection of [false,true]){
+      const payload=composerTextOnly(objective,mode,selection);
+      expect(runnerObjective(objective,payload)).not.toBe('');
+      expect(composerDirectiveProblem(objective,payload)).toBeUndefined();
+    }
+  });
+  it('does not show a directive warning for a genuinely empty draft, which is already disabled',()=>{
+    expect(composerDirectiveProblem('',undefined)).toBeUndefined();
+    expect(composerDirectiveProblem('  \n',undefined)).toBeUndefined();
   });
 });

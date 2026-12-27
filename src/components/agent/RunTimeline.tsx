@@ -1,6 +1,9 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, CircleDot, Hammer, Lightbulb, Pause, Play, Radio, RotateCcw, SkipForward } from 'lucide-react';
-import type { TranscriptEvent } from '../../store/useTranscriptStore';
+import { useTranscriptStore, type TranscriptEvent } from '../../store/useTranscriptStore';
+import { useAgentStore } from '../../store/useAgentStore';
+import { captureRecordedResult, ownsRecordedResult, visibleRecordedResult,
+  type RecordedResultDisclosure, type RecordedResultPlacement } from './recordedUtilityResult';
 import {liveReplay,reconcileReplay,replayAction,replayIndex,replayTick,type ReplayAction,type TimelineReplay} from './timelineReplay';
 
 interface RunTimelineProps {
@@ -27,6 +30,73 @@ export const RunTimeline: React.FC<RunTimelineProps> = ({ events, summary }) => 
   const visibleEvents=(replaying?events.slice(0,index+1):events).slice(-8).reverse();
   const currentReplayEvent=replaying?events[index]:undefined;
   const latestEvents=useRef(events);
+  const resultOwner=useAgentStore(state=>state.view==='workspace'?state.currentSessionId:null);
+  const [disclosure,setDisclosure]=useState<RecordedResultDisclosure>();
+  const disclosureRef=useRef<RecordedResultDisclosure|undefined>(undefined);
+  const placement:RecordedResultPlacement=replaying?'replay':'live';
+  const resultRows=replaying?(currentReplayEvent?[currentReplayEvent]:[]):visibleEvents;
+  const openResult=visibleRecordedResult(disclosure,resultOwner,events,placement,resultRows);
+  const setResult=(next:RecordedResultDisclosure|undefined)=>{
+    disclosureRef.current=next;
+    setDisclosure(next);
+  };
+
+  // An already-open disclosure must not survive a synchronous owner loss,
+  // removal or same-ID object replacement, even if a later update restores
+  // the same visible owner/array before React commits a render.
+  useLayoutEffect(()=>{
+    const retire=()=>{
+      const selected=disclosureRef.current;
+      if(!selected)return;
+      const state=useAgentStore.getState();
+      const owner=state.view==='workspace'?state.currentSessionId:null;
+      const records=owner?useTranscriptStore.getState().eventsBySession[owner]||[]:[];
+      if(!ownsRecordedResult(selected,owner,records)){
+        disclosureRef.current=undefined;
+        setDisclosure(undefined);
+      }
+    };
+    const stopOwner=useAgentStore.subscribe(retire);
+    const stopRecords=useTranscriptStore.subscribe(retire);
+    retire();
+    return ()=>{stopOwner();stopRecords();disclosureRef.current=undefined;};
+  },[]);
+  useLayoutEffect(()=>{
+    if(disclosure&&!openResult&&disclosureRef.current===disclosure){
+      disclosureRef.current=undefined;
+      setDisclosure(undefined);
+    }
+  },[disclosure,openResult]);
+
+  const toggleResult=(proposal:RecordedResultDisclosure)=>{
+    const {record,placement:where}=proposal;
+    const state=useAgentStore.getState();
+    const owner=state.view==='workspace'?state.currentSessionId:null;
+    if(!owner||owner!==resultOwner||where!==placement||!resultRows.includes(record))return;
+    const records=useTranscriptStore.getState().eventsBySession[owner]||[];
+    // Recheck the exact fields that were drawn, not a later value or tool
+    // identity that happens to reuse the same event object or ID.
+    if(!ownsRecordedResult(proposal,owner,records))return;
+    const selected=disclosureRef.current;
+    if(selected?.record===record&&selected.placement===where&&selected.owner===owner)setResult(undefined);
+    else setResult(proposal);
+  };
+  const resultDetail=(event:TranscriptEvent,where:RecordedResultPlacement,previewClass:string)=>{
+    const proposal=where===placement?captureRecordedResult(resultOwner,events,event,where):undefined;
+    const open=!!proposal&&openResult?.record===event&&openResult?.placement===where;
+    return <>
+      {open
+        ? <pre aria-label="Recorded utility result" tabIndex={0}
+            className="mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-bg-primary/50 p-2 select-text text-xs leading-5 text-text-secondary">{event.detail}</pre>
+        : <p role={where==='live'&&event.label==='History context'?'status':undefined} className={previewClass}>{event.detail}</p>}
+      {proposal&&<button type="button" aria-expanded={!!open}
+        aria-label={(open?'Hide':'Show')+' recorded result for '+event.label.slice('Result: '.length)}
+        onClick={()=>toggleResult(proposal)}
+        className="mt-1 rounded border border-border-subtle px-2 py-1 text-[11px] text-text-tertiary hover:text-text-secondary">
+        {open?'Hide recorded result':'Show recorded result'}
+      </button>}
+    </>;
+  };
 
   useLayoutEffect(()=>{
     latestEvents.current=events;
@@ -101,7 +171,7 @@ export const RunTimeline: React.FC<RunTimelineProps> = ({ events, summary }) => 
           <div role="region" aria-label="Replay frame" className="mb-3 rounded-lg border border-accent-purple/20 bg-accent-purple/10 p-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-accent-purple">Replay Frame</div>
             <div className="mt-1 text-xs font-semibold text-text-secondary">{currentReplayEvent.label}</div>
-            <p className="mt-1 line-clamp-3 text-[11px] leading-4 text-text-tertiary">{currentReplayEvent.detail}</p>
+            {resultDetail(currentReplayEvent,'replay','mt-1 line-clamp-3 text-[11px] leading-4 text-text-tertiary')}
           </div>
         )}
 
@@ -132,8 +202,7 @@ export const RunTimeline: React.FC<RunTimelineProps> = ({ events, summary }) => 
                         {new Date(event.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
-                    <p role={event.label==='History context'?'status':undefined}
-                      className={`mt-1 text-[11px] leading-4 text-text-tertiary ${event.label==='History context'?'':'line-clamp-2'}`}>{event.detail}</p>
+                    {resultDetail(event,'live',`mt-1 text-[11px] leading-4 text-text-tertiary ${event.label==='History context'?'':'line-clamp-2'}`)}
                   </div>
                 </div>
               );
