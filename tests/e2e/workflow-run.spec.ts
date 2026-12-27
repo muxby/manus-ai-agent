@@ -1142,7 +1142,10 @@ test('reviewed final local text becomes exact next input, with cancellation, sta
     const encoded=await next.inputValue();
     expect(JSON.parse(encoded)).toBe(expected);
     expect(encoded).toContain('\\u200b');
-    await expect(input).toBeDisabled();await expect(run).toBeDisabled();
+    await expect(input).toBeDisabled();
+    // The modal hides the background from role queries; check the exact real control in the DOM.
+    const backgroundRun=page.locator('button').filter({hasText:/^\s*Run Now\s*$/});
+    await expect(backgroundRun).toHaveCount(1);await expect(backgroundRun).toBeDisabled();
     await expect(approval).toHaveCount(0);
   };
   await input.fill(original);await doRun();
