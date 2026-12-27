@@ -385,12 +385,59 @@ test('execution graph shows actual approved/denied records, never fake success o
   const composer=page.getByPlaceholder('Describe your next objective...');
   const submit=async(text:string)=>{await composer.fill(text);await composer.press('Enter');};
   const permission=page.getByRole('dialog',{name:'Permission Required'});
-  type SavedEvent={id:string;sessionId:string;type:string;label:string;detail:string;success?:boolean};
+  type SavedEvent={id:string;sessionId:string;type:string;label:string;detail:string;timestamp:number;success?:boolean};
   const saved=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-transcript-store')??'{}').state?.eventsBySession??{}) as Promise<Record<string,SavedEvent[]>>;
   const accepted=(id:string)=>JSON.parse(id.slice('run_event:'.length)) as [string,number];
   const matchingId=/^run_event:\["[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",\d+\]$/;
 
-  const expectRecordedOrder=async(events:SavedEvent[])=>{
+  type SavedTask={id:string;sessionId:string;title:string;status:string;attempts:number;createdAt:number};
+  const tasks=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')??'{}').state?.tasks??[]) as Promise<SavedTask[]>;
+  const firstObjective='Use Utility.slugify with {"text":"ERROR"}.';
+  const secondObjective='Use Utility.wordCount with {"text":"A denied synthetic count"}.';
+  const validatedRun=async(raw:SavedEvent[],owner:string,title:string,terminal:'completed'|'failed')=>{
+    const queued=(await tasks()).filter(task=>task.sessionId===owner);
+    expect(queued).toHaveLength(1);
+    const task=queued[0];
+    expect(task).toMatchObject({sessionId:owner,title,status:terminal,attempts:1});
+    expect(task.id).toMatch(/^task_\d+_[a-z0-9]{1,6}$/);
+    expect(raw.every(e=>e.sessionId===owner)).toBe(true);
+    expect(new Set(raw.map(e=>e.id)).size).toBe(raw.length);
+
+    // The real queue writes one start diagnostic before a scoped run.
+    // If startup delayed it, one earlier pending diagnostic is also valid.
+    // Bind both to this actual persisted task; reject EVERY other raw ID.
+    const runs:SavedEvent[]=[], legacy:SavedEvent[]=[], pending:SavedEvent[]=[];
+    for(const event of raw){
+      if(matchingId.test(event.id)){
+        const [run,ordinal]=accepted(event.id);
+        expect(Number.isSafeInteger(ordinal)&&ordinal>=0).toBe(true);
+        expect(event.id).toBe('run_event:'+JSON.stringify([run,ordinal]));
+        runs.push(event);continue;
+      }
+      const match=/^event_\d+_(queue_runner|queue_pending)_(task_\d+_[a-z0-9]{1,6})$/.exec(event.id);
+      expect(match,'unexpected non-scoped transcript event').not.toBeNull();
+      expect(match![0]).toBe(event.id);
+      expect(match![3]).toBe(task.id);
+      expect(event).toMatchObject({sessionId:owner,type:'orchestrator_event',label:'Queue Runner'});
+      expect(Number.isSafeInteger(event.timestamp)&&event.timestamp>=task.createdAt).toBe(true);
+      if(match![1]==='queue_runner'){
+        expect(event).toMatchObject({detail:'Started queued task: '+title,success:true});
+        legacy.push(event);
+      }else{
+        expect(event.success).toBeUndefined();
+        expect(['Queued while the agent starts: '+title,'Queued behind earlier work: '+title]).toContain(event.detail);
+        pending.push(event);
+      }
+    }
+    expect(legacy).toHaveLength(1);
+    expect(pending.length).toBeLessThanOrEqual(1);
+    expect(runs.length).toBeGreaterThan(0);
+    expect(raw.indexOf(legacy[0])).toBeLessThan(raw.indexOf(runs[0]));
+    if(pending.length)expect(raw.indexOf(pending[0])).toBeLessThan(raw.indexOf(legacy[0]));
+    expect(new Set(runs.map(e=>accepted(e.id)[0])).size).toBe(1);
+    return runs;
+  };
+  const expectRecordedOrder=async(events:SavedEvent[],raw:SavedEvent[])=>{
     const shown=events.filter(e=>e.type!=='stream_text'&&e.type!=='token_usage').slice(-60);
     await expect.poll(()=>rows.evaluateAll(items=>items.map(item=>item.getAttribute('data-execution-event-type'))))
       .toEqual(shown.map(e=>e.type));
@@ -399,9 +446,13 @@ test('execution graph shows actual approved/denied records, never fake success o
       return !prior||accepted(prior.id)[0]!==run||accepted(prior.id)[1]>=ordinal?'true':'false';
     });
     expect(await rows.evaluateAll(items=>items.map(item=>item.getAttribute('data-execution-run-start')))).toEqual(segments);
+    const omitted=raw.length-shown.length;
+    expect(omitted).toBeGreaterThan(0);
+    await expect(graph.getByText(omitted+' retained '+(omitted===1?'record':'records')+' not shown (older rows, stream or usage events, or unsupported or ambiguous records).',{exact:true})).toBeVisible();
+    await expect(graph).not.toContainText(/Queue Runner|Started queued task:|Queued while the agent starts:|Queued behind earlier work:/);
   };
 
-  await submit('Use Utility.slugify with {"text":"ERROR"}.');
+  await submit(firstObjective);
   await expect(permission).toBeVisible();
   await expect.poll(async()=> (await saved())['execution-a']?.some(e=>e.type==='tool_call'&&e.label==='Tool: Utility.slugify')).toBe(true);
   expect((await saved())['execution-a'].filter(e=>e.type==='tool_result')).toHaveLength(0);
@@ -418,15 +469,15 @@ test('execution graph shows actual approved/denied records, never fake success o
   await expect(graph).not.toContainText('A slug might contain');
   await expect(graph.getByRole('button')).toHaveCount(0);
   expect(chats).toHaveLength(2);
+  await expect.poll(async()=> (await tasks()).find(task=>task.sessionId==='execution-a')?.status).toBe('completed');
   const first=(await saved())['execution-a'];
+  const firstRun=await validatedRun(first,'execution-a',firstObjective,'completed');
   expect(first.filter(e=>e.type==='tool_result')).toMatchObject([{sessionId:'execution-a',label:'Result: Utility.slugify',success:true,detail:'error'}]);
   expect(first.filter(e=>e.type==='final_answer')).toHaveLength(1);
-  expect(first.every(e=>matchingId.test(e.id)&&e.sessionId==='execution-a')).toBe(true);
-  expect(new Set(first.map(e=>accepted(e.id)[0])).size).toBe(1);
-  await expectRecordedOrder(first);
+  await expectRecordedOrder(firstRun,first);
 
   await select('execution-b');await empty();
-  await submit('Use Utility.wordCount with {"text":"A denied synthetic count"}.');
+  await submit(secondObjective);
   await expect(permission).toBeVisible();
   await permission.getByRole('button',{name:/^Deny/}).click();
   await expect(permission).toBeHidden();
@@ -437,14 +488,16 @@ test('execution graph shows actual approved/denied records, never fake success o
   await expect(graph.getByText('Succeeded',{exact:true})).toHaveCount(0);
   await expect(graph.getByText('Answer recorded',{exact:true})).toHaveCount(0);
   await expect(graph.getByText('Result: Utility.slugify',{exact:true})).toHaveCount(0);
+  await expect.poll(async()=> (await tasks()).find(task=>task.sessionId==='execution-b')?.status).toBe('failed');
   const second=(await saved())['execution-b'];
+  const secondRun=await validatedRun(second,'execution-b',secondObjective,'failed');
   expect(second.filter(e=>e.type==='tool_result')).toMatchObject([{sessionId:'execution-b',label:'Result: Utility.wordCount',success:false}]);
   expect(second.filter(e=>e.type==='error')).toHaveLength(1);
   expect(second.filter(e=>e.type==='final_answer')).toHaveLength(0);
-  expect(second.every(e=>matchingId.test(e.id)&&e.sessionId==='execution-b')).toBe(true);
-  expect(new Set(second.map(e=>accepted(e.id)[0])).size).toBe(1);
-  expect(accepted(second[0].id)[0]).not.toBe(accepted(first[0].id)[0]);
-  await expectRecordedOrder(second);
+  expect(accepted(secondRun[0].id)[0]).not.toBe(accepted(firstRun[0].id)[0]);
+  const firstRawIds=new Set(first.map(e=>e.id));
+  expect(second.every(e=>!firstRawIds.has(e.id))).toBe(true);
+  await expectRecordedOrder(secondRun,second);
   expect(chats).toHaveLength(3);
 
   await select('execution-a');
@@ -461,7 +514,7 @@ test('execution graph shows actual approved/denied records, never fake success o
   await select('execution-b');
   await expect(resultRows.first().getByText('Result: Utility.wordCount',{exact:true})).toBeVisible();
   await expect(resultRows.first().getByText('Did not succeed',{exact:true})).toBeVisible();
-  await expectRecordedOrder(second);
+  await expectRecordedOrder(secondRun,second);
   expect((await saved())['execution-a']).toEqual(first);
   expect((await saved())['execution-b']).toEqual(second);
   expect(chats).toHaveLength(3);
