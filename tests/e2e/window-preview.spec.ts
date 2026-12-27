@@ -1782,6 +1782,8 @@ test('reviewed OCR draft aborts on same-session view ABA during storage read',as
 
 // Scoped selected-file fixtures run under the existing Chromium test allowlist.
 import { deflateSync as selectedPngFixtureDeflate } from 'node:zlib';
+import { mkdir as selectedPngMkdir, writeFile as selectedPngWriteFile, readFile as selectedPngReadFile } from 'node:fs/promises';
+import { dirname as selectedPngDirname, isAbsolute as selectedPngIsAbsolute } from 'node:path';
 test.describe('Explicit selected PNG review',()=>{
 // Only synthetic selected-file payloads. No actual local/user files, display
 // capture, real external network, provider account or desktop recipients.
@@ -1864,11 +1866,49 @@ const paint=(page:Page)=>page.evaluate(()=>new Promise<void>(resolve=>requestAni
 type Dialog=ReturnType<Page['getByRole']>;
 const frame=(dialog:Dialog)=>dialog.getByRole('img',{name:'Local selected PNG image'});
 const status=(dialog:Dialog)=>dialog.getByRole('status',{name:'PNG review status'});
-async function chooser(page:Page,dialog:Dialog){
-  const event=page.waitForEvent('filechooser');await dialog.getByRole('button',{name:'Choose one PNG file'}).click();return await event;
+let selectedPngFixtureOrdinal=0;
+// Playwright 1.59.1 setFiles({buffer}) constructs a DataTransfer and dispatches
+// untrusted input/change events in the injected script. Keep production's
+// trusted-change gate intact: the co-located hosted browser receives a real
+// synthetic file path via its native chooser/CDP DOM.setFileInputFiles path.
+async function syntheticFilePath(bytes:Buffer){
+  expect(bytes.byteLength).toBeGreaterThan(0);expect(bytes.byteLength).toBeLessThanOrEqual(3_000_000);
+  const path=test.info().outputPath('selected-png-input',String(++selectedPngFixtureOrdinal),fileName);
+  expect(selectedPngIsAbsolute(path)).toBe(true);
+  await selectedPngMkdir(selectedPngDirname(path),{recursive:true});await selectedPngWriteFile(path,bytes);
+  expect(await selectedPngReadFile(path)).toEqual(bytes);return path;
 }
-async function select(page:Page,dialog:Dialog,bytes:Buffer,type='image/png'){
-  const picked=await chooser(page,dialog);await picked.setFiles({name:fileName,mimeType:type,buffer:bytes});
+type ChooserEvent=Readonly<{type:string;trusted:boolean;target:boolean;currentTarget:boolean;connected:boolean}>;
+async function chooser(page:Page,dialog:Dialog){
+  const event=page.waitForEvent('filechooser');await dialog.getByRole('button',{name:'Choose one PNG file'}).click();
+  const picked=await event,root=await dialog.elementHandle();
+  if(!root)throw Error('Expected exact current PNG review dialog');
+  expect(picked.isMultiple()).toBe(false);
+  await picked.element().evaluate((el,review)=>{
+    const input=el as HTMLInputElement&{__pngFixtureEvents?:ChooserEvent[]};
+    if(!(input instanceof HTMLInputElement)||input.type!=='file'||input.multiple||!input.isConnected||
+        !(review instanceof HTMLDialogElement)||!review.open||!review.contains(input))throw Error('Expected live owned PNG chooser input');
+    const events:ChooserEvent[]=[];Object.defineProperty(input,'__pngFixtureEvents',{value:events});
+    // Passive capture listeners inspect only event identity before production's
+    // bubble listener consumes/removes the selected input. No file metadata,
+    // selection mutation or synthetic change is involved.
+    for(const type of ['input','change'])input.addEventListener(type,e=>events.push({type:e.type,trusted:e.isTrusted,
+      target:e.target===input,currentTarget:e.currentTarget===input,connected:input.isConnected}),{capture:true,once:true});
+  },root);
+  return picked;
+}
+async function chooserEvents(picked:Awaited<ReturnType<typeof chooser>>){
+  return picked.element().evaluate(el=>(el as HTMLInputElement&{__pngFixtureEvents:ChooserEvent[]}).__pngFixtureEvents);
+}
+async function selectOwnedFile(picked:Awaited<ReturnType<typeof chooser>>,bytes:Buffer){
+  await picked.setFiles(await syntheticFilePath(bytes));
+  expect(await chooserEvents(picked)).toEqual([
+    {type:'input',trusted:true,target:true,currentTarget:true,connected:true},
+    {type:'change',trusted:true,target:true,currentTarget:true,connected:true},
+  ]);
+}
+async function select(page:Page,dialog:Dialog,bytes:Buffer){
+  const picked=await chooser(page,dialog);await selectOwnedFile(picked,bytes);
 }
 const history=(page:Page)=>page.evaluate(async()=>{
   const t='/src/store/useTranscriptStore.ts',q='/src/store/useTaskQueueStore.ts';
@@ -1926,11 +1966,12 @@ test('fresh picker identity is retired across session ABA; late detached chooser
   expect(await oldInput.evaluate(el=>el.isConnected)).toBe(false);
   // Chromium may refuse a detached chooser before dispatching its change;
   // either way the old exact input no longer owns an active review.
-  try{await oldChooser.setFiles({name:fileName,mimeType:'image/png',buffer:tiny()},{timeout:2000});}
+  try{await oldChooser.setFiles(await syntheticFilePath(tiny()),{timeout:2000});}
   catch(error){expect(String(error)).toMatch(/detached|not attached|not connected|timeout/i);}
+  expect((await chooserEvents(oldChooser)).every(event=>!event.connected&&event.target&&event.currentTarget)).toBe(true);
   await page.getByRole('button',{name:'PNG review',exact:true}).click();await expect(dialog).toBeVisible();await expect(frame(dialog)).toHaveCount(0);
   const next=await chooser(page,dialog);expect(await next.element().evaluate((el,old)=>el!==old,oldInput)).toBe(true);
-  await next.setFiles({name:fileName,mimeType:'image/png',buffer:tiny()});await expect(frame(dialog)).toBeVisible();offline(network);
+  await selectOwnedFile(next,tiny());await expect(frame(dialog)).toBeVisible();offline(network);
 });
 
 test('view ABA retires a held real image decoder; late bitmap closes, never republishes, and a fresh review works',async({page})=>{

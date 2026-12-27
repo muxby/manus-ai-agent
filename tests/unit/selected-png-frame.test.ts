@@ -139,7 +139,7 @@ describe('explicit static selected PNG predecoder',()=>{
     deferred.resolve(buffer(png()));await expect(inner).resolves.toMatchObject({source:'selected-png'});expect(decode).toHaveBeenCalledOnce();
   });
   it('closes a late bitmap after abort and never publishes mismatched or stale pixels',async()=>{
-    const deferred=held<{width:number;height:number;close:()=>void}>(),controller=new AbortController();
+    const deferred=held<{width:number;height:number;close:typeof close}>(),controller=new AbortController();
     decode.mockReturnValueOnce(deferred.promise);
     const preparing=prepareSelectedPng(file(png()),controller.signal);await vi.waitFor(()=>expect(decode).toHaveBeenCalledOnce());
     controller.abort();await expect(preparing).rejects.toMatchObject({name:'AbortError'});
