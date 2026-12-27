@@ -296,3 +296,175 @@ test('synthetic local wire: actual composer persists terminal provider counts on
     'Count basis (records): 1 provider-reported · 1 task/answer text estimate · 0 legacy/unknown.',{exact:true})).toBeVisible();
   expect(chats).toBe(2);expect(outside).toEqual([]);
 });
+
+// Truthful Execution graph: only these added tests use the strict fixture scope.
+test.describe('recorded execution activity',()=>{
+test.use({serviceWorkers:'block',viewport:{width:1720,height:980}});
+
+// Only the model's wire is scripted. The actual composer, permission prompt,
+// agent, tools, event recorder, stores and mounted Execution panel are used.
+// No native desktop, live model or outside request is part of this fixture.
+test('execution graph shows actual approved/denied records, never fake success or another session', async ({page,context}) => {
+  const configured=new URL(process.env.MANUS_TEST_BASE_URL||'http://localhost:3000');
+  if(configured.protocol!=='http:'||!['localhost','127.0.0.1','[::1]'].includes(configured.hostname)||
+     configured.username||configured.password||configured.search||configured.hash||configured.pathname!=='/')
+    throw Error('Execution fixture requires a literal loopback HTTP app origin.');
+  const isolatedPreviewUrl=configured.origin;
+  const provider = 'http://127.0.0.1:11981', model = 'synthetic-execution-fixture';
+  const unexpected: string[] = [], errors: string[] = [], chats: string[] = [];
+  let staticRequests = 0;
+  page.on('pageerror', error=>errors.push(error.message));
+  // Context-level fallback is static preview assets only, including new tabs
+  // or requests that ever bypass the synthetic page provider route.
+  await context.route('**/*', route=>{
+    const req=route.request(), u=new URL(req.url());
+    let path='';
+    try {path=decodeURIComponent(u.pathname);}catch{/* blocked below */}
+    if(u.origin===isolatedPreviewUrl&&!u.username&&!u.password&&['GET','HEAD'].includes(req.method())&&path&&
+      !/[\x00-\x20\x7f%\\]/.test(path)&&!path.split('/').some(s=>s==='.'||s==='..')&&!/^\/+api(?:\/|$)/i.test(path)){
+      staticRequests++;return route.continue();
+    }
+    unexpected.push(req.method()+' '+u.origin+' '+u.pathname);return route.abort();
+  });
+  await page.route('**/*', async route=>{
+    const req=route.request(), u=new URL(req.url());
+    if(u.origin!==provider)return route.fallback();
+    const headers={'access-control-allow-origin':isolatedPreviewUrl,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(u.href===provider+'/api/tags'&&req.method()==='GET')return route.fulfill({headers,json:{models:[{name:model}]}});
+    if((u.href===provider+'/api/tags'||u.href===provider+'/api/chat')&&req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(u.href!==provider+'/api/chat'||req.method()!=='POST'||chats.length>=3){
+      unexpected.push(req.method()+' '+u.href);return route.abort();
+    }
+    const body=req.postDataJSON();
+    expect(body.model).toBe(model);
+    const last=String(body.messages.at(-1)?.content??'');
+    chats.push(last);
+    let reply:string;
+    if(chats.length===1){
+      expect(last).toContain('Utility.slugify');
+      reply='Thought: A slug might contain the word error?\nAction: Utility.slugify\nAction Input: '+JSON.stringify({text:'ERROR'});
+    }else if(chats.length===2){
+      expect(last).toBe('Observation: error');
+      reply='Final Answer: SYNTHETIC_GRAPH_ANSWER_983.';
+    }else{
+      expect(last).toContain('Utility.wordCount');
+      reply='Action: Utility.wordCount\nAction Input: '+JSON.stringify({text:'A denied synthetic count'});
+    }
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+      JSON.stringify({done:false,message:{role:'assistant',content:reply}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  await page.addInitScript(({provider,model})=>{
+    const seed=(name:string,state:object)=>{
+      if(!localStorage.getItem(name))localStorage.setItem(name,JSON.stringify({version:0,state}));
+    };
+    seed('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model,baseUrl:provider,maxTokens:1024,temperature:0},providerAccessPoints:{ollama:provider}});
+    seed('manus-agent-store',{currentSessionId:'execution-a',sessions:[
+      {id:'execution-a',title:'Synthetic execution A',timestamp:2,status:'idle'},
+      {id:'execution-b',title:'Synthetic execution B',timestamp:1,status:'idle'},
+    ]});
+  },{provider,model});
+
+  await page.goto(isolatedPreviewUrl);
+  const graph=page.getByRole('region',{name:'Recorded execution',exact:true});
+  const executionButton=page.getByRole('button',{name:'Execution',exact:true});
+  const rows=graph.locator('[data-execution-event-type]');
+  const resultRows=graph.locator('[data-execution-event-type="tool_result"]');
+  const openGraph=async()=>{await executionButton.click();await expect(graph).toBeVisible();};
+  const select=async(id:string)=>{
+    await page.locator('[data-session-id="'+id+'"]').click();
+    await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')!).state.currentSessionId)).toBe(id);
+    await expect(graph).toBeVisible();
+  };
+  const empty=async()=>{
+    await expect(graph.getByText('No recorded execution events for this session.',{exact:true})).toBeVisible();
+    await expect(rows).toHaveCount(0);await expect(graph.getByRole('button')).toHaveCount(0);
+    await expect(graph).not.toContainText(/fs_list|standard Node.js|Search Local Files|Execute Commands|Re-run from here/);
+  };
+  await openGraph();await empty();expect(chats).toHaveLength(0);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  const submit=async(text:string)=>{await composer.fill(text);await composer.press('Enter');};
+  const permission=page.getByRole('dialog',{name:'Permission Required'});
+  type SavedEvent={id:string;sessionId:string;type:string;label:string;detail:string;success?:boolean};
+  const saved=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-transcript-store')??'{}').state?.eventsBySession??{}) as Promise<Record<string,SavedEvent[]>>;
+  const accepted=(id:string)=>JSON.parse(id.slice('run_event:'.length)) as [string,number];
+  const matchingId=/^run_event:\["[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",\d+\]$/;
+
+  const expectRecordedOrder=async(events:SavedEvent[])=>{
+    const shown=events.filter(e=>e.type!=='stream_text'&&e.type!=='token_usage').slice(-60);
+    await expect.poll(()=>rows.evaluateAll(items=>items.map(item=>item.getAttribute('data-execution-event-type'))))
+      .toEqual(shown.map(e=>e.type));
+    const segments=shown.map((e,index)=>{
+      const prior=shown[index-1], [run,ordinal]=accepted(e.id);
+      return !prior||accepted(prior.id)[0]!==run||accepted(prior.id)[1]>=ordinal?'true':'false';
+    });
+    expect(await rows.evaluateAll(items=>items.map(item=>item.getAttribute('data-execution-run-start')))).toEqual(segments);
+  };
+
+  await submit('Use Utility.slugify with {"text":"ERROR"}.');
+  await expect(permission).toBeVisible();
+  await expect.poll(async()=> (await saved())['execution-a']?.some(e=>e.type==='tool_call'&&e.label==='Tool: Utility.slugify')).toBe(true);
+  expect((await saved())['execution-a'].filter(e=>e.type==='tool_result')).toHaveLength(0);
+  expect(chats).toHaveLength(1);
+  await permission.getByRole('button',{name:/^Allow once/}).click();
+  await expect(permission).toBeHidden();
+  await expect(page.locator('[data-index] .prose').getByText('SYNTHETIC_GRAPH_ANSWER_983.',{exact:true})).toBeVisible();
+  await expect(resultRows).toHaveCount(1);
+  await expect(resultRows.first().getByText('Result: Utility.slugify',{exact:true})).toBeVisible();
+  await expect(resultRows.first().getByText('Succeeded',{exact:true})).toBeVisible();
+  await expect(graph.getByText('Final answer event',{exact:true})).toBeVisible();
+  await expect(graph.getByText('error',{exact:true})).toHaveCount(0);
+  await expect(graph.getByText('SYNTHETIC_GRAPH_ANSWER_983.',{exact:true})).toHaveCount(0);
+  await expect(graph).not.toContainText('A slug might contain');
+  await expect(graph.getByRole('button')).toHaveCount(0);
+  expect(chats).toHaveLength(2);
+  const first=(await saved())['execution-a'];
+  expect(first.filter(e=>e.type==='tool_result')).toMatchObject([{sessionId:'execution-a',label:'Result: Utility.slugify',success:true,detail:'error'}]);
+  expect(first.filter(e=>e.type==='final_answer')).toHaveLength(1);
+  expect(first.every(e=>matchingId.test(e.id)&&e.sessionId==='execution-a')).toBe(true);
+  expect(new Set(first.map(e=>accepted(e.id)[0])).size).toBe(1);
+  await expectRecordedOrder(first);
+
+  await select('execution-b');await empty();
+  await submit('Use Utility.wordCount with {"text":"A denied synthetic count"}.');
+  await expect(permission).toBeVisible();
+  await permission.getByRole('button',{name:/^Deny/}).click();
+  await expect(permission).toBeHidden();
+  await expect(resultRows).toHaveCount(1);
+  await expect(resultRows.first().getByText('Result: Utility.wordCount',{exact:true})).toBeVisible();
+  await expect(resultRows.first().getByText('Did not succeed',{exact:true})).toBeVisible();
+  await expect(graph.getByText('Error recorded',{exact:true})).toBeVisible();
+  await expect(graph.getByText('Succeeded',{exact:true})).toHaveCount(0);
+  await expect(graph.getByText('Answer recorded',{exact:true})).toHaveCount(0);
+  await expect(graph.getByText('Result: Utility.slugify',{exact:true})).toHaveCount(0);
+  const second=(await saved())['execution-b'];
+  expect(second.filter(e=>e.type==='tool_result')).toMatchObject([{sessionId:'execution-b',label:'Result: Utility.wordCount',success:false}]);
+  expect(second.filter(e=>e.type==='error')).toHaveLength(1);
+  expect(second.filter(e=>e.type==='final_answer')).toHaveLength(0);
+  expect(second.every(e=>matchingId.test(e.id)&&e.sessionId==='execution-b')).toBe(true);
+  expect(new Set(second.map(e=>accepted(e.id)[0])).size).toBe(1);
+  expect(accepted(second[0].id)[0]).not.toBe(accepted(first[0].id)[0]);
+  await expectRecordedOrder(second);
+  expect(chats).toHaveLength(3);
+
+  await select('execution-a');
+  await expect(resultRows.first().getByText('Succeeded',{exact:true})).toBeVisible();
+  await expect(graph.getByText('Result: Utility.wordCount',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Application settings',exact:true}).click();
+  await expect(graph).toBeHidden();
+  await page.getByRole('button',{name:'Back to workspace',exact:true}).click();
+  await expect(resultRows.first().getByText('Succeeded',{exact:true})).toBeVisible();
+  await page.reload();await openGraph();
+  await expect(resultRows.first().getByText('Result: Utility.slugify',{exact:true})).toBeVisible();
+  await expect(resultRows.first().getByText('Succeeded',{exact:true})).toBeVisible();
+  await expect(graph.getByText('Result: Utility.wordCount',{exact:true})).toHaveCount(0);
+  await select('execution-b');
+  await expect(resultRows.first().getByText('Result: Utility.wordCount',{exact:true})).toBeVisible();
+  await expect(resultRows.first().getByText('Did not succeed',{exact:true})).toBeVisible();
+  await expectRecordedOrder(second);
+  expect((await saved())['execution-a']).toEqual(first);
+  expect((await saved())['execution-b']).toEqual(second);
+  expect(chats).toHaveLength(3);
+  expect(staticRequests).toBeGreaterThan(0);expect(unexpected).toEqual([]);expect(errors).toEqual([]);
+});
+});

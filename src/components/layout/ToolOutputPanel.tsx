@@ -71,7 +71,7 @@ export const ToolOutputPanel: React.FC = () => {
               className="h-full w-full"
             >
               <Suspense fallback={<div className="p-4"><Loader2 className="animate-spin text-accent-purple" size={24} /></div>}>
-                 <ExecutionGraphView events={events} />
+                 {workspaceVisible&&<ExecutionGraphView key={sessionId ?? 'no-session'} sessionId={sessionId} />}
               </Suspense>
             </motion.div>
           )}

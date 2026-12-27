@@ -3,7 +3,7 @@ import type { AgentEvent } from './types';
 // Once a selected-file action is proposed, its raw result and subsequent
 // model reasoning/arguments may contain the approved text. Keep those bytes
 // in the current model observation, not in IPC, activity or search records.
-const readTools = new Set(['Attachments.readText', 'Workspace.listFiles', 'Workspace.readText', 'Workspace.readLines']);
+const readTools = new Set(['Attachments.readText', 'Workspace.listFiles', 'Workspace.readText', 'Workspace.readLines', 'Workspace.findLiteralLines']);
 
 export function isPrivateFileTool(name: string): boolean {
   return readTools.has(name);

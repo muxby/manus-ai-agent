@@ -143,3 +143,48 @@ describe('approved workspace observation dispatch scope',()=>{
     expect(()=>x.agent.assertWorkspaceObservationCurrent()).toThrow(workspaceObservationUnavailable);
   });
 });
+
+describe('literal workspace search exact pre-event and observation lifetime',()=>{
+  const tool='Workspace.findLiteralLines', input={path:'note.txt',literal:'needle'};
+  const raw='unmatched RAW_LITERAL_SOURCE_1\nneedle RAW_LITERAL_SOURCE_2\nneedle RAW_LITERAL_SOURCE_3';
+  it('does not prepare a replacement after a redacted tool observer retires the exact original selection',async()=>{
+    const old=picked(raw),replacement=picked('needle REPLACEMENT_LITERAL_PRIVATE');
+    const oldBytes=vi.spyOn(old,'arrayBuffer'),newBytes=vi.spyOn(replacement,'arrayBuffer');
+    selectWorkspace(sessionId,[old]);
+    const x=setup(tool,input,{afterEvent:event=>{
+      if(event.type==='tool_call'&&event.toolName===tool)selectWorkspace(sessionId,[replacement]);
+    }});
+    await expect(x.agent.run('Use '+tool+' on note.txt with literal needle.',x.context)).rejects.toThrow(/literal search did not complete/);
+    expect(oldBytes).not.toHaveBeenCalled();expect(newBytes).not.toHaveBeenCalled();
+    expect(x.posted).toHaveLength(1);expect(x.fallback).not.toHaveBeenCalled();
+    expect(x.events.some(e=>e.type==='final_answer')).toBe(false);
+    expect(x.events.find(e=>e.type==='tool_call')).toMatchObject({input:{withheld:true}});
+  });
+  it('does not dispatch positions after same-grant exact File loss between tool result and model request',async()=>{
+    const old=picked(raw),replacement=picked('needle REPLACEMENT_LITERAL_PRIVATE');
+    const oldBytes=vi.spyOn(old,'arrayBuffer'),newBytes=vi.spyOn(replacement,'arrayBuffer');
+    const grant=selectWorkspace(sessionId,[old]);
+    const x=setup(tool,input,{afterEvent:event=>{
+      if(event.type==='tool_result'&&event.success)(grant.files as Map<string,File>).set(input.path,replacement);
+    }});
+    await expect(x.agent.run('Use '+tool+' on note.txt with literal needle.',x.context)).rejects.toThrow(workspaceObservationUnavailable);
+    expect(oldBytes).toHaveBeenCalledOnce();expect(newBytes).not.toHaveBeenCalled();
+    expect(x.posted).toHaveLength(1);expect(x.fallback).not.toHaveBeenCalled();
+    expect(x.events.some(e=>e.type==='tool_result'&&e.success)).toBe(true);
+    expect(x.events.some(e=>e.type==='final_answer')).toBe(false);
+  });
+  it('sends only actual line numbers, not raw file text, to the pinned ordinary provider and retains private lifetime',async()=>{
+    const file=picked(raw),bytes=vi.spyOn(file,'arrayBuffer');selectWorkspace(sessionId,[file]);
+    const x=setup(tool,input);
+    await expect(x.agent.run('Use '+tool+' on note.txt with literal needle.',x.context)).resolves.toBe(marker);
+    expect(bytes).toHaveBeenCalledOnce();expect(x.posted).toHaveLength(2);
+    const observation=x.posted[1].at(-1)!.content;
+    expect(observation.startsWith('Observation: ')).toBe(true);
+    expect(JSON.parse(observation.slice('Observation: '.length))).toEqual({path:'note.txt',matchingLines:[2,3],count:2});
+    expect(JSON.stringify(x.posted)).not.toContain('RAW_LITERAL_SOURCE_');
+    expect(JSON.stringify(x.events)).not.toMatch(/RAW_LITERAL_SOURCE_|matchingLines/);
+    expect(x.events.find(e=>e.type==='final_answer')).toMatchObject({content:marker,privateFileTask:true,conversationScope:undefined});
+    expect(x.fallback).not.toHaveBeenCalled();expect(()=>x.agent.assertWorkspaceObservationCurrent()).not.toThrow();
+    revokeWorkspace(sessionId);expect(()=>x.agent.assertWorkspaceObservationCurrent()).toThrow(workspaceObservationUnavailable);
+  });
+});

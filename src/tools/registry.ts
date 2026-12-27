@@ -17,7 +17,9 @@ import {
 import { ExecutePythonTool, ExecuteNodeTool, ExecuteBashTool } from './code';
 import { WebSearchTool, FetchDocumentTool, KnowledgeSearchTool } from './knowledge';
 import { RegexMatchTool, GeneratePasswordTool, GenerateUuidTool, PrettyJsonTool, ValidateJsonTool, Base64EncodeTool, Base64DecodeTool, TextHashTool, TextDiffTool, WordCountTool, SlugifyTool, TextTruncateTool, DetectLanguageTool, HtmlToTextTool, NumberBaseConvertTool, CronNextFireTool, ColorConvertTool, UrlParseTool, UrlShortenTool, FileHashTool, ReadFileLinesTool, JsonSchemaValidateTool, GenerateRandomIntTool, GenerateRandomFloatTool } from './utilities';
-import { getWorkspace, workspaceTools, ReadWorkspaceLinesTool, prepareWorkspaceLines, workspaceLinesCurrent, readApprovedWorkspaceLines } from './workspace';
+import { getWorkspace, workspaceTools, ReadWorkspaceLinesTool, prepareWorkspaceLines, workspaceLinesCurrent, readApprovedWorkspaceLines,
+  FindWorkspaceLiteralLinesTool, prepareWorkspaceLiteralSearch, workspaceLiteralSearchCurrent, readApprovedWorkspaceLiteralLines,
+  retireWorkspaceLiteralSearch, workspaceLiteralSearchInvalid, requestWorkspaceLiteralSearchConsent } from './workspace';
 import { commitNewText, CreateWorkspaceTextTool, getOutputFolder, newTextProposal, outputTarget } from './workspace/output';
 import { attachmentRecipient, attachmentUnavailable, findAttachment, isHtmlAttachment, readApprovedAttachment, ReadAttachmentTool } from './attachments';
 import { LOOPBACK_READ_DISCLOSURE } from './loopbackReadDisclosure';
@@ -261,6 +263,11 @@ export class ToolRegistry {
       return {success:false,output:null,error:'Choose local Ollama and an exact selected workspace file with a valid 1–100 line range.',duration_ms:0};
     }
     if(lineRead)input=lineRead.input;
+    const literalSearch = tool === FindWorkspaceLiteralLinesTool ? prepareWorkspaceLiteralSearch(input, context) : undefined;
+    if (tool === FindWorkspaceLiteralLinesTool && !literalSearch) {
+      return { success: false, output: null, error: workspaceLiteralSearchInvalid, duration_ms: 0 };
+    }
+    if (literalSearch) input = literalSearch.input;
     const workspaceDestination = workspace || outputFolder ? context.workspaceDestination?.() : undefined;
     const approvedDestination = destinationKey(workspaceDestination);
     if ((workspace || outputFolder) && !approvedDestination) {
@@ -272,7 +279,8 @@ export class ToolRegistry {
       tool.name === 'Workspace.readText' ? (input as {path: string}).path : null, approvedDestination]);
     const workspaceChanged = () => workspace &&
       (workspace !== getWorkspace(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()) ||
-       (lineRead !== undefined && !workspaceLinesCurrent(lineRead,context)));
+       (lineRead !== undefined && !workspaceLinesCurrent(lineRead,context)) ||
+       (literalSearch !== undefined && !workspaceLiteralSearchCurrent(literalSearch,context)));
     const outputChanged = () => outputFolder &&
       (outputFolder !== getOutputFolder(sessionId) || approvedDestination !== destinationKey(context.workspaceDestination?.()));
     await auditService.writeLog({
@@ -287,7 +295,10 @@ export class ToolRegistry {
       // open a stale workspace permission prompt after that boundary.
       if(workspaceChanged())throw Error('Workspace selection or model destination changed. Request access again.');
       let isGranted: boolean;
-      if(lineRead){
+      if (literalSearch) {
+        if (!workspaceLiteralSearchCurrent(literalSearch, context)) throw Error('Workspace literal search selection or local recipient changed. Request access again.');
+        isGranted = await requestWorkspaceLiteralSearchConsent(literalSearch, context);
+      } else if(lineRead){
         if(!workspaceLinesCurrent(lineRead,context))throw Error('Workspace line selection or local recipient changed. Request access again.');
         isGranted=await permissionManager.checkPermission(tool.name,'workspace:read-lines',
           `Read lines ${lineRead.input.startLine}–${lineRead.input.endLine} of “${lineRead.input.path}” and send the text to ${lineRead.recipient}. It may appear in this session’s transcript. ${LOOPBACK_READ_DISCLOSURE} Allow once only.`,
@@ -347,6 +358,7 @@ export class ToolRegistry {
         throw new PermissionDeniedError(`Permission denied for ${tool.name}`);
       }
     } catch (e: any) {
+      if (literalSearch) retireWorkspaceLiteralSearch(literalSearch);
       await auditService.writeLog({
         session_id: sessionId,
         event_type: 'tool_execution_end',
@@ -366,7 +378,9 @@ export class ToolRegistry {
 
     const startTime = Date.now();
     try {
-      const result = lineRead
+      const result = literalSearch
+        ? await readApprovedWorkspaceLiteralLines(literalSearch,context)
+        : lineRead
         ? await readApprovedWorkspaceLines(lineRead,context)
         : note && noteRecipient
           ? readApprovedMemoryNote(note, input, context, noteRecipient)

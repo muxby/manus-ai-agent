@@ -987,7 +987,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       modeLine,
       'Enabled context:',
       ...contextLines,
-      folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files. With the configured loopback Ollama recipient, Workspace.readLines can read an exact line range after one-time approval.' : '',
+      folder ? 'A read-only workspace is selected for this session. Use Workspace.listFiles or Workspace.readText when the task needs the selected files. With the configured loopback Ollama recipient, Workspace.readLines can read an exact line range and Workspace.findLiteralLines can locate matching line numbers in one selected file, after one-time approval.' : '',
       outputFolder ? 'A desktop output folder is selected. For a requested new .txt file only, propose Workspace.createText with its simple name and text. It requires explicit approvals and cannot overwrite an existing file.' : '',
       attachedFiles.length > 0 ? 'Attached references:' : '',
       ...fileLines,
