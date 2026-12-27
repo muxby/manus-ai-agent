@@ -4,7 +4,8 @@ import { keepWorkflowMatchingLines, MAX_WORKFLOW_LITERAL, validWorkflowLiteral }
 import { splitWorkflowFirstLine } from '../lib/workflowSplit';
 import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies, repeatedTextLength, repeatTextWithLF } from '../lib/workflowRepeat';
 
-export const MAX_WORKFLOW_INPUT = 8_192;
+import { MAX_WORKFLOW_INPUT, normalizeWorkflowWhitespace, trimWorkflowNonblankLines, deduplicateWorkflowLines } from '../lib/workflowPureText';
+export { MAX_WORKFLOW_INPUT };
 
 const NormalizeTextTool: Tool = {
   name: 'Workflow.normalizeWhitespace',
@@ -19,7 +20,7 @@ const NormalizeTextTool: Tool = {
     additionalProperties: false,
   },
   async execute(input: { text: string }) {
-    return { success: true, output: input.text.trim().replace(/\s+/gu, ' '), duration_ms: 0 };
+    return { success: true, output: normalizeWorkflowWhitespace(input.text), duration_ms: 0 };
   },
 };
 
@@ -60,9 +61,6 @@ const SplitFirstLineTool: Tool = {
   },
 };
 
-// Use the same explicit line boundary convention in both list operations.
-const lines = (text: string) => text.split(/\r\n?|\n/u);
-
 const TrimNonblankLinesTool: Tool = {
   name: 'Workflow.trimNonblankLines',
   category: 'System',
@@ -76,7 +74,7 @@ const TrimNonblankLinesTool: Tool = {
     additionalProperties: false,
   },
   async execute(input: { text: string }) {
-    const output = lines(input.text).map(line => line.trim()).filter(line => line.length > 0).join('\n');
+    const output = trimWorkflowNonblankLines(input.text);
     return { success: true, output, duration_ms: 0 };
   },
 };
@@ -94,7 +92,7 @@ const DeduplicateLinesTool: Tool = {
     additionalProperties: false,
   },
   async execute(input: { text: string }) {
-    const output = [...new Set(lines(input.text))].join('\n');
+    const output = deduplicateWorkflowLines(input.text);
     return { success: true, output, duration_ms: 0 };
   },
 };

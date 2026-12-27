@@ -3,6 +3,7 @@
 
 import React from 'react';
 import { Handle, Position } from '@xyflow/react';
+import { readParallelPair } from './workflowParallelPair';
 import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, AlignLeft, Link2, ListFilter, ListChecks, Filter, Eye } from 'lucide-react';
 
 const BaseNode: React.FC<{
@@ -129,10 +130,13 @@ export const LoopNode: React.FC = () => (
   <BaseNode title="Repeat text (fixed count)" icon={Repeat} colorClass="border-l-accent-teal" />
 );
 
-// An imported custom label must not make this unsupported node look runnable.
-export const ParallelNode: React.FC = () => (
-  <BaseNode title="Parallel · Diagram only" icon={SplitSquareHorizontal} colorClass="border-l-pink-500" />
-);
+// A legacy or imported custom label cannot enable execution. Only an exact
+// configured pair gains the terminal two-worker presentation.
+export const ParallelNode: React.FC<any> = ({data}) => {
+  const pair=readParallelPair(data?.parallelPair);
+  return <BaseNode title={pair?'Parallel text pair · Two workers':'Parallel · Diagram only'}
+    icon={SplitSquareHorizontal} colorClass="border-l-pink-500" isEnd={!!pair} />;
+};
 
 export const SubWorkflowNode: React.FC<any> = ({ data }) => (
   <BaseNode title={data?.subworkflow?.name ? 'Sub-Workflow: '+data.subworkflow.name : 'Sub-Workflow · Not configured'} icon={Workflow} colorClass="border-l-slate-500" />

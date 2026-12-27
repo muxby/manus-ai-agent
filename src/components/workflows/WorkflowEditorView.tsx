@@ -15,6 +15,10 @@ import { nodeTypes } from './CustomNodes';
 import { WorkflowTransferDialog } from './WorkflowTransferDialog';
 import { WorkflowPresetsDialog } from './WorkflowPresetsDialog';
 import { WorkflowRunPreflight } from './WorkflowRunPreflight';
+import { ParallelPairConfigurator } from './ParallelPairConfigurator';
+import { hasParallelPair,readParallelPair,validParallelInput,PARALLEL_INPUT_PROBLEM,type ParallelPair } from './workflowParallelPair';
+import { createParallelWorkflowLifetime } from './parallelWorkflowOwner';
+import { parallelWorkerAvailabilityProblem } from './parallelTextWorkers';
 import { WorkflowFinalTextResult } from './WorkflowFinalTextResult';
 import { clearStalePointerError, type WorkflowEditorError } from './workflowEditorStatus';
 import { workflowPasteExceedsLimit } from './workflowPasteGuard';
@@ -63,7 +67,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
     { type: 'ToolCall', label: 'Word count', icon: Terminal, color: 'text-purple-500' },
     { type: 'Condition', label: 'If text contains', icon: GitBranch, color: 'text-amber-500' },
     { type: 'Loop', label: 'Repeat text (fixed count)', icon: Repeat, color: 'text-accent-teal' },
-    { type: 'Parallel', label: 'Parallel Form', icon: SplitSquareHorizontal, color: 'text-pink-500', diagramOnly: true },
+    { type: 'Parallel', label: 'Parallel Form', icon: SplitSquareHorizontal, color: 'text-pink-500', configurablePair: true },
     { type: 'SubWorkflow', label: 'Sub-Workflow', icon: Workflow, color: 'text-slate-500' },
   ];
 
@@ -82,7 +86,7 @@ const Sidebar = ({ disabled, full, onAdd }: {
            >
               <s.icon size={16} className={s.color} />
               <span className="text-xs font-semibold">{s.label}</span>
-              {s.diagramOnly && <span className="text-[9px] text-text-tertiary">Diagram only</span>}
+              {s.configurablePair && <span className="text-[9px] text-text-tertiary">Configure pair</span>}
               <button type="button" aria-label={`Add ${s.label}`} title={`Add ${s.label}`} draggable={false}
                 disabled={disabled || full} onClick={() => onAdd(s.type)}
                 className="ml-auto shrink-0 rounded border border-border-subtle p-1 text-text-primary hover:bg-bg-tertiary focus-visible:outline-2 focus-visible:outline-accent-purple disabled:opacity-50">
@@ -283,8 +287,11 @@ const Editor = () => {
     outcome: WorkflowOutcome;
   } | null>(null);
   const activeRun = useRef<WorkflowRun | null>(null);
+  const parallelLifetime=useRef<ReturnType<typeof createParallelWorkflowLifetime>|null>(null);
   const stopRequested = useRef<WorkflowRun | null>(null);
   useEffect(() => () => {
+    parallelLifetime.current?.dispose();
+    parallelLifetime.current=null;
     activeRun.current?.stop();
     activeRun.current = null;
     stopRequested.current = null;
@@ -325,10 +332,14 @@ const Editor = () => {
   const conditionNodes = present.nodes.filter(node => node.type === 'Condition');
   const repeatNodes = present.nodes.filter(node => node.type === 'Loop');
   const subflowNodes = present.nodes.filter(node => node.type === 'SubWorkflow');
+  const parallelNodes=present.nodes.filter(node=>node.type==='Parallel');
+  const configuredParallel=hasParallelPair(present);
+  const parallelInputProblem=configuredParallel&&textInput.length>0&&!validParallelInput(textInput)?PARALLEL_INPUT_PROBLEM:undefined;
+  const parallelRuntimeProblem=configuredParallel?parallelWorkerAvailabilityProblem():null;
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
   const operationPlan = useMemo(() => previewTextWorkflow(present), [present]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
-  const canRun = !running && !modalOpen && !graphProblem && !pasteBlocked && Boolean(textInput.trim());
+  const canRun = !running && !modalOpen && !graphProblem && !pasteBlocked && !parallelInputProblem && !parallelRuntimeProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
   const status = clearStalePointerError(editorError, serialized).message || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
 
@@ -487,19 +498,29 @@ const Editor = () => {
     setLastRun(null);
     setStopping(false);
     stopRequested.current = null;
-    const job = startTextWorkflow(present, textInput, setProgress);
+    const lifetime=configuredParallel?createParallelWorkflowLifetime():null;
+    parallelLifetime.current=lifetime;
+    const job = startTextWorkflow(present, textInput, setProgress,lifetime?.owner);
     activeRun.current = job;
     setRunning(true);
     const outcome = await job.outcome;
-    if (activeRun.current !== job) return;
-    const stopped = stopRequested.current === job;
+    if (activeRun.current !== job) {lifetime?.dispose();return;}
+    const stopped = stopRequested.current === job || (!!lifetime&&!lifetime.owner.current());
+    lifetime?.dispose();
+    parallelLifetime.current=null;
     activeRun.current = null;
     stopRequested.current = null;
     setRunning(false);
     setStopping(false);
     setProgress(null);
     setLastRun({ diagram: serialized, submittedText: textInput,
-      outcome: stopped ? { status: 'cancelled' } : outcome });
+      outcome: stopped && !(outcome.status==='failed'&&outcome.stopUnconfirmed) ? { status: 'cancelled' } : outcome });
+  };
+
+  const applyParallelPair=(id:string,pair:ParallelPair|undefined)=>{
+    if(activeRun.current||modalOpen)return;
+    setError('');
+    dispatch({type:'parallel-pair',nodeId:id,pair});
   };
 
   const stopRun = () => {
@@ -653,8 +674,8 @@ const Editor = () => {
                      className="mb-1 rounded border border-border-subtle bg-bg-primary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50">Workflow presets</button>
                    <RemovalControl key={removalGeneration} graph={present} diagram={serialized} disabled={running || modalOpen} onRemove={removeManualItem} />
                    <WorkflowRunPreflight problem={graphProblem} running={running} modalOpen={modalOpen}
-                     hasInput={Boolean(textInput.trim())} inputProblem={pasteBlocked ? 'Resolve the refused paste before running.' : undefined}
-                     plan={operationPlan} showOrdinaryPlan={!subflowNodes.length} maxSteps={MAX_WORKFLOW_STEPS} />
+                     hasInput={Boolean(textInput.trim())} inputProblem={pasteBlocked ? 'Resolve the refused paste before running.' : parallelInputProblem??parallelRuntimeProblem??undefined}
+                     plan={operationPlan} showOrdinaryPlan={!subflowNodes.length} maxSteps={MAX_WORKFLOW_STEPS} parallel={configuredParallel} />
                    <details className="text-[10px] text-text-tertiary">
                      <summary className="cursor-pointer">Line cleanup steps</summary>
                      <p>Trim nonblank lines trims each line and removes blank lines. Remove duplicate lines keeps the first exact occurrence in original order; case and spaces matter. Both use LF line breaks.</p>
@@ -718,12 +739,17 @@ const Editor = () => {
                    {subflowNodes.length>0&&<fieldset className="rounded border border-border-subtle p-2">
                      <legend className="px-1 text-[10px] font-bold">Named Sub-Workflows</legend>
                      {subflowNodes.map((node,index)=><p key={node.id} className="break-words">{index+1}. {node.data.subworkflow?.name??'Not configured'}</p>)}
-                     <p className="mt-1 text-text-tertiary">Use Workflow presets to apply or replace a named text snapshot. Each child operation needs fresh approval; the snapshot is copied, not linked. Parallel is still diagram only.</p>
+                     <p className="mt-1 text-text-tertiary">Use Workflow presets to apply or replace a named text snapshot. Each child operation needs fresh approval; the snapshot is copied, not linked. A named Sub-Workflow cannot be combined with the configured parallel text pair.</p>
                      {operationPlan.length>0&&<><h3 className="mt-2 font-bold">Expanded operation plan ({operationPlan.length})</h3>
                        <ol aria-label="Expanded local operation plan" className="list-decimal space-y-1 pl-4 break-words">
                          {operationPlan.map((label,index)=><li key={index}>{label}</li>)}
                        </ol></>}
                    </fieldset>}
+                   {parallelNodes.map((node,index)=>{
+                     const configured=readParallelPair(node.data.parallelPair);
+                     return <ParallelPairConfigurator key={node.id+':'+JSON.stringify(configured)} index={index+1}
+                       configured={configured} disabled={running||modalOpen} onApply={pair=>applyParallelPair(node.id,pair)} />;
+                   })}
                    <label htmlFor="workflow-run-text" className="mt-2 text-[10px] font-bold">Input text</label>
                    <textarea
                      id="workflow-run-text"

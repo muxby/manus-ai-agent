@@ -1493,3 +1493,234 @@ test('a session ABA retires simultaneous local geometry and separately confirmed
   expect(network.attempted.every(x=>x==='vision:POST'||x==='vision:OPTIONS')).toBe(true);
   expect(network.unexpected).toEqual([]);
 });
+
+
+// Fixture sessions and drafts only. Reuse the current strict pre-navigation
+// network fixture, which never permits a provider call in the local OCR tests.
+// Existing tests and actual bundled OCR source stay unchanged.
+async function ocrDraftNetwork(page:Page,origin:string){
+  const network=await syntheticVisionNetwork(page,origin);
+  let observedStatic=0;
+  const unsafeLocal=(url:URL)=>{
+    if(url.origin!==origin)return false;
+    let decoded:string;
+    try{decoded=decodeURIComponent(url.pathname);}catch{return true;}
+    return /^\/+api(?:\/|$)/i.test(decoded)||/[%\\\x00-\x1f\x7f]/.test(decoded);
+  };
+  // Only the newly appended OCR draft fixtures use this extra catch. Both
+  // the context and the page intercept unsafe same-origin paths. The existing
+  // exact syntheticVisionNetwork handles all remaining requests and never
+  // permits real external connections.
+  page.context().on('request',request=>{
+    const uri=new URL(request.url());
+    if(['http:','https:'].includes(uri.protocol)&&uri.origin===origin&&!unsafeLocal(uri)&&['GET','HEAD'].includes(request.method()))observedStatic++;
+  });
+  await page.context().route(unsafeLocal,route=>{network.unexpected.push('blocked unsafe context path');return route.abort();});
+  await page.route(unsafeLocal,route=>{network.unexpected.push('blocked unsafe page path');return route.abort();});
+  return {...network,staticCount:()=>observedStatic};
+}
+async function openOcrDraftFixture(page:Page, fixture:Fixture){
+  let network!:Awaited<ReturnType<typeof ocrDraftNetwork>>;
+  const editor=page.getByPlaceholder('Describe your next objective...');
+  const preview=await open(page,fixture,true,async p=>{
+    await editor.fill('A existing  \n');
+    await p.evaluate(b=>localStorage.setItem('manus-composer-draft-v2:session:'+encodeURIComponent(b),'B unchanged'),PREVIEW_B);
+  },async(p,origin)=>{network=await ocrDraftNetwork(p,origin);});
+  return {preview,network,editor};
+}
+const readFixtureDrafts=(page:Page)=>page.evaluate(({a,b})=>[
+  localStorage.getItem('manus-composer-draft-v2:session:'+encodeURIComponent(a)),
+  localStorage.getItem('manus-composer-draft-v2:session:'+encodeURIComponent(b)),
+],{a:PREVIEW_A,b:PREVIEW_B});
+const fixtureTaskAndHistory=(page:Page)=>page.evaluate(async()=>{
+  const queuePath='/src/store/useTaskQueueStore.ts',transcriptPath='/src/store/useTranscriptStore.ts';
+  const {useTaskQueueStore}=await import(queuePath);
+  const {useTranscriptStore}=await import(transcriptPath);
+  const history=useTranscriptStore.getState();
+  return JSON.stringify({tasks:useTaskQueueStore.getState().tasks,
+    messages:history.messagesBySession,events:history.eventsBySession,summaries:history.summariesBySession});
+});
+async function selectVisibleOcrPrefix(page:Page, recognized:ReturnType<Page['getByLabel']>,length:number){
+  await recognized.focus();
+  await page.keyboard.press('Control+Home');
+  for(let i=0;i<length;i++) await page.keyboard.press('Shift+ArrowRight');
+  const selected=await recognized.evaluate(el=>{
+    const input=el as HTMLTextAreaElement;
+    return [input.selectionStart,input.selectionEnd];
+  });
+  expect(selected).toEqual([0,length]);
+}
+
+test.describe('Explicit local OCR text draft bridge',()=>{
+  test.use({serviceWorkers:'block'});
+test('real selected local OCR text becomes one reviewed editable session draft without submission or external request',async({page})=>{
+  test.setTimeout(45_000); // new combined local-worker/persistence fixture only
+  const {preview,network,editor}=await openOcrDraftFixture(page,{surface:'window',ocrText:'MANUS TEST 4271'});
+  const before=await fixtureTaskAndHistory(page);
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  await preview.getByRole('button',{name:'Read English text locally'}).click();
+  const recognized=preview.getByLabel('Recognized window text');
+  await expect(recognized).toHaveValue('MANUS TEST 4271',{timeout:20_000});
+  const bridge=preview.getByRole('region',{name:'Local OCR text for draft'});
+  const prepare=bridge.getByRole('button',{name:'Review selected OCR text for draft'});
+  const add=bridge.getByRole('button',{name:'Add reviewed OCR text to current draft'});
+  await expect(prepare).toBeVisible();
+  await expect(add).toHaveCount(0);
+  expect(await readFixtureDrafts(page)).toEqual(['A existing  \n','B unchanged']);
+  await selectVisibleOcrPrefix(page,recognized,5);
+  await prepare.click();
+  await expect(bridge.getByLabel('Exact selected OCR text for draft')).toHaveText('MANUS');
+  await expect(bridge.getByText(/locally saved editable draft/)).toBeVisible();
+  expect(await readFixtureDrafts(page)).toEqual(['A existing  \n','B unchanged']);
+  expect(await fixtureTaskAndHistory(page)).toBe(before);
+  expect(network.attempted).toEqual([]);
+  // Untrusted programmatic DOM click is not the user's confirmation.
+  await add.evaluate(button=>(button as HTMLButtonElement).click());
+  expect(await readFixtureDrafts(page)).toEqual(['A existing  \n','B unchanged']);
+  await add.click();
+  const expected='A existing  \n\n\nMANUS';
+  await expect(bridge.getByRole('status')).toHaveText('Selected text added to your locally saved draft. Nothing was sent. Close the preview to edit your draft.');
+  await expect(add).toHaveCount(0);
+  expect(await readFixtureDrafts(page)).toEqual([expected,'B unchanged']);
+  expect(await fixtureTaskAndHistory(page)).toBe(before);
+  await expect(recognized).toHaveValue('MANUS TEST 4271');
+  await preview.getByRole('button',{name:'Close preview'}).click();
+  await expect(editor).toHaveValue(expected);
+  // The explicit reviewed append is ordinary owner-scoped local draft data,
+  // not capture retention. Reopening the app restores only this draft.
+  await page.reload();
+  await expect(editor).toHaveValue(expected);
+  expect(await readFixtureDrafts(page)).toEqual([expected,'B unchanged']);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
+  expect(network.staticCount()).toBeGreaterThan(0);
+});
+
+test('selected local OCR draft review cancels, refuses newer saved draft, and retires on session ABA',async({page})=>{
+  await holdPreviewOcr(page);
+  const {preview,network}=await openOcrDraftFixture(page,{surface:'window'});
+  const before=await fixtureTaskAndHistory(page);
+  const choose=preview.getByRole('button',{name:'Choose a window'});
+  const read=preview.getByRole('button',{name:'Read English text locally'});
+  const recognized=preview.getByLabel('Recognized window text');
+  const bridge=preview.getByRole('region',{name:'Local OCR text for draft'});
+  const prepare=bridge.getByRole('button',{name:'Review selected OCR text for draft'});
+  const add=bridge.getByRole('button',{name:'Add reviewed OCR text to current draft'});
+  const excerpt=bridge.getByLabel('Exact selected OCR text for draft');
+  await choose.click();await read.click();
+  await expect.poll(()=>ownerOcrCounts(page)).toEqual([1,0,true,3,0,false]);
+  await page.evaluate(()=>(window as any).__ownerOcrTest.deliver('VISIBLE LOCAL OCR'));
+  await expect(recognized).toHaveValue('VISIBLE LOCAL OCR');
+
+  await selectVisibleOcrPrefix(page,recognized,7);await prepare.click();
+  await expect(excerpt).toHaveText('VISIBLE');
+  await bridge.getByRole('button',{name:'Cancel OCR draft review'}).click();
+  await expect(excerpt).toHaveCount(0);
+  expect(await readFixtureDrafts(page)).toEqual(['A existing  \n','B unchanged']);
+
+  await selectVisibleOcrPrefix(page,recognized,7);await prepare.click();
+  await expect(excerpt).toHaveText('VISIBLE');
+  // A new actual selection invalidates the frozen confirmation.
+  await selectVisibleOcrPrefix(page,recognized,3);
+  await expect(add).toHaveCount(0);
+  expect(await readFixtureDrafts(page)).toEqual(['A existing  \n','B unchanged']);
+
+  await selectVisibleOcrPrefix(page,recognized,7);await prepare.click();
+  await expect(excerpt).toHaveText('VISIBLE');
+  // Simulate another window changing only the fixture-owned saved draft.
+  await page.evaluate(a=>localStorage.setItem('manus-composer-draft-v2:session:'+encodeURIComponent(a),'A newer saved draft'),PREVIEW_A);
+  await add.click();
+  await expect(bridge.getByRole('status')).toContainText('saved composer draft changed');
+  await expect(excerpt).toHaveCount(0);
+  expect(await readFixtureDrafts(page)).toEqual(['A newer saved draft','B unchanged']);
+
+  // Reopening the owner after an ABA loads the newer saved draft. Create a
+  // fresh exact review, then retire it while still pending.
+  await transitionPreviewOwner(page,'session');
+  await reopenEmptyPreview(page);
+  await choose.click();await read.click();
+  await expect.poll(()=>ownerOcrCounts(page)).toEqual([2,1,true,6,3,false]);
+  await page.evaluate(()=>(window as any).__ownerOcrTest.deliver('SECOND LOCAL OCR'));
+  await expect(recognized).toHaveValue('SECOND LOCAL OCR');
+  await selectVisibleOcrPrefix(page,recognized,6);await prepare.click();
+  await expect(excerpt).toHaveText('SECOND');
+  const oldConfirm=(await add.elementHandle())!;
+  await transitionPreviewOwner(page,'session');
+  // The detached old button has no authority, even if invoked directly.
+  await oldConfirm.evaluate(button=>(button as HTMLButtonElement).click());
+  await reopenEmptyPreview(page);
+  await expect(bridge).toHaveCount(0);
+  expect(await readFixtureDrafts(page)).toEqual(['A newer saved draft','B unchanged']);
+  expect(await fixtureTaskAndHistory(page)).toBe(before);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
+  expect(network.staticCount()).toBeGreaterThan(0);
+});
+
+test('a separately reviewed synthetic FreeAPI response is not a local OCR draft source',async({page})=>{
+  const {preview,network}=await openOcrDraftFixture(page,{surface:'window'});
+  const before=await fixtureTaskAndHistory(page);
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  const {panel,send}=await reviewVision(preview,'Read this synthetic card.');
+  network.permit();await send.click(); // only the strict fixture route fulfills this single synthetic response
+  await expect(panel.getByLabel('FreeAPI image analysis result')).toHaveValue(VISION_ANSWER);
+  await expect(preview.getByRole('region',{name:'Local OCR text for draft'})).toHaveCount(0);
+  await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
+  expect(await readFixtureDrafts(page)).toEqual(['A existing  \n','B unchanged']);
+  expect(await fixtureTaskAndHistory(page)).toBe(before);
+  expect(network.posts).toHaveLength(1);
+  expect(network.attempted.filter(x=>x==='vision:POST')).toHaveLength(1);
+  expect(network.attempted.every(x=>x==='vision:POST'||x==='vision:OPTIONS')).toBe(true);
+  expect(network.unexpected).toEqual([]);
+  expect(network.staticCount()).toBeGreaterThan(0);
+});
+
+
+test('reviewed OCR draft aborts on same-session view ABA during storage read',async({page})=>{
+  await holdPreviewOcr(page);
+  const {preview,network}=await openOcrDraftFixture(page,{surface:'window'});
+  const before=await fixtureTaskAndHistory(page);
+  await preview.getByRole('button',{name:'Choose a window'}).click();
+  await preview.getByRole('button',{name:'Read English text locally'}).click();
+  await expect.poll(()=>ownerOcrCounts(page)).toEqual([1,0,true,3,0,false]);
+  await page.evaluate(()=>(window as any).__ownerOcrTest.deliver('VISIBLE LOCAL OCR'));
+  const recognized=preview.getByLabel('Recognized window text');
+  await expect(recognized).toHaveValue('VISIBLE LOCAL OCR');
+  await selectVisibleOcrPrefix(page,recognized,7);
+  const bridge=preview.getByRole('region',{name:'Local OCR text for draft'});
+  await bridge.getByRole('button',{name:'Review selected OCR text for draft'}).click();
+  await expect(bridge.getByLabel('Exact selected OCR text for draft')).toHaveText('VISIBLE');
+  // Trigger a same-owner view transition during the actual reviewed storage
+  // read. The shared composer scope has not changed, so only synchronous
+  // retirement of the in-progress local review's abort signal prevents save.
+  await page.evaluate(async a=>{
+    const storePath='/src/store/useAgentStore.ts',draftPath='/src/lib/composerDrafts.ts';
+    const {useAgentStore}=await import(storePath),{composerDrafts}=await import(draftPath);
+    const original=Storage.prototype.getItem,key='manus-composer-draft-v2:session:'+encodeURIComponent(a);
+    const probe={triggered:false,sameScope:false};
+    (window as any).__ocrDraftViewReadProbe=probe;
+    Storage.prototype.getItem=function(selectedKey:string){
+      const value=original.call(this,selectedKey);
+      if(selectedKey===key){
+        Storage.prototype.getItem=original;probe.triggered=true;
+        const scope=composerDrafts.getScope(),state=useAgentStore.getState();
+        state.setView('settings');state.setView('workspace');
+        probe.sameScope=composerDrafts.getScope()===scope;
+      }
+      return value;
+    };
+  },PREVIEW_A);
+  await bridge.getByRole('button',{name:'Add reviewed OCR text to current draft'}).click();
+  expect(await page.evaluate(()=>(window as any).__ocrDraftViewReadProbe)).toEqual({triggered:true,sameScope:true});
+  await reopenEmptyPreview(page);
+  await expect(bridge).toHaveCount(0);
+  expect(await readFixtureDrafts(page)).toEqual(['A existing  \n','B unchanged']);
+  expect(await fixtureTaskAndHistory(page)).toBe(before);
+  expect(network.attempted).toEqual([]);
+  expect(network.posts).toEqual([]);
+  expect(network.unexpected).toEqual([]);
+  expect(network.staticCount()).toBeGreaterThan(0);
+});
+});
