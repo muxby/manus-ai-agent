@@ -2,9 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { AppWindow } from 'lucide-react';
 import { FreeApiVisionPanel } from './FreeApiVisionPanel';
 import { browserWindowPreviewOffer, framePointFromCanvasOffset, PreviewError, takeWindowPreview } from './captureWindowFrame';
-import { recognizeWindowText, WindowOcrError } from './recognizeWindowText';
+import { recognizeWindowText, recognizeWindowTextWithRegions, WindowOcrError } from './recognizeWindowText';
 import { cancelWindowTextExtraction, discardWindowSnapshot, finishWindowTextExtraction, isCurrentWindowWork } from './discardWindowSnapshot';
 import type { WindowOcrText } from './windowOcrText';
+import { localRegionOverlayBounds, type LocalRegionOverlayBounds, type WindowOcrRegions } from './windowOcrRegions';
 import { describeWindowSnapshot, type WindowSnapshotSource } from './windowSnapshotDetails';
 import { claimNativePreviewStatus, finishNativePreviewStatus, type NativePreviewStatusLease } from './nativePreviewStatusLease';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -35,6 +36,14 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const [status, setStatus] = useState('');
   const [reading, setReading] = useState(false);
   const [windowText, setWindowText] = useState<WindowOcrText | null>(null);
+  const [lineRegionFrame, setLineRegionFrame] = useState<Frame | null>(null);
+  const lineRegionChoice = useRef<Frame | null>(null);
+  // Geometry is only from the exact opted-in local recognition of this still.
+  const [windowRegions, setWindowRegions] = useState<{ frame: Frame; result: WindowOcrRegions } | null>(null);
+  const [regionLayout, setRegionLayout] = useState<{
+    frame: Frame; result: WindowOcrRegions; bounds: LocalRegionOverlayBounds;
+  } | null>(null);
+  const regionHost = useRef<HTMLDivElement>(null);
   const extraction = useRef<AbortController | null>(null);
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -56,6 +65,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
 
   const clear = useCallback(() => {
     restoreReadFocus.current = null;
+    lineRegionChoice.current = null;
     try { retireVision.current?.(); }
     finally { discardWindowSnapshot({ request, extraction, frame, host }); }
   }, []);
@@ -67,11 +77,11 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     clear();
     dialog.current?.close();
     setPoint(null); setStatus(''); setBusy(false); setOpened(null);
-    setReading(false); setWindowText(null);
+    setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null);
   }, [clear]);
   const discard = useCallback(() => {
     clear();
-    setPoint(null); setReading(false); setWindowText(null);
+    setPoint(null); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null);
     setStatus('Snapshot and recognized text discarded. No new window was requested.');
     // The discard button disappears with the snapshot. Move focus to a
     // stable control inside the same dialog, never to an OS picker.
@@ -149,7 +159,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
 
   async function capture(native = false) {
     if (!opened || previewActive.current !== opened || busy || request.current || blocked || (native ? !nativeWindows : !supported)) return;
-    clear(); setReading(false); setWindowText(null); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
+    clear(); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
     try {
@@ -183,6 +193,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   function cancelRead() {
     if (!cancelWindowTextExtraction(extraction)) return;
     setWindowText(null);
+    setWindowRegions(null);
     setStatus('Cancelling local text reading…');
   }
   useLayoutEffect(() => {
@@ -207,12 +218,22 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     extraction.current = controller;
     setReading(true);
     setWindowText(null);
+    setWindowRegions(null);
     setStatus('Reading visible English text locally…');
     try {
-      const result = await recognizeWindowText(currentFrame.canvas, controller.signal);
+      // Same explicit local read; the default legacy path is unchanged.
+      let result: WindowOcrText, regions: WindowOcrRegions | undefined;
+      if (lineRegionChoice.current === currentFrame) {
+        const enriched = await recognizeWindowTextWithRegions(currentFrame.canvas, controller.signal);
+        result = { text: enriched.text, truncated: enriched.truncated };
+        regions = enriched.regions;
+      } else {
+        result = await recognizeWindowText(currentFrame.canvas, controller.signal);
+      }
       if (!isCurrentWindowWork(extraction, controller) || frame.current !== currentFrame) return;
       if (result.text) {
         setWindowText(result);
+        if (regions) setWindowRegions({ frame: currentFrame, result: regions });
         setStatus('Text read locally. Nothing was sent to your chat or model.');
       } else {
         setStatus('No readable English text was found in this snapshot.');
@@ -234,6 +255,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
           // Close/Discard invalidate the slot before abort, so only the
           // explicit Cancel reading action can take this keep-snapshot path.
           setWindowText(null);
+          setWindowRegions(null);
           setStatus('Text reading cancelled. Snapshot kept. No new window was requested.');
         }
         setReading(false);
@@ -244,6 +266,51 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const snapshot = frame.current;
   const snapshotDetails = snapshot ? describeWindowSnapshot(snapshot.source, snapshot.width, snapshot.height,
     snapshot.canvas.width, snapshot.canvas.height) : null;
+  const localRegions = snapshot && lineRegionFrame === snapshot && lineRegionChoice.current === snapshot && windowRegions && windowRegions.frame === snapshot
+    && windowRegions.result.width === snapshot.canvas.width && windowRegions.result.height === snapshot.canvas.height
+    ? windowRegions.result : null;
+  useLayoutEffect(() => {
+    // The canvas is not drawn on. Align a passive sibling only to its exact
+    // local rendered CSS box, and fail closed if the layout cannot be measured.
+    const wrapper = regionHost.current;
+    if (!snapshot || !localRegions?.rectangles.length || !wrapper || typeof ResizeObserver !== 'function') {
+      setRegionLayout(null);
+      return;
+    }
+    let active = true;
+    const clearOwnedLayout = () => setRegionLayout(previous =>
+      previous?.frame === snapshot && previous.result === localRegions ? null : previous);
+    const measure = () => {
+      if (!active) return;
+      if (frame.current !== snapshot || previewActive.current !== opened || lineRegionChoice.current !== snapshot ||
+          !dialog.current?.open || regionHost.current !== wrapper || !wrapper.contains(snapshot.canvas)) {
+        clearOwnedLayout();
+        return;
+      }
+      try {
+        const bounds = localRegionOverlayBounds(wrapper.getBoundingClientRect(), snapshot.canvas.getBoundingClientRect(),
+          wrapper.clientWidth, wrapper.clientHeight);
+        if (!bounds) { clearOwnedLayout(); return; }
+        setRegionLayout(previous => previous?.frame === snapshot && previous.result === localRegions &&
+          previous.bounds.left === bounds.left && previous.bounds.top === bounds.top &&
+          previous.bounds.width === bounds.width && previous.bounds.height === bounds.height
+          ? previous : { frame: snapshot, result: localRegions, bounds });
+      } catch { clearOwnedLayout(); }
+    };
+    let observer: ResizeObserver | undefined;
+    try {
+      observer = new ResizeObserver(measure);
+      observer.observe(wrapper);
+      observer.observe(snapshot.canvas);
+      measure();
+    } catch {
+      active = false; observer?.disconnect(); setRegionLayout(null);
+    }
+    return () => { active = false; observer?.disconnect(); };
+  }, [snapshot, localRegions, opened]);
+  const regionBounds = snapshot && regionHost.current?.contains(snapshot.canvas) && regionLayout
+    && regionLayout.frame === snapshot && regionLayout.result === localRegions
+    ? regionLayout.bounds : null;
   const button = 'inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
   return <>
     <button type="button" className={button} onClick={openPreview}><AppWindow size={14} />Window preview</button>
@@ -267,17 +334,37 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         aria-describedby="window-preview-status" onClick={() => {
           if (opened && dialog.current?.open) void checkNativeStatus(opened, ownerSessionId, true);
         }}>{retryingNativeStatus ? 'Checking capture status…' : 'Check capture status again'}</button>}
-      <div className="w-fit max-w-full" ref={host} onClick={event => {
-        const f = frame.current;
-        // The captured canvas has no border, padding or transform. An exact
-        // canvas-target native offset is already in the local rendered image;
-        // it avoids subtracting a fractional viewport position from clientX/Y.
-        if (!f || event.target !== f.canvas || event.nativeEvent.target !== f.canvas ||
-            !opened || previewActive.current !== opened || !dialog.current?.open || !host.current?.contains(f.canvas)) return;
-        setPoint(framePointFromCanvasOffset(event.nativeEvent.offsetX, event.nativeEvent.offsetY,
-          f.canvas.getBoundingClientRect(), f.width, f.height));
-      }}></div>
+      <div className="relative w-fit max-w-full overflow-hidden" ref={regionHost}>
+        <div className="w-fit max-w-full" ref={host} onClick={event => {
+          const f = frame.current;
+          // The captured canvas has no border, padding or transform. An exact
+          // canvas-target native offset is already in the local rendered image;
+          // it avoids subtracting a fractional viewport position from clientX/Y.
+          if (!f || event.target !== f.canvas || event.nativeEvent.target !== f.canvas ||
+              !opened || previewActive.current !== opened || !dialog.current?.open || !host.current?.contains(f.canvas)) return;
+          setPoint(framePointFromCanvasOffset(event.nativeEvent.offsetX, event.nativeEvent.offsetY,
+            f.canvas.getBoundingClientRect(), f.width, f.height));
+        }}></div>
+        {localRegions && regionBounds && localRegions.rectangles.length > 0 && <svg
+          data-testid="window-ocr-line-regions" aria-hidden="true" focusable="false"
+          className="pointer-events-none absolute overflow-hidden text-accent-teal" style={regionBounds}
+          viewBox={'0 0 ' + localRegions.width + ' ' + localRegions.height} preserveAspectRatio="none">
+          {localRegions.rectangles.map((rect, index) => <rect key={index}
+            x={rect.x0} y={rect.y0} width={rect.x1 - rect.x0} height={rect.y1 - rect.y0}
+            fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />)}
+        </svg>}
+      </div>
       {snapshotDetails && <p className="mt-2 text-sm text-text-secondary">{snapshotDetails}</p>}
+      {snapshot && <label className="mt-2 flex items-start gap-2 text-sm text-text-secondary">
+        <input type="checkbox" checked={lineRegionFrame === snapshot} disabled={reading}
+          onChange={event => {
+            if (frame.current !== snapshot || previewActive.current !== opened || extraction.current) return;
+            lineRegionChoice.current = event.currentTarget.checked ? snapshot : null;
+            setLineRegionFrame(lineRegionChoice.current);
+            if (!event.currentTarget.checked) setWindowRegions(null);
+          }} />
+        Highlight recognized lines during the next local read
+      </label>}
       {frame.current && <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" ref={readButton} className={button} onClick={readText} disabled={reading}>
           {reading ? 'Reading text…' : 'Read English text locally'}
@@ -292,6 +379,10 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         aria-describedby={windowText.truncated ? "window-ocr-truncation-notice" : undefined}
         className="mt-2 block max-h-40 w-full resize-y rounded border border-border-subtle bg-transparent p-2 font-mono text-sm text-text-secondary" />}
       {windowText?.truncated && <p id="window-ocr-truncation-notice" role="note" className="mt-1 text-sm text-text-secondary">Only the beginning is shown because the local OCR output limit was reached.</p>}
+      {localRegions && <p role="note" className="mt-1 text-sm text-text-secondary">{localRegions.status === 'unavailable' || !regionBounds
+        ? 'Text read locally; recognized line positions are unavailable for this snapshot.'
+        : (localRegions.status === 'limited' ? 'Showing only the first ' : 'Showing ') + localRegions.rectangles.length
+          + ' approximate recognized line ' + (localRegions.rectangles.length === 1 ? 'region' : 'regions') + ' in the local snapshot. No desktop input.'}</p>}
       {point && <p className="mt-2 text-sm text-text-secondary">Frame position: {point.x}, {point.y} · not a desktop click</p>}
       {snapshot && <FreeApiVisionPanel canvas={snapshot.canvas} retireRef={retireVision} isCurrent={() => {
         const scope = statusScope(previewActive.current);

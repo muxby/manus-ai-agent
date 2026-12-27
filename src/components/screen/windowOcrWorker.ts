@@ -1,10 +1,12 @@
 import Tesseract from 'tesseract.js/dist/tesseract.esm.min.js';
 import type { Worker as OcrWorker } from 'tesseract.js';
 import { boundWindowOcrText, type WindowOcrText } from './windowOcrText';
+import { projectWindowOcrRegions, readWindowOcrDimensions, unavailableWindowOcrRegions,
+  windowRegionInputMatches, type WindowOcrRegionRead } from './windowOcrRegions';
 
 type OcrFailure = 'invalid-input' | 'engine-init' | 'recognition';
 const scope = self as unknown as {
-  postMessage(value: WindowOcrText | { error: OcrFailure }): void;
+  postMessage(value: WindowOcrText | WindowOcrRegionRead | { error: OcrFailure }): void;
   addEventListener(event: 'message', handler: (message: MessageEvent<unknown>) => void, options: { once: boolean }): void;
 };
 
@@ -27,6 +29,21 @@ scope.addEventListener('message', async ({ data }) => {
   }
   const { image, workerPath: worker, corePath: core, langPath: lang } = data as Record<string, unknown>;
   if (!(image instanceof Blob) || image.type !== 'image/png' || !image.size || image.size > 3_000_000) {
+    scope.postMessage({ error: 'invalid-input' });
+    return;
+  }
+  // Opt-in only, using the exact intrinsic current canvas dimensions.
+  // The default two-key output and default recognize call stay unchanged.
+  const regionRequest = Object.hasOwn(data, 'regionDimensions');
+  const regionDescriptor = regionRequest ? Object.getOwnPropertyDescriptor(data, 'regionDimensions') : undefined;
+  const regionDimensions = regionDescriptor?.enumerable && 'value' in regionDescriptor
+    ? readWindowOcrDimensions(regionDescriptor.value) : null;
+  if (regionRequest && (!regionDimensions || Object.getPrototypeOf(data) !== Object.prototype ||
+      Reflect.ownKeys(data).length !== 5 ||
+      !['image','workerPath','corePath','langPath','regionDimensions'].every(key => {
+        const d = Object.getOwnPropertyDescriptor(data,key);
+        return d?.enumerable && 'value' in d;
+      }))) {
     scope.postMessage({ error: 'invalid-input' });
     return;
   }
@@ -54,8 +71,33 @@ scope.addEventListener('message', async ({ data }) => {
       errorHandler: () => rejectFault(new Error('OCR engine error.')),
     })]);
     phase = 'recognition';
-    const result = await Promise.race([fault, engine.recognize(image)]);
-    scope.postMessage(boundWindowOcrText(result.data.text));
+    let geometry = false;
+    if (regionDimensions) {
+      try {
+        // Only the same local PNG already supplied for recognition.
+        geometry = windowRegionInputMatches(new Uint8Array(await image.slice(0,500).arrayBuffer()), regionDimensions);
+      } catch { /* keep text-only recognition if positions cannot be verified */ }
+    }
+    // One recognition only. Never retry or fetch another snapshot.
+    const result = await Promise.race([fault, geometry
+      ? engine.recognize(image, { rotateAuto: false, rotateRadians: 0 }, { text: true, blocks: true })
+      : engine.recognize(image)]);
+    const text = boundWindowOcrText(result.data.text);
+    if (!regionDimensions) {
+      scope.postMessage(text);
+    } else {
+      let regions = unavailableWindowOcrRegions(regionDimensions);
+      if (geometry) {
+        try {
+          const blocks = Object.getOwnPropertyDescriptor(result.data, 'blocks');
+          const rotation = Object.getOwnPropertyDescriptor(result.data, 'rotateRadians');
+          if (blocks?.enumerable && 'value' in blocks && rotation?.enumerable && 'value' in rotation) {
+            regions = projectWindowOcrRegions(blocks.value, regionDimensions, text, rotation.value);
+          }
+        } catch { /* valid bounded text stays available without unproved positions */ }
+      }
+      scope.postMessage({ ...text, regions });
+    }
   } catch {
     // Only a fixed stage is returned. No raw error, URL, frame or OCR bytes.
     scope.postMessage({ error: phase });
