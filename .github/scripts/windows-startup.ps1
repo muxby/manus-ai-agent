@@ -129,6 +129,12 @@ try {
   if ($CaptureWindowPreview) {
     Test-ManusNativeWindowPreview -app $app -owner $hwnd -root $window -fixtures $previewFixtures
     Stop-ManusPreviewFixtures $previewFixtures
+    $owned = @($previewFixtures.Target, $previewFixtures.Decoy, $previewFixtures.Replacement, $previewFixtures.Duplicate)
+    if ($owned.Count -ne 4 -or @($owned | Where-Object { $null -ne $_ -and $_.HasExited }).Count -ne 4 -or
+        @($owned | ForEach-Object { $_.Id } | Sort-Object -Unique).Count -ne 4) {
+      throw 'Not all four distinct disposable fixture processes were observed to exit.'
+    }
+    $report.capture_fixture_exit_count = 4
     $previewFixtures=$null
   }
   Press (Button $window 'Application settings')

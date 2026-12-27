@@ -1,0 +1,223 @@
+name: Isolated public Windows read-only WGC acceptance
+# One explicit future owner-opened draft only. Does not run on synchronize,
+# dispatch, fork, main push, or inherited/private proof lanes.
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions:
+  contents: none
+concurrency:
+  group: wgc-preview-typed-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.repository.owner.login == 'muxby' && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.state == 'open' && github.event.pull_request.base.sha == '98623f86e427a4ac8868adc54640140208eddbd6' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-wgc-preview-20261225-main986-preflight-v5' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.current.outputs.head }}
+      pr: ${{ steps.current.outputs.pr }}
+    steps:
+      - name: Verify exact current owner opening and base without checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/wgc-preview-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-wgc-preview-20261225-main986-preflight-v5" > "$work/head.json" 2>"$work/api.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-wgc-preview-20261225-main986-preflight-v5" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "98623f86e427a4ac8868adc54640140208eddbd6"' "$work/base.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+              def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+              def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "98623f86e427a4ac8868adc54640140208eddbd6" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-wgc-preview-20261225-main986-preflight-v5" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+              ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+              ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and exact
+             ' "$work/current.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: read-only WGC scope refused.' >&2; exit 1
+          fi
+          printf 'head=%s\npr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: read-only WGC exact public owner opening.'
+  native:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.head == github.event.pull_request.head.sha && needs.scope.outputs.pr == github.event.pull_request.number
+    runs-on: windows-2025
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.head }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.pr }}
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '1'
+      RUSTUP_TOOLCHAIN: stable
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.scope.outputs.head }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, no cache
+        with:
+          node-version: '24'
+      - name: Artifact-free installed selected-window preview and stale selection check
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp_root="$(cygpath -u "$RUNNER_TEMP")"
+          proof="$tmp_root/manus-wgc-proof-typed-v1"
+          mkdir -- "$proof"
+          trap 'rm -rf -- "$proof"' EXIT
+          # Source digest covers all exact changed and unchanged tracked
+          # blobs except this self-referential workflow. HEAD from scope.
+          # The native tree stays identical to the proven package main.
+          reviewed_digest=cd6f4f9291327108538f70e711168799d1cc695c89e6efefaa83a78a4e932ad8
+          stage_write() { printf '%s\n' "$1" > "$proof/stage"; }
+          set +e
+          (
+            set -euo pipefail
+            stage_write initial-source-policy
+            wgc_gate() {
+              python -I -B - "$@" <<'REVIEWED_GATE'
+          import hashlib, subprocess, sys
+          oid="6ffa2d96c7872f74d7212c729207663d38e6371d"
+          source=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL)
+          if hashlib.sha256(source).hexdigest()!="4de66bc65fe74596076eb244dc48dc9202dcd96cb44d1612a694e770f22b5f86":
+              sys.exit("FAIL: immutable WGC verifier.")
+          sys.argv[0]="<reviewed-wgc-verifier>"
+          exec(compile(source,"<reviewed-wgc-verifier>","exec"),{"__name__":"__main__"})
+          REVIEWED_GATE
+            }
+            wgc_gate initial --head "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" --digest "$reviewed_digest"
+            # Only the exact, already checked sanitizer starts with the runner
+            # environment. Build/receipt/installed fixture sees no credentials.
+            stage_write sanitizer-entry
+            env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh <<'LOCAL_ONLY'
+            set -euo pipefail
+            proof="$(cygpath -u "$RUNNER_TEMP")/manus-wgc-proof-typed-v1"
+            reviewed_digest=cd6f4f9291327108538f70e711168799d1cc695c89e6efefaa83a78a4e932ad8
+            stage_write() { printf '%s\n' "$1" > "$proof/stage"; }
+            stage_write windows-host-toolchain
+            [[ "$RUNNER_OS" == Windows && -d "$proof" && ! -L "$proof" ]]
+            proof_native="$(cygpath -w "$proof")"
+            python -I -B -c 'import os,sys; assert os.name=="nt" and sys.version_info>=(3,11)'
+            node --version
+            rustc -vV
+            cargo --version
+            command -v powershell.exe >/dev/null
+            wgc_gate() {
+              python -I -B - "$@" <<'REVIEWED_GATE'
+          import hashlib, subprocess, sys
+          oid="6ffa2d96c7872f74d7212c729207663d38e6371d"
+          source=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL)
+          if hashlib.sha256(source).hexdigest()!="4de66bc65fe74596076eb244dc48dc9202dcd96cb44d1612a694e770f22b5f86":
+              sys.exit("FAIL: immutable WGC verifier.")
+          sys.argv[0]="<reviewed-wgc-verifier>"
+          exec(compile(source,"<reviewed-wgc-verifier>","exec"),{"__name__":"__main__"})
+          REVIEWED_GATE
+            }
+            gate() { wgc_gate "$@" --head "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" --digest "$reviewed_digest"; }
+            stage_write locked-js-dependencies
+            npm ci --ignore-scripts --no-audit --no-fund
+            gate dependencies
+            stage_write focused-local-regression
+            python -I -B .github/scripts/test_wgc_recovery_receipt.py
+            node node_modules/typescript/bin/tsc --noEmit
+            node node_modules/vitest/vitest.mjs run tests/unit/native-preview-png.test.ts tests/unit/native-window-preview-retention.test.ts tests/unit/window-target-inspection-contract.test.ts --no-cache --maxWorkers=1
+            gate dependencies
+            stage_write exact-config-prebuild
+            node -e 'const fs=require("node:fs");fs.writeFileSync("ci-bundle.json",JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}),{flag:"wx"})'
+            gate prebuild
+            # Same locked metadata preflight as the actually successful
+            # Windows V8 package; this does not substitute for post-build proof.
+            stage_write locked-preflight-cargo-metadata
+            cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform x86_64-pc-windows-msvc > "$proof/cargo-preflight-metadata.json"
+            stage_write exact-after-metadata-source
+            gate prebuild
+            stage_write structured-cargo-build
+            node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles nsis --config "$(pwd)/ci-bundle.json" -- --locked --message-format=json > "$proof/cargo-build.jsonl"
+            stage_write structured-cargo-metadata
+            cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform x86_64-pc-windows-msvc > "$proof/cargo-metadata.json"
+            # Dedicated WGC build-only phase, no Rust-test output substitution,
+            # no extra Linux bundle dependency or alternate config. Verify all
+            # actual emitted execution OUT_DIR canonical permission outputs
+            # before restoring only the exact reviewed generated docs.
+            stage_write exact-generated-permission-normalization
+            gate normalize --proof "$proof_native"
+            stage_write before-owned-installed-preview
+            gate normalized --proof "$proof_native"
+            test ! -e native-smoke-evidence
+            stage_write installed-preview
+            powershell.exe -NoLogo -NoProfile -NonInteractive -File .github/scripts/windows-startup.ps1 -CaptureWindowPreview
+            stage_write exact-receipt-and-artifact-reproof
+            gate receipt --proof "$proof_native"
+            # Only verified single local receipt is removed. No generated file,
+            # raw image, OCR, installer or report is uploaded or printed.
+            rm -- native-smoke-evidence/windows-startup.json
+            rmdir -- native-smoke-evidence
+            gate normalized --proof "$proof_native"
+          LOCAL_ONLY
+          ) > "$proof/runner.log" 2>&1
+          status=$?
+          set -e
+          if [[ "$status" == 0 ]]; then
+            echo 'PASS: actual installed read-only WGC, 15 exact checks, four owned fixture processes exited; no Enigo control.'
+          else
+            stage="$(head -c 128 "$proof/stage" 2>/dev/null || true)"
+            case "$stage" in
+              initial-source-policy|sanitizer-entry|windows-host-toolchain|locked-js-dependencies|focused-local-regression|exact-config-prebuild|locked-preflight-cargo-metadata|exact-after-metadata-source|structured-cargo-build|structured-cargo-metadata|exact-generated-permission-normalization|before-owned-installed-preview|installed-preview|exact-receipt-and-artifact-reproof) ;;
+              *) stage=preflight;;
+            esac
+            printf 'FAIL: read-only WGC fixed stage %s.\n' "$stage" >&2; exit 1
+          fi
+  final-current:
+    needs: [scope, native]
+    if: always() && needs.scope.result == 'success' && needs.scope.outputs.head == github.event.pull_request.head.sha && needs.scope.outputs.pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Revalidate exact owned current head and require passed actual installed read-only WGC acceptance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ needs.scope.outputs.head }}
+          EXPECTED_PR: ${{ needs.scope.outputs.pr }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/wgc-preview-final.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2>"$work/api.err" ||
+             ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-wgc-preview-20261225-main986-preflight-v5" > "$work/head.json" 2>"$work/api.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-wgc-preview-20261225-main986-preflight-v5" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "98623f86e427a4ac8868adc54640140208eddbd6"' "$work/base.json" >/dev/null 2>"$work/verify.err" ||
+             ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+              def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+              def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "98623f86e427a4ac8868adc54640140208eddbd6" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-wgc-preview-20261225-main986-preflight-v5" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+              ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+              ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and exact
+             ' "$work/current.json" >/dev/null 2>"$work/verify.err" ||
+             [[ "$NATIVE_RESULT" != success ]]; then
+            echo 'FAIL: read-only WGC final current head or actual acceptance.' >&2; exit 1
+          fi
+          echo 'PASS: read-only WGC exact public current head and actual installed read-only WGC acceptance.'
