@@ -5,7 +5,11 @@ import { ManifestReviewExpiredError, PLUGIN_INVENTORY_KEY, readPluginManifest, s
 const metadata={name:'Synthetic local manifest',version:'1.2.3',description:'A local-only fixture.'};
 const file=()=>new File([JSON.stringify({...metadata,entryPoint:'ignored.js',permissions:['ignored']})],'manifest.json',{type:'application/json'});
 function held<T>(){let release!:(value:T)=>void;const promise=new Promise<T>(done=>{release=done;});return {promise,release};}
-const buffer=()=>new TextEncoder().encode(JSON.stringify(metadata)).buffer;
+const buffer=()=>{
+  const raw=new TextEncoder().encode(JSON.stringify(metadata)).buffer;
+  if(!(raw instanceof ArrayBuffer))throw Error('Synthetic TextEncoder must return an ordinary ArrayBuffer.');
+  return raw;
+};
 
 describe('isolated single-manifest read lifetime',()=>{
   it('holds one exact file/owner lease until real settlement; cancellation is not release',()=>{
