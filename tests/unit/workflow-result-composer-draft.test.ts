@@ -16,7 +16,7 @@ function fixture(){
   const source=Object.freeze({owner,text:'  α\tβ 😊\n'});
   const controller=new AbortController();
   const prepare=()=>prepareWorkflowComposerDraft(source,controller.signal,()=>visible,drafts);
-  const begin=()=>{const attempt=prepare();if(!attempt.ok)throw Error(attempt.message);return attempt.review;};
+  const begin=()=>{const attempt=prepare();if('message' in attempt)throw Error(attempt.message);return attempt.review;};
   const commit=(receipt:ReturnType<typeof begin>,confirmation=()=>true)=>
     commitWorkflowComposerDraft(receipt,source,controller.signal,confirmation,drafts);
   return {drafts,values,key,owner,source,controller,prepare,begin,commit,
