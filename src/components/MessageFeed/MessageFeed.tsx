@@ -2,6 +2,8 @@
 import React, { useCallback, useLayoutEffect, useRef } from 'react';
 import { MessageItem } from './MessageItem';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { ReadAloudControl } from './ReadAloudControl';
+import type { LocalReadAloud } from './localReadAloud';
 
 export interface Message {
   id: string;
@@ -12,14 +14,17 @@ export interface Message {
   privateNoteTask?: true;
   htmlVerbatimReport?: true;
   textVerbatimReport?: true;
+  readAloudCandidate?: true;
 }
 
 interface MessageFeedProps {
   messages: Message[];
   isLoading?: boolean;
+  ownerSessionId?: string | null;
+  readAloud?: LocalReadAloud;
 }
 
-export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = false }) => {
+export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = false, ownerSessionId, readAloud }) => {
   const parentRef = useRef<HTMLDivElement>(null);
   const shouldAutoScroll = useRef(true);
   const pendingTail = useRef<{ element: HTMLDivElement; frame: number } | null>(null);
@@ -107,7 +112,9 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
               className="absolute left-0 top-0 w-full"
             >
               {message ? (
-                <MessageItem message={message} />
+                <MessageItem message={message} readAloud={message.readAloudCandidate && ownerSessionId && readAloud
+                  ? <ReadAloudControl sessionId={ownerSessionId} message={message} controller={readAloud} />
+                  : undefined} />
               ) : isLoading ? (
                 <LoadingMessage />
               ) : null}

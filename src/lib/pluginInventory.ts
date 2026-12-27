@@ -33,15 +33,31 @@ export function sameManifest(a: ManifestMetadata, b: ManifestMetadata): boolean 
   return a.name.normalize('NFC').toLowerCase() === b.name.normalize('NFC').toLowerCase() && a.version === b.version;
 }
 
-export async function readPluginManifest(file: File): Promise<ManifestMetadata> {
-  if (!/\.json$/i.test(file.name)) throw new Error('Choose a .json manifest file, not a plugin or folder.');
-  if (file.size <= 0 || file.size > MAX_MANIFEST_BYTES) throw new Error('Choose a nonempty JSON file no larger than 64 KiB.');
-  let value: unknown;
+export async function readPluginManifest(file: File, signal?:AbortSignal): Promise<ManifestMetadata> {
+  signal?.throwIfAborted();
+  const name=file.name;
+  signal?.throwIfAborted();
+  if (!/\.json$/i.test(name)) throw new Error('Choose a .json manifest file, not a plugin or folder.');
+  const size=file.size;
+  signal?.throwIfAborted();
+  if (size <= 0 || size > MAX_MANIFEST_BYTES) throw new Error('Choose a nonempty JSON file no larger than 64 KiB.');
+  let value: unknown, data:ArrayBuffer|undefined;
   try {
-    const data = await file.arrayBuffer();
+    const read=file.arrayBuffer;
+    // Reentrant metadata/reader getters must not start a retired file read.
+    signal?.throwIfAborted();
+    data=await read.call(file);
+    signal?.throwIfAborted();
     if (data.byteLength > MAX_MANIFEST_BYTES) throw new Error();
     value = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(data));
-  } catch { throw new Error('The file could not be read as UTF-8 JSON.'); }
+    signal?.throwIfAborted();
+  } catch { signal?.throwIfAborted(); throw new Error('The file could not be read as UTF-8 JSON.'); }
+  finally {
+    // A cancelled result is not decoded or retained. This clears only the
+    // mutable returned buffer best-effort, not the original file or host.
+    if(signal?.aborted&&data instanceof ArrayBuffer){try{new Uint8Array(data).fill(0);}catch{/* detached */}}
+  }
+  signal?.throwIfAborted();
   return metadata(value);
 }
 
@@ -65,13 +81,25 @@ function decodeStoredInventory(raw: string | null): ManifestMetadata[] {
   } catch { throw new Error('Saved inventory could not be read. Existing storage was not changed.'); }
 }
 
-export function saveManifest(storage: Storage, candidate: ManifestMetadata): ManifestMetadata[] {
+export class ManifestReviewExpiredError extends Error {
+  constructor(){super('The selected manifest review changed. Choose it again. No metadata was saved.');}
+}
+
+export function saveManifest(storage: Storage, candidate: ManifestMetadata, stillCurrent?:()=>boolean): ManifestMetadata[] {
   const entry = metadata(candidate);
   const entries = loadInventory(storage);
   if (entries.some(x => sameManifest(x, entry))) throw new Error('This name and version are already saved. Remove the old entry first to replace it.');
   if (entries.length >= MAX_SAVED) throw new Error('Inventory is full (50 entries). Remove an entry first.');
   const next = [...entries, entry];
-  storage.setItem(PLUGIN_INVENTORY_KEY, JSON.stringify({ version: 1, entries: next }));
+  if(stillCurrent){
+    // Preserve the ordinary metadata operation. The explicit manifest-preview
+    // caller additionally checks its exact review after the raw inventory
+    // read, validation/serialization and bound storage write getter.
+    const payload=JSON.stringify({version:1,entries:next}),write=storage.setItem;
+    let current=false;try{current=stillCurrent();}catch{/* fail closed */}
+    if(!current)throw new ManifestReviewExpiredError();
+    Reflect.apply(write,storage,[PLUGIN_INVENTORY_KEY,payload]);
+  }else storage.setItem(PLUGIN_INVENTORY_KEY, JSON.stringify({ version: 1, entries: next }));
   return next;
 }
 

@@ -16,10 +16,11 @@ import { WorkflowTransferDialog } from './WorkflowTransferDialog';
 import { WorkflowPresetsDialog } from './WorkflowPresetsDialog';
 import { WorkflowRunPreflight } from './WorkflowRunPreflight';
 import { ParallelPairConfigurator } from './ParallelPairConfigurator';
-import { hasParallelPair,readParallelPair,validParallelInput,PARALLEL_INPUT_PROBLEM,type ParallelPair } from './workflowParallelPair';
+import { hasParallelPair,readParallelPair,validParallelInput,parallelConsentPreview,PARALLEL_INPUT_PROBLEM,type ParallelPair } from './workflowParallelPair';
 import { createParallelWorkflowLifetime } from './parallelWorkflowOwner';
 import { parallelWorkerAvailabilityProblem } from './parallelTextWorkers';
 import { WorkflowFinalTextResult } from './WorkflowFinalTextResult';
+import { createWorkflowResultReuseOwner,workflowResultReuseProblem,type WorkflowResultReuseOwner } from './workflowResultReuse';
 import { clearStalePointerError, type WorkflowEditorError } from './workflowEditorStatus';
 import { workflowPasteExceedsLimit } from './workflowPasteGuard';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
@@ -39,6 +40,8 @@ import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies } from '.
 
 type WorkflowRun = ReturnType<typeof startTextWorkflow>;
 type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
+type CompletedWorkflowRun = Readonly<{diagram:string;submittedText:string;outcome:WorkflowOutcome;reuseOwner:WorkflowResultReuseOwner|null}>;
+type ResultReuseReview = Readonly<{record:CompletedWorkflowRun;diagram:string;input:string;output:string;inputPreview:string;outputPreview:string;owner:WorkflowResultReuseOwner}>;
 
 function loadDraft(): LoadedWorkflowDraft {
   try { return loadStoredDraft(window.localStorage); }
@@ -274,22 +277,31 @@ const Editor = () => {
   const [transferOpen, setTransferOpen] = useState(false);
   const [connectOpen, setConnectOpen] = useState(false);
   const [presetOpen, setPresetOpen] = useState(false);
-  const modalOpen = transferOpen || connectOpen || presetOpen;
+  const [reuseReview,setReuseReview]=useState<ResultReuseReview|null>(null);
+  const reuseReviewRef=useRef<ResultReuseReview|null>(null);
+  const reuseOwnerRef=useRef<WorkflowResultReuseOwner|null>(null);
+  const reuseButton=useRef<HTMLButtonElement>(null);
+  const reuseConfirmButton=useRef<HTMLButtonElement>(null);
+  const reuseCurrentPreview=useRef<HTMLTextAreaElement>(null);
+  const reuseNextPreview=useRef<HTMLTextAreaElement>(null);
+  const reuseFocus=useRef<'trigger'|'input'|null>(null);
+  const [,refreshReuseOwner]=useState(0);
+  const modalOpen = transferOpen || connectOpen || presetOpen || reuseReview!==null;
+  const modalBusy=()=>modalOpen||reuseReviewRef.current!==null;
   const [removalGeneration, setRemovalGeneration] = useState(0);
   const transferButton = useRef<HTMLButtonElement>(null);
   const connectButton = useRef<HTMLButtonElement>(null);
   const presetButton = useRef<HTMLButtonElement>(null);
   const [fitAfterLayoutChange, setFitAfterLayoutChange] = useState(false);
   const [progress, setProgress] = useState<{ step: number; total: number; label: string; conditional?: boolean; expanded?: boolean } | null>(null);
-  const [lastRun, setLastRun] = useState<{
-    diagram: string;
-    submittedText: string;
-    outcome: WorkflowOutcome;
-  } | null>(null);
+  const [lastRun, setLastRun] = useState<CompletedWorkflowRun|null>(null);
   const activeRun = useRef<WorkflowRun | null>(null);
   const parallelLifetime=useRef<ReturnType<typeof createParallelWorkflowLifetime>|null>(null);
   const stopRequested = useRef<WorkflowRun | null>(null);
   useEffect(() => () => {
+    reuseReviewRef.current=null;
+    reuseFocus.current=null;
+    reuseOwnerRef.current?.dispose();reuseOwnerRef.current=null;
     parallelLifetime.current?.dispose();
     parallelLifetime.current=null;
     activeRun.current?.stop();
@@ -328,6 +340,11 @@ const Editor = () => {
   useEffect(() => {
     setLastRun(previous => previous && previous.diagram !== serialized ? null : previous);
   }, [serialized]);
+  useLayoutEffect(()=>{
+    if(!activeRun.current&&reuseOwnerRef.current&&lastRun?.reuseOwner!==reuseOwnerRef.current){
+      reuseOwnerRef.current.dispose();reuseOwnerRef.current=null;
+    }
+  },[lastRun]);
   const filterNodes = present.nodes.filter(node => node.type === 'FilterLines');
   const conditionNodes = present.nodes.filter(node => node.type === 'Condition');
   const repeatNodes = present.nodes.filter(node => node.type === 'Loop');
@@ -339,6 +356,11 @@ const Editor = () => {
   const graphProblem = useMemo(() => validateTextWorkflow(present), [present]);
   const operationPlan = useMemo(() => previewTextWorkflow(present), [present]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
+  const reuseProblem=result?.status==='text'
+    ? !lastRun?.reuseOwner?.current()?'This completed result no longer belongs to the current editor session.'
+      : pasteBlocked?'Resolve the refused paste before reusing a result.'
+      : workflowResultReuseProblem(result.output,configuredParallel)
+    : null;
   const canRun = !running && !modalOpen && !graphProblem && !pasteBlocked && !parallelInputProblem && !parallelRuntimeProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
   const status = clearStalePointerError(editorError, serialized).message || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
@@ -347,7 +369,7 @@ const Editor = () => {
     (event: React.DragEvent) => {
       event.preventDefault();
       const type = event.dataTransfer.getData('application/reactflow');
-      if (activeRun.current || modalOpen || !isWorkflowNodeKind(type)) return;
+      if (activeRun.current || modalBusy() || !isWorkflowNodeKind(type)) return;
 
       if (present.nodes.length >= MAX_DRAFT_NODES) {
         setError('Diagram limit: remove a node before adding another.');
@@ -365,7 +387,7 @@ const Editor = () => {
   );
 
   const addStep = (type: string) => {
-    if (activeRun.current || modalOpen || !isWorkflowNodeKind(type)) return;
+    if (activeRun.current || modalBusy() || !isWorkflowNodeKind(type)) return;
     const position = nextWorkflowNodePosition(present);
     if (!position) { setError('No free diagram slot. Remove a node before adding another.'); return; }
     setError('');
@@ -377,7 +399,7 @@ const Editor = () => {
   };
 
   const addManualConnection = (connection: Connection): string | null => {
-    if (activeRun.current || !connectOpen || presetOpen || transferOpen) return 'Wait for the current run or editor action to finish.';
+    if (activeRun.current || reuseReviewRef.current!==null || !connectOpen || presetOpen || transferOpen) return 'Wait for the current run or editor action to finish.';
     const checked = prepareManualConnection(present, connection.source, connection.target, connection.targetHandle, connection.sourceHandle);
     if (!checked.connection) return checked.message;
     setError('');
@@ -387,7 +409,7 @@ const Editor = () => {
   };
 
   const removeManualItem = (item: ManualRemovalItem, expectedDiagram: string): string | null => {
-    if (activeRun.current || modalOpen || expectedDiagram !== serializeDraft(present)) {
+    if (activeRun.current || modalBusy() || expectedDiagram !== serializeDraft(present)) {
       return 'The editor changed or is busy. Choose the item again.';
     }
     const checked = prepareManualRemoval(present, item);
@@ -398,7 +420,7 @@ const Editor = () => {
   };
 
   const setNodeLiteral = (type: 'filter-literal' | 'condition-literal', nodeId: string, literal: string) => {
-    if (activeRun.current || modalOpen) return;
+    if (activeRun.current || modalBusy()) return;
     if (!validWorkflowLiteral(literal, true)) {
       setError('Use a single-line literal without control characters.');
       return;
@@ -408,7 +430,7 @@ const Editor = () => {
   };
 
   const setRepeatCount = (nodeId: string, selected: string) => {
-    if (activeRun.current || modalOpen) return;
+    if (activeRun.current || modalBusy()) return;
     const count = selected === '' ? undefined : Number(selected);
     if (count !== undefined && !validWorkflowCopies(count)) { setError('Choose a supported total copy count.'); return; }
     setError('');
@@ -416,11 +438,11 @@ const Editor = () => {
   };
 
   const editWhileIdle = (action: Parameters<typeof workflowReducer>[1]) => {
-    if (!activeRun.current && !modalOpen) dispatch(action);
+    if (!activeRun.current && !modalBusy()) dispatch(action);
   };
 
   const save = () => {
-    if (activeRun.current || modalOpen) return;
+    if (activeRun.current || modalBusy()) return;
     try {
       const result = saveStoredDraft(window.localStorage, present, observedDraft);
       if ('message' in result) {
@@ -438,7 +460,7 @@ const Editor = () => {
   };
 
   const clearRejected = () => {
-    if (!rejectedDraft || activeRun.current || modalOpen ||
+    if (!rejectedDraft || activeRun.current || modalBusy() ||
         !window.confirm('Clear the unreadable saved diagram? The open diagram will not change.')) return;
     try {
       const result = clearUnreadableDraft(window.localStorage);
@@ -457,7 +479,7 @@ const Editor = () => {
   };
 
   const reloadSavedDiagram = () => {
-    if (activeRun.current || modalOpen ||
+    if (activeRun.current || modalBusy() ||
         !window.confirm('Read the latest saved diagram? If readable, it replaces your open diagram, undo history, run text and results.')) return;
     const latest = loadDraft();
     if (latest.observation.kind === 'unavailable') {
@@ -494,17 +516,24 @@ const Editor = () => {
   };
 
   const run = async () => {
-    if (activeRun.current || modalOpen || pasteBlockedRef.current || !canRun) return;
+    if (activeRun.current || modalBusy() || pasteBlockedRef.current || !canRun) return;
     setLastRun(null);
     setStopping(false);
     stopRequested.current = null;
+    reuseOwnerRef.current?.dispose();reuseOwnerRef.current=null;
+    const resultOwner:WorkflowResultReuseOwner=createWorkflowResultReuseOwner(()=>{
+      if(reuseOwnerRef.current!==resultOwner)return;
+      reuseReviewRef.current=null;reuseFocus.current=null;
+      setReuseReview(null);refreshReuseOwner(value=>value+1);
+    });
+    reuseOwnerRef.current=resultOwner;
     const lifetime=configuredParallel?createParallelWorkflowLifetime():null;
     parallelLifetime.current=lifetime;
     const job = startTextWorkflow(present, textInput, setProgress,lifetime?.owner);
     activeRun.current = job;
     setRunning(true);
     const outcome = await job.outcome;
-    if (activeRun.current !== job) {lifetime?.dispose();return;}
+    if (activeRun.current !== job) {lifetime?.dispose();resultOwner.dispose();return;}
     const stopped = stopRequested.current === job || (!!lifetime&&!lifetime.owner.current());
     lifetime?.dispose();
     parallelLifetime.current=null;
@@ -513,12 +542,70 @@ const Editor = () => {
     setRunning(false);
     setStopping(false);
     setProgress(null);
-    setLastRun({ diagram: serialized, submittedText: textInput,
-      outcome: stopped && !(outcome.status==='failed'&&outcome.stopUnconfirmed) ? { status: 'cancelled' } : outcome });
+    const finalOutcome:WorkflowOutcome=stopped && !(outcome.status==='failed'&&outcome.stopUnconfirmed) ? { status: 'cancelled' } : outcome;
+    const reuseOwner=finalOutcome.status==='text'&&resultOwner.current()?resultOwner:null;
+    if(!reuseOwner){resultOwner.dispose();if(reuseOwnerRef.current===resultOwner)reuseOwnerRef.current=null;}
+    setLastRun({diagram:serialized,submittedText:textInput,outcome:finalOutcome,reuseOwner});
+  };
+
+  const reviewFinalText=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    if(!event.nativeEvent.isTrusted||event.currentTarget!==reuseButton.current||!event.currentTarget.isConnected||
+      activeRun.current||modalBusy()||pasteBlockedRef.current||!lastRun||result?.status!=='text'||reuseProblem)return;
+    const owner=lastRun.reuseOwner,button=event.currentTarget,inputField=workflowInput.current;
+    if(!owner||reuseOwnerRef.current!==owner||workflowResultReuseProblem(result.output,configuredParallel))return;
+    const review=Object.freeze({record:lastRun,diagram:serialized,input:textInput,output:result.output,
+      inputPreview:parallelConsentPreview(textInput),outputPreview:parallelConsentPreview(result.output),owner});
+    let exactInput=false;
+    try{exactInput=!!inputField?.isConnected&&inputField.value===review.input&&button.isConnected;}catch{/* Refuse unreadable controls. */}
+    // Recheck after every DOM read before claiming the receipt. The owner
+    // can retire synchronously during a reentrant getter or store listener.
+    const stillOwned=owner.current();
+    if(!exactInput||!stillOwned||reuseReviewRef.current!==null||reuseOwnerRef.current!==owner||
+      activeRun.current||modalOpen||pasteBlockedRef.current||reuseButton.current!==button||workflowInput.current!==inputField)return;
+    reuseReviewRef.current=review;reuseFocus.current=null;setReuseReview(review);
+  };
+
+  const closeReuseReview=(review:ResultReuseReview)=>{
+    if(reuseReviewRef.current!==review)return;
+    reuseReviewRef.current=null;reuseFocus.current=review.owner.current()?'trigger':null;
+    setReuseReview(null);
+  };
+
+  const replaceRunInput=(event:React.MouseEvent<HTMLButtonElement>,review:ResultReuseReview)=>{
+    const button=event.currentTarget;
+    if(!event.nativeEvent.isTrusted||button!==reuseConfirmButton.current||!button.isConnected)return;
+    const inputField=workflowInput.current,oldPreview=reuseCurrentPreview.current,newPreview=reuseNextPreview.current;
+    const exactReceipt=()=>reuseReviewRef.current===review&&!activeRun.current&&!transferOpen&&!connectOpen&&!presetOpen&&
+      !pasteBlockedRef.current&&reuseOwnerRef.current===review.owner&&lastRun===review.record&&
+      serialized===review.diagram&&textInput===review.input&&result===review.record.outcome&&
+      result?.status==='text'&&result.output===review.output;
+    let exactFields=false;
+    if(exactReceipt()&&!workflowResultReuseProblem(review.output,configuredParallel)){
+      try{exactFields=!!inputField?.isConnected&&inputField.value===review.input&&
+        !!oldPreview?.isConnected&&oldPreview.value===review.inputPreview&&
+        !!newPreview?.isConnected&&newPreview.value===review.outputPreview&&button.isConnected;}catch{/* Refuse unreadable controls. */}
+    }
+    const stillOwned=review.owner.current();
+    // Check the exact live references again only after the potentially
+    // reentrant DOM and owner reads. A retired review is never revived.
+    if(!exactFields||!stillOwned||!exactReceipt()||button!==reuseConfirmButton.current||
+      inputField!==workflowInput.current||oldPreview!==reuseCurrentPreview.current||newPreview!==reuseNextPreview.current){
+      if(reuseReviewRef.current===review){
+        closeReuseReview(review);
+        setError('The reviewed result or current workflow changed. Nothing was replaced.');
+      }
+      return;
+    }
+    // Consume this exact receipt before replacing only the ephemeral text.
+    // No task, tool, provider, clipboard, storage write or approval is invoked.
+    reuseReviewRef.current=null;reuseFocus.current='input';reuseOwnerRef.current=null;
+    setReuseReview(null);setTextInput(review.output);setLastRun(null);
+    // Cleanup follows the exact local commit; it cannot revive the receipt.
+    review.owner.dispose();
   };
 
   const applyParallelPair=(id:string,pair:ParallelPair|undefined)=>{
-    if(activeRun.current||modalOpen)return;
+    if(activeRun.current||modalBusy())return;
     setError('');
     dispatch({type:'parallel-pair',nodeId:id,pair});
   };
@@ -532,7 +619,7 @@ const Editor = () => {
   };
 
   const replaceOpenDiagram = (graph: WorkflowGraph, source: 'transfer' | 'preset') => {
-    if (activeRun.current || connectOpen || (source === 'transfer' ? !transferOpen || presetOpen : !presetOpen || transferOpen)) return;
+    if (activeRun.current || reuseReviewRef.current!==null || connectOpen || (source === 'transfer' ? !transferOpen || presetOpen : !presetOpen || transferOpen)) return;
     dispatch({ type: 'replace', graph });
     setRemovalGeneration(value => value + 1);
     setTextInput('');
@@ -546,7 +633,7 @@ const Editor = () => {
   };
 
   const insertPreset = (graph: WorkflowGraph, expectedDiagram: string): string | null => {
-    if (activeRun.current || !presetOpen || transferOpen || connectOpen || serializeDraft(present) !== expectedDiagram) {
+    if (activeRun.current || reuseReviewRef.current!==null || !presetOpen || transferOpen || connectOpen || serializeDraft(present) !== expectedDiagram) {
       return 'The open diagram changed or is busy. Choose the insertion step again.';
     }
     replaceOpenDiagram(graph,'preset');
@@ -554,7 +641,7 @@ const Editor = () => {
   };
 
   const close = () => {
-    if (activeRun.current || modalOpen) return;
+    if (activeRun.current || modalBusy()) return;
     const hasRunInput = textInput.length > 0;
     const message = dirty
       ? hasRunInput
@@ -587,7 +674,7 @@ const Editor = () => {
              <button className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary transition-colors disabled:opacity-50" title="Redo" aria-label="Redo" disabled={running || modalOpen || !future.length} onClick={() => editWhileIdle({ type: 'redo' })}><Redo2 size={16}/></button>
              <div className="w-px h-6 bg-border-subtle mx-1" />
              <button ref={transferButton} className="p-2 hover:bg-bg-tertiary rounded text-text-tertiary text-xs font-semibold disabled:opacity-50"
-               disabled={running || modalOpen} onClick={() => { if (!activeRun.current && !modalOpen) setTransferOpen(true); }}>Transfer diagram</button>
+               disabled={running || modalOpen} onClick={() => { if (!activeRun.current && !modalBusy()) setTransferOpen(true); }}>Transfer diagram</button>
              <button className="flex items-center gap-2 bg-text-primary hover:bg-text-secondary text-bg-primary font-bold py-1.5 px-3 rounded-lg text-xs transition-colors shadow-sm disabled:opacity-50" disabled={running || modalOpen || incompatibleDraft} title={incompatibleDraft ? 'Reload a compatible saved version before saving' : undefined} onClick={save}>
                 <Save size={14}/> Save
              </button>
@@ -631,7 +718,7 @@ const Editor = () => {
                onNodesChange={changes => editWhileIdle({ type: 'nodes', changes })}
                onEdgesChange={changes => editWhileIdle({ type: 'edges', changes })}
                onConnect={connection => {
-                 if (activeRun.current || modalOpen) return;
+                 if (activeRun.current || modalBusy()) return;
                  const checked = prepareManualConnection(present, connection.source, connection.target, connection.targetHandle, connection.sourceHandle);
                  if (!checked.connection) { setEditorError({ message: checked.message, pointerDiagram: serialized }); return; }
                  setError('');
@@ -667,10 +754,10 @@ const Editor = () => {
                      <Settings2 size={14}/> Manual workflow
                    </div>
                    <button ref={connectButton} type="button" disabled={running || modalOpen || present.nodes.length < 2 || present.edges.length >= MAX_DRAFT_EDGES}
-                     onClick={() => { if (!activeRun.current && !modalOpen) setConnectOpen(true); }}
+                     onClick={() => { if (!activeRun.current && !modalBusy()) setConnectOpen(true); }}
                      className="mb-1 rounded border border-border-subtle bg-bg-primary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50">Connect steps</button>
                    <button ref={presetButton} type="button" disabled={running || modalOpen}
-                     onClick={() => { if (!activeRun.current && !modalOpen) setPresetOpen(true); }}
+                     onClick={() => { if (!activeRun.current && !modalBusy()) setPresetOpen(true); }}
                      className="mb-1 rounded border border-border-subtle bg-bg-primary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-tertiary disabled:opacity-50">Workflow presets</button>
                    <RemovalControl key={removalGeneration} graph={present} diagram={serialized} disabled={running || modalOpen} onRemove={removeManualItem} />
                    <WorkflowRunPreflight problem={graphProblem} running={running} modalOpen={modalOpen}
@@ -760,7 +847,7 @@ const Editor = () => {
                      maxLength={MAX_WORKFLOW_INPUT}
                      aria-describedby={pasteBlocked ? 'workflow-paste-notice' : undefined}
                      onPaste={event => {
-                       if (activeRun.current || modalOpen) { event.preventDefault(); return; }
+                       if (activeRun.current || modalBusy()) { event.preventDefault(); return; }
                        const input = event.currentTarget;
                        const text = event.clipboardData.getData('text/plain');
                        if (workflowPasteExceedsLimit(input.value.length, input.selectionStart, input.selectionEnd, text, MAX_WORKFLOW_INPUT)) {
@@ -769,7 +856,7 @@ const Editor = () => {
                        }
                      }}
                      onChange={event => {
-                       if (!activeRun.current && !modalOpen) {
+                       if (!activeRun.current && !modalBusy()) {
                          const next = event.target.value;
                          if (next !== textInput && next.length <= MAX_WORKFLOW_INPUT) setPasteGuard(false);
                          setTextInput(next);
@@ -783,7 +870,7 @@ const Editor = () => {
                      <button type="button" disabled={running || modalOpen}
                        className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
                        onClick={() => {
-                         if (activeRun.current || modalOpen) return;
+                         if (activeRun.current || modalBusy()) return;
                          setPasteGuard(false);
                          workflowInput.current?.focus({ preventScroll: true });
                        }}>Keep existing text</button>
@@ -801,7 +888,13 @@ const Editor = () => {
                        Condition chose {result.condition.selected === 'match' ? 'Match' : 'Otherwise'}; skipped {result.condition.skippedSteps} {subflowNodes.length ? 'expanded' : 'graph'} step{result.condition.skippedSteps === 1 ? '' : 's'}.
                      </p>
                    )}
-                   {result?.status === 'text' && <WorkflowFinalTextResult label="Final text" content={result.output} />}
+                   {result?.status === 'text' && <>
+                     <WorkflowFinalTextResult label="Final text" content={result.output} />
+                     <button ref={reuseButton} type="button" disabled={running||modalOpen||reuseProblem!==null}
+                       className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
+                       onClick={reviewFinalText}>Use final text as next run input</button>
+                     {reuseProblem&&<p className="text-[10px] text-text-tertiary">{reuseProblem}</p>}
+                   </>}
                    {result?.status === 'branches' && (
                      <div role="region" aria-label="Final branch results" className="nowheel max-h-44 overflow-y-auto space-y-2">
                        {result.outputs.map(output => (
@@ -822,6 +915,36 @@ const Editor = () => {
              </ReactFlow>
           </div>
        </div>
+       {reuseReview&&<Dialog open onOpenChange={open=>{if(!open)closeReuseReview(reuseReview);}}>
+         <DialogContent className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded-2xl border-border-subtle bg-bg-secondary p-6 text-text-primary"
+           onCloseAutoFocus={event=>{
+             event.preventDefault();
+             const focus=reuseFocus.current;reuseFocus.current=null;
+             const state=useAgentStore.getState();
+             if(document.hidden||state.view!=='workflows'||state.currentSessionId!==reuseReview.owner.sessionId)return;
+             const control=focus==='input'?workflowInput.current:focus==='trigger'?reuseButton.current:null;
+             if(control?.isConnected&&!control.disabled)control.focus({preventScroll:true});
+           }}>
+           <DialogTitle className="text-lg font-bold">Review next run input</DialogTitle>
+           <DialogDescription className="text-text-secondary">Replace only this editor's temporary run input with the exact completed local text. It will not be saved or run automatically. A subsequent Run needs fresh approval.</DialogDescription>
+           <p className="text-xs text-text-tertiary">{reuseReview.owner.sessionId===null?'This review belongs to the open editor with no selected session.':'This review belongs to the exact selected session that ran the workflow.'}</p>
+           <p className="text-xs text-text-tertiary">Exact reversible JSON string notation is for review only; the quotes and escapes are not inserted.</p>
+           <label className="text-xs font-semibold">Exact current run input
+             <textarea ref={reuseCurrentPreview} readOnly aria-label="Exact current run input" value={reuseReview.inputPreview} spellCheck={false}
+               className="mt-1 block max-h-32 w-full rounded border border-border-subtle bg-bg-primary p-2 font-mono text-xs" />
+           </label>
+           <label className="text-xs font-semibold">Exact next run input
+             <textarea ref={reuseNextPreview} readOnly aria-label="Exact next run input" value={reuseReview.outputPreview} spellCheck={false}
+               className="mt-1 block max-h-32 w-full rounded border border-border-subtle bg-bg-primary p-2 font-mono text-xs" />
+           </label>
+           <div className="flex justify-end gap-2">
+             <button type="button" className="rounded border border-border-subtle px-3 py-2 text-xs font-semibold"
+               onClick={()=>closeReuseReview(reuseReview)}>Cancel</button>
+             <button ref={reuseConfirmButton} type="button" className="rounded bg-accent-teal px-3 py-2 text-xs font-semibold text-white"
+               onClick={event=>replaceRunInput(event,reuseReview)}>Replace run input</button>
+           </div>
+         </DialogContent>
+       </Dialog>}
        {connectOpen && <ConnectionDialog graph={present} onConnect={addManualConnection} onClose={() => setConnectOpen(false)}
          returnFocus={() => connectButton.current?.focus()} />}
        {transferOpen && <WorkflowTransferDialog graph={present} onImport={graph=>replaceOpenDiagram(graph,'transfer')} onClose={() => setTransferOpen(false)}
