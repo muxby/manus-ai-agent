@@ -223,3 +223,287 @@ test('measured transcript rows never overlap and updates respect the reader scro
   expect(saved).toEqual({a:aLong,b:bLong,counts:[5,3]});
   expect(attempted).toEqual([]);
 });
+
+
+// Explicit synthetic browser speech contract. The fixture replaces only
+// the browser speech API; it never plays audio or uses an OS/cloud voice.
+const readAloudSessionA = 'read-aloud-fixture-a', readAloudSessionB = 'read-aloud-fixture-b';
+const readAloudExactText = '  **READ_ALOUD_A** exact answer\n https://fixture.invalid/not-opened  ';
+async function openReadAloudFixture(page: import('@playwright/test').Page, options: { empty?: boolean; many?: boolean } = {}) {
+  const app = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
+  const origin = new URL(app).origin;
+  const blocked: string[] = [];
+  let staticRequests = 0;
+  await page.context().route('**/*', route => {
+    const request = route.request(), target = new URL(request.url()), method = request.method();
+    let decoded: string | undefined;
+    try { decoded = decodeURIComponent(target.pathname); } catch { /* not static */ }
+    if (target.origin === origin && ['GET', 'HEAD'].includes(method) && decoded !== undefined
+      && !/[\\%\u0000-\u001f\u007f]/.test(decoded) && !/(?:^|\/)\.{1,2}(?:\/|$)/.test(decoded)
+      && !/^\/+api(?:\/|$)/i.test(decoded)) {
+      staticRequests++;
+      return route.continue();
+    }
+    blocked.push(method + ' ' + target.origin + target.pathname);
+    return route.abort();
+  });
+  await page.addInitScript(({ A, B, exact, empty, many }) => {
+    localStorage.clear();
+    const timestamp = Date.now();
+    localStorage.setItem('ai-agent-settings', JSON.stringify({ version: 0, state: {
+      onboarding_complete: true, shownTips: [], fallbackProviderIds: [],
+    }}));
+    localStorage.setItem('manus-agent-store', JSON.stringify({ version: 0, state: {
+      sessions: [{ id: A, title: 'Read aloud A', status: 'completed', timestamp },
+        { id: B, title: 'Read aloud B', status: 'completed', timestamp: timestamp + 1 }],
+      currentSessionId: A,
+    }}));
+    const record = (id: string, content: string, offset: number, extra: Record<string, unknown> = {}) => ({
+      id, role: 'assistant', source: 'agent', taskId: 'recorded-task-' + id, content, timestamp: timestamp + offset, ...extra,
+    });
+    const rows = [
+      record('answer', exact, 1),
+      record('system', 'READ_ALOUD_SYSTEM', 2, { role: 'system' }),
+      record('diagnostic', 'READ_ALOUD_DIAGNOSTIC', 3, { source: 'diagnostic' }),
+      record('private-file', 'READ_ALOUD_PRIVATE_FILE', 4, { privateFileTask: true }),
+      record('private-note', 'READ_ALOUD_PRIVATE_NOTE', 5, { privateNoteTask: true }),
+      record('legacy', 'READ_ALOUD_LEGACY', 6, { taskId: undefined }),
+      record('long', 'READ_ALOUD_LONG ' + 'X'.repeat(1201), 7),
+      record('ssml', 'READ_ALOUD_SSML <speak><audio src="https://fixture.invalid/never-speech"/></speak>', 8),
+      record('entity', 'READ_ALOUD_ENTITY &lt;speak&gt;external', 9),
+    ];
+    if (many) for (let i = 0; i < 60; i++) rows.push(record('filler-' + i, 'READ_ALOUD_FILLER_' + i, i + 10));
+    localStorage.setItem('manus-transcript-store', JSON.stringify({ version: 0, state: {
+      messagesBySession: { [A]: rows, [B]: [record('answer', 'READ_ALOUD_B different answer', 1)] },
+      eventsBySession: {}, summariesBySession: {},
+    }}));
+    const local = { voiceURI: 'local:fixture', name: 'Local fixture', lang: 'en-US', localService: true, default: false };
+    const remote = { voiceURI: 'remote:fixture', name: 'Remote fixture', lang: 'en-US', localService: false, default: true };
+    let voices = empty ? [] : [local, remote,
+      { ...local, voiceURI: 'dup:fixture', name: 'Duplicate local' },
+      { ...remote, voiceURI: 'dup:fixture', name: 'Duplicate remote' },
+      { ...local, voiceURI: 'same-label-a', name: 'Ambiguous label' },
+      { ...local, voiceURI: 'same-label-b', name: 'Ambiguous label' }];
+    let discovers = 0, creates = 0, cancels = 0, speaking = false, pending = false, foreignBusy = false, hidden = false;
+    type FakeUtterance = { text: string; lang: string; voice: typeof local | null;
+      onstart: (() => void) | null; onend: (() => void) | null; onerror: (() => void) | null };
+    const spoken: Array<{ text: string; uri: string | undefined; local: boolean | undefined; lang: string }> = [];
+    const callbacks: Array<{ start: () => void; end: () => void; error: () => void }> = [];
+    class FixtureUtterance {
+      text: string;
+      voice: typeof local | null = null;
+      lang = '';
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onpause: (() => void) | null = null;
+      onresume: (() => void) | null = null;
+      constructor(text: string) { this.text = text; creates++; }
+    }
+    class FixtureEngine extends EventTarget {
+      get speaking() { return speaking || foreignBusy; }
+      get pending() { return pending; }
+      get paused() { return false; }
+      getVoices() { discovers++; return voices; }
+      speak(u: FakeUtterance) {
+        pending = true;
+        spoken.push({ text: u.text, uri: u.voice?.voiceURI, local: u.voice?.localService, lang: u.lang });
+        // Preserve the exact initially installed callbacks to exercise a
+        // delayed browser reply even after the app detaches these handlers.
+        const start = u.onstart, end = u.onend, error = u.onerror;
+        callbacks.push({ start: () => start?.call(u), end: () => end?.call(u), error: () => error?.call(u) });
+      }
+      cancel() { cancels++; speaking = false; pending = false; }
+    }
+    const engine = new FixtureEngine();
+    Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: engine });
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', { configurable: true, value: FixtureUtterance });
+    // The hidden transition below is deliberately synthetic; it exercises
+    // the real app listener without requiring a physical desktop.
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => hidden ? 'hidden' : 'visible' });
+    (window as any).__readAloudFixture = {
+      snapshot: () => ({ discovers, creates, cancels, spoken: [...spoken] }),
+      start(index: number) { pending = false; speaking = true; callbacks[index].start(); },
+      stale(index: number) { callbacks[index].start(); callbacks[index].end(); callbacks[index].error(); },
+      voices(mode: 'remote' | 'local' | 'none', notify: boolean) {
+        voices = mode === 'local' ? [local, remote] : mode === 'remote' ? [remote] : [];
+        if (notify) engine.dispatchEvent(new Event('voiceschanged'));
+      },
+      busy(value: boolean) { foreignBusy = value; },
+      hide(value: boolean) { hidden = value; document.dispatchEvent(new Event('visibilitychange')); },
+    };
+  }, { A: readAloudSessionA, B: readAloudSessionB, exact: readAloudExactText, empty: options.empty, many: options.many });
+  await page.setViewportSize({ width: 1440, height: options.many ? 1080 : 1400 });
+  await page.goto(app);
+  const row = (marker: string) => page.locator('div[data-index]').filter({ hasText: marker });
+  const answer = row('READ_ALOUD_A'), group = page.getByRole('group', { name: 'Read aloud this answer', exact: true });
+  const open = async () => {
+    await answer.getByRole('button', { name: 'Read aloud response', exact: true }).click();
+    await expect(group).toBeVisible();
+  };
+  const select = group.getByRole('combobox', { name: 'Local voice for this response', exact: true });
+  const play = group.getByRole('button', { name: 'Play this answer', exact: true });
+  const choose = async () => {
+    await select.focus();
+    await select.press('Home');
+    await select.press('End');
+    await expect(select).toHaveValue('local:fixture');
+    await expect(play).toBeEnabled();
+  };
+  const snapshot = () => page.evaluate(() => (window as any).__readAloudFixture.snapshot() as {
+    discovers: number; creates: number; cancels: number; spoken: Array<{ text: string; uri: string; local: boolean; lang: string }>;
+  });
+  const start = (i: number) => page.evaluate(index => (window as any).__readAloudFixture.start(index), i);
+  const stale = (i: number) => page.evaluate(index => (window as any).__readAloudFixture.stale(index), i);
+  return { row, answer, group, open, select, play, choose, snapshot, start, stale, blocked, staticCount: () => staticRequests };
+}
+
+test.describe('current-assistant browser-reported local read aloud (synthetic API)', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  test('exact answer and explicitly chosen unique local voice require a trusted Play click; no history or network change', async ({ page }) => {
+    const f = await openReadAloudFixture(page);
+    await expect(f.answer).toBeVisible();
+    for (const marker of ['READ_ALOUD_SYSTEM', 'READ_ALOUD_DIAGNOSTIC', 'READ_ALOUD_PRIVATE_FILE', 'READ_ALOUD_PRIVATE_NOTE', 'READ_ALOUD_LEGACY']) {
+      await expect(f.row(marker)).toBeAttached();
+      await expect(f.row(marker).getByRole('button', { name: 'Read aloud response', exact: true })).toHaveCount(0);
+    }
+    for (const marker of ['READ_ALOUD_LONG', 'READ_ALOUD_SSML', 'READ_ALOUD_ENTITY'])
+      await expect(f.row(marker).getByRole('button', { name: 'Read aloud response', exact: true })).toBeDisabled();
+    const before = await page.evaluate(() => localStorage.getItem('manus-transcript-store'));
+    expect(await f.snapshot()).toEqual({ discovers: 0, creates: 0, cancels: 0, spoken: [] });
+    await f.answer.getByRole('button', { name: 'Read aloud response', exact: true }).evaluate((el: HTMLButtonElement) => el.click());
+    await expect(f.group).toHaveCount(0);
+    expect((await f.snapshot()).discovers).toBe(0);
+    await f.open();
+    await expect(f.group).toContainText('does not verify whether the operating system speech service stays offline');
+    expect(await f.group.getByLabel('Exact read aloud answer', { exact: true }).textContent()).toBe(readAloudExactText);
+    await expect(f.select.getByRole('option')).toHaveText(['Choose a local voice', 'Local fixture (en-US)']);
+    await expect(f.play).toBeDisabled();
+    // selectOption dispatches a synthetic change; it is not an explicit
+    // trusted voice selection. The keyboard path below is the real one.
+    await f.select.selectOption('local:fixture');
+    await expect(f.play).toBeDisabled();
+    expect((await f.snapshot()).creates).toBe(0);
+    await f.choose();
+    expect((await f.snapshot()).spoken).toEqual([]);
+    await f.play.evaluate((el: HTMLButtonElement) => el.click());
+    expect((await f.snapshot()).creates).toBe(0);
+    await f.play.click();
+    expect(await f.snapshot()).toMatchObject({ creates: 1, spoken: [
+      { text: readAloudExactText, uri: 'local:fixture', local: true, lang: 'en-US' },
+    ] });
+    await f.start(0);
+    await expect(f.group.getByRole('status')).toContainText('Browser reported that the selected local voice started');
+    await f.group.getByRole('button', { name: 'Stop read aloud', exact: true }).click();
+    expect((await f.snapshot()).cancels).toBe(1);
+    await f.stale(0);
+    await expect(f.group.getByRole('status')).toContainText('Stop requested');
+    await f.group.getByRole('button', { name: 'Close read aloud', exact: true }).click();
+    await expect(f.group).toHaveCount(0);
+    expect((await f.snapshot()).spoken).toHaveLength(1);
+    expect(await page.evaluate(() => localStorage.getItem('manus-transcript-store'))).toBe(before);
+    expect(f.staticCount()).toBeGreaterThan(0);
+    expect(f.blocked).toEqual([]);
+  });
+
+  test('stale local voice and foreign speech refuse Play; owner ABA and equal-record replacement stop only owned speech', async ({ page }) => {
+    test.setTimeout(90_000);
+    const f = await openReadAloudFixture(page);
+    await f.open(); await f.choose();
+    await page.evaluate(() => (window as any).__readAloudFixture.voices('remote', false));
+    await f.play.click();
+    await expect(f.play).toBeDisabled();
+    await expect(f.group.getByRole('status')).toContainText('unavailable');
+    expect((await f.snapshot()).spoken).toEqual([]);
+    await page.evaluate(() => (window as any).__readAloudFixture.voices('local', true));
+    await expect(f.play).toBeDisabled();
+    await f.choose();
+    await page.evaluate(() => (window as any).__readAloudFixture.busy(true));
+    await f.play.click();
+    await expect(f.group.getByRole('status')).toContainText('busy');
+    expect((await f.snapshot()).cancels).toBe(0);
+    expect((await f.snapshot()).spoken).toEqual([]);
+    await page.evaluate(() => (window as any).__readAloudFixture.busy(false));
+    await f.play.click(); await f.start(0);
+    await page.evaluate(async ({ A, B }) => {
+      const path = '/src/store/useAgentStore.ts';
+      const { useAgentStore } = await import(path);
+      const live = useAgentStore.getState();
+      live.setCurrentSession(B); live.setCurrentSession(A);
+    }, { A: readAloudSessionA, B: readAloudSessionB });
+    await expect(f.group).toHaveCount(0);
+    expect((await f.snapshot()).cancels).toBe(1);
+    await f.stale(0);
+    await f.open(); await f.choose(); await f.play.click(); await f.start(1);
+    await page.evaluate(async () => {
+      const path = '/src/store/useAgentStore.ts';
+      const { useAgentStore } = await import(path);
+      const live = useAgentStore.getState();
+      live.setView('settings'); live.setView('workspace');
+    });
+    await expect(f.group).toHaveCount(0);
+    expect((await f.snapshot()).cancels).toBe(2);
+    await f.stale(1);
+    await f.open(); await f.choose(); await f.play.click(); await f.start(2);
+    await page.evaluate(async A => {
+      const path = '/src/store/useTranscriptStore.ts';
+      const { useTranscriptStore } = await import(path);
+      const live = useTranscriptStore.getState();
+      const record = live.messagesBySession[A].find((entry: { id: string }) => entry.id === 'answer');
+      if (!record) throw new Error('Fixture answer missing');
+      live.addMessage(A, { ...record }); // same id/text, different authoritative record identity
+    }, readAloudSessionA);
+    await expect(f.group).toHaveCount(0);
+    expect((await f.snapshot()).cancels).toBe(3);
+    await f.stale(2);
+    expect((await f.snapshot()).spoken.map(entry => entry.text)).toEqual([readAloudExactText, readAloudExactText, readAloudExactText]);
+    expect(f.staticCount()).toBeGreaterThan(0);
+    expect(f.blocked).toEqual([]);
+  });
+
+  test('no local voices is honest; hidden, voice change and virtual row retirement prevent continued or resumed speech', async ({ page }) => {
+    test.setTimeout(90_000);
+    const f = await openReadAloudFixture(page, { empty: true, many: true });
+    const feed = f.row('READ_ALOUD_FILLER_59').locator('xpath=../..');
+    await expect(feed).toBeVisible();
+    // The last row is intentionally virtualized away when scrolled to the
+    // first; retain only this fixture's exact still-mounted feed element.
+    const feedElement = await feed.elementHandle();
+    if (!feedElement) throw new Error('Fixture feed missing');
+    await feedElement.evaluate(el => { el.scrollTop = 0; });
+    await expect(f.answer).toBeVisible();
+    await f.open();
+    await expect(f.group.getByRole('status')).toContainText('No browser-reported local speech voice');
+    await expect(f.play).toBeDisabled();
+    expect((await f.snapshot()).spoken).toEqual([]);
+    await page.evaluate(() => (window as any).__readAloudFixture.voices('local', true));
+    await f.choose(); await f.play.click(); await f.start(0);
+    await page.evaluate(() => (window as any).__readAloudFixture.hide(true));
+    await expect(f.group).toHaveCount(0);
+    expect((await f.snapshot()).cancels).toBe(1);
+    await f.stale(0);
+    await page.evaluate(() => (window as any).__readAloudFixture.hide(false));
+    await f.open(); await f.choose(); await f.play.click(); await f.start(1);
+    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await expect(f.group).toHaveCount(0);
+    expect((await f.snapshot()).cancels).toBe(2);
+    await f.stale(1);
+    await f.open(); await f.choose(); await f.play.click(); await f.start(2);
+    await page.evaluate(() => (window as any).__readAloudFixture.voices('remote', true));
+    await expect(f.play).toBeDisabled();
+    expect((await f.snapshot()).cancels).toBe(3);
+    await f.stale(2);
+    await page.evaluate(() => (window as any).__readAloudFixture.voices('local', true));
+    await f.choose(); await f.play.click(); await f.start(3);
+    await feedElement.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(f.answer).toHaveCount(0);
+    await expect(f.group).toHaveCount(0);
+    await expect.poll(async () => (await f.snapshot()).cancels).toBe(4);
+    await f.stale(3);
+    expect((await f.snapshot()).spoken).toHaveLength(4);
+    expect(f.staticCount()).toBeGreaterThan(0);
+    expect(f.blocked).toEqual([]);
+  });
+});

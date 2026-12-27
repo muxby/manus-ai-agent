@@ -1079,8 +1079,137 @@ test.describe('exact manual workflow final text fields', () => {
 });
 
 
+
+test.describe('completed local text result reuse',()=>{
+test.use({serviceWorkers:'block'});
+test('reviewed final local text becomes exact next input, with cancellation, stale owner and fresh Run consent',async({page})=>{
+  const origin=new URL(url).origin,blocked:string[]=[];
+  let staticRequests=0;
+  await page.context().route('**/*',route=>{
+    const request=route.request(),target=new URL(request.url());
+    let decoded:string|undefined;
+    try{decoded=decodeURIComponent(target.pathname);}catch{/* Refuse ambiguous paths. */}
+    if(target.origin===origin&&['GET','HEAD'].includes(request.method())&&decoded!==undefined&&
+      !/[\\%\u0000-\u001f\u007f]/.test(decoded)&&!/^\/+api(?:\/|$)/i.test(decoded)&&
+      !decoded.split('/').some(part=>part==='.'||part==='..')){staticRequests++;return route.continue();}
+    blocked.push(request.method()+' '+target.origin+target.pathname);return route.abort();
+  });
+  await page.addInitScript(()=>{
+    if(!localStorage.getItem('ai-agent-settings'))localStorage.setItem('ai-agent-settings',JSON.stringify({
+      version:0,state:{onboarding_complete:true,shownTips:[],fallbackProviderIds:[]},
+    }));
+    if(!localStorage.getItem('manus-agent-store'))localStorage.setItem('manus-agent-store',JSON.stringify({
+      version:0,state:{sessions:[{id:'reuse-a',title:'Reuse A',status:'idle',timestamp:1},{id:'reuse-b',title:'Reuse B',status:'idle',timestamp:2}],currentSessionId:'reuse-a'},
+    }));
+    if(!localStorage.getItem('manus-workflow-draft'))localStorage.setItem('manus-workflow-draft',JSON.stringify({
+      version:1,nodes:[
+        {id:'input',type:'UserMessage',position:{x:200,y:30},data:{label:'Input'}},
+        {id:'normalize',type:'NormalizeWhitespace',position:{x:200,y:150},data:{label:'Normalize'}},
+      ],edges:[{id:'edge',source:'input',target:'normalize'}],
+    }));
+  });
+  await page.goto(url);
+  await page.getByRole('button',{name:'Workflows',exact:true}).click();
+  const input=page.getByLabel('Input text',{exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const approval=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const result=page.getByLabel('Final text',{exact:true});
+  const reuse=page.getByRole('button',{name:'Use final text as next run input',exact:true});
+  const review=page.getByRole('dialog',{name:'Review next run input',exact:true});
+  const current=review.getByLabel('Exact current run input',{exact:true});
+  const next=review.getByLabel('Exact next run input',{exact:true});
+  const replace=review.getByRole('button',{name:'Replace run input',exact:true});
+  const original='  reuse-canary  α\n\t beta\u200b  ',expected='reuse-canary α beta\u200b';
+  const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'));
+  expect(saved).not.toBeNull();
+  const provePrivate=async()=>{
+    expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBe(saved);
+    expect(await page.evaluate(()=>JSON.stringify([Object.entries(localStorage),Object.entries(sessionStorage)]))).not.toContain('reuse-canary');
+    expect(blocked).toEqual([]);expect(staticRequests).toBeGreaterThan(0);
+  };
+  const doRun=async()=>{
+    await run.click();await expect(approval).toBeVisible();
+    await expect(approval.getByText('Workflow.normalizeWhitespace',{exact:true})).toBeVisible();
+    await approval.getByRole('button',{name:/^Allow once/}).click();
+    await expect(result).toHaveValue(expected);
+    await expect(approval).toHaveCount(0);
+    await expect(reuse).toBeEnabled();
+  };
+  const openReview=async()=>{
+    await reuse.click();await expect(review).toBeVisible();
+    await expect(current).toBeVisible();await expect(next).toBeVisible();
+    expect(JSON.parse(await current.inputValue())).toBe(original);
+    const encoded=await next.inputValue();
+    expect(JSON.parse(encoded)).toBe(expected);
+    expect(encoded).toContain('\\u200b');
+    await expect(input).toBeDisabled();
+    // The modal hides the background from role queries; check the exact real control in the DOM.
+    const backgroundRun=page.locator('button').filter({hasText:/^\s*Run Now\s*$/});
+    await expect(backgroundRun).toHaveCount(1);await expect(backgroundRun).toBeDisabled();
+    await expect(approval).toHaveCount(0);
+  };
+  await input.fill(original);await doRun();
+  await openReview();
+  await review.getByRole('button',{name:'Cancel',exact:true}).click();
+  await expect(review).toHaveCount(0);await expect(input).toHaveValue(original);
+  await expect(result).toHaveValue(expected);await expect(reuse).toBeEnabled();
+  await provePrivate();
+
+  // The exact visible review fields are part of the receipt. A changed
+  // read-only DOM value is not the text the user originally reviewed.
+  await openReview();
+  await next.evaluate(element=>{(element as HTMLTextAreaElement).value='"tampered preview"';});
+  await replace.click();
+  await expect(review).toHaveCount(0);await expect(input).toHaveValue(original);
+  await expect(result).toHaveValue(expected);await expect(reuse).toBeEnabled();
+  await expect(page.getByText('The reviewed result or current workflow changed. Nothing was replaced.',{exact:true})).toBeVisible();
+  await provePrivate();
+
+  // A refused paste is not erased by the result reuse control.
+  await input.evaluate(element=>{
+    const data=new DataTransfer();data.setData('text/plain','x'.repeat(8193));
+    const event=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data});
+    element.dispatchEvent(event);
+  });
+  await expect(page.locator('#workflow-paste-notice')).toBeVisible();
+  await expect(reuse).toBeDisabled();await expect(result).toHaveValue(expected);
+  await page.getByRole('button',{name:'Keep existing text',exact:true}).click();
+  await expect(reuse).toBeEnabled();
+
+  // A same-view, same-turn session A-B-A must retire the reviewed
+  // receipt even if React never renders the intermediate owner.
+  await openReview();
+  await page.evaluate(async()=>{
+    const modulePath='/src/store/useAgentStore.ts';
+    const {useAgentStore}=await import(modulePath);
+    if(useAgentStore.getState().currentSessionId!=='reuse-a')throw Error('Wrong synthetic owner');
+    useAgentStore.getState().setCurrentSession('reuse-b');
+    useAgentStore.getState().setCurrentSession('reuse-a');
+  });
+  await expect(review).toHaveCount(0);await expect(input).toHaveValue(original);
+  await expect(result).toHaveValue(expected);await expect(reuse).toBeDisabled();
+  await expect(approval).toHaveCount(0);await provePrivate();
+
+  // A fresh manual run has fresh consent and a new result owner.
+  await doRun();await openReview();
+  // A synthetic click cannot accept the exact review.
+  await replace.evaluate(element=>(element as HTMLButtonElement).click());
+  await expect(review).toBeVisible();await expect(input).toHaveValue(original);
+  await replace.click();
+  await expect(review).toHaveCount(0);await expect(result).toHaveCount(0);
+  await expect(input).toHaveValue(expected);await expect(run).toBeEnabled();
+  await expect(approval).toHaveCount(0);await provePrivate();
+  await run.click();await expect(approval).toBeVisible();
+  await expect(approval.getByText('Workflow.normalizeWhitespace',{exact:true})).toBeVisible();
+  await approval.getByRole('button',{name:/^Deny/}).click();
+  await expect(page.getByText('Permission denied. Nothing was run.',{exact:true})).toBeVisible();
+  await expect(result).toHaveCount(0);await expect(input).toHaveValue(expected);
+  await provePrivate();
+});
+});
+
 type ParallelTrace = {worker:string;kind:string;phase?:string;operation?:string}[];
-async function openRealParallelFixture(page:import('@playwright/test').Page){
+async function openRealParallelFixture(page:import('@playwright/test').Page,strictReuse=false){
   const origin=new URL(url).origin;
   const blocked:string[]=[],workerAssets:string[]=[],workers:import('@playwright/test').Worker[]=[];
   let staticRequests=0;
@@ -1096,7 +1225,8 @@ async function openRealParallelFixture(page:import('@playwright/test').Page){
     let decoded:string|undefined;
     try{decoded=decodeURIComponent(target.pathname);}catch{/* Ambiguous encoding is not static. */}
     if(target.origin===origin&&['GET','HEAD'].includes(method)&&decoded!==undefined
-      && !/[\\%\u0000-\u001f]/.test(decoded)&&!/^\/+api(?:\/|$)/i.test(decoded)){
+      && !/[\\%\u0000-\u001f]/.test(decoded)&&!/^\/+api(?:\/|$)/i.test(decoded)
+      && (!strictReuse||(!/\u007f/.test(decoded)&&!decoded.split('/').some(part=>part==='.'||part==='..')))){
       staticRequests++;
       if(target.pathname===workerEntry)workerAssets.push(target.pathname);
       return route.continue();
@@ -1249,6 +1379,52 @@ test('explicit version-3 pair uses two real dedicated workers only after both pr
   expect(await f.trace()).toEqual([]);
   expect(f.staticCount()).toBeGreaterThan(0);
   expect(f.blocked).toEqual([]);
+});
+
+
+test('completed real Parallel join can become exact next input; over-limit join cannot replace current pair input',async({page})=>{
+  test.setTimeout(45_000);
+  const f=await openRealParallelFixture(page,true);
+  await f.selectPair();
+  const result=page.getByLabel('Final text',{exact:true});
+  const reuse=page.getByRole('button',{name:'Use final text as next run input',exact:true});
+  const review=page.getByRole('dialog',{name:'Review next run input',exact:true});
+  const join=async(text:string,first:string,second:string)=>{
+    await f.input.fill(text);await f.run.click();
+    await f.approveBranch('First',text);await f.approveBranch('Second',text);
+    const preview=f.dialog.getByLabel('Exact parallel join inputs',{exact:true});
+    await expect(preview).toBeVisible();expect(JSON.parse(await preview.inputValue())).toEqual({first,second});
+    await f.dialog.getByRole('button',{name:/^Allow once/}).click();
+    await expect(result).toHaveValue(first+'\n'+second);
+  };
+  const text='  pair-reuse-canary\n beta\n  pair-reuse-canary',first='pair-reuse-canary beta pair-reuse-canary',second='  pair-reuse-canary\n beta';
+  const joined=first+'\n'+second;
+  await join(text,first,second);
+  await expect(reuse).toBeEnabled();
+  const trace=await f.trace();
+  expect(trace.filter(entry=>entry.kind==='create')).toHaveLength(2);
+  await reuse.click();await expect(review).toBeVisible();
+  expect(JSON.parse(await review.getByLabel('Exact current run input',{exact:true}).inputValue())).toBe(text);
+  expect(JSON.parse(await review.getByLabel('Exact next run input',{exact:true}).inputValue())).toBe(joined);
+  await review.getByRole('button',{name:'Replace run input',exact:true}).click();
+  await expect(f.input).toHaveValue(joined);
+  await expect(result).toHaveCount(0);await expect(review).toHaveCount(0);
+  await expect(f.dialog).toHaveCount(0);
+  expect(await f.trace()).toEqual(trace);
+
+  // Two actual valid 3,000-character branch results join to 6,001
+  // characters: legal final output, but not a legal 4,095-character
+  // input for this same configured Parallel pair.
+  const large='x'.repeat(3000);
+  await join(large,large,large);
+  await expect(result).toHaveValue(large+'\n'+large);
+  await expect(reuse).toBeDisabled();
+  await expect(page.getByText('The final text exceeds the current workflow input limit of 4,095 characters.',{exact:true})).toBeVisible();
+  await expect(f.input).toHaveValue(large);await expect(review).toHaveCount(0);
+  await expect(f.dialog).toHaveCount(0);
+  expect((await f.trace()).filter(entry=>entry.kind==='create')).toHaveLength(4);
+  expect(await page.evaluate(()=>JSON.stringify([Object.entries(localStorage),Object.entries(sessionStorage)]))).not.toContain('pair-reuse-canary');
+  expect(f.blocked).toEqual([]);expect(f.staticCount()).toBeGreaterThan(0);
 });
 
 test('parallel denies, active cancellation and Join denial never publish partial text',async({page})=>{

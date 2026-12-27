@@ -6,6 +6,7 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { hasVerifiedLocalNoteLookupSource } from '../../agent-core/noteDigitsReport';
 
 interface MessageItemProps {
+  readAloud?: React.ReactNode;
   message: {
     role: 'user' | 'assistant';
     content: string;
@@ -17,7 +18,7 @@ interface MessageItemProps {
   };
 }
 
-export const MessageItem: React.FC<MessageItemProps> = ({ message }) => {
+export const MessageItem: React.FC<MessageItemProps> = ({ message, readAloud }) => {
   const isUser = message.role === 'user';
 
   return (
@@ -118,6 +119,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({ message }) => {
         <div className={`flex flex-wrap items-center justify-between gap-2 text-[10px] mt-2 font-medium uppercase tracking-wider ${isUser ? 'text-white/60' : 'text-text-tertiary'}`}>
           <span>{new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
           {!isUser&&<CopyMessageText text={message.content}/>}
+          {!isUser&&readAloud}
         </div>
       </div>
     </div>

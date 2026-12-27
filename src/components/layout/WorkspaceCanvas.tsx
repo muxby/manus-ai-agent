@@ -72,6 +72,7 @@ import { conflictingPrivateSelection, eligibleMemoryNote, isCurrentMemoryNote, m
   revokeTaskMemoryNote, stageMemoryNote, taskMemoryNote, type MemoryNoteDraft } from '../../tools/memoryNotes';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { MessageFeed, TokenUsageDashboard, MessageSearch, PinnedMessages } from '../MessageFeed';
+import { ordinaryReadAloudAnswer, useWorkspaceReadAloud } from '../MessageFeed/readAloudOwner';
 import { RunTimeline } from '../agent/RunTimeline';
 import { TaskQueuePanel } from '../agent/TaskQueuePanel';
 import { AgentProfileSelector } from '../agent/AgentProfileSelector';
@@ -252,6 +253,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   onShowTemplates,
 }) => {
   const { sessions, currentSessionId, addSession, setCurrentSession, updateSession, updateStatus } = useAgentStore();
+  const readAloud = useWorkspaceReadAloud();
   const {
     messagesBySession,
     eventsBySession,
@@ -1125,6 +1127,7 @@ ${objective}` +
     privateNoteTask: undefined,
     htmlVerbatimReport: undefined,
     textVerbatimReport: undefined,
+    readAloudCandidate: undefined,
   }));
   const mappedMessages = Array.from(
     new Map(
@@ -1140,6 +1143,7 @@ ${objective}` +
         privateNoteTask: m.privateNoteTask,
         htmlVerbatimReport: showHtmlVerbatimPlainText(m.role,m.source,m.privateFileTask,m.htmlVerbatimReport,m.content)?true as const:undefined,
         textVerbatimReport: showHtmlVerbatimPlainText(m.role,m.source,m.privateFileTask,m.textVerbatimReport,m.content)?true as const:undefined,
+        readAloudCandidate: ordinaryReadAloudAnswer(m)?true as const:undefined,
       }))].map((message) => [message.id, message])
     ).values()
   ).sort((a, b) => a.timestamp - b.timestamp);
@@ -1301,6 +1305,8 @@ ${objective}` +
           <MessageFeed
             key={activeSessionId === null ? 'no-session' : 'session:' + activeSessionId}
             messages={mappedMessages}
+            ownerSessionId={activeSessionId}
+            readAloud={readAloud}
             isLoading={status === 'thinking' || status === 'acting'}
           />
         </>
