@@ -295,3 +295,292 @@ test('reviewed local MCP argument help appends only structural metadata to the e
   ]);
   expect(posts).toEqual([]);
 });
+
+
+/** Exact synthetic page-only transport. Both context and page guards are
+ * installed before navigation. No model/server is started or contacted. */
+async function openSuggestionFixture(page:import('@playwright/test').Page){
+  const app=new URL(process.env.MANUS_TEST_BASE_URL||'http://localhost:3000');
+  const mcp='http://127.0.0.1:11982/mcp',ollama='http://127.0.0.1:11983',model='qwen2.5:1.5b';
+  const modelRequests:Array<{method:string;body:string|null;headers:Record<string,string>}>=[],mcpRequests:string[]=[],blocked:string[]=[],staticReads:string[]=[];
+  const fixture={
+    permitGet:false,permitPost:false,permitManual:false,remote:false,schemaKind:'scalar' as 'scalar'|'enum'|'number',replyContent:'{"label":"SUGGESTION_RESULT_CANARY","count":3,"active":true}',
+    holdGet:false,holdPost:false,waiting:undefined as undefined|(()=>void),release:undefined as undefined|(()=>void),
+  };
+  page.on('close',()=>fixture.release?.());
+  function staticRequest(request:import('@playwright/test').Request){
+    const url=new URL(request.url());
+    let path:string;try{path=decodeURIComponent(url.pathname);}catch{return false;}
+    return url.origin===app.origin&&['GET','HEAD'].includes(request.method())&&!/^\/+api(?:\/|$)/i.test(path)&&!path.includes('%');
+  }
+  const reject=(route:import('@playwright/test').Route)=>{
+    blocked.push(route.request().method()+' '+new URL(route.request().url()).origin+new URL(route.request().url()).pathname);
+    return route.abort();
+  };
+  await page.context().route('**/*',route=>{if(!staticRequest(route.request()))return reject(route);staticReads.push(route.request().url());return route.continue();});
+  const cors={'Access-Control-Allow-Origin':app.origin,'Access-Control-Allow-Methods':'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers':'Content-Type, Accept, MCP-Session-Id, MCP-Protocol-Version','Access-Control-Expose-Headers':'MCP-Session-Id'};
+  let session=0;
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=request.url(),method=request.method();
+    if(staticRequest(request))return route.fallback();
+    if(url===mcp){
+      if(method==='OPTIONS')return route.fulfill({status:204,headers:cors});
+      if(method!=='POST')return reject(route);
+      const rpc=JSON.parse(request.postData()||'null');mcpRequests.push(rpc.method);
+      const reply=(result:unknown,extra:Record<string,string>={})=>route.fulfill({status:200,headers:{...cors,...extra},json:{jsonrpc:'2.0',id:rpc.id,result}});
+      if(rpc.method==='initialize')return reply({protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'PRIVATE_SERVER_CANARY',version:'PRIVATE_VERSION_CANARY'}},{'MCP-Session-Id':'suggestion-fixture-'+(++session)});
+      if(rpc.method==='notifications/initialized')return route.fulfill({status:202,headers:cors});
+      if(rpc.method==='tools/list')return reply({tools:[{name:'PRIVATE_TOOL_CANARY',description:'PRIVATE_DESCRIPTION_CANARY',
+        annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},inputSchema:{type:'object',
+          properties:{label:fixture.schemaKind==='number'?{type:'number'}:{type:'string',maxLength:60,description:'PRIVATE_FIELD_DESCRIPTION_CANARY',...(fixture.schemaKind==='enum'?{enum:['PRIVATE_ENUM_CANARY']}: {})},count:{type:'integer',minimum:0,maximum:10},active:{type:'boolean'}},
+          required:['label','count'],additionalProperties:false}}]});
+      if(rpc.method==='tools/call'&&fixture.permitManual){
+        expect(rpc.params).toEqual({name:'PRIVATE_TOOL_CANARY',arguments:JSON.parse(fixture.replyContent)});
+        return reply({content:[{type:'text',text:'MANUAL_RESULT_CANARY'}],isError:false});
+      }
+      return reject(route);
+    }
+    if(url===ollama+'/api/tags'||url===ollama+'/api/chat'){
+      const isGet=url.endsWith('/api/tags');
+      if(isGet?!fixture.permitGet:!fixture.permitPost)return reject(route);
+      if(method==='OPTIONS')return route.fulfill({status:204,headers:cors});
+      if(isGet?method!=='GET':method!=='POST')return reject(route);
+      if(isGet){fixture.permitGet=false;if(fixture.remote)fixture.permitPost=false;}else fixture.permitPost=false;
+      const headers=await request.allHeaders();
+      modelRequests.push({method,body:request.postData(),headers});
+      if(method==='GET'&&fixture.holdGet||method==='POST'&&fixture.holdPost){
+        const wait=new Promise<void>(resolve=>{fixture.release=resolve;});fixture.waiting?.();await wait;
+      }
+      try{
+        if(method==='GET')await route.fulfill({status:200,headers:cors,json:{models:[{name:model,model,...(fixture.remote?{remote_host:'https://outside.invalid'}:{})}]}});
+        else await route.fulfill({status:200,headers:cors,json:{model,done:true,done_reason:'stop',message:{role:'assistant',content:fixture.replyContent}}});
+      }catch{/* The exact request may have been aborted while parked. */}
+      return;
+    }
+    return reject(route);
+  });
+  await page.addInitScript(({mcp,ollama,model})=>{
+    if(sessionStorage.getItem('mcp-suggestion-initialized'))return;
+    sessionStorage.setItem('mcp-suggestion-initialized','yes');
+    localStorage.clear();
+    const state=(key:string,value:unknown)=>localStorage.setItem(key,JSON.stringify({state:value,version:0}));
+    state('ai-agent-settings',{onboarding_complete:true,shownTips:[],modelConfig:{provider:'ollama',model,maxTokens:2048,temperature:0},
+      providerAccessPoints:{ollama},fallbackProviderIds:['google','openai']});
+    state('manus-agent-store',{currentSessionId:'suggestion_a',sessions:[
+      {id:'suggestion_a',title:'PRIVATE_SESSION_TITLE_CANARY',timestamp:Date.now(),status:'idle'},
+      {id:'suggestion_b',title:'Other session',timestamp:Date.now()-1,status:'idle'},
+    ]});
+    localStorage.setItem('manus-composer-draft-v2:session:suggestion_a','PRIVATE_DRAFT_CANARY');
+    state('manus-transcript-store',{messagesBySession:{suggestion_a:[{id:'synthetic-message',role:'user',content:'PRIVATE_HISTORY_CANARY',sessionId:'suggestion_a',timestamp:Date.now()}]},eventsBySession:{}});
+    localStorage.setItem('manus-local-mcp-v1',JSON.stringify([{name:'PRIVATE_SAVED_LABEL_CANARY',endpoint:mcp}]));
+  },{mcp,ollama,model});
+  const open=async()=>{
+    await page.getByRole('button',{name:'Application settings'}).click();
+    await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+    await page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY',exact:true}).click();
+    await page.getByRole('button',{name:'Prepare manual call',exact:true}).click();
+  };
+  await page.goto(app.href);await open();expect(staticReads.length).toBeGreaterThan(0);
+  const panel=page.getByRole('group',{name:'Manual local MCP tool'}),suggest=panel.getByRole('group',{name:'Local AI argument suggestion'});
+  const input=suggest.getByLabel('Suggestion objective'),review=suggest.getByRole('button',{name:'Review local model request',exact:true});
+  const send=suggest.getByRole('button',{name:'Send reviewed request to Ollama once',exact:true});
+  const body=suggest.getByLabel('Exact local model request body');
+  const use=suggest.getByRole('button',{name:'Use validated suggestion',exact:true});
+  const result=suggest.getByLabel('Validated suggested arguments');
+  const args=panel.getByLabel('Tool arguments (JSON)');
+  const reviewObjective=async(text='Suggest a synthetic label with count 3')=>{await input.fill(text);await review.click();await expect(body).toBeVisible();};
+  const confirm=async()=>{fixture.permitGet=true;fixture.permitPost=true;await send.click();};
+  const snapshot=()=>page.evaluate(()=>({
+    transcript:localStorage.getItem('manus-transcript-store'),
+    queue:localStorage.getItem('manus-task-queue-store'),
+    draft:localStorage.getItem('manus-composer-draft-v2:session:suggestion_a'),
+    approvals:localStorage.getItem('manus-approval-store'),
+  }));
+  return {fixture,app,mcp,ollama,model,modelRequests,mcpRequests,blocked,open,panel,suggest,input,review,send,body,use,result,args,reviewObjective,confirm,snapshot};
+}
+
+test.describe('reviewed local MCP suggestion',()=>{
+test.use({serviceWorkers:'block'});
+test('local MCP suggestion requires exact model review, then copies arguments without trusting or running MCP',async({page})=>{
+  const f=await openSuggestionFixture(page);
+  const before=await f.snapshot();
+  await f.reviewObjective('OBJECTIVE_ONLY_CANARY: a synthetic label and count 3');
+  const exact=await f.body.textContent();expect(exact).not.toBeNull();
+  expect(exact).not.toMatch(/PRIVATE_|127\.0\.0\.1|MANUAL_RESULT_CANARY/);
+  const payload=JSON.parse(exact!);
+  expect(payload).toMatchObject({model:f.model,stream:false,options:{temperature:0,num_predict:512}});
+  expect(JSON.parse(payload.messages[1].content).objective).toBe('OBJECTIVE_ONLY_CANARY: a synthetic label and count 3');
+  expect(payload.format).toEqual({type:'object',additionalProperties:false,required:['count','label'],
+    properties:{active:{type:'boolean'},count:{type:'integer',minimum:0,maximum:10},label:{type:'string',minLength:0,maxLength:60}}});
+  expect(f.modelRequests).toEqual([]);
+  // A script-generated click is not the user's confirmation.
+  await f.send.evaluate(button=>(button as HTMLButtonElement).click());
+  await expect(f.body).toBeVisible();expect(f.modelRequests).toEqual([]);
+  await f.suggest.getByRole('button',{name:'Do not send suggestion request'}).click();
+  await expect(f.body).toHaveCount(0);expect(f.modelRequests).toEqual([]);
+  await f.review.click();await expect(f.body).toHaveText(exact!);
+  await f.confirm();
+  await expect(f.result).toBeVisible();
+  expect(f.modelRequests.map(r=>[r.method,r.body])).toEqual([['GET',null],['POST',exact]]);
+  expect(f.modelRequests.every(r=>!r.headers.cookie&&!r.headers.authorization&&!r.headers.referer)).toBe(true);
+  expect(f.mcpRequests).toEqual(['initialize','notifications/initialized','tools/list']);
+  await expect(f.args).toHaveValue('{}');
+  await expect(f.panel.getByRole('button',{name:'Run approved call once'})).toHaveCount(0);
+  expect(await f.snapshot()).toEqual(before);
+  await f.use.evaluate(button=>(button as HTMLButtonElement).click());
+  await expect(f.args).toHaveValue('{}');
+  await f.use.click();
+  await expect(f.args).toHaveValue(JSON.stringify({active:true,count:3,label:'SUGGESTION_RESULT_CANARY'},null,2));
+  await expect(f.panel.getByRole('button',{name:'Run approved call once'})).toHaveCount(0);
+  expect(f.mcpRequests).toEqual(['initialize','notifications/initialized','tools/list']);
+  expect(await f.snapshot()).toEqual(before);
+  expect(await page.evaluate(()=>JSON.stringify(Object.entries(localStorage)))).not.toMatch(/OBJECTIVE_ONLY_CANARY|SUGGESTION_RESULT_CANARY|MANUAL_RESULT_CANARY/);
+  await f.panel.getByRole('button',{name:'Validate and preview call'}).click();
+  const run=f.panel.getByRole('button',{name:'Run approved call once'});
+  await expect(run).toBeDisabled();
+  await f.panel.getByRole('checkbox').check();
+  f.fixture.permitManual=true;await run.click();
+  await expect(f.panel.getByLabel('Actual MCP tool result')).toContainText('MANUAL_RESULT_CANARY');
+  expect(f.mcpRequests).toEqual(['initialize','notifications/initialized','tools/list','initialize','notifications/initialized','tools/list','tools/call']);
+  expect(f.modelRequests).toHaveLength(2);
+  expect(await f.snapshot()).toEqual(before);expect(f.blocked).toEqual([]);
+  await page.reload();await f.open();await expect(f.args).toHaveValue('{}');await expect(f.result).toHaveCount(0);
+  expect(f.modelRequests).toHaveLength(2);expect(f.blocked).toEqual([]);
+});
+
+test('local MCP suggestion refuses remote and invalid replies, and revokes a cancelled or edited pending review',async({page})=>{
+  const f=await openSuggestionFixture(page);
+  const initial=await f.snapshot();
+  f.fixture.remote=true;await f.reviewObjective();await f.confirm();
+  await expect(f.suggest.getByRole('status')).toContainText('not uniquely listed');
+  expect(f.modelRequests.map(r=>r.method)).toEqual(['GET']);
+  await expect(f.result).toHaveCount(0);await expect(f.args).toHaveValue('{}');
+  f.fixture.remote=false;f.fixture.replyContent='{"label":"a","label":"b","count":3}';
+  await f.review.click();await f.confirm();await expect(f.suggest.getByRole('status')).toContainText('invalid or unsupported');
+  await expect(f.result).toHaveCount(0);
+  expect(f.modelRequests.map(r=>r.method)).toEqual(['GET','GET','POST']);
+  f.fixture.replyContent='{"label":"SUGGESTION_RESULT_CANARY","count":3,"active":true}';
+  f.fixture.holdGet=true;
+  const heldGet=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
+  await f.review.click();await f.confirm();await heldGet;
+  await f.suggest.getByRole('button',{name:'Cancel suggestion'}).click();
+  f.fixture.holdGet=false;f.fixture.permitPost=false;f.fixture.release?.();
+  await expect(f.suggest.getByRole('status')).toContainText('cancelled locally');
+  await expect(f.result).toHaveCount(0);expect(f.modelRequests.map(r=>r.method)).toEqual(['GET','GET','POST','GET']);
+  f.fixture.holdPost=true;
+  const heldPost=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
+  await f.review.click();await f.confirm();await heldPost;
+  await f.input.fill('New objective invalidates the old request');
+  f.fixture.holdPost=false;f.fixture.release?.();
+  await expect(f.result).toHaveCount(0);await expect(f.use).toHaveCount(0);
+  await expect(f.args).toHaveValue('{}');
+  expect(f.mcpRequests).toEqual(['initialize','notifications/initialized','tools/list']);
+  expect(await f.snapshot()).toEqual(initial);expect(f.blocked).toEqual([]);
+});
+
+test('local MCP suggestion cannot reuse approval across primary-model or session ABA, inventory removal, or manual edits',async({page})=>{
+  const f=await openSuggestionFixture(page);
+  await f.reviewObjective();
+  // Same text after two synchronous preference changes is a different review.
+  await page.evaluate(async()=>{
+    const mod='/src/store/useSettingsStore.ts';const {useSettingsStore}=await import(mod);
+    const settings=useSettingsStore.getState();const previous=settings.modelConfig.model;
+    settings.setModelConfig({model:'other:latest'});settings.setModelConfig({model:previous});
+  });
+  await expect(f.body).toHaveCount(0);expect(f.modelRequests).toEqual([]);
+  await f.review.click();await expect(f.body).toBeVisible();
+  await page.evaluate(async()=>{
+    const mod='/src/store/useAgentStore.ts';const {useAgentStore}=await import(mod);
+    const state=useAgentStore.getState();state.setCurrentSession('suggestion_b');state.setCurrentSession('suggestion_a');
+  });
+  await expect(f.body).toHaveCount(0);expect(f.modelRequests).toEqual([]);
+  // A request already in flight cannot publish a result after an ABA of the
+  // selected endpoint, even when the same final address is restored.
+  f.fixture.holdPost=true;const oldPost=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
+  await f.review.click();await f.confirm();await oldPost;
+  await page.evaluate(async()=>{
+    const mod='/src/store/useSettingsStore.ts';const {useSettingsStore}=await import(mod);
+    const settings=useSettingsStore.getState();const previous=settings.providerAccessPoints.ollama;
+    settings.setProviderAccessPoint('ollama','http://127.0.0.1:11984');settings.setProviderAccessPoint('ollama',previous);
+  });
+  f.fixture.holdPost=false;f.fixture.release?.();
+  await expect(f.result).toHaveCount(0);await expect(f.args).toHaveValue('{}');
+  expect(f.modelRequests).toHaveLength(2);
+  // A returned result belongs to its exact selected inventory. A separate
+  // tab removes the metadata; no old suggestion can be copied on re-add.
+  await f.review.click();await f.confirm();await expect(f.result).toBeVisible();
+  const other=await page.context().newPage();
+  try{
+    const fixtureUrl=f.app.origin+'/suggestion-storage-test';
+    await other.route('**/*',r=>{if(r.request().url()===fixtureUrl&&r.request().method()==='GET')return r.fulfill({contentType:'text/html',body:'<!doctype html><title>Storage fixture</title><link rel="icon" href="data:,">'});f.blocked.push(r.request().method()+' '+new URL(r.request().url()).pathname);return r.abort();});
+    await other.goto(fixtureUrl);
+    await other.evaluate(()=>localStorage.removeItem('manus-local-mcp-v1'));
+    await expect(f.panel).toHaveCount(0);
+  }finally{await other.close();}
+  expect(f.mcpRequests).toEqual(['initialize','notifications/initialized','tools/list']);
+  expect(f.modelRequests).toHaveLength(4);
+  await page.getByRole('button',{name:'Add MCP endpoint'}).click();
+  await page.getByLabel('Server label').fill('PRIVATE_SAVED_LABEL_CANARY');
+  await page.getByLabel('Local MCP endpoint').fill(f.mcp);
+  await page.getByRole('button',{name:'Save MCP endpoint'}).click();
+  await page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY'}).click();
+  await page.getByRole('button',{name:'Prepare manual call'}).click();
+  await expect(f.args).toHaveValue('{}');await expect(f.use).toHaveCount(0);
+  f.fixture.holdPost=true;const held=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
+  await f.reviewObjective();await f.confirm();await held;
+  await f.args.fill('{"label":"manual edit","count":9}');
+  f.fixture.holdPost=false;f.fixture.release?.();
+  await expect(f.args).toHaveValue('{"label":"manual edit","count":9}');
+  await expect(f.suggest).toHaveCount(0);
+  await expect(f.panel.getByRole('button',{name:'Run approved call once'})).toHaveCount(0);
+  expect(f.mcpRequests.filter(method=>method==='tools/call')).toHaveLength(0);
+  expect(f.modelRequests).toHaveLength(6);expect(f.blocked).toEqual([]);
+  await page.getByRole('button',{name:'Back to workspace'}).click();
+  await f.open();await expect(f.args).toHaveValue('{}');await expect(f.result).toHaveCount(0);
+  expect(f.modelRequests).toHaveLength(6);
+});
+
+test('same-view raw settings or inventory changes, unsupported contracts and Close cannot authorize a suggestion',async({page})=>{
+  const f=await openSuggestionFixture(page);
+  await f.reviewObjective();
+  const priorSettings=await page.evaluate(()=>{
+    const original=localStorage.getItem('ai-agent-settings')!;
+    const saved=JSON.parse(original);saved.state.modelConfig.model='other:latest';
+    localStorage.setItem('ai-agent-settings',JSON.stringify(saved));return original;
+  });
+  // A same-document Storage write does not emit the cross-tab event. The
+  // direct read must catch the stale reviewed recipient before any request.
+  await f.confirm();await expect(f.suggest.getByRole('status')).toContainText('review is no longer current');
+  expect(f.modelRequests).toEqual([]);f.fixture.permitGet=false;f.fixture.permitPost=false;
+  await page.evaluate(raw=>localStorage.setItem('ai-agent-settings',raw),priorSettings);
+  await f.review.click();await expect(f.body).toBeVisible();
+  const priorInventory=await page.evaluate(()=>{
+    const original=localStorage.getItem('manus-local-mcp-v1')!;localStorage.setItem('manus-local-mcp-v1','[]');return original;
+  });
+  await f.confirm();await expect(f.suggest.getByRole('status')).toContainText('review is no longer current');
+  expect(f.modelRequests).toEqual([]);f.fixture.permitGet=false;f.fixture.permitPost=false;
+  await page.evaluate(raw=>localStorage.setItem('manus-local-mcp-v1',raw),priorInventory);
+  const discoverAgain=async()=>{
+    await page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY',exact:true}).click();
+    await page.getByRole('button',{name:'Prepare manual call',exact:true}).click();
+  };
+  await discoverAgain();
+  f.fixture.holdGet=true;const waiting=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
+  await f.reviewObjective();await f.confirm();await waiting;
+  await f.panel.getByRole('button',{name:'Close manual call'}).click();
+  await expect(f.panel).toHaveCount(0);
+  f.fixture.holdGet=false;f.fixture.permitPost=false;f.fixture.release?.();
+  await page.getByRole('button',{name:'Prepare manual call',exact:true}).click();
+  await expect(f.args).toHaveValue('{}');await expect(f.result).toHaveCount(0);
+  expect(f.modelRequests.map(r=>r.method)).toEqual(['GET']);
+  for(const kind of ['enum','number'] as const){
+    f.fixture.schemaKind=kind;await discoverAgain();
+    await expect(f.suggest).toHaveCount(0);
+    await expect(f.panel.getByText(/AI suggestion is unavailable for this contract/)).toBeVisible();
+    await expect(f.panel.getByRole('button',{name:'Validate and preview call'})).toBeVisible();
+  }
+  expect(f.mcpRequests.filter(method=>method==='tools/call')).toHaveLength(0);
+  expect(f.modelRequests.map(r=>r.method)).toEqual(['GET']);expect(f.blocked).toEqual([]);
+});
+});

@@ -48,7 +48,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
   const [name, setName] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [formError, setFormError] = useState('');
-  const [manual,setManual]=useState<{manifest:ManualManifest; signal:AbortSignal}>();
+  const [manual,setManual]=useState<{manifest:ManualManifest; signal:AbortSignal; inventory:LocalMcpInventory}>();
   const manualLease=useRef<AbortController|null>(null);
   const [running, setRunning] = useState<DiscoveryAttempt>();
   const [results, setResults] = useState<Map<string,Outcome>>(() => new Map());
@@ -87,8 +87,10 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     // recheck must never reach tools/call after this selection is replaced.
     manualLease.current?.abort();manualLease.current=null;
     if(!manifest){setManual(undefined);return;}
+    const observed=inventoryView.inventory;
+    if(!observed||!discoveryInventoryCurrent(observed,manifest.endpoint,true)){setManual(undefined);return;}
     const lease=new AbortController();manualLease.current=lease;
-    setManual({manifest,signal:lease.signal});
+    setManual({manifest,signal:lease.signal,inventory:observed});
   }
   function persist(next: readonly SavedServer[]) {
     const observed = inventoryView.inventory;
@@ -221,7 +223,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
                     {tool.manual ? <button type="button" disabled={!!running || manual?.manifest===tool.manual} className={actionClass+' mt-2'} onClick={()=>selectManual(tool.manual)}>
                       Prepare manual call
                     </button> : <p className="mt-2 text-text-tertiary"><span className="font-semibold text-text-secondary">Inspection only.</span> This reported contract is outside the supported manual-call subset. You can inspect its schemas, but cannot prepare or run it here.</p>}
-                    {manual && manual.manifest===tool.manual && <ManualMCPCall key={tool.name} manifest={manual.manifest} selectionSignal={manual.signal} onComposerDraft={onComposerDraft} onClose={()=>selectManual()} />}
+                    {manual && manual.manifest===tool.manual && <ManualMCPCall key={tool.name} manifest={manual.manifest} selectionSignal={manual.signal} selectionCurrent={()=>manualLease.current?.signal===manual.signal&&!manual.signal.aborted&&discoveryInventoryCurrent(manual.inventory,manual.manifest.endpoint)} onComposerDraft={onComposerDraft} onClose={()=>selectManual()} />}
                   </li>)}
                 </ul>
                 {report.hasMoreTools && <p>Showing a limited preview from the first page.</p>}

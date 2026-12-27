@@ -172,7 +172,19 @@ test('oversized explicit workflow paste preserves the existing input and require
   expect(saved).not.toBeNull();
   expect(saved).not.toContain('two words');
   expect(saved).not.toContain('keep these words');
+  // Saving the diagram leaves the refused paste's existing run input
+  // intact. Closing now requires explicit confirmation before that input
+  // and its unresolved paste notice are retired.
+  const expectedClose='Discard this workflow’s temporary run input and results? Run text is not saved.';
+  const observedClose:{type:string;message:string}[]=[];
+  page.once('dialog',async dialog=>{
+    const observed={type:dialog.type(),message:dialog.message()};
+    observedClose.push(observed);
+    if(observed.type==='confirm'&&observed.message===expectedClose)await dialog.accept();
+    else await dialog.dismiss();
+  });
   await page.getByRole('button',{name:'Close',exact:true}).click();
+  expect(observedClose).toEqual([{type:'confirm',message:expectedClose}]);
   await open();
   await expect(input).toHaveValue('');
   await expect(notice).toHaveCount(0);

@@ -235,6 +235,26 @@ export function manualArgumentHelpText(manifest:ManualManifest):string {
   return text;
 }
 
+
+/** Closed schema for a local model suggestion, not an executable tool. Only
+ * the exact module-created manifest can project structure. Titles, labels,
+ * tool/server identity, endpoint, descriptions and enum values never leave it. */
+export function manualArgumentSuggestionSchema(manifest:ManualManifest) {
+  if(!fingerprints.has(manifest))fail('Prepare the selected MCP tool from its current server session first.');
+  if(!manifest.fields.length||manifest.fields.some(field=>field.enum!==undefined||field.type==='number'))
+    fail('AI suggestion supports only enum-free string, integer and boolean inputs. Use manual arguments for this contract.');
+  const properties:Record<string,Readonly<Record<string,string|number>>>=Object.create(null);
+  for(const field of manifest.fields){
+    properties[field.key]=Object.freeze({
+      type:field.type,
+      ...(field.type==='string'?{minLength:field.minLength??0,maxLength:field.maxLength??maxFieldChars}:{}),
+      ...(field.type==='integer'?{minimum:field.minimum??-Number.MAX_SAFE_INTEGER,maximum:field.maximum??Number.MAX_SAFE_INTEGER}:{}),
+    });
+  }
+  return Object.freeze({type:'object' as const,properties:Object.freeze(properties),
+    required:Object.freeze(manifest.fields.filter(field=>field.required).map(field=>field.key)),additionalProperties:false as const});
+}
+
 export function prepareManualProposal(manifest:ManualManifest,value:unknown):ManualProposal {
   if (!fingerprints.has(manifest)) fail('Prepare the selected MCP tool from its current server session first.');
   const args=record(value,manifest.fields.map(f=>f.key));

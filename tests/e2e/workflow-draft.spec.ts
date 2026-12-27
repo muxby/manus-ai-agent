@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
 
+test.describe(() => {
 test.beforeEach(async ({ page }) => {
   await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort());
   await page.goto(url);
@@ -722,4 +723,121 @@ test('insert a named linear preset as visible steps, with stale selection protec
   await expect(approval).toHaveCount(0);
   expect(await page.evaluate(key=>localStorage.getItem(key),draftKey)).toBe(current);
   expect(posts).toEqual([]);
+});
+});
+
+test.describe(() => {
+  test.use({ serviceWorkers: 'block' });
+test('Close protects temporary workflow input and results without persisting them, independently of diagram changes', async ({page,context})=>{
+  const blocked:string[]=[];
+  const origin=new URL(url).origin;
+  // The new case owns its full navigation and every page in its fresh
+  // context. No legacy page route can bypass this fallback or API refusal.
+  await context.route('**/*',route=>{
+    const request=route.request(), target=new URL(request.url());
+    if(target.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+    blocked.push(request.method()+' '+target.origin+target.pathname);return route.abort();
+  });
+  await page.goto(url);
+  await page.getByRole('button',{name:/skip setup/i}).click();
+  const open=page.getByRole('button',{name:'Workflows',exact:true});
+  await open.click();
+  const close=page.getByRole('button',{name:'Close',exact:true});
+  const input=page.getByLabel('Input text',{exact:true});
+  const run=page.getByRole('button',{name:'Run Now',exact:true});
+  const approval=page.getByRole('dialog',{name:'Permission Required',exact:true});
+  const result=page.getByText('Word count: 3',{exact:true});
+  const nodes=page.locator('.react-flow__node'),edges=page.locator('.react-flow__edge');
+  await page.getByRole('button',{name:'Save',exact:true}).click();
+  await expect(page.getByText('Saved on this device',{exact:true})).toBeVisible();
+  const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'));
+  expect(saved).not.toBeNull();
+  const canary='close-guard-canary three words';
+  const assertPrivate=async()=>{
+    expect(await page.evaluate(()=>localStorage.getItem('manus-workflow-draft'))).toBe(saved);
+    expect(await page.evaluate(()=>JSON.stringify([Object.entries(localStorage),Object.entries(sessionStorage)]))).not.toContain('close-guard-canary');
+    expect(blocked).toEqual([]);
+  };
+  const dialogs:{type:string;message:string}[]=[];
+  let accept=false;
+  page.on('dialog',async dialog=>{
+    dialogs.push({type:dialog.type(),message:dialog.message()});
+    if(accept)await dialog.accept();else await dialog.dismiss();
+  });
+  const confirmClose=async(message:string,allow:boolean)=>{
+    accept=allow;
+    const before=dialogs.length;
+    await close.click();
+    expect(dialogs.slice(before)).toEqual([{type:'confirm',message}]);
+  };
+  const inputMessage='Discard this workflow’s temporary run input and results? Run text is not saved.';
+  const dirtyMessage='Discard unsaved changes to this workflow?';
+  const combinedMessage='Discard unsaved changes to this workflow and its temporary run input and results? Run text is not saved.';
+
+  // A successful local run does not save its input or result. Refusing to
+  // close must preserve both and must not ask for any new operation.
+  await input.fill(canary);
+  await run.click();
+  await expect(approval).toBeVisible();
+  await expect(close).toBeDisabled();
+  await approval.getByRole('button',{name:/^Allow once/}).click();
+  await expect(result).toBeVisible();
+  await expect(approval).toHaveCount(0);
+  await confirmClose(inputMessage,false);
+  await expect(input).toHaveValue(canary);
+  await expect(result).toBeVisible();
+  await expect(run).toBeEnabled();
+  await expect(nodes).toHaveCount(2);
+  await expect(edges).toHaveCount(1);
+  await expect(approval).toHaveCount(0);
+  await assertPrivate();
+  await confirmClose(inputMessage,true);
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(input).toHaveValue('');
+  await expect(result).toHaveCount(0);
+  await expect(nodes).toHaveCount(2);
+  await expect(edges).toHaveCount(1);
+  await expect(page.getByText('Saved on this device',{exact:true})).toBeVisible();
+  await assertPrivate();
+
+  // Whitespace cannot run but is still exact temporary input, not blank.
+  const whitespace=' \t ';
+  await input.fill(whitespace);
+  await expect(run).toBeDisabled();
+  await confirmClose(inputMessage,false);
+  await expect(input).toHaveValue(whitespace);
+  await input.fill('');
+
+  // The original dirty-diagram confirmation still protects diagram-only
+  // edits. Filling run text then requires the combined warning.
+  await page.getByRole('button',{name:'Add Normalize whitespace',exact:true}).click();
+  await expect(nodes).toHaveCount(3);
+  await expect(page.getByText('Unsaved changes',{exact:true})).toBeVisible();
+  await confirmClose(dirtyMessage,false);
+  await expect(nodes).toHaveCount(3);
+  await expect(input).toHaveValue('');
+  await input.fill(canary);
+  await confirmClose(combinedMessage,false);
+  await expect(nodes).toHaveCount(3);
+  await expect(input).toHaveValue(canary);
+  await assertPrivate();
+  await confirmClose(combinedMessage,true);
+  await expect(open).toBeVisible();
+  await open.click();
+  await expect(nodes).toHaveCount(2);
+  await expect(edges).toHaveCount(1);
+  await expect(input).toHaveValue('');
+  await expect(result).toHaveCount(0);
+  await expect(run).toBeDisabled();
+  await expect(approval).toHaveCount(0);
+  await assertPrivate();
+
+  // An unchanged saved diagram with genuinely blank input closes directly.
+  const beforeBlank=dialogs.length;
+  await close.click();
+  await expect(open).toBeVisible();
+  expect(dialogs).toHaveLength(beforeBlank);
+  await assertPrivate();
+});
 });
