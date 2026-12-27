@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 import { readFile } from 'node:fs/promises'
+import { localPdfWorker } from './vite.pdf-worker'
 import { DEV_OCR_ASSET_PATHS } from './src/components/screen/localOcrAsset'
 
 // No global dev-server filesystem route. Only these three exact public,
@@ -57,7 +58,7 @@ function localOcrDevAssets(): Plugin {
 
 
 export default defineConfig({
-  plugins: [localOcrDevAssets(), react(), tailwindcss()],
+  plugins: [localOcrDevAssets(), localPdfWorker(__dirname), react(), tailwindcss()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

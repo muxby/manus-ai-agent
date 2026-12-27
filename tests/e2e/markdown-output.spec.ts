@@ -507,3 +507,37 @@ test.describe('current-assistant browser-reported local read aloud (synthetic AP
     expect(f.blocked).toEqual([]);
   });
 });
+
+test('artifact PDF worker opens one synthetic page without an outside request or simulated worker', async ({ page, context }) => {
+  const base = new URL(process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000');
+  const requests: string[] = [];
+  const workers: string[] = [];
+  page.on('worker', worker => { workers.push(worker.url()); });
+  await context.route('**/*', route => {
+    const request = route.request();
+    if (new URL(request.url()).origin === base.origin && ['GET', 'HEAD'].includes(request.method())) return route.continue();
+    requests.push(request.method() + ' ' + request.url());
+    return route.abort();
+  });
+  await page.goto(new URL('/tests/fixtures/local-pdf-worker.html', base).href);
+  await expect(page.locator('output')).toHaveText('1 / 17 / 23 / 5.4.296', { timeout: 20_000 });
+  expect(workers).toContain(new URL('/vendor/pdfjs-5.4.296/pdf.worker.min.mjs', base).href);
+  expect(requests).toEqual([]);
+});
+
+test('a missing artifact PDF worker fails without contacting a CDN', async ({ page, context }) => {
+  const base = new URL(process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000');
+  const target = new URL('/vendor/pdfjs-5.4.296/pdf.worker.min.mjs', base).href;
+  let blocked = 0;
+  const outside: string[] = [];
+  await context.route('**/*', route => {
+    const request = route.request();
+    if (request.url() === target) { blocked += 1; return route.fulfill({ status: 404, body: 'Missing local worker' }); }
+    if (new URL(request.url()).origin === base.origin && ['GET', 'HEAD'].includes(request.method())) return route.continue();
+    outside.push(request.method() + ' ' + request.url()); return route.abort();
+  });
+  await page.goto(new URL('/tests/fixtures/local-pdf-worker.html', base).href);
+  await expect(page.locator('output')).toHaveText(/^Failed:/, { timeout: 20_000 });
+  expect(blocked).toBeGreaterThan(0);
+  expect(outside).toEqual([]);
+});
