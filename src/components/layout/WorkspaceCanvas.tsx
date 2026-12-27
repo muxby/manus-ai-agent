@@ -39,6 +39,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { WindowPreview } from '../screen/WindowPreview';
+import { SelectedPngReview } from '../screen/SelectedPngReview';
 import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } from '../../tools/workspace';
 import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
 import { isTauri } from '@tauri-apps/api/core';
@@ -1484,6 +1485,7 @@ ${objective}` +
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               <WindowPreview key={currentSessionId ?? "no-session"} ownerSessionId={currentSessionId} />
+              <SelectedPngReview key={"png:" + (currentSessionId ?? "no-session")} ownerSessionId={currentSessionId} />
               <input key={folderPickerGeneration} ref={folderInputRef} aria-label="Select workspace folder" type="file" multiple
                 {...{ webkitdirectory: '' }} className="hidden" onChange={chooseFolder} />
               <button type="button" className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary"

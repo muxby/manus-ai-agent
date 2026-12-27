@@ -2,6 +2,7 @@
  * Streamable HTTP lifecycle: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle
  * Transport: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
  */
+import {parseUnambiguousLocalJson} from '../../lib/unambiguousLocalJson';
 import {manualManifest,manualMCPEndpoint,stillSameManualContract,type ManualManifest,type ManualProposal} from './ManualToolContract';
 
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26'];
@@ -30,8 +31,29 @@ export interface MCPDiscovery {
 type ObjectValue = Record<string, unknown>;
 export type MCPManualResult = Readonly<{resultJson:string; isError:boolean}>;
 const consumedManualProposals = new WeakSet<ManualProposal>();
+// A summary may only reference a result actually returned by the existing
+// approved manual call. Do not infer its content from the escaped display.
+const unambiguousJsonResults = new WeakSet<ObjectValue>();
+const textResultReceipts = new WeakMap<MCPManualResult,Readonly<{manifest:ManualManifest;text:string}>>();
+const unsafePlainText=/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}\u2028\u2029\uD800-\uDFFF]/u;
 
-function manualResult(result:ObjectValue):MCPManualResult {
+function summaryText(result:ObjectValue):string|undefined {
+  if(!unambiguousJsonResults.has(result)||!Object.hasOwn(result,'content')||Object.keys(result).some(k=>!['content','isError'].includes(k))||
+      (result.isError!==undefined&&result.isError!==false)||!Array.isArray(result.content)||result.content.length!==1)return;
+  const block=object(result.content[0]);
+  if(!block||Object.keys(block).length!==2||!Object.hasOwn(block,'type')||!Object.hasOwn(block,'text')||
+      block.type!=='text'||typeof block.text!=='string'||!block.text.trim()||block.text.length>2048||
+      new TextEncoder().encode(block.text).length>2048||unsafePlainText.test(block.text))return;
+  return block.text;
+}
+/** Exact module-issued result + manifest only, no arbitrary text import.
+ * Eligibility is intentionally narrower than the existing manual display. */
+export function readEligibleManualMcpText(manifest:ManualManifest,result:MCPManualResult):string|undefined {
+  const receipt=textResultReceipts.get(result);
+  return receipt?.manifest===manifest?receipt.text:undefined;
+}
+
+function manualResult(result:ObjectValue,manifest:ManualManifest):MCPManualResult {
   if (!Array.isArray(result.content) || (result.isError!==undefined && typeof result.isError!=='boolean')) {
     throw Error('The server did not return a valid MCP tool result.');
   }
@@ -50,7 +72,10 @@ function manualResult(result:ObjectValue):MCPManualResult {
   const resultJson=JSON.stringify(result,null,2).replace(/[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu,
     c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
   if(new TextEncoder().encode(resultJson).length>16*1024)throw Error('Tool result exceeded the 16 KiB display limit.');
-  return Object.freeze({resultJson,isError:result.isError===true});
+  const receipt=Object.freeze({resultJson,isError:result.isError===true});
+  const text=summaryText(result);
+  if(text!==undefined)textResultReceipts.set(receipt,Object.freeze({manifest,text}));
+  return receipt;
 }
 
 function object(value: unknown): ObjectValue | undefined {
@@ -109,7 +134,7 @@ export function localMCPEndpoint(value: string): string {
   catch { throw Error('Only loopback HTTP is supported: use literal 127.0.0.1 or [::1], port 1024–65535, and an explicit clean path such as /mcp.'); }
 }
 
-async function rpcBody(response: Response, id: number): Promise<ObjectValue> {
+async function rpcBody(response: Response, id: number, exactManualEndpoint?:string): Promise<ObjectValue> {
   const contentType = response.headers.get('content-type')?.split(';', 1)[0].toLowerCase().trim();
   const streaming = contentType === 'text/event-stream';
   if (contentType !== 'application/json' && !streaming) {
@@ -138,6 +163,18 @@ async function rpcBody(response: Response, id: number): Promise<ObjectValue> {
     if ('error' in message) throw Error('The MCP server rejected the discovery request.');
     const result = object(message.result);
     if (!result) throw Error('The MCP response did not contain a valid result.');
+    // Manual display semantics do not change. The new optional summary
+    // receipt is granted only for an unambiguous, closed, single JSON-RPC
+    // response for the actual call. An SSE or legacy/ambiguous result
+    // stays inspectable, but is never eligible for transmission to AI.
+    if(id===3&&!streaming&&response.status===200&&!response.redirected&&response.url===exactManualEndpoint&&
+        Object.keys(message).length===3&&
+        Object.keys(message).every(k=>['jsonrpc','id','result'].includes(k))){
+      try{
+        parseUnambiguousLocalJson(raw,()=>Error('Result is not eligible for AI summary.'));
+        unambiguousJsonResults.add(result);
+      }catch{/* leave existing manual result behavior unchanged */}
+    }
     return result;
   };
   try {
@@ -290,7 +327,7 @@ async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:Manua
       catch {throw Error('The selected MCP contract changed or is no longer supported. Nothing was called.');}
       if(!stillSameManualContract(proposal,current))throw Error('The selected MCP contract changed. Nothing was called.');
       requestSignal.throwIfAborted();
-      return manualResult(await rpcBody(await post('tools/call',{id:3,params:proposal.params}),3));
+      return manualResult(await rpcBody(await post('tools/call',{id:3,params:proposal.params}),3,endpoint),proposal.manifest);
     }
     const tools = list.tools.slice(0,maxToolsShown).map(value => {
       const tool = object(value);
