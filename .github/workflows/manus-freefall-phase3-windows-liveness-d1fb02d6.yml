@@ -1,0 +1,395 @@
+name: Artifact-free Freefall Phase 3 Windows liveness proof
+on:
+  pull_request:
+    types: [opened]
+    branches: ['manus-freefall-liveness-f4dd9e29-20261228']
+permissions: {}
+concurrency:
+  group: freefall-native-manus-freefall-phase3-windows-liveness-d1fb02d6
+  cancel-in-progress: false
+jobs:
+  scope:
+    if: >-
+      github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.event_name == 'pull_request' && github.event.action == 'opened' && github.actor == 'muxby' && github.event.sender.login == 'muxby' && github.event.repository.id == 1245806311 && github.repository == 'muxby/manus-ai-agent' && github.event.repository.private == false && github.event.pull_request.draft == true && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.base.ref == 'manus-freefall-liveness-f4dd9e29-20261228' && github.event.pull_request.base.sha == 'd1fb02d63443813a39f7e6063424d12d6ba97828' && github.event.pull_request.head.ref == 'manus-freefall-phase3-windows-liveness-d1fb02d6' && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.id == 1245806311
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 5
+    outputs:
+      verified_sha: ${{ steps.verify.outputs.verified_sha }}
+      verified_pr: ${{ steps.verify.outputs.verified_pr }}
+    steps:
+      - name: Verify exact opened diagnostic
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIAG_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$DIAG_PR" =~ ^[1-9][0-9]*$ && "152" =~ ^[1-9][0-9]*$ ]]
+          tmp="$(mktemp -d "$RUNNER_TEMP/freefall-native-scope.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          get() { gh api --method GET "repos/muxby/manus-ai-agent/$1" > "$tmp/$2" 2> "$tmp/error" || { echo 'FAIL: current ref or PR lookup.' >&2; exit 1; }; }
+          get "pulls/$DIAG_PR" diag.json
+          get "pulls/152" product.json
+          get "pulls/152/files?per_page=4" product-files.json
+          get "git/ref/heads/main" main.json
+          get "git/commits/f4dd9e299ec4df42eaa43bfab5e9604678ac2246" main-commit.json
+          get "git/ref/heads/manus-freefall-liveness-f4dd9e29-20261228" base.json
+          get "git/ref/heads/manus-freefall-phase3-windows-liveness-d1fb02d6" head.json
+          get "git/commits/$HEAD_SHA" commit.json
+          get "git/commits/d1fb02d63443813a39f7e6063424d12d6ba97828" source.json
+          get "pulls/$DIAG_PR/files?per_page=2" files.json
+          jq -e --arg sha "$HEAD_SHA" --argjson number "$DIAG_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def owned: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.number==$number and .draft==true and .user.login=="muxby" and .base.ref=="manus-freefall-liveness-f4dd9e29-20261228" and .base.sha=="d1fb02d63443813a39f7e6063424d12d6ba97828" and .head.ref=="manus-freefall-phase3-windows-liveness-d1fb02d6" and .head.sha==$sha and (.base.repo|owned) and (.head.repo|owned));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|owned) and (.pull_request|exact)) and .state=="open" and .changed_files==1 and .commits==1 and exact' "$tmp/diag.json" >/dev/null
+          jq -e '
+            def owned: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            .number==152 and .state=="open" and .draft==true and .user.login=="muxby" and .commits==1 and .changed_files==3 and .base.ref=="main" and .base.sha=="f4dd9e299ec4df42eaa43bfab5e9604678ac2246" and .head.ref=="manus-freefall-liveness-f4dd9e29-20261228" and .head.sha=="d1fb02d63443813a39f7e6063424d12d6ba97828" and (.base.repo|owned) and (.head.repo|owned)' "$tmp/product.json" >/dev/null
+          jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="f4dd9e299ec4df42eaa43bfab5e9604678ac2246"' "$tmp/main.json" >/dev/null
+          jq -e '.sha=="f4dd9e299ec4df42eaa43bfab5e9604678ac2246" and .tree.sha=="1212445f2046b425ddc9107ec49dd86ad42a7518"' "$tmp/main-commit.json" >/dev/null
+          jq -e '.ref=="refs/heads/manus-freefall-liveness-f4dd9e29-20261228" and .object.type=="commit" and .object.sha=="d1fb02d63443813a39f7e6063424d12d6ba97828"' "$tmp/base.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.ref=="refs/heads/manus-freefall-phase3-windows-liveness-d1fb02d6" and .object.type=="commit" and .object.sha==$sha' "$tmp/head.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.sha==$sha and (.parents|length==1) and .parents[0].sha=="d1fb02d63443813a39f7e6063424d12d6ba97828"' "$tmp/commit.json" >/dev/null
+          jq -e '.sha=="d1fb02d63443813a39f7e6063424d12d6ba97828" and .tree.sha=="0e5b2f464211630dc41f5a8f6ca70910e90903a8" and (.parents|length==1) and .parents[0].sha=="f4dd9e299ec4df42eaa43bfab5e9604678ac2246"' "$tmp/source.json" >/dev/null
+          jq -e 'type=="array" and length==3 and (map({filename,status,sha})|sort_by(.filename))==[{filename:"docs/freefall-window-guide.md",status:"modified",sha:"09521ac29d814a13ed35295c42dacc8c1d48def9"},{filename:"src-tauri/windows-window-preview/src/lib.rs",status:"modified",sha:"0999ffaf1d5c06ed08b1b5fc275506e2ecd8f710"},{filename:"src-tauri/windows-window-preview/src/selected_process.rs",status:"added",sha:"0e67f69fc99d34a61141266b607728cce4448836"}]' "$tmp/product-files.json" >/dev/null
+          jq -e 'type=="array" and length==1 and .[0].filename==".github/workflows/manus-freefall-phase3-windows-liveness-d1fb02d6.yml" and .[0].status=="added"' "$tmp/files.json" >/dev/null
+          printf 'verified_sha=%s\nverified_pr=%s\n' "$HEAD_SHA" "$DIAG_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: exact owner-opened diagnostic scope, frozen current main and product candidate.'
+  native:
+    needs: scope
+    if: github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.actor == 'muxby' && needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: windows-2022
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 'd1fb02d63443813a39f7e6063424d12d6ba97828'
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Exact source before build and artifact-free native checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          [[ "$(git rev-parse HEAD)" == 'd1fb02d63443813a39f7e6063424d12d6ba97828' && "$(git rev-parse 'HEAD^{tree}')" == '0e5b2f464211630dc41f5a8f6ca70910e90903a8' ]]
+          git diff-index --quiet HEAD --
+          [[ -z "$(git ls-files --others -- .github/scripts src-tauri/permissions src-tauri/gen/schemas)" ]]
+          [[ "$(git rev-parse 'HEAD:.github/scripts/public-native-build-env.sh')" == '5f2503874acf402ff3cb28486be2d8feb765b2a3' ]]
+          [[ "$(git hash-object --path=.github/scripts/public-native-build-env.sh .github/scripts/public-native-build-env.sh)" == "$(git rev-parse 'HEAD:.github/scripts/public-native-build-env.sh')" ]] || { echo 'FAIL: trusted sanitizer worktree identity.'; exit 1; }
+          env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh <<'LOCAL_ONLY'
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == 'd1fb02d63443813a39f7e6063424d12d6ba97828' && "$(git rev-parse 'HEAD^{tree}')" == '0e5b2f464211630dc41f5a8f6ca70910e90903a8' ]]
+          [[ -z "$(git ls-files --others -- .github/scripts src-tauri/permissions src-tauri/gen/schemas)" ]]
+          [[ ! -e src-tauri/target && ! -e node_modules && ! -e dist ]]
+          [[ "$(git rev-parse HEAD:src-tauri/build.rs)" == '0aa796146fe8e1d8786a307426e35358458afaf2' && "$(git rev-parse HEAD:src-tauri/capabilities/default.json)" == '5c0f3b68303e478f4fc1afdffd7d94f88d8e0182' ]]
+          [[ "$(git rev-parse HEAD:src-tauri/Cargo.lock)" == '617ecf545a0e3a9ffdf0eeefafeb50d0fcd2cb69' && "$(git rev-parse HEAD:src-tauri/Cargo.toml)" == '7fcb0e106b56c6582195d913ab1f81991d0f4386' && "$(git rev-parse HEAD:package-lock.json)" == '2a89ba7d18705711d0d015e06a2a7781526d72dd' ]]
+          [[ "$(git rev-parse 'HEAD:docs/freefall-window-guide.md')" == '09521ac29d814a13ed35295c42dacc8c1d48def9' ]]
+          [[ "$(git rev-parse 'HEAD:public/licenses/freefall-mit.txt')" == '87ad63f884afba7ccea1ef3dade5e8a0885d172f' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/src/main.rs')" == '4111b510275396c082894690ee6ec1ea93cd7dd0' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/windows-window-preview/src/freefall_mapping.rs')" == 'a31544d8b5d189f8330f66ddf4cd58c27395ecf3' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/windows-window-preview/src/freefall_sample.rs')" == 'e906f7abcc9b94aeb447a5719f6482a2364f85f7' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/windows-window-preview/src/lib.rs')" == '0999ffaf1d5c06ed08b1b5fc275506e2ecd8f710' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/windows-window-preview/src/selected_process.rs')" == '0e67f69fc99d34a61141266b607728cce4448836' ]]
+          [[ "$(git rev-parse 'HEAD:src/agent-core/mcp/freefallTargetGuide.ts')" == '6d77e71a46ba1066f5334ac6b980834c1dc2c5c1' ]]
+          [[ "$(git rev-parse 'HEAD:src/agent-core/mcp/manualMcpModelSuggestion.ts')" == 'd10615c8fb1e6a5bacfb68911a1900842389792c' ]]
+          [[ "$(git rev-parse 'HEAD:src/components/screen/FreefallGuideAssist.tsx')" == 'b466d81df5f878789cffae710f25a0a0fca2d584' ]]
+          [[ "$(git rev-parse 'HEAD:tests/unit/freefall-guide-assist.test.ts')" == '99d0c36493226b331aeb3d87ae6eb01c519a2a78' ]]
+          [[ "$(git rev-parse 'HEAD:src/components/screen/FreefallGuide.tsx')" == 'bf622ab241ffde594f2af9cc6556a43034bdaaa7' ]]
+          [[ "$(git rev-parse 'HEAD:src/components/screen/WindowPreview.tsx')" == '71253c2a585ec6b2b4fba111105df5be0ed4ebdc' ]]
+          [[ "$(git rev-parse 'HEAD:src/components/screen/freefallGuideGeometry.ts')" == '6599173bb03310d97237352d67769fee204be06a' ]]
+          [[ "$(git rev-parse 'HEAD:tests/e2e/window-preview.spec.ts')" == '3d858a8131d540f5f7fb9906f2417c17827c3926' ]]
+          [[ "$(git rev-parse 'HEAD:tests/unit/freefall-guide.test.ts')" == '1ecacb7909449b2d83c08d38572f501d87d5db91' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/windows-window-preview/Cargo.toml')" == 'f96b659a351a968550b6d8a44b80ef4318cccc58' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/src/native_window_preview.rs')" == '8a3839f25aada26b651aff28bf6aa0ab06a09743' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/tauri.conf.json')" == 'b4303cc741c4a063619fb785e361cb047bc51bb2' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/gen/schemas/acl-manifests.json')" == '43da9ef60645a86b7c8ba013862edba31d1acba7' ]]
+          [[ "$(git rev-parse 'HEAD:src-tauri/gen/schemas/capabilities.json')" == '87ddae222f7234be4f0b7631e62150ae5229316a' ]]
+          proof="$(mktemp -d "$RUNNER_TEMP/freefall-phase1-proof.XXXXXX")"
+          # Retain only fixed category failures; no user data, credentials, uploads or arbitrary logs.
+          check() { local label="$1"; shift; "$@" > "$proof/$label.log" 2>&1 || { echo "FAIL: $label"; exit 1; }; }
+          rustc -vV > "$proof/rustc-host.log" 2>"$proof/rustc-host.err" || { echo "FAIL: exact native x64 toolchain."; exit 1; }
+          python -I -B - "$proof/rustc-host.log" <<'HOST'
+          import sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          if not 0<p.stat().st_size<=16384:
+              raise SystemExit('FAIL: exact native x64 toolchain.')
+          raw=p.read_bytes()
+          if not 0<len(raw)<=16384 or b'\x00' in raw:
+              raise SystemExit('FAIL: exact native x64 toolchain.')
+          normalized=raw.replace(b'\r\n',b'\n')
+          if b'\r' in normalized or [line for line in normalized.split(b'\n') if line.startswith(b'host:')]!=[b'host: x86_64-pc-windows-msvc']:
+              raise SystemExit('FAIL: exact native x64 toolchain.')
+          HOST
+          check deps npm ci --ignore-scripts --no-audit --no-fund
+          check web npm run build
+          [[ -f dist/index.html && -f dist/licenses/freefall-mit.txt ]]
+          cargo metadata --manifest-path src-tauri/Cargo.toml --locked --format-version=1 --filter-platform x86_64-pc-windows-msvc > "$proof/meta.json" 2>"$proof/meta.err" || { echo 'FAIL: locked Windows metadata.'; exit 1; }
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --bin manus-tauri --message-format=json > "$proof/build.jsonl" 2>"$proof/build.err" || { echo 'FAIL: native Windows compile.'; exit 1; }
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --bin manus-tauri --message-format=json > "$proof/test.jsonl" 2>"$proof/test.err" || { echo 'FAIL: native Windows Rust tests.'; exit 1; }
+          [[ ! -v MANUS_SELECTED_PROCESS_TEST_CHILD ]] || { echo 'FAIL: selected-process fixture environment.'; exit 1; }
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --package manus-windows-window-preview --lib --message-format=json -- selected_process::tests:: --test-threads=1 > "$proof/selected-process-test.jsonl" 2>"$proof/selected-process-test.err" || { echo 'FAIL: selected-process preview crate tests.'; exit 1; }
+          python -I -B - "$proof" <<'CHECK'
+          import hashlib,json,os,re,stat,subprocess,sys,tomllib
+          from pathlib import Path
+          stage='private proof path'
+          def need(v):
+              if not v: raise ValueError('refused')
+          def plain(p, file=False):
+              p=Path(p)
+              s=p.lstat()
+              need(not p.is_symlink() and not (getattr(s,'st_file_attributes',0) & 0x400))
+              need(stat.S_ISREG(s.st_mode) if file else stat.S_ISDIR(s.st_mode))
+              return p
+          def physical(value,file=False):
+              need(isinstance(value,str) and value and not any(x in ('.','..') for x in value.replace('\\','/').split('/')))
+              p=Path(value)
+              need(p.is_absolute())
+              plain(p,file)
+              need(p.resolve(strict=True)==p)
+              return p
+          def pairs(items):
+              result={}
+              for k,v in items:
+                  need(k not in result)
+                  result[k]=v
+              return result
+          def reject_constant(v):
+              raise ValueError('nonstandard JSON')
+          def decode(b):
+              return json.loads(b,object_pairs_hook=pairs,parse_constant=reject_constant)
+          def read_json(p,max_bytes=64*1024*1024):
+              p=plain(p,True)
+              need(0<p.stat().st_size<=max_bytes)
+              data=decode(p.read_text(encoding='utf-8'))
+              need(type(data) is dict)
+              return data
+          def canonical(d):
+              return hashlib.sha256(json.dumps(d,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode('utf-8')).hexdigest()
+          def git(*args):
+              return subprocess.check_output(['git',*args],stderr=subprocess.DEVNULL)
+          def clean_path_set(raw):
+              return {x.decode('utf-8',errors='strict') for x in raw.split(b'\0') if x}
+          def blob(data):
+              return hashlib.sha1(('blob '+str(len(data))+'\0').encode('ascii')+data).hexdigest()
+          def text_notice_identity():
+              expected='87ad63f884afba7ccea1ef3dade5e8a0885d172f'
+              for p in (Path('public/licenses/freefall-mit.txt'),Path('dist/licenses/freefall-mit.txt')):
+                  raw=plain(p,True).read_bytes()
+                  need(0<len(raw)<=64*1024)
+                  need(blob(raw)==expected or blob(raw.replace(b'\r\n',b'\n'))==expected)
+                  need(expected==git('rev-parse','HEAD:public/licenses/freefall-mit.txt').decode().strip())
+          def cargo_messages(path):
+              path=plain(path,True)
+              need(0<path.stat().st_size<=64*1024*1024)
+              result=[]
+              lines=[]
+              with path.open('rb') as stream:
+                  for i,line in enumerate(stream):
+                      need(i<100000 and len(line)<=4*1024*1024)
+                      if line.lstrip().startswith(b'{'):
+                          msg=decode(line.decode('utf-8'))
+                          need(type(msg) is dict)
+                          if msg.get('reason')=='build-finished' or (msg.get('package_id') in (app['id'],preview['id']) and msg.get('reason') in ('compiler-artifact','build-script-executed')):
+                              result.append(msg)
+                      else:
+                          lines.append(line.decode('utf-8','strict').strip())
+              need(len(result)<=64)
+              completed=[x for x in result if x.get('reason')=='build-finished']
+              need(len(completed)==1 and completed[0].get('success') is True)
+              return result,lines
+          def recognized_out(value):
+              out=physical(value)
+              parts=out.relative_to(target_root).parts
+              if parts and parts[0]=='x86_64-pc-windows-msvc': parts=parts[1:]
+              # Both observed Cargo layouts supported in approved V8 package.
+              old=len(parts)==4 and parts[:2]==('release','build') and re.fullmatch(r'manus-tauri-[0-9a-f]{16}',parts[2]) and parts[3]=='out'
+              new=len(parts)==5 and parts[:3]==('release','build','manus-tauri') and re.fullmatch(r'[0-9a-f]{16}',parts[3]) and parts[4]=='out'
+              need(bool(old or new))
+              return out
+          def one_package(meta,name,manifest):
+              m=physical(str(manifest.resolve(strict=True)),True)
+              choices=[p for p in meta['packages'] if p.get('name')==name and p.get('source') is None and p.get('version')=='0.1.0']
+              need(len(choices)==1)
+              p=choices[0]
+              need(physical(p['manifest_path'],True)==m and isinstance(p['id'],str) and 0<len(p['id'])<=2048)
+              return p
+          def verify_invocation(msgs,test):
+              binaries=[m for m in msgs if m.get('reason')=='compiler-artifact' and m.get('package_id')==app['id'] and m.get('target',{}).get('kind')==['bin'] and m.get('target',{}).get('name')=='manus-tauri']
+              need(len(binaries)==1)
+              m=binaries[0]
+              need(physical(m['manifest_path'],True)==app_manifest and physical(m['target']['src_path'],True)==(Path('src-tauri/src/main.rs').resolve(strict=True)) and m['profile']['test'] is test)
+              binary=physical(m['executable'],True)
+              need(binary.is_relative_to(target_root))
+              if test:
+                  need(binary.name=='manus-tauri.exe' or bool(re.fullmatch(r'manus[_-]tauri-[0-9a-f]{16}\.exe',binary.name)))
+              else:
+                  need(binary==target_root/'release'/'manus-tauri.exe')
+              libs=[m for m in msgs if m.get('reason')=='compiler-artifact' and m.get('package_id')==preview['id'] and m.get('target',{}).get('kind')==['lib'] and m.get('target',{}).get('name')=='manus_windows_window_preview']
+              need(len(libs)==1)
+              l=libs[0]
+              need(physical(l['manifest_path'],True)==preview_manifest and physical(l['target']['src_path'],True)==Path('src-tauri/windows-window-preview/src/lib.rs').resolve(strict=True) and l['profile']['test'] is False)
+              need(not (not test and l.get('fresh') is not False))
+              need(any(physical(f,True).is_relative_to(target_root) for f in l['filenames'] if f.endswith('.rlib')))
+              emitted=[m['out_dir'] for m in msgs if m.get('reason')=='build-script-executed' and m.get('package_id')==app['id']]
+              need(1<=len(emitted)<=8)
+              return {recognized_out(o) for o in emitted}
+          try:
+              proof=plain(Path(sys.argv[1])).resolve(strict=True)
+              target_root=plain(Path('src-tauri/target')).resolve(strict=True)
+              app_manifest=plain(Path('src-tauri/Cargo.toml'),True).resolve(strict=True)
+              preview_manifest=plain(Path('src-tauri/windows-window-preview/Cargo.toml'),True).resolve(strict=True)
+              stage='compiled package identities'
+              meta=read_json(proof/'meta.json')
+              need(physical(meta['workspace_root'])==app_manifest.parent and physical(meta['target_directory'])==target_root)
+              app=one_package(meta,'manus-tauri',app_manifest)
+              preview=one_package(meta,'manus-windows-window-preview',preview_manifest)
+              need(app['id'] in meta['workspace_members'])
+              stage='actual native release and test compilation'
+              build,_=cargo_messages(proof/'build.jsonl')
+              tests,test_lines=cargo_messages(proof/'test.jsonl')
+              out_dirs=verify_invocation(build,False)|verify_invocation(tests,True)
+              stage='three exact native pure Freefall cases'
+              required={'source_and_guide_share_the_preview_pixel_center','refuses_invalid_or_oversized_grid','upstream_pixel_center_vectors'}
+              for name in required:
+                  exact='test freefall_sample::tests::'+name+' ... ok'
+                  need(test_lines.count(exact)==1)
+              need(any(re.fullmatch(r'test result: ok\. [1-9][0-9]* passed; 0 failed; .*',line) for line in test_lines))
+              print('PASS: three named Freefall mapping tests, Windows release compilation and Rust unit suite.')
+              stage='actual selected-process preview test crate'
+              ps_msgs,ps_lines=cargo_messages(proof/'selected-process-test.jsonl')
+              ps_tests=[m for m in ps_msgs if m.get('reason')=='compiler-artifact' and m.get('package_id')==preview['id'] and m.get('target',{}).get('kind')==['lib'] and m.get('target',{}).get('name')=='manus_windows_window_preview' and m.get('profile',{}).get('test') is True]
+              need(len(ps_tests)==1)
+              ps=ps_tests[0]
+              need(ps.get('fresh') is False)
+              need(physical(ps['manifest_path'],True)==preview_manifest and physical(ps['target']['src_path'],True)==Path('src-tauri/windows-window-preview/src/lib.rs').resolve(strict=True))
+              test_exe=physical(ps['executable'],True)
+              rel=test_exe.relative_to(target_root).parts
+              if rel and rel[0]=='x86_64-pc-windows-msvc': rel=rel[1:]
+              need(len(rel)==3 and rel[:2]==('release','deps') and re.fullmatch(r'manus_windows_window_preview-[0-9a-f]{16}\.exe',rel[2]))
+              need(sum(1 for f in ps['filenames'] if f.lower().endswith('.exe') and physical(f,True)==test_exe)==1)
+              stage='three exact Windows selected-process liveness cases'
+              required_ps={'selected_process::tests::owned_child_exit_marker','selected_process::tests::own_process_is_live_and_invalid_id_refused','selected_process::tests::owned_exited_child_is_not_live'}
+              exact_ps={'test '+name+' ... ok' for name in required_ps}
+              observed_ps=[line for line in ps_lines if re.fullmatch(r'test .+ \.\.\. .+',line)]
+              need(len(observed_ps)==3 and set(observed_ps)==exact_ps)
+              need(ps_lines.count('running 3 tests')==1)
+              summary=[line for line in ps_lines if line.startswith('test result:')]
+              need(len(summary)==1 and re.fullmatch(r'test result: ok\. 3 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in [0-9]+(?:\.[0-9]+)?s',summary[0]))
+              print('PASS: exact preview crate Windows liveness tests; own process and synthetic exited child only.')
+              stage='actual compiled ACL metadata'
+              for out in out_dirs:
+                  need(canonical(read_json(out/'acl-manifests.json'))=='4533337c0a6d3510474975cc086ef292b98d21bc0eec16870269ef3528acbf84')
+                  need(canonical(read_json(out/'capabilities.json'))=='5f757be29e3a18dc1959478b0100e89c3c06b3a065d0a37a8b91dd6360d34826')
+              stage='immutable source authority'
+              need(git('rev-parse','HEAD').decode().strip()=='d1fb02d63443813a39f7e6063424d12d6ba97828')
+              need(git('rev-parse','HEAD^{tree}').decode().strip()=='0e5b2f464211630dc41f5a8f6ca70910e90903a8')
+              need(all(rec.startswith(b'H ') for rec in git('ls-files','-v','-z').split(b'\0') if rec))
+              need(not git('diff','--cached','--name-only','-z','HEAD','--'))
+              root=plain(Path('src-tauri/gen/schemas'))
+              allowed={str((root/p).as_posix()) for p in ('acl-manifests.json','capabilities.json','desktop-schema.json','windows-schema.json')}
+              need(clean_path_set(git('diff','--name-only','--no-renames','-z','HEAD','--'))<=allowed)
+              need(not git('ls-files','--others','-z','--','.github/scripts','src-tauri/src','src-tauri/windows-window-preview','src-tauri/capabilities',root.as_posix()))
+              pinned=read_json(Path('src-tauri/capabilities/default.json'))
+              pinned.pop('$schema')
+              generated=read_json(root/'capabilities.json')
+              need(generated=={'default':pinned} and canonical(generated)=='5f757be29e3a18dc1959478b0100e89c3c06b3a065d0a37a8b91dd6360d34826')
+              commands=['capture_native_window_preview','native_window_preview_state','get_system_memory','get_app_version','open_external_url','workspace_pick_output','workspace_revoke_output','workspace_create_new_text','agent_start','agent_abort','is_agent_running','emit_agent_event','vault_set','vault_has','vault_get','vault_delete']
+              perms=plain(Path('src-tauri/permissions'))
+              auto=plain(perms/'autogenerated')
+              need({p.name for p in perms.iterdir()}=={'autogenerated'})
+              need({p.name for p in auto.iterdir()}=={c+'.toml' for c in commands})
+              need(not git('ls-files','--',perms.as_posix()))
+              need(clean_path_set(git('ls-files','--others','-z','--',perms.as_posix()))=={(auto/(c+'.toml')).as_posix() for c in commands})
+              app_perms={}
+              for cmd in commands:
+                  f=plain(auto/(cmd+'.toml'),True)
+                  need(0<f.stat().st_size<=4096)
+                  entries=[]
+                  for action,verb in (('allow','Enables'),('deny','Denies')):
+                      ident=action+'-'+cmd.replace('_','-')
+                      desc=f'{verb} the {cmd} command without any pre-configured scope.'
+                      entries.append({'identifier':ident,'description':desc,'commands':{action:[cmd]}})
+                      app_perms[ident]={'identifier':ident,'description':desc,'commands':{'allow':[cmd] if action=='allow' else [],'deny':[cmd] if action=='deny' else []}}
+                  need(tomllib.loads(f.read_text(encoding='utf-8'))=={'permission':entries})
+              need(set(pinned['permissions'])=={'core:app:allow-version','core:event:allow-listen','core:event:allow-unlisten'}|{'allow-'+c.replace('_','-') for c in commands})
+              acl=read_json(root/'acl-manifests.json')
+              need(canonical(acl)=='4533337c0a6d3510474975cc086ef292b98d21bc0eec16870269ef3528acbf84')
+              need(acl.get('__app-acl__')=={'default_permission':None,'permissions':app_perms,'permission_sets':{},'global_scope_schema':None})
+              for name in ('desktop-schema.json','windows-schema.json'):
+                  v=read_json(root/name)
+                  need(v.get('title')=='CapabilityFile' and canonical(v['definitions']['Identifier']['oneOf'])=='a918823ee89931f43d58f58c7e481bbfeb96c24cbce3fffb4807cff0320f917b')
+                  need(canonical(v)=='68343242a85fae310693d3b29d047af6ded0abfed53aa92becdd6b8f8d512c24')
+              stage='Freefall MIT notice in built frontend'
+              text_notice_identity()
+              print('PASS: actual compiled ACL unchanged; no extra native commands or permission paths; upstream notice in built frontend.')
+          except Exception:
+              raise SystemExit('FAIL: '+stage+'.') from None
+          CHECK
+          LOCAL_ONLY
+  final-current:
+    needs: [scope, native]
+    if: always() && github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.actor == 'muxby' && needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Revalidate exact current source and native result
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIAG_PR: ${{ github.event.pull_request.number }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: |
+          [[ "$NATIVE_RESULT" == success ]] || { echo 'FAIL: actual native Windows compile and Rust test result.'; exit 1; }
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$DIAG_PR" =~ ^[1-9][0-9]*$ && "152" =~ ^[1-9][0-9]*$ ]]
+          tmp="$(mktemp -d "$RUNNER_TEMP/freefall-native-scope.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          get() { gh api --method GET "repos/muxby/manus-ai-agent/$1" > "$tmp/$2" 2> "$tmp/error" || { echo 'FAIL: current ref or PR lookup.' >&2; exit 1; }; }
+          get "pulls/$DIAG_PR" diag.json
+          get "pulls/152" product.json
+          get "pulls/152/files?per_page=4" product-files.json
+          get "git/ref/heads/main" main.json
+          get "git/commits/f4dd9e299ec4df42eaa43bfab5e9604678ac2246" main-commit.json
+          get "git/ref/heads/manus-freefall-liveness-f4dd9e29-20261228" base.json
+          get "git/ref/heads/manus-freefall-phase3-windows-liveness-d1fb02d6" head.json
+          get "git/commits/$HEAD_SHA" commit.json
+          get "git/commits/d1fb02d63443813a39f7e6063424d12d6ba97828" source.json
+          get "pulls/$DIAG_PR/files?per_page=2" files.json
+          jq -e --arg sha "$HEAD_SHA" --argjson number "$DIAG_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def owned: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.number==$number and .draft==true and .user.login=="muxby" and .base.ref=="manus-freefall-liveness-f4dd9e29-20261228" and .base.sha=="d1fb02d63443813a39f7e6063424d12d6ba97828" and .head.ref=="manus-freefall-phase3-windows-liveness-d1fb02d6" and .head.sha==$sha and (.base.repo|owned) and (.head.repo|owned));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|owned) and (.pull_request|exact)) and .state=="open" and .changed_files==1 and .commits==1 and exact' "$tmp/diag.json" >/dev/null
+          jq -e '
+            def owned: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            .number==152 and .state=="open" and .draft==true and .user.login=="muxby" and .commits==1 and .changed_files==3 and .base.ref=="main" and .base.sha=="f4dd9e299ec4df42eaa43bfab5e9604678ac2246" and .head.ref=="manus-freefall-liveness-f4dd9e29-20261228" and .head.sha=="d1fb02d63443813a39f7e6063424d12d6ba97828" and (.base.repo|owned) and (.head.repo|owned)' "$tmp/product.json" >/dev/null
+          jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="f4dd9e299ec4df42eaa43bfab5e9604678ac2246"' "$tmp/main.json" >/dev/null
+          jq -e '.sha=="f4dd9e299ec4df42eaa43bfab5e9604678ac2246" and .tree.sha=="1212445f2046b425ddc9107ec49dd86ad42a7518"' "$tmp/main-commit.json" >/dev/null
+          jq -e '.ref=="refs/heads/manus-freefall-liveness-f4dd9e29-20261228" and .object.type=="commit" and .object.sha=="d1fb02d63443813a39f7e6063424d12d6ba97828"' "$tmp/base.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.ref=="refs/heads/manus-freefall-phase3-windows-liveness-d1fb02d6" and .object.type=="commit" and .object.sha==$sha' "$tmp/head.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.sha==$sha and (.parents|length==1) and .parents[0].sha=="d1fb02d63443813a39f7e6063424d12d6ba97828"' "$tmp/commit.json" >/dev/null
+          jq -e '.sha=="d1fb02d63443813a39f7e6063424d12d6ba97828" and .tree.sha=="0e5b2f464211630dc41f5a8f6ca70910e90903a8" and (.parents|length==1) and .parents[0].sha=="f4dd9e299ec4df42eaa43bfab5e9604678ac2246"' "$tmp/source.json" >/dev/null
+          jq -e 'type=="array" and length==3 and (map({filename,status,sha})|sort_by(.filename))==[{filename:"docs/freefall-window-guide.md",status:"modified",sha:"09521ac29d814a13ed35295c42dacc8c1d48def9"},{filename:"src-tauri/windows-window-preview/src/lib.rs",status:"modified",sha:"0999ffaf1d5c06ed08b1b5fc275506e2ecd8f710"},{filename:"src-tauri/windows-window-preview/src/selected_process.rs",status:"added",sha:"0e67f69fc99d34a61141266b607728cce4448836"}]' "$tmp/product-files.json" >/dev/null
+          jq -e 'type=="array" and length==1 and .[0].filename==".github/workflows/manus-freefall-phase3-windows-liveness-d1fb02d6.yml" and .[0].status=="added"' "$tmp/files.json" >/dev/null
+          printf 'verified_sha=%s\nverified_pr=%s\n' "$HEAD_SHA" "$DIAG_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: exact owner-opened diagnostic scope, frozen current main and product candidate.'
+          echo 'PASS: artifact-free Windows compile, pure Rust mapping and exact preview crate liveness tests, current source. No installation or native window/input operation.'
