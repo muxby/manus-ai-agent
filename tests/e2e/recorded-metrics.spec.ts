@@ -417,7 +417,7 @@ test('execution graph shows actual approved/denied records, never fake success o
       const match=/^event_\d+_(queue_runner|queue_pending)_(task_\d+_[a-z0-9]{1,6})$/.exec(event.id);
       expect(match,'unexpected non-scoped transcript event').not.toBeNull();
       expect(match![0]).toBe(event.id);
-      expect(match![3]).toBe(task.id);
+      expect(match![2]).toBe(task.id);
       expect(event).toMatchObject({sessionId:owner,type:'orchestrator_event',label:'Queue Runner'});
       expect(Number.isSafeInteger(event.timestamp)&&event.timestamp>=task.createdAt).toBe(true);
       if(match![1]==='queue_runner'){
