@@ -1,4 +1,6 @@
 import { test, expect, type Page, type Request } from '@playwright/test';
+import { mkdir as selectedWavMkdir, writeFile as selectedWavWriteFile, readFile as selectedWavReadFile, rm as selectedWavRemove } from 'node:fs/promises';
+import { dirname as selectedWavDirname, isAbsolute as selectedWavIsAbsolute } from 'node:path';
 
 const app = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
 const service = 'http://127.0.0.1:8178';
@@ -1053,12 +1055,52 @@ function selectedWavFixture(){
   for(let i=0;i<frames;i++)buffer.writeInt16LE(Math.round(1800*Math.sin(2*Math.PI*330*i/16000)),44+i*2);
   return buffer;
 }
-async function chooseCanonicalWav(page:Page,buffer:Buffer,name='private-selected-fixture.wav'){
+let selectedWavFixtureOrdinal=0;
+// Keep the production trusted-change gate: Playwright 1.59.1 buffered files
+// dispatch untrusted input/change events. As in the selected PNG suite, use
+// a real synthetic file via the co-located Chromium native chooser path.
+async function syntheticWavFilePath(bytes:Buffer,name:'private-selected-fixture.wav'|'retired.wav'='private-selected-fixture.wav'){
+  expect(bytes.byteLength).toBeGreaterThan(0);expect(bytes.byteLength).toBeLessThanOrEqual(960044);
+  const path=test.info().outputPath('selected-wav-input',String(++selectedWavFixtureOrdinal),name);
+  expect(selectedWavIsAbsolute(path)).toBe(true);
+  await selectedWavMkdir(selectedWavDirname(path),{recursive:true});await selectedWavWriteFile(path,bytes);
+  expect(await selectedWavReadFile(path)).toEqual(bytes);return path;
+}
+// Retain files until the asynchronous browser File read has settled or the
+// test has ended. Remove only this test's synthetic WAV fixture directory.
+test.afterEach(async({},testInfo)=>{
+  await selectedWavRemove(testInfo.outputPath('selected-wav-input'),{recursive:true,force:true});
+});
+type WavChooserEvent=Readonly<{type:string;trusted:boolean;target:boolean;currentTarget:boolean;connected:boolean}>;
+async function ownedWavChooser(page:Page){
   const chooserEvent=page.waitForEvent('filechooser');
   await page.getByRole('button',{name:'Choose local PCM WAV',exact:true}).click();
-  const chooser=await chooserEvent;
+  const chooser=await chooserEvent,host=await page.getByRole('region',{name:'Local voice dictation'}).elementHandle();
+  if(!host)throw Error('Expected the exact current WAV review region');
+  expect(chooser.isMultiple()).toBe(false);
   expect(await chooser.element().getAttribute('aria-label')).toBe('Select one canonical local WAV');
-  await chooser.setFiles({name,mimeType:'audio/wav',buffer});
+  await chooser.element().evaluate((el,review)=>{
+    const input=el as HTMLInputElement&{__wavFixtureEvents?:WavChooserEvent[]};
+    if(!(input instanceof HTMLInputElement)||input.type!=='file'||input.multiple||!input.isConnected||
+        !(review instanceof HTMLElement)||!review.isConnected||!review.contains(input))throw Error('Expected live owned WAV chooser input');
+    const events:WavChooserEvent[]=[];Object.defineProperty(input,'__wavFixtureEvents',{value:events});
+    // Observe real browser events only; do not dispatch or modify a selection.
+    for(const type of ['input','change'])input.addEventListener(type,e=>events.push({type:e.type,trusted:e.isTrusted,
+      target:e.target===input,currentTarget:e.currentTarget===input,connected:input.isConnected}),{capture:true,once:true});
+  },host);
+  return chooser;
+}
+async function wavChooserEvents(chooser:Awaited<ReturnType<typeof ownedWavChooser>>){
+  return chooser.element().evaluate(el=>(el as HTMLInputElement&{__wavFixtureEvents:WavChooserEvent[]}).__wavFixtureEvents);
+}
+async function chooseCanonicalWav(page:Page,buffer:Buffer){
+  const chooser=await ownedWavChooser(page);
+  await chooser.setFiles(await syntheticWavFilePath(buffer));
+  expect(await wavChooserEvents(chooser)).toEqual([
+    {type:'input',trusted:true,target:true,currentTarget:true,connected:true},
+    {type:'change',trusted:true,target:true,currentTarget:true,connected:true},
+  ]);
+  return chooser;
 }
 
 test('a selected canonical WAV needs no microphone, then exact explicit local health and transcription',async({page})=>{
@@ -1142,9 +1184,8 @@ test('selected WAV retires an old chooser and needs fresh exact FreeAPI consent 
     unexpected.push(request.method()+' '+target.origin+target.pathname);return route.abort();
   });
   await open(page);
-  const oldEvent=page.waitForEvent('filechooser');
-  await page.getByRole('button',{name:'Choose local PCM WAV',exact:true}).click();
-  const retired=await oldEvent,oldInput=retired.element();
+  const retired=await ownedWavChooser(page),oldInput=retired.element();
+  expect(await oldInput.evaluate(input=>input.isConnected)).toBe(true);
   await page.evaluate(async()=>{
     const modulePath='/src/store/useAgentStore.ts';const {useAgentStore}=await import(modulePath);
     if(useAgentStore.getState().currentSessionId!=='wav-a')throw Error('Wrong synthetic owner');
@@ -1152,10 +1193,19 @@ test('selected WAV retires an old chooser and needs fresh exact FreeAPI consent 
   });
   await expect(page.getByRole('region',{name:'Local voice dictation'})).toHaveCount(0);
   expect(await oldInput.evaluate(input=>input.isConnected)).toBe(false);
-  try{await retired.setFiles({name:'retired.wav',mimeType:'audio/wav',buffer:wav});}catch{/* detached chooser */}
-  expect(posts).toEqual([]);
+  // The retired input may be refused by Chromium. Even if events arrive,
+  // they cannot identify a connected owned input or revive its permission.
+  const retiredPath=await syntheticWavFilePath(wav,'retired.wav');
+  try{await retired.setFiles(retiredPath,{timeout:2000});}
+  catch(error){expect(String(error)).toMatch(/detached|not attached|not connected|timeout/i);}
+  expect((await wavChooserEvents(retired)).every(event=>!event.connected&&event.target&&event.currentTarget)).toBe(true);
+  await expect(page.getByRole('region',{name:'Local voice dictation'})).toHaveCount(0);
+  await expect(page.getByText(/Selected local WAV · exact PCM/)).toHaveCount(0);
+  expect(posts).toEqual([]);expect(unexpected).toEqual([]);
+  expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
   await page.getByRole('button',{name:'Voice dictation',exact:true}).click();
-  await chooseCanonicalWav(page,wav);
+  const fresh=await chooseCanonicalWav(page,wav);
+  expect(await fresh.element().evaluate((input,old)=>input!==old,oldInput)).toBe(true);
   await expect(page.getByText(/Selected local WAV · exact PCM/)).toBeVisible();expect(posts).toEqual([]);
   let panel=await showFreeApiConsent(page);
   await panel.getByRole('button',{name:"Don't send",exact:true}).click();
