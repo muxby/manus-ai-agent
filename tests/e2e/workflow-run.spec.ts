@@ -1084,7 +1084,13 @@ async function openRealParallelFixture(page:import('@playwright/test').Page){
   const origin=new URL(url).origin;
   const blocked:string[]=[],workerAssets:string[]=[],workers:import('@playwright/test').Worker[]=[];
   let staticRequests=0;
-  page.on('worker',worker=>{if(/parallelTextWorker/.test(worker.url()))workers.push(worker);});
+  // The Playwright server uses Vite dev modules. Count only the singular
+  // dedicated worker entry, never the eagerly loaded plural launcher.
+  const workerEntry='/src/components/workflows/parallelTextWorker.ts';
+  page.on('worker',worker=>{
+    const target=new URL(worker.url());
+    if(target.origin===origin&&target.pathname===workerEntry)workers.push(worker);
+  });
   await page.context().route('**/*',route=>{
     const request=route.request(),target=new URL(request.url()),method=request.method();
     let decoded:string|undefined;
@@ -1092,7 +1098,7 @@ async function openRealParallelFixture(page:import('@playwright/test').Page){
     if(target.origin===origin&&['GET','HEAD'].includes(method)&&decoded!==undefined
       && !/[\\%\u0000-\u001f]/.test(decoded)&&!/^\/+api(?:\/|$)/i.test(decoded)){
       staticRequests++;
-      if(/parallelTextWorker/.test(target.pathname))workerAssets.push(target.pathname);
+      if(target.pathname===workerEntry)workerAssets.push(target.pathname);
       return route.continue();
     }
     blocked.push(method+' '+target.origin+target.pathname);return route.abort();

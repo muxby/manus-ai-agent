@@ -1541,13 +1541,68 @@ const fixtureTaskAndHistory=(page:Page)=>page.evaluate(async()=>{
     messages:history.messagesBySession,events:history.eventsBySession,summaries:history.summariesBySession});
 });
 async function selectVisibleOcrPrefix(page:Page, recognized:ReturnType<Page['getByLabel']>,length:number){
-  await recognized.focus();
-  await page.keyboard.press('Control+Home');
-  for(let i=0;i<length;i++) await page.keyboard.press('Shift+ArrowRight');
-  const selected=await recognized.evaluate(el=>{
+  // Exercise actual pointer selection of the first line of the exact synthetic
+  // readonly textarea, rather than the host-dependent caret-navigation keys.
+  // The measurement never writes a selection, value, focus or product state.
+  await recognized.scrollIntoViewIfNeeded();
+  const field=await recognized.elementHandle();
+  if(!field)throw Error('Expected current recognized-text field');
+  const measure=()=>field.evaluate(async(el,length)=>{
     const input=el as HTMLTextAreaElement;
-    return [input.selectionStart,input.selectionEnd];
+    await document.fonts.ready;
+    const style=getComputedStyle(input),box=input.getBoundingClientRect();
+    const px=(value:string)=>Number.parseFloat(value);
+    const paddingLeft=px(style.paddingLeft),paddingRight=px(style.paddingRight),paddingTop=px(style.paddingTop);
+    const borderLeft=px(style.borderLeftWidth),borderTop=px(style.borderTopWidth),lineHeight=px(style.lineHeight);
+    const spacing=style.letterSpacing==='normal'?0:px(style.letterSpacing);
+    if(!(input instanceof HTMLTextAreaElement)||!input.isConnected||!input.readOnly||
+        !/^[A-Z0-9 ]+$/.test(input.value)||!Number.isSafeInteger(length)||length<1||length>=input.value.length||
+        input.scrollLeft!==0||input.scrollTop!==0||style.userSelect!=='text'||style.direction!=='ltr'||
+        style.writingMode!=='horizontal-tb'||!['start','left'].includes(style.textAlign)||
+        ![paddingLeft,paddingRight,paddingTop,borderLeft,borderTop,lineHeight,spacing].every(Number.isFinite)||lineHeight<=0)
+      throw Error('Expected bounded, visible single-line ASCII fixture text');
+    const context=document.createElement('canvas').getContext('2d');
+    if(!context)throw Error('Expected browser text measurement');
+    context.font=[style.fontStyle,style.fontWeight,style.fontSize,style.fontFamily].join(' ');
+    const width=(text:string)=>context.measureText(text).width+spacing*text.length;
+    const first=width(input.value[0]),prefix=width(input.value.slice(0,length)),full=width(input.value);
+    const remaining=input.clientWidth-paddingLeft-paddingRight-full;
+    if(![first,prefix,full,remaining].every(Number.isFinite)||first<4||prefix<first||remaining<4)
+      throw Error('Expected first-line text to fit the fixture field');
+    const left=box.left+borderLeft+paddingLeft,y=box.top+borderTop+paddingTop+lineHeight/2;
+    // A click inside the left quarter of the first glyph chooses caret zero;
+    // the destination is the measured caret boundary after the exact prefix.
+    const startX=left+Math.min(1,first/4),endX=left+prefix;
+    const collapseX=left+full+Math.min(8,remaining/2);
+    if(![startX,endX,collapseX].every(x=>document.elementFromPoint(x,y)===input))
+      throw Error('Expected pointer endpoints to hit the recognized-text field');
+    return {startX,endX,collapseX,y,end:input.value.length};
+  },length);
+  // Repeated reviews can leave an existing selection. A real click beyond the
+  // last glyph collapses it first, so the next mouse down cannot drag selected
+  // text. The actual changed selection may also retire a review and recenter
+  // the dialog; wait for paint, then measure the same live field again.
+  const first=await measure();
+  await page.mouse.click(first.collapseX,first.y);
+  const collapsed=await field.evaluate(el=>{
+    const input=el as HTMLTextAreaElement;
+    return {focused:input.isConnected&&document.activeElement===input,selected:[input.selectionStart,input.selectionEnd]};
   });
+  expect(collapsed).toEqual({focused:true,selected:[first.end,first.end]});
+  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  await recognized.scrollIntoViewIfNeeded();
+  const points=await measure();
+  expect(points.end).toBe(first.end);
+  await page.mouse.move(points.startX,points.y);
+  await page.mouse.down();
+  try{await page.mouse.move(points.endX,points.y,{steps:12});}
+  finally{await page.mouse.up();}
+  const observed=await field.evaluate(el=>{
+    const input=el as HTMLTextAreaElement;
+    return {focused:input.isConnected&&document.activeElement===input,selected:[input.selectionStart,input.selectionEnd]};
+  });
+  expect(observed.focused).toBe(true);
+  const selected=observed.selected;
   expect(selected).toEqual([0,length]);
 }
 
