@@ -91,15 +91,95 @@ test('manual no-key speech setup remains passive, in bounds and keyboard-dismiss
     await page.setViewportSize({width:1280,height:460});
     await hitTargets();
     await expect.poll(()=>body.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
-    await body.focus();await page.keyboard.press('End');
-    await expect.poll(()=>body.evaluate(el=>el.scrollTop)).toBeGreaterThan(1);
+    const exactBody=await body.elementHandle(),exactCheck=await check.elementHandle();
+    if(!exactBody||!exactCheck)throw Error('Expected the current local speech controls.');
+    await exactBody.focus();await page.keyboard.press('End');
+    await expect.poll(()=>exactBody.evaluate(el=>el.scrollTop)).toBeGreaterThan(1);
     await hitTargets();
-    await check.click();
+    // A real End can begin animated reader movement before its first
+    // positive offset is observed. Establish that the original body has
+    // actually reached its end and settled before the separate Check gesture.
+    // Never set a scroll offset or send another navigation input here.
+    const endSample=()=>exactBody.evaluate((el,button)=>{
+      const stages=document.querySelectorAll('.workspace-stage');
+      const panels=document.querySelectorAll('section[aria-label="Local voice dictation"]');
+      const host=panels.length===1?panels[0]:null;
+      const triggers=stages.length===1?stages[0].querySelectorAll('button[aria-label="Voice dictation"]'):[];
+      const groups=host?.querySelectorAll(':scope > [role="group"][aria-label="Voice instructions and status"]');
+      const checks=host?Array.from(host.querySelectorAll('button')).filter(control=>control.textContent==='Check local model'):[];
+      const r=el.getBoundingClientRect(),p=host?.getBoundingClientRect(),c=button.getBoundingClientRect();
+      const bounded=(value:number)=>Number.isFinite(value)&&Math.abs(value)<=100000;
+      const top=el.scrollTop,max=el.scrollHeight-el.clientHeight;
+      const owned=!!host&&host.isConnected&&el.isConnected&&el.parentElement===host&&groups?.length===1&&groups[0]===el&&
+        button instanceof HTMLButtonElement&&button.isConnected&&host.contains(button)&&button.type==='button'&&!button.disabled&&
+        button.textContent==='Check local model'&&checks.length===1&&checks[0]===button&&
+        el.querySelectorAll(':scope > details[open]').length===1&&triggers.length===1&&triggers[0].isConnected&&
+        !!host.id&&triggers[0].getAttribute('aria-controls')===host.id&&triggers[0].getAttribute('aria-expanded')==='true';
+      const focus=document.activeElement===el&&!document.hidden&&document.visibilityState==='visible'&&document.hasFocus();
+      if(!p||![top,max,el.clientHeight,el.clientWidth,r.left,r.top,r.right,r.bottom,
+        p.left,p.top,p.right,p.bottom,c.left,c.top,c.right,c.bottom,innerWidth,innerHeight].every(bounded))
+        throw Error('Exact local speech geometry is unavailable.');
+      const hit=document.elementFromPoint(c.left+c.width/2,c.top+c.height/2);
+      const exposed=!!hit&&button.contains(hit)&&r.width>0&&r.height>0&&c.width>0&&c.height>0&&
+        p.left>=0&&p.top>=0&&p.right<=innerWidth&&p.bottom<=innerHeight&&
+        r.left>=p.left&&r.top>=p.top&&r.right<=p.right&&r.bottom<=p.bottom&&
+        c.left>=p.left&&c.top>=p.top&&c.right<=p.right&&c.bottom<=p.bottom;
+      return {owned,focus,exposed,top,max,clientHeight:el.clientHeight,clientWidth:el.clientWidth,
+        bodyLeft:r.left,bodyTop:r.top,bodyRight:r.right,bodyBottom:r.bottom,
+        panelLeft:p.left,panelTop:p.top,panelRight:p.right,panelBottom:p.bottom,
+        checkLeft:c.left,checkTop:c.top,checkRight:c.right,checkBottom:c.bottom,viewportWidth:innerWidth,viewportHeight:innerHeight,
+        scrollBehavior:['auto','smooth','instant'].includes(getComputedStyle(el).scrollBehavior)?getComputedStyle(el).scrollBehavior:'other'};
+    },exactCheck);
+    const nextFrame=()=>page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>resolve())));
+    type EndSample=Awaited<ReturnType<typeof endSample>>;
+    let lastEnd:EndSample|undefined;
+    const atEnd=(sample:EndSample)=>sample.owned&&sample.focus&&sample.exposed&&sample.top>1&&sample.max>1&&
+      Math.abs(sample.max-sample.top)<=1;
+    try {
+      await expect.poll(async()=>{
+        await nextFrame();const first=await endSample();
+        await nextFrame();const middle=await endSample();
+        await nextFrame();const last=await endSample();lastEnd=last;
+        return atEnd(first)&&atEnd(middle)&&atEnd(last)&&JSON.stringify(first)===JSON.stringify(middle)&&
+          JSON.stringify(middle)===JSON.stringify(last);
+      }).toBe(true);
+    } catch(error) {
+      console.info('VOICE_SHORT_WORKSPACE_END_GEOMETRY '+JSON.stringify(lastEnd??{sample:false}));
+      throw error;
+    }
+    await exactCheck.click();
     await expect(panel.getByRole('status')).toContainText('Checking the fixed local speech service');
     // The layout effect resets the internal scroll to zero. Chromium has
     // reported a one-CSS-pixel remainder after relayout at this compact size.
     // Allow only that measurement tolerance and still test real visibility.
-    await expect.poll(()=>body.evaluate(el=>Math.abs(el.scrollTop))).toBeLessThanOrEqual(1);
+    // On failure retain only bounded geometry from this same reset poll.
+    let lastReset:Record<string,number|boolean|string|null>|undefined;
+    try {
+      await expect.poll(async()=>{
+        const sample=await exactBody.evaluate(el=>{
+          const panels=document.querySelectorAll('section[aria-label="Local voice dictation"]');
+          const host=panels.length===1?panels[0]:null,groups=host?.querySelectorAll(':scope > [role="group"][aria-label="Voice instructions and status"]');
+          if(!el.isConnected||!host?.isConnected||el.parentElement!==host||groups?.length!==1||groups[0]!==el)
+            throw Error('Exact local speech reset body changed.');
+          const b=el.getBoundingClientRect(),status=el.querySelector(':scope > [role="status"]'),s=status?.getBoundingClientRect();
+          const measure=(value:number|undefined)=>value===undefined||!Number.isFinite(value)?null:
+            Math.max(-100000,Math.min(100000,Math.round(value*100)/100));
+          const style=getComputedStyle(el),anchor=style.getPropertyValue('overflow-anchor');
+          return {rawTop:el.scrollTop,geometry:{connected:el.isConnected,hasStatus:!!status,
+            bodyTop:measure(b.top),bodyBottom:measure(b.bottom),statusTop:measure(s?.top),statusBottom:measure(s?.bottom),
+            scrollTop:measure(el.scrollTop),scrollHeight:measure(el.scrollHeight),clientHeight:measure(el.clientHeight),
+            viewportHeight:measure(innerHeight),bodyHasFocus:document.activeElement===el,
+            overflowY:['auto','scroll','hidden','clip','visible'].includes(style.overflowY)?style.overflowY:'other',
+            overflowAnchor:anchor==='auto'||anchor==='none'?anchor:'other',
+            scrollBehavior:['auto','smooth','instant'].includes(style.scrollBehavior)?style.scrollBehavior:'other'}};
+        });
+        lastReset=sample.geometry;
+        return Math.abs(sample.rawTop);
+      }).toBeLessThanOrEqual(1);
+    } catch(error) {
+      console.info('VOICE_SHORT_WORKSPACE_RESET_GEOMETRY '+JSON.stringify({before:lastEnd??{sample:false},after:lastReset??{sample:false}}));
+      throw error;
+    }
     await expect(panel.getByRole('status')).toBeInViewport();
     // Keep the exact visibility predicate and poll timing. On failure expose
     // only bounded layout metadata from that same sample, never DOM contents.
