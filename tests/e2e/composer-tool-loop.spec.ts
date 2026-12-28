@@ -1018,21 +1018,24 @@ test('ordinary chat preserves earlier reader scroll while an actual task complet
   test.setTimeout(60_000);
   await page.setViewportSize({width:1720,height:980});
   const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
-  const provider='http://127.0.0.1:11981',owner='reader-follow-fixture';
+  const provider='http://127.0.0.1:11981',owner='reader-follow-fixture',other='reader-follow-other';
   const task='/text Give one short answer about the synthetic test.';
   let release!:()=>void,posts=0;
   const gate=new Promise<void>(resolve=>{release=resolve;});
   const external:string[]=[];
-  await page.addInitScript(({baseUrl,owner})=>{
+  await page.addInitScript(({baseUrl,owner,other})=>{
     const stamp=Date.now(),save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
     save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
       modelConfig:{provider:'ollama',model:'fixture',baseUrl,maxTokens:4096,temperature:0},providerAccessPoints:{ollama:baseUrl}});
-    save('manus-agent-store',{sessions:[{id:owner,title:'Reader scroll fixture',status:'completed',timestamp:stamp}],currentSessionId:owner});
+    save('manus-agent-store',{sessions:[
+      {id:owner,title:'Reader scroll fixture',status:'completed',timestamp:stamp},
+      {id:other,title:'Other reader fixture',status:'idle',timestamp:stamp-1},
+    ],currentSessionId:owner});
     save('manus-transcript-store',{messagesBySession:{[owner]:Array.from({length:24},(_,i)=>({
       id:'reader-history-'+i,role:'assistant',source:'agent',timestamp:stamp+i-1000,
       content:('History '+i+' — a deliberately long synthetic conversation paragraph. ').repeat(12),
     }))},eventsBySession:{},summariesBySession:{}});
-  },{baseUrl:provider,owner});
+  },{baseUrl:provider,owner,other});
   await page.route('**/*',async route=>{
     const req=route.request(),target=new URL(req.url());
     if(target.origin===origin&&['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
@@ -1087,6 +1090,103 @@ test('ordinary chat preserves earlier reader scroll while an actual task complet
     await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
     const after=await geometry();
     expect(after.far).toBe(true);expect(after.tail).toBe(false);expect(after.hit).toBe(true);
+    expect(posts).toBe(1);expect(external).toEqual([]);
+
+    // A latest-message control is a separate explicit reader recovery path.
+    // The preceding result already proved that ordinary follow did not
+    // override the user's earlier-reading position.
+    const latest=page.getByRole('button',{name:'Go to latest messages',exact:true});
+    const settle=()=>page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    const savedState=()=>page.evaluate(({owner,other})=>{
+      const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+      const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+      if(state?.currentSessionId!==owner||state.sessions.filter((s:{id:string})=>s.id===owner).length!==1)
+        throw Error('Latest reader fixture owner replaced');
+      return {transcript:read('manus-transcript-store'),queue:read('manus-task-queue-store'),
+        approvals:read('manus-approval-store')?.requests||[],
+        draft:localStorage.getItem('manus-composer-draft-v2:session:'+owner),
+        otherDraft:localStorage.getItem('manus-composer-draft-v2:session:'+other)};
+    },{owner,other});
+    await expect.poll(async()=>(await savedState()).queue?.tasks?.filter((q:{sessionId:string;status:string})=>q.sessionId===owner&&q.status==='completed').length).toBe(1);
+    await settle();
+    const baseline=await savedState();
+    const records=baseline.transcript.messagesBySession[owner] as {id:string;role:string;source:string;content:string}[];
+    const message=records.at(-1)!;
+    expect(message).toMatchObject({role:'assistant',source:'agent',content:'Synthetic reader result'});
+    expect(message.id).toMatch(/^msg_\d{1,20}_[a-z0-9]{1,6}$/);
+    expect(records.filter(m=>m.id===message.id)).toEqual([message]);
+    const fullLatestHit=async(target:import('@playwright/test').Locator,kind:'button'|'row')=>{
+      if(await target.count()!==1)return false;
+      return target.evaluate((el,{owner,kind})=>{
+        const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+        const stages=document.querySelectorAll('.workspace-stage'),stage=stages.length===1?stages[0]:null;
+        if(!stage?.isConnected||!el.isConnected||!stage.contains(el)||document.hidden||!document.hasFocus()||
+          state?.currentSessionId!==owner||state.sessions.filter((s:{id:string})=>s.id===owner).length!==1)return false;
+        const row=el.closest('[data-index][data-message-id]');
+        const strip=kind==='button'?el.parentElement:null;
+        const feed=strip?strip.previousElementSibling:row?.parentElement?.parentElement;
+        if(!feed?.isConnected||!stage.contains(feed)||kind==='button'&&
+          (!strip||strip.getAttribute('data-latest-messages-controls')!=='true'||strip.parentElement!==feed.parentElement)||
+          kind==='row'&&(!row||!feed.contains(row)))return false;
+        const vv=window.visualViewport;
+        if(vv&&(vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0))return false;
+        const r=el.getBoundingClientRect();
+        let l=0,t=0,rt=vv?Math.min(innerWidth,vv.width):innerWidth,b=vv?Math.min(innerHeight,vv.height):innerHeight;
+        if(r.width<=0||r.height<=0)return false;
+        for(let p:Element|null=el;p;p=p.parentElement){
+          const s=getComputedStyle(p),q=p.getBoundingClientRect();
+          if(p.hasAttribute('hidden')||p.hasAttribute('inert')||p.getAttribute('aria-hidden')==='true'||
+            s.display==='none'||s.visibility!=='visible'||Number(s.opacity)<=0)return false;
+          if(p===el)continue;
+          const x=q.left+p.clientLeft,y=q.top+p.clientTop;
+          if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowX)){l=Math.max(l,x);rt=Math.min(rt,x+p.clientWidth);}
+          if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowY)){t=Math.max(t,y);b=Math.min(b,y+p.clientHeight);}
+        }
+        if(![l,t,rt,b,r.left,r.right,r.top,r.bottom].every(Number.isFinite)||r.left<l||r.right>rt||r.top<t||r.bottom>b)return false;
+        const x=Math.min(6,r.width/4),y=Math.min(6,r.height/4);
+        return [[r.left+x,r.top+y],[r.right-x,r.top+y],[r.left+x,r.bottom-y],[r.right-x,r.bottom-y],
+          [(r.left+r.right)/2,(r.top+r.bottom)/2]].every(([px,py])=>{const hit=document.elementFromPoint(px,py);return !!hit&&el.contains(hit);});
+      },{owner,kind});
+    };
+    await expect.poll(()=>fullLatestHit(latest,'button')).toBe(true);
+    // A script-synthesized click is not the reader's navigation.
+    await latest.evaluate(el=>(el as HTMLButtonElement).click());await settle();
+    expect(await geometry()).toMatchObject({far:true,tail:false,hit:true});
+    // Retire the actual pre-dispatch owner with a same-task ABA between
+    // trusted React capture and bubble. The old click may not resume.
+    const oldButton=await latest.elementHandle();
+    if(!oldButton)throw Error('Missing exact latest control');
+    await oldButton.evaluate(async(el,{owner,other})=>{
+      const modulePath='/src/store/useAgentStore.ts';
+      const {useAgentStore}=await import(modulePath);
+      el.addEventListener('click',event=>{
+        if(!event.isTrusted||!el.isConnected||useAgentStore.getState().currentSessionId!==owner)return;
+        useAgentStore.setState({currentSessionId:other});
+        useAgentStore.setState({currentSessionId:owner});
+        el.setAttribute('data-fixture-latest-owner-aba','observed');
+      },{capture:true,once:true});
+    },{owner,other});
+    await expect.poll(()=>fullLatestHit(latest,'button')).toBe(true);
+    await oldButton.click();
+    expect(await oldButton.getAttribute('data-fixture-latest-owner-aba')).toBe('observed');
+    await settle();
+    expect(await geometry()).toMatchObject({far:true,tail:false,hit:true});
+    expect(await savedState()).toEqual(baseline);
+    // A fresh genuine click is a distinct user action. No evaluator scroll.
+    await expect.poll(()=>fullLatestHit(latest,'button')).toBe(true);
+    await latest.click();
+    await expect.poll(geometry).toMatchObject({tail:true,hit:true});
+    const row=page.locator('[data-index][data-message-id="'+message.id+'"]');
+    const prose=row.locator('.prose'),paragraph=prose.locator(':scope > p');
+    await expect(row).toHaveCount(1);await expect(prose).toHaveCount(1);
+    await expect(prose.locator(':scope > *')).toHaveCount(1);await expect(paragraph).toHaveCount(1);
+    await expect.poll(()=>fullLatestHit(prose,'row')).toBe(true);
+    await expect.poll(()=>fullLatestHit(paragraph,'row')).toBe(true);
+    expect(await savedState()).toEqual(baseline);
+    expect(await paragraph.innerText()).toBe(message.content);
+    await expect.poll(()=>fullLatestHit(prose,'row')).toBe(true);
+    await expect.poll(()=>fullLatestHit(paragraph,'row')).toBe(true);
+    expect(await savedState()).toEqual(baseline);
     expect(posts).toBe(1);expect(external).toEqual([]);
   }finally{release();}
 });

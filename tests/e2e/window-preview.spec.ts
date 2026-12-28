@@ -5,14 +5,15 @@ const PREVIEW_DIALOG = 'dialog[aria-labelledby="window-preview-heading"]';
 type CaptureFault = 'replace-after-copy' | 'mute-after-copy' | 'end-after-copy' | 'dimension-after-copy' | 'draw-failure'
   | 'replace-during-stop' | 'stop-unverified' | 'ended-but-active' | 'stop-active-unavailable' | 'late-track-after-listener-removal';
 type Fixture = { surface: string | null; reject?: boolean; delay?: boolean; unavailable?: boolean; audio?: boolean; ocrText?: string;
-  frameSizes?: { width: number; height: number }[]; captureFault?: CaptureFault };
+  frameSizes?: { width: number; height: number }[]; captureFault?: CaptureFault; observeCopy?: boolean };
 // The picker itself is substituted, never the app. Only a locally drawn test
 // card enters Chromium's real media-stream -> video -> canvas pipeline.
 async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen?: (page: Page) => Promise<void>,
   beforeNavigate?: (page: Page, origin: string) => Promise<void>) {
   await page.addInitScript((fixture: Fixture) => {
     const state = { calls: 0, stopped: 0, resolve: () => {}, args: {} as DisplayMediaStreamOptions,
-      copiedCanvas: null as HTMLCanvasElement | null, copyCalls: 0, ownedTracks: [] as MediaStreamTrack[] };
+      copiedCanvas: null as HTMLCanvasElement | null, copyCalls: 0, ownedTracks: [] as MediaStreamTrack[],
+      afterSyntheticCopy: null as (() => void) | null };
     (window as any).__windowTest = state;
     const picker = async (options: DisplayMediaStreamOptions) => {
       state.calls++; state.args = options;
@@ -71,7 +72,7 @@ async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen
           if (args[0] === 'removetrack') replaceReturnedTrack();
         }) as typeof stream.removeEventListener;
       }
-      if (fixture.captureFault) {
+      if (fixture.captureFault || fixture.observeCopy) {
         const draw = CanvasRenderingContext2D.prototype.drawImage;
         CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...args: any[]) {
           Reflect.apply(draw, this, args);
@@ -87,6 +88,7 @@ async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen
             case 'dimension-after-copy': Object.defineProperty(source, 'videoWidth', { configurable: true, get: () => size.width + 1 }); break;
             case 'draw-failure': throw new Error('Synthetic drawing failure after local copy.');
           }
+          const after = state.afterSyntheticCopy; state.afterSyntheticCopy = null; after?.();
         } as typeof draw;
       }
       if (fixture.audio) {
@@ -990,7 +992,7 @@ for (const mode of ['view', 'session'] as const) test(`${mode} ABA synchronously
   expect(attempted).toEqual([]);
 });
 
-test('a same-task owner transition retires an explicitly opening dialog before it can appear', async ({ page }) => {
+test('a same-task owner transition retires a genuinely activated opening dialog without resurrection', async ({ page }) => {
   const preview = await open(page, { surface: 'window' }, true);
   const attempted = await previewNetworkProbe(page);
   await preview.getByRole('button', { name: 'Close preview' }).click();
@@ -1001,13 +1003,31 @@ test('a same-task owner transition retires an explicitly opening dialog before i
       const { useAgentStore } = await import(path);
       const store = useAgentStore.getState();
       const trigger = Array.from(document.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Window preview')!;
-      trigger.click();
-      if (mode === 'view') {
-        store.setView('settings'); trigger.click(); store.setView('workspace');
-      } else {
-        store.setCurrentSession(b); trigger.click(); store.setCurrentSession(a);
-      }
+      (window as any).__openingGesture = null;
+      // React's delegated handler on the app root receives the actual
+      // trusted activation first. A window bubble listener then performs
+      // the ABA in the same click task; a synthetic first click would
+      // never open the new consent-gated component and be vacuous.
+      const route = (event: MouseEvent) => {
+        if (!event.isTrusted || !(event.target instanceof Node) || !trigger.contains(event.target)) return;
+        window.removeEventListener('click', route);
+        const current = () => { const state = useAgentStore.getState();return [state.view, state.currentSessionId]; };
+        const before = current();
+        if (mode === 'view') store.setView('settings'); else store.setCurrentSession(b);
+        const away = current();
+        // A stale untrusted activation while away cannot open either.
+        trigger.click();
+        if (mode === 'view') store.setView('workspace'); else store.setCurrentSession(a);
+        (window as any).__openingGesture = { trusted: event.isTrusted, before, away, after: current() };
+      };
+      window.addEventListener('click', route);
     }, { mode, a: PREVIEW_A, b: PREVIEW_B });
+    await page.getByRole('button', { name: 'Window preview', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).__openingGesture)).toEqual({
+      trusted: true, before: ['workspace', PREVIEW_A],
+      away: mode === 'view' ? ['settings', PREVIEW_A] : ['workspace', PREVIEW_B],
+      after: ['workspace', PREVIEW_A],
+    });
     // Check after the React commit opportunity, not only while the dialog
     // is still absent before the opening update can render.
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -1017,6 +1037,176 @@ test('a same-task owner transition retires an explicitly opening dialog before i
   expect(await pickerCounts(page)).toEqual([0, 0]);
   expect(attempted).toEqual([]);
 });
+
+test('only trusted launcher and picker gestures open a local preview; untrusted reselection preserves an existing still', async ({ page }) => {
+  const preview = await open(page, { surface: 'window', observeCopy: true }, true);
+  const attempted = await previewNetworkProbe(page);
+  await preview.getByRole('button', { name: 'Close preview' }).click();
+  const launch = page.getByRole('button', { name: 'Window preview', exact: true });
+  await launch.evaluate(button => (button as HTMLButtonElement).click());
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(page.locator(PREVIEW_DIALOG)).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([0, 0]);
+  await launch.press('Enter');
+  await expect(preview).toBeVisible();
+  const choose = preview.getByRole('button', { name: 'Choose a window' });
+  await choose.evaluate(button => {
+    (button as HTMLButtonElement).click();
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  expect(await pickerCounts(page)).toEqual([0, 0]);
+  await expect(preview.getByRole('img')).toHaveCount(0);
+  await expect(preview.getByRole('button', { name: 'Read English text locally' })).toHaveCount(0);
+  await expect(preview.getByRole('button', { name: 'Open Freefall guide' })).toHaveCount(0);
+  await choose.press('Enter');
+  const image = preview.getByRole('img', { name: 'Local snapshot of the chosen window' });
+  await expect(image).toBeVisible();
+  const exact = (await image.elementHandle())!;
+  await image.click({ position: { x: 20, y: 25 } });
+  await expect(preview.getByText(/Frame position: 20, 25/)).toBeVisible();
+  await preview.getByRole('button', { name: 'Open Freefall guide' }).click();
+  const steps = preview.getByRole('textbox', { name: 'Guide steps' });
+  await preview.getByRole('button', { name: 'Add click here' }).click();
+  await expect(steps).toHaveValue('click 20 25');
+  await choose.evaluate(button => (button as HTMLButtonElement).click());
+  await expect(image).toBeVisible();
+  await expect(steps).toHaveValue('click 20 25');
+  await expect(preview.getByText(/Frame position: 20, 25/)).toBeVisible();
+  expect(await exact.evaluate(el => {
+    const canvas = el as HTMLCanvasElement, receipt = (window as any).__windowTest;
+    return [canvas.isConnected, canvas === receipt.copiedCanvas, canvas.width, canvas.height, receipt.copyCalls];
+  })).toEqual([true, true, 320, 180, 1]);
+  expect(await pickerCounts(page)).toEqual([1, 1]);
+  expect(attempted).toEqual([]);
+});
+
+test('same-ID ambiguous session retires a pending window picker even after exact owner restoration', async ({ page }) => {
+  const preview = await open(page, { surface: 'window', delay: true }, true);
+  const attempted = await previewNetworkProbe(page);
+  await preview.getByRole('button', { name: 'Choose a window' }).click();
+  expect(await pickerCounts(page)).toEqual([1, 0]);
+  const retired = await page.evaluate(async ({ a, selector }) => {
+    const path = '/src/store/useAgentStore.ts';
+    const { useAgentStore } = await import(path);
+    const sessions = useAgentStore.getState().sessions, owner = sessions.find((session: {id:string}) => session.id === a)!;
+    const root = document.querySelector<HTMLDialogElement>(selector)!;
+    const before = root.open;
+    useAgentStore.setState({ sessions: [...sessions, { ...owner }] });
+    const duplicate = useAgentStore.getState();
+    const during = [root.open, duplicate.currentSessionId, duplicate.sessions.filter((session: {id:string}) => session.id === a).length];
+    useAgentStore.setState({ sessions });
+    const after = useAgentStore.getState();
+    return { before, during, after: [root.open, after.currentSessionId, after.sessions.filter((session: {id:string}) => session.id === a).length] };
+  }, { a: PREVIEW_A, selector: PREVIEW_DIALOG });
+  expect(retired).toEqual({ before: true, during: [false, PREVIEW_A, 2], after: [false, PREVIEW_A, 1] });
+  const fresh = await reopenEmptyPreview(page);
+  await page.evaluate(() => (window as any).__windowTest.resolve());
+  await expect.poll(() => pickerCounts(page)).toEqual([1, 1]);
+  await expect(fresh.getByRole('img')).toHaveCount(0);
+  await expect(fresh.getByRole('button', { name: 'Read English text locally' })).toHaveCount(0);
+  await expect(fresh.getByRole('button', { name: 'Open Freefall guide' })).toHaveCount(0);
+  expect(attempted).toEqual([]);
+});
+
+for (const mode of ['frame-host', 'picker-control', 'nonmodal', 'browser-offer'] as const) {
+  test('a retired ' + mode + ' cannot publish the returned still of an old trusted picker', async ({ page }) => {
+    const preview = await open(page, { surface: 'window', delay: true, observeCopy: true }, true);
+    const attempted = await previewNetworkProbe(page);
+    await preview.getByRole('button', { name: 'Choose a window' }).click();
+    expect(await pickerCounts(page)).toEqual([1, 0]);
+    expect(await preview.evaluate((element, mode) => {
+      const root = element as HTMLDialogElement;
+      if (!root.open || !root.matches(':modal')) throw Error('Expected current actual synthetic modal');
+      if (mode === 'nonmodal') {
+        root.close(); root.show();
+        return [root.open, root.matches(':modal'), root.isConnected];
+      }
+      if (mode === 'browser-offer') {
+        const devices = navigator.mediaDevices, old = Object.getOwnPropertyDescriptor(devices, 'getDisplayMedia');
+        if (!old || typeof old.value !== 'function') throw Error('Expected exact synthetic picker offer');
+        // Retire the offered browser capability only after the accepted
+        // picker is pending. Its already returned synthetic stream stays
+        // owned and must still be stopped; no different host is introduced.
+        Object.defineProperty(devices, 'getDisplayMedia', { configurable: true, value: undefined });
+        (window as any).__windowTest.restoreOffer = () => Object.defineProperty(devices, 'getDisplayMedia', old);
+        return [root.open, root.matches(':modal'), typeof devices.getDisplayMedia === 'undefined'];
+      }
+      const nodes = mode === 'frame-host'
+        ? Array.from(root.querySelectorAll('div.relative.w-fit > div.w-fit.max-w-full'))
+        : Array.from(root.querySelectorAll('button')).filter(button => button.textContent?.trim() === 'Choose a window');
+      if (nodes.length !== 1 || !nodes[0].isConnected ||
+          (mode === 'frame-host' && nodes[0].childNodes.length)) throw Error('Expected exact pending local control');
+      const old = nodes[0], newer = old.cloneNode(mode === 'picker-control');
+      old.replaceWith(newer);
+      return [old.isConnected, newer.isConnected, root.contains(newer)];
+    }, mode)).toEqual(mode === 'nonmodal' ? [true, false, true] : mode === 'browser-offer' ? [true, true, true] : [false, true, true]);
+    await page.evaluate(() => (window as any).__windowTest.resolve());
+    await expect.poll(() => pickerCounts(page)).toEqual([1, 1]);
+    await expect(page.locator(PREVIEW_DIALOG)).toHaveCount(0);
+    expect(await page.evaluate(() => {
+      const receipt = (window as any).__windowTest, canvas = receipt.copiedCanvas;
+      return [receipt.copyCalls, canvas?.isConnected, canvas?.width, canvas?.height, receipt.ownedTracks[0].readyState];
+    })).toEqual([1, false, 0, 0, 'ended']);
+    if (mode === 'browser-offer') await page.evaluate(() => (window as any).__windowTest.restoreOffer());
+    const fresh = await reopenEmptyPreview(page);
+    await expect(fresh.getByRole('img')).toHaveCount(0);
+    expect(attempted).toEqual([]);
+  });
+}
+
+for (const fault of ['owner-aba', 'owner-read-failure'] as const) {
+  test('a reentrant current owner ' + fault + ' after the local copy retires the exact unpublished result', async ({ page }) => {
+    const preview = await open(page, { surface: 'window', delay: true, observeCopy: true }, true);
+    const attempted = await previewNetworkProbe(page);
+    await preview.getByRole('button', { name: 'Choose a window' }).click();
+    expect(await pickerCounts(page)).toEqual([1, 0]);
+    await page.evaluate(async ({ a, fault }) => {
+      const path = '/src/store/useAgentStore.ts';
+      const { useAgentStore } = await import(path);
+      const receipt = (window as any).__windowTest;
+      receipt.ownerCheck = null;
+      receipt.afterSyntheticCopy = () => {
+        const sessions = useAgentStore.getState().sessions;
+        const own = Object.getOwnPropertyDescriptor(sessions, 'filter');
+        const filter = sessions.filter;
+        // Arm only after the actual synthetic video->canvas draw. The
+        // current-owner validation's own array read returns the old result
+        // or throws, after any real synchronous view ABA is complete.
+        Object.defineProperty(sessions, 'filter', { configurable: true, value: function (this: typeof sessions, ...args: any[]) {
+          if (own) Object.defineProperty(sessions, 'filter', own); else Reflect.deleteProperty(sessions, 'filter');
+          const before = useAgentStore.getState();
+          if (fault === 'owner-read-failure') {
+            receipt.ownerCheck = { before: [before.view, before.currentSessionId], unavailable: true };
+            throw Error('Synthetic current owner read failed');
+          }
+          const filtered = Reflect.apply(filter, this, args);
+          useAgentStore.getState().setView('settings');
+          const away = useAgentStore.getState();
+          useAgentStore.getState().setView('workspace');
+          const after = useAgentStore.getState();
+          receipt.ownerCheck = { before: [before.view, before.currentSessionId], away: [away.view, away.currentSessionId],
+            after: [after.view, after.currentSessionId], oldUnique: filtered.filter((session: { id: string }) => session.id === a).length };
+          return filtered;
+        } });
+      };
+      receipt.resolve();
+    }, { a: PREVIEW_A, fault });
+    await expect.poll(() => pickerCounts(page)).toEqual([1, 1]);
+    await expect(page.locator(PREVIEW_DIALOG)).toHaveCount(0);
+    const old = await page.evaluate(() => {
+      const receipt = (window as any).__windowTest, canvas = receipt.copiedCanvas;
+      return { copy: [receipt.copyCalls, canvas?.isConnected, canvas?.width, canvas?.height, receipt.ownedTracks[0].readyState],
+        observed: receipt.ownerCheck };
+    });
+    expect(old.copy).toEqual([1, false, 0, 0, 'ended']);
+    expect(old.observed).toEqual(fault === 'owner-read-failure'
+      ? { before: ['workspace', PREVIEW_A], unavailable: true }
+      : { before: ['workspace', PREVIEW_A], away: ['settings', PREVIEW_A], after: ['workspace', PREVIEW_A], oldUnique: 1 });
+    const fresh = await reopenEmptyPreview(page);
+    await expect(fresh.getByRole('img')).toHaveCount(0);
+    expect(attempted).toEqual([]);
+  });
+}
 
 test('late picker resolution after a same-task view ABA stops the old stream without restoring a preview', async ({ page }) => {
   const preview = await open(page, { surface: 'window', delay: true }, true);
@@ -1063,15 +1253,21 @@ test('pending OCR retires on session ABA and its terminated worker cannot publis
   expect(attempted).toEqual([]);
 });
 
-// The held status reply substitutes only the existing read-only native IPC.
-// No real native picker, screen capture, OCR or provider is invoked.
-async function installHeldNativeStatus(page: Page) {
-  await page.evaluate(() => {
+// The held status reply substitutes the existing read-only native IPC.
+// One explicitly opted-in fixture also permits an empty cancelled reply
+// from the existing picker command. No real native picker, capture, OCR
+// or provider is invoked.
+async function installHeldNativeStatus(page: Page, allowCancelledPicker = false) {
+  await page.evaluate(allowCancelledPicker => {
     Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Windows synthetic status fixture' });
     const calls: string[] = [], unexpected: string[] = [], pending: ((value: unknown) => void)[] = [];
     Object.assign(window, {
       __TAURI_INTERNALS__: {
         invoke: (command: string, args: Record<string, unknown> = {}) => {
+          if (allowCancelledPicker && command === 'capture_native_window_preview' && Object.keys(args).length === 0) {
+            calls.push(command);
+            return Promise.resolve(new ArrayBuffer(0));
+          }
           if (command !== 'native_window_preview_state' || Object.keys(args).length !== 0) {
             unexpected.push(command); return Promise.reject(new Error('Unexpected status fixture IPC'));
           }
@@ -1084,7 +1280,7 @@ async function installHeldNativeStatus(page: Page) {
         settle: (ordinal: number, value: unknown) => pending[ordinal - 1](value),
       },
     });
-  });
+  }, allowCancelledPicker);
 }
 const statusProbe = (page: Page) => page.evaluate(() => (window as any).manusPreviewStatusProbe.snapshot() as { calls: string[]; unexpected: string[] });
 async function settleNativeStatus(page: Page, ordinal: number, value: unknown) {
@@ -1114,6 +1310,8 @@ test('an explicit active native status recheck waits without any capture, never 
   await expect(status).toContainText('still active');
   await expect(checkStatus(preview)).toBeEnabled();
   await expectOnlyStatusCalls(page, 1);
+  await checkStatus(preview).evaluate(button => (button as HTMLButtonElement).click());
+  await expectOnlyStatusCalls(page, 1); // no synthetic status retry
   await checkStatus(preview).focus();
   await page.keyboard.press('Enter');
   await expectOnlyStatusCalls(page, 2);
@@ -1142,6 +1340,47 @@ test('an explicit active native status recheck waits without any capture, never 
   await expect(preview.getByLabel('Recognized window text')).toHaveCount(0);
   await expectOnlyStatusCalls(page, 3);
   expect(attempted).toEqual([]);
+});
+
+test('untrusted native-shaped picker controls cannot reach either existing adapter after synthetic ready status', async ({ page }) => {
+  const preview = await open(page, { surface: 'window' }, true, installHeldNativeStatus);
+  const attempted = await previewNetworkProbe(page);
+  await expectOnlyStatusCalls(page, 1);
+  await settleNativeStatus(page, 1, 'ready');
+  await expect(nativeChoose(preview)).toBeEnabled();
+  await expect(webviewChoose(preview)).toBeEnabled();
+  await nativeChoose(preview).evaluate(button => (button as HTMLButtonElement).click());
+  await webviewChoose(preview).evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await expectOnlyStatusCalls(page, 1);
+  await expect(preview.getByRole('img')).toHaveCount(0);
+  // Real user activation chooses the independent WebView branch with a
+  // synthetic local card. The mock permits only the read-only native status
+  // call; no simulated native capture or actual Windows OS consent is used.
+  await webviewChoose(preview).press('Enter');
+  await expect(preview.getByRole('img', { name: 'Local snapshot of the chosen window' })).toBeVisible();
+  expect(await pickerCounts(page)).toEqual([1, 1]);
+  expect(await statusProbe(page)).toEqual({ calls: ['native_window_preview_state'], unexpected: [] });
+  expect(attempted).toEqual([]);
+});
+
+test('trusted native chooser activation preserves its existing separate cancellation path without a WebView capture', async ({ page }) => {
+  const preview = await open(page, { surface: 'window' }, true, p => installHeldNativeStatus(p, true));
+  const attempted = await previewNetworkProbe(page);
+  await expectOnlyStatusCalls(page, 1);
+  await settleNativeStatus(page, 1, 'ready');
+  await expect(nativeChoose(preview)).toBeEnabled();
+  await nativeChoose(preview).evaluate(button => (button as HTMLButtonElement).click());
+  await expectOnlyStatusCalls(page, 1);
+  await nativeChoose(preview).press('Enter');
+  await expect(preview.getByRole('status')).toHaveText('Window selection cancelled. Nothing was captured.');
+  await expect(preview.getByRole('img')).toHaveCount(0);
+  expect(await statusProbe(page)).toEqual({
+    calls: ['native_window_preview_state', 'capture_native_window_preview'], unexpected: [],
+  });
+  expect(await pickerCounts(page)).toEqual([0, 0]);
+  expect(attempted).toEqual([]);
+  // This is only an exact existing argumentless command + synthetic cancel
+  // receipt, not Windows consent, native window selection or actual capture.
 });
 
 for (const mode of ['view', 'session'] as const) test(`native status retry ignores late reply after ${mode} ABA and keeps terminal native state blocked`, async ({ page }) => {
