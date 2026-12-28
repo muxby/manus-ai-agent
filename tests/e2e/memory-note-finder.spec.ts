@@ -107,10 +107,45 @@ test('explicit local memory finder previews one note without choosing or submitt
   await expect(f.preview).toHaveCount(0);
   await expect(f.result('Harbor list')).toBeVisible();
   // A raw control replacement without a React input event cannot authorize
-  // review of a result from the older visible query.
-  await f.query.evaluate(el=>{(el as HTMLInputElement).value='another garden phrase';});
-  await f.result('Harbor list').click();
+  // review of a result from the older visible query. A controlled input can
+  // be restored by an incidental render between separate automation calls;
+  // tamper the same connected field at the actual old button's native
+  // capture phase, immediately before React's delegated click handler.
+  await expect(f.query).toHaveValue('river stone');
+  const oldQuery=await f.query.elementHandle(),oldResult=await f.result('Harbor list').elementHandle();
+  if(!oldQuery||!oldResult)throw Error('Expected exact old finder controls');
+  await oldResult.evaluate((node,fieldNode)=>{
+    const control=node as HTMLButtonElement,field=fieldNode as HTMLInputElement;
+    const host=control.closest('section[aria-label="Local memory note finder"]');
+    const label=control.getAttribute('aria-label');
+    if(!host?.isConnected||!control.isConnected||!field.isConnected||!host.contains(field)||
+      host.querySelectorAll('input[type="search"]').length!==1||host.querySelector('input[type="search"]')!==field||
+      field.value!=='river stone'||!label?.endsWith(': Harbor list'))throw Error('Old finder controls changed before the click');
+    const evidence={calls:0,trusted:false,exactButton:false,exactQuery:false,before:'',after:''};
+    Object.defineProperty(control,'__finderRawQueryClickEvidence',{value:evidence});
+    control.addEventListener('click',event=>{
+      evidence.calls++;
+      evidence.trusted=event.isTrusted;
+      evidence.exactButton=event.currentTarget===control&&event.target instanceof Node&&control.contains(event.target)&&
+        control.isConnected&&host.isConnected&&control.closest('section[aria-label="Local memory note finder"]')===host&&
+        control.getAttribute('aria-label')===label;
+      evidence.exactQuery=field.isConnected&&host.contains(field)&&host.querySelectorAll('input[type="search"]').length===1&&
+        host.querySelector('input[type="search"]')===field;
+      if(!evidence.trusted||!evidence.exactButton||!evidence.exactQuery)return;
+      evidence.before=field.value;
+      field.value='another garden phrase';
+      evidence.after=field.value;
+    },{capture:true,once:true});
+  },oldQuery);
+  await oldResult.click();
+  expect(await oldResult.evaluate(node=>(node as HTMLButtonElement&{__finderRawQueryClickEvidence?:unknown}).__finderRawQueryClickEvidence))
+    .toEqual({calls:1,trusted:true,exactButton:true,exactQuery:true,before:'river stone',after:'another garden phrase'});
   await expect(f.panel).toHaveCount(0);
+  await expect(f.preview).toHaveCount(0);
+  await expect(f.picker).toHaveValue(records[0].id);await f.noTask();
+  expect(await savedMemory(page)).toEqual(before);
+  expect(await page.evaluate(()=>localStorage.getItem('manus-composer-draft-v2:session:'+encodeURIComponent('memory-finder-garden')))).toBe(beforeDraft);
+  expect(await page.evaluate(()=>Object.keys(localStorage).sort())).toEqual(keysBefore);
   await f.open.click();await f.query.fill('river stone');await f.search.click();
   await f.result('Harbor list').click();
   await f.query.fill('woodland path');

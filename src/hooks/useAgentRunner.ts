@@ -20,8 +20,10 @@ import { AgentEvent, ModelConfig, type WorkspaceDestination } from '../agent-cor
 import { isRunScope, matchesRun, type RunScope } from '../agent-core/runScope';
 import { captureOwnedRunStop } from '../agent-core/ownedRunStop';
 import { fileActivityError, isPrivateFileTool } from '../agent-core/privateFileActivity';
-import { workspaceObservationUnavailable, workspaceLiteralSearchFailure, workspaceLiteralSearchOverflow } from '../tools/workspace';
+import { FindWorkspaceLiteralLinesTool, getWorkspace, workspaceObservationUnavailable, workspaceLiteralSearchFailure, workspaceLiteralSearchOverflow } from '../tools/workspace';
 import { htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, jsonVerbatimUnavailable, requestsUnavailableJsonVerbatim } from '../agent-core/htmlVerbatimReport';
+import { requestedWorkspaceLiteralCount, workspaceLiteralCountInvalid, workspaceLiteralCountUnavailable, workspaceLiteralCountRecipientRequired,
+  workspaceLiteralCountProposalMismatch, workspaceLiteralCountMismatch, workspaceLiteralCountAbstained } from '../agent-core/workspaceLiteralCount';
 import { workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained } from '../agent-core/workspaceIntegerReport';
 import { useAgentRuntimeStore } from '../store/useAgentRuntimeStore';
 import { providerRegistry } from '../providers/ProviderRegistry';
@@ -231,6 +233,25 @@ export function useAgentRunner() {
         if(!textOnly && !attachmentTaskId && requestsAttachmentRead(plan.objective))throw Error(attachmentUnavailable);
         const primaryConfig = loadModelConfig();
         const noteTaskId = queueItem?.requiresLocalNote === true ? queueItem.id : undefined;
+        const countRequest=requestedWorkspaceLiteralCount(plan.objective);
+        // A closed request cannot silently leave the tools-enabled selected
+        // workspace route or ask another provider to infer an answer.
+        if(countRequest)fileScopedRun=true;
+        if(countRequest&&(textOnly||attachmentTaskId||noteTaskId||primaryConfig.provider!=='ollama'))
+          throw Error(workspaceLiteralCountRecipientRequired);
+        const countSelection=countRequest?getWorkspace(sessionId):undefined;
+        const countFiles=countSelection?.files,countSelectionId=countSelection?.id;
+        const countFile=countRequest&&countFiles?Map.prototype.get.call(countFiles,countRequest.path):undefined;
+        const assertCountSelection=()=>{
+          if(!countRequest)return;
+          const unchanged=()=>isCurrent()&&!!countSelection&&!!countSelectionId&&!!countFiles&&!!countFile
+            &&getWorkspace(sessionId)===countSelection&&countSelection.id===countSelectionId&&countSelection.files===countFiles
+            &&globalRegistry.getByName(FindWorkspaceLiteralLinesTool.name)===FindWorkspaceLiteralLinesTool
+            &&globalRegistry.getAll().includes(FindWorkspaceLiteralLinesTool);
+          if(!countFiles||!unchanged()||Map.prototype.get.call(countFiles,countRequest.path)!==countFile||!unchanged())
+            throw Error(workspaceLiteralCountUnavailable);
+        };
+        assertCountSelection();
         if (!noteTaskId && ((!textOnly && requestsMemoryNote(plan.objective)) || requestedLocalNoteDigitsField(plan.objective))) {
           throw Error(memoryNoteSelectionRequired);
         }
@@ -265,15 +286,17 @@ export function useAgentRunner() {
         }
         // Check exact current named tool prior to any model traffic,
         // including the local model availability request.
-        const utilityInputReview=plan.utilityInputReview&&!textOnly&&!attachmentTaskId&&!noteTaskId&&primaryConfig.provider==='ollama'
+        const utilityInputReview=!countRequest&&plan.utilityInputReview&&!textOnly&&!attachmentTaskId&&!noteTaskId&&primaryConfig.provider==='ollama'
           ? requireUtilityInputReviewTool(plan.objective,globalRegistry.getAll(),name=>globalRegistry.getByName(name))
           : undefined;
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
           if (!local) throw Error('The Ollama provider is not configured.');
+          assertCountSelection();
           const availability = await checkOllamaAvailability(local.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, local.model, ac.signal);
           if (!isCurrent()) return;
+          assertCountSelection();
           if (availability.kind !== 'available') {
             // Do not disclose this task to a remote fallback just because
             // the user-selected local endpoint is unavailable.
@@ -326,10 +349,12 @@ export function useAgentRunner() {
         // Ollama tasks have exactly one checked local candidate, so the
         // attachment recipient is known before the first model request.
         let workspaceDestination: WorkspaceDestination | undefined;
-        if((attachmentTaskId || noteTaskId) && checkedLocal){
+        if((attachmentTaskId || noteTaskId || countRequest) && checkedLocal){
           const endpoint=providerAccessPoint(checkedLocal.baseUrl??'','ollama');
           if(endpoint)workspaceDestination={provider:'ollama',model:checkedLocal.model,endpoint};
         }
+        if(countRequest&&!workspaceDestination)throw Error(workspaceLiteralCountRecipientRequired);
+        assertCountSelection();
         const liveAttachmentContext={...fileScope,workspaceDestination:()=>isCurrent()?workspaceDestination:undefined};
         const expectedRecipient=attachmentTaskId ? attachmentRecipient(liveAttachmentContext) : undefined;
         if(attachmentTaskId && !expectedRecipient)throw Error(attachmentLocalRequired);
@@ -347,6 +372,7 @@ export function useAgentRunner() {
         // stale callbacks cannot pick up the Agent for a newer task.
         let runAgent: Agent | undefined;
         const assertPrivateCurrent=()=>{
+          assertCountSelection();
           assertAttachmentCurrent();
           runAgent?.assertWorkspaceObservationCurrent();
           if(noteTaskId && (activeMemoryNote(notePublishScope)?.reference!==noteReference
@@ -402,7 +428,7 @@ export function useAgentRunner() {
             total:usage.total,usageSource:usage.source,usageAttempt:index+1,usageSequence:++usageSequence},assertPrivateCurrent);
         });
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
-        const historyContext = queued && !attachmentTaskId && !noteTaskId ? collectSessionContext(
+        const historyContext = queued && !attachmentTaskId && !noteTaskId && !countRequest ? collectSessionContext(
           useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
         ) : {messages:[],notice:undefined};
         const history = historyContext.messages;
@@ -458,6 +484,7 @@ export function useAgentRunner() {
         const primaryTask = noteReference
           ? plan.primaryTask + '\n\nOne memory note was explicitly selected for this task. First request consent using Memory.readNote with the exact opaque reference ID: ' + JSON.stringify(noteReference) + '. Ask for one-time permission via the tool; do not guess the text.'
           : plan.primaryTask;
+        assertCountSelection();
         await agent.run(primaryTask, {
           sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
@@ -497,7 +524,7 @@ export function useAgentRunner() {
             ? [memoryNoteUnavailable, memoryNoteNotRead, noteDigitsMismatch, noteDigitsUnavailable, conflictingPrivateSelection, workspaceObservationUnavailable].includes(err?.message) ? err.message
               : 'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.'
             : fileScopedRun
-              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable, htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, jsonVerbatimUnavailable, workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained, workspaceLiteralSearchFailure, workspaceLiteralSearchOverflow].includes(err?.message) ? err.message : fileActivityError
+              ? [attachmentUnavailable, attachmentLocalRequired, attachmentMarkupUnsupported, workspaceObservationUnavailable, htmlVerbatimMismatch, htmlVerbatimUnavailable, textVerbatimMismatch, textVerbatimUnavailable, jsonVerbatimUnavailable, workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerLiteralRequired, workspaceIntegerMismatch, workspaceIntegerAbstained, workspaceLiteralSearchFailure, workspaceLiteralSearchOverflow, workspaceLiteralCountInvalid, workspaceLiteralCountUnavailable, workspaceLiteralCountRecipientRequired, workspaceLiteralCountProposalMismatch, workspaceLiteralCountMismatch, workspaceLiteralCountAbstained].includes(err?.message) ? err.message : fileActivityError
               : err?.message || String(err),
           timestamp: Date.now(),
         });

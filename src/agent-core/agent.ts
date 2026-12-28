@@ -17,6 +17,8 @@ import { answerDirectScalar, directArithmeticScalar } from './directScalar';
 import { checkNoteDigitsReport, noteDigitsMessages, noteDigitsMismatch, noteDigitsReport, noteDigitsUnavailable, requestedLocalNoteDigitsField, verifiedLocalNoteDigits, type NoteDigitsReport } from './noteDigitsReport';
 import { captureWorkspaceObservationCheck, getWorkspace, workspaceLineRecipient, workspaceObservationUnavailable, workspaceTools, FindWorkspaceLiteralLinesTool, prepareWorkspaceLiteralSearch,
   workspaceLiteralSearchCurrent, workspaceLiteralSearchInvalid, workspaceLiteralSearchOverflow, workspaceLiteralSearchFailure } from '../tools/workspace';
+import { requestedWorkspaceLiteralCount, matchesWorkspaceLiteralCountInput, workspaceLiteralCountReport, workspaceLiteralCountMessages, checkWorkspaceLiteralCountResponse,
+  workspaceLiteralCountUnavailable, workspaceLiteralCountRecipientRequired, workspaceLiteralCountProposalMismatch, workspaceLiteralCountMismatch, workspaceLiteralCountAbstained, WORKSPACE_LITERAL_COUNT_WIRE_LIMIT, type WorkspaceLiteralCountReport } from './workspaceLiteralCount';
 import { requestedWorkspaceIntegerPath, matchesWorkspaceIntegerInput, workspaceIntegerReport, workspaceIntegerMessages, checkWorkspaceIntegerResponse,
   workspaceIntegerUnavailable, workspaceIntegerRecipientRequired, workspaceIntegerMismatch, workspaceIntegerAbstained, WORKSPACE_INTEGER_WIRE_LIMIT, type WorkspaceIntegerReport } from './workspaceIntegerReport';
 import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, textVerbatimMessages, checkHtmlVerbatimReport,
@@ -131,6 +133,30 @@ export class Agent {
       signal: activeSignal,
     };
 
+    // Explicit closed matching-line count: keep the same one-time selected
+    // File capability. Prepare the frozen input/recipient before any model
+    // request, never use preparation as permission to read the File.
+    const countRequest=requestedWorkspaceLiteralCount(objective);
+    let countReceipt:ReturnType<typeof prepareWorkspaceLiteralSearch>=undefined;
+    if(countRequest){
+      if(toolContext.attachmentTaskId||toolContext.memoryNoteTaskId||utilityInputReview||!toolContext.runId)
+        throw Error(workspaceLiteralCountRecipientRequired);
+      this.fileScopeActive=true;
+      this.memory.clear();
+      history=[];
+      countReceipt=prepareWorkspaceLiteralSearch(countRequest,toolContext);
+      if(!countReceipt)throw Error(workspaceLiteralCountUnavailable);
+      const exact=countReceipt;
+      // The existing literal-search receipt checks exact grant, original File,
+      // context/run, captured recipient and signal before/after every boundary.
+      this.workspaceObservationCheck=()=>{
+        if(!workspaceLiteralSearchCurrent(exact,toolContext)
+          ||this.registry.getByName(FindWorkspaceLiteralLinesTool.name)!==FindWorkspaceLiteralLinesTool
+          ||!this.registry.getAll().includes(FindWorkspaceLiteralLinesTool))throw Error(workspaceObservationUnavailable);
+      };
+      this.assertWorkspaceObservationCurrent();
+    }
+
     // A closed JSON transcription request is not an ordinary read. Until
     // the exact JSON report is supported, fail before any provider/tool use.
     if(requestsUnavailableJsonVerbatim(objective))throw Error(jsonVerbatimUnavailable);
@@ -178,7 +204,7 @@ export class Agent {
     // Stay in the normal agent and review lifecycle, but do not expose tools
     // for a closed, self-contained numeric-only question. Never apply this
     // path when the user selected private attachments or a note.
-    const directType = !utilityInputReview && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId
+    const directType = !countRequest && !utilityInputReview && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId
       ? directArithmeticScalar(objective) : undefined;
     if (directType) {
       try {
@@ -193,7 +219,7 @@ export class Agent {
 
     // Retrieve relevant memories
     let memories: any[] = [];
-    if (this.vectorMemory && !utilityInputReview && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId) {
+    if (this.vectorMemory && !countRequest && !utilityInputReview && !toolContext.attachmentTaskId && !toolContext.memoryNoteTaskId) {
       try {
         memories = await this.vectorMemory.retrieve(task, 5);
       } catch {
@@ -217,6 +243,7 @@ export class Agent {
     let firstTool = toolContext.memoryNoteTaskId ? byName.get(ReadMemoryNoteTool.name)
       : verbatimFile ? byName.get(ReadAttachmentTool.name)
       : explicitName ? byName.get(explicitName) : undefined;
+    if(countRequest&&firstTool!==FindWorkspaceLiteralLinesTool)throw Error(workspaceLiteralCountUnavailable);
     if(verbatimFile&&firstTool!==ReadAttachmentTool)throw Error(verbatimUnavailable);
     if(workspaceIntegerPath&&(!firstTool||firstTool.name!=='Workspace.readText'||!workspaceTools.includes(firstTool))){
       // This preflight can finish before fileScopeActive takes ownership of
@@ -267,6 +294,7 @@ export class Agent {
     let noteReport: NoteDigitsReport | undefined;
     let verbatimReport:HtmlVerbatimReport|undefined;
     let integerReport:WorkspaceIntegerReport|undefined;
+    let literalCountReport:WorkspaceLiteralCountReport|undefined;
     let approvedNoteRecipient: string | undefined;
     let consecutiveFailures = 0;
     let rejectedSteps = 0;
@@ -298,9 +326,9 @@ export class Agent {
       this.emit({ type: 'status_change', status: 'thinking', iteration });
 
       const messages = this.memory.getMessages();
-      if (namedUtility(firstTool)) {
-        // The exact named utility needs the user-authored objective, not
-        // app-generated tool/workflow boilerplate. Normal context resumes after success.
+      if (countRequest || namedUtility(firstTool)) {
+        // A named utility (or the closed exact-count route) needs the actual
+        // user objective, not app-generated tool/workflow boilerplate.
         messages.splice(0,messages.length,{role:'user',content:objective});
       }
       if (pendingRepair) {
@@ -331,7 +359,9 @@ export class Agent {
       }
       let responseText = '';
       try {
-        const stream = integerReport
+        const stream = literalCountReport
+          ? this.provider.chat(workspaceLiteralCountMessages(literalCountReport),{signal:activeSignal,scalar:'integer'})
+          : integerReport
           ? this.provider.chat(workspaceIntegerMessages(integerReport),{signal:activeSignal,scalar:'integer'})
           : verbatimReport
           ? this.provider.chat(plainVerbatim?textVerbatimMessages(verbatimReport):htmlVerbatimMessages(verbatimReport),{signal:activeSignal,...(plainVerbatim?{textVerbatim:true as const}:{htmlVerbatim:true as const})})
@@ -347,6 +377,8 @@ export class Agent {
             if (noteReport && responseText.length + chunk.text.length > 256) throw Error(noteDigitsMismatch);
             if (report && responseText.length + chunk.text.length > 256) throw Error('The model exceeded the scalar report size limit. No verified final answer was produced.');
             if (integerReport && responseText.length + chunk.text.length > WORKSPACE_INTEGER_WIRE_LIMIT) throw Error(workspaceIntegerMismatch);
+            if (literalCountReport && responseText.length+chunk.text.length>WORKSPACE_LITERAL_COUNT_WIRE_LIMIT)throw Error(workspaceLiteralCountMismatch);
+            if (countRequest&&!literalCountReport&&responseText.length+chunk.text.length>8192)throw Error(workspaceLiteralCountProposalMismatch);
             responseText += chunk.text;
             // Do not publish unvalidated tool directives or proposed answers.
           }
@@ -374,7 +406,21 @@ export class Agent {
       let acceptedActionInputJson:string|undefined;
       let rejectedObservationOnly=false;
       let verifiedVerbatimFinal=false;
-      if(integerReport){
+      let verifiedCountFinal=false;
+      if(literalCountReport){
+        const verdict=checkWorkspaceLiteralCountResponse(literalCountReport,responseText);
+        if(verdict.kind==='finish'){
+          step={kind:'final',thought:'',finalAnswer:verdict.answer};
+          literalCountReport=undefined;
+          verifiedCountFinal=true;
+        }else{
+          if(verdict.kind==='abstain')throw Error(workspaceLiteralCountAbstained);
+          if(literalCountReport.retry||iteration+1>=maxIterations)throw Error(workspaceLiteralCountMismatch);
+          literalCountReport.retry=true;
+          this.emit({type:'self_correction',originalError:'Invalid workspace matching-line count discarded.',iteration});
+          continue;
+        }
+      }else if(integerReport){
         const verdict=checkWorkspaceIntegerResponse(integerReport,responseText);
         if(verdict.kind==='finish'){
           step={kind:'final',thought:'',finalAnswer:verdict.answer};
@@ -446,10 +492,19 @@ export class Agent {
           continue;
         }
       } else {
-        const parsed = parseReactStepWithProtocol(responseText,reviewedInput!==undefined);
+        const parsed = parseReactStepWithProtocol(responseText,reviewedInput!==undefined||countRequest!==undefined);
         acceptedActionInputJson=parsed.acceptedActionInputJson;
         step = parsed.step;
         rejectedObservationOnly = parsed.rejectedObservationOnly;
+      }
+      if(countRequest&&!verifiedCountFinal){
+        // No inferred or normalized replacement arguments. The real model
+        // must propose the exact closed JSON, including no duplicate keys.
+        if(!countReceipt||step.kind!=='action'||step.action!==FindWorkspaceLiteralLinesTool.name
+          ||!matchesWorkspaceLiteralCountInput(countRequest,step.actionInput,acceptedActionInputJson))
+          throw Error(workspaceLiteralCountProposalMismatch);
+        this.assertWorkspaceObservationCurrent();
+        step={...step,actionInput:countReceipt.input};
       }
       const offered = step.kind === 'action' ? byName.get(step.action) : undefined;
       const unavailable = step.kind === 'action' && (!offered || (firstTool !== undefined && firstTool !== offered));
@@ -509,6 +564,7 @@ export class Agent {
       repairRequiresAction = false;
 
       if (step.kind === 'final') {
+        if(countRequest&&!verifiedCountFinal)throw Error(workspaceLiteralCountUnavailable);
         if(verbatimFile&&!verifiedVerbatimFinal)throw Error(verbatimUnavailable);
         if (toolContext.memoryNoteTaskId && !approvedNoteRecipient) {
           this._abortCtrl = null;
@@ -602,7 +658,7 @@ export class Agent {
         // The new literal search binds the exact proposed File and frozen
         // input before any tool/status observer can replace the selection.
         const literalSearch = offered === FindWorkspaceLiteralLinesTool
-          ? prepareWorkspaceLiteralSearch(step.actionInput, toolContext) : undefined;
+          ? countRequest ? countReceipt : prepareWorkspaceLiteralSearch(step.actionInput, toolContext) : undefined;
         // Mark before the first event, even if the read is later denied. An
         // approved observation can influence every subsequent model step.
         if (isPrivateFileTool(step.action)) this.fileScopeActive = true;
@@ -656,6 +712,12 @@ export class Agent {
         }
 
         checkAttachmentScope();
+        // Denial retires this exact literal-search receipt in the registry.
+        // No observation or further request can follow a failed selected
+        // literal search. Preserve the existing truthful denial branch rather
+        // than treating intentional retirement as a lost successful result.
+        const countFailed=countRequest!==undefined&&result.success===false;
+        if(countFailed)this.workspaceObservationCheck=undefined;
         this.assertWorkspaceObservationCurrent();
         if (result.success && readsWorkspace) {
           if (!candidateWorkspaceCheck) throw Error(workspaceObservationUnavailable);
@@ -684,6 +746,11 @@ export class Agent {
           try {localAnswer=formatClosedReviewedResult(closed.tool,closed.primary,observed);}
           catch {failClosed();}
         }
+        // Bind the authentic frozen metadata before synchronous result
+        // observers. The later report can never reread or replace the file.
+        if(countRequest&&typeof result.success!=='boolean')throw Error(workspaceLiteralCountUnavailable);
+        const countOutput=countRequest&&result.success?result.output:undefined;
+        const nextCountReport=countRequest&&result.success ? workspaceLiteralCountReport(countRequest,countOutput):undefined;
         const observation = result.success
           ? typeof result.output === 'string'
             ? result.output
@@ -699,6 +766,12 @@ export class Agent {
           iteration,
         });
 
+        if(countFailed&&result.success!==false)throw Error(workspaceLiteralCountUnavailable);
+        if(nextCountReport){
+          this.assertWorkspaceObservationCurrent();
+          activeSignal.throwIfAborted();
+          if(result.success!==true||result.output!==countOutput)throw Error(workspaceLiteralCountUnavailable);
+        }
         if(closed){
           checkClosed();
           if(observedSuccess!==result.success || (observedSuccess&&!Object.is(observed,result.output)))failClosed();
@@ -787,7 +860,12 @@ export class Agent {
             this.assertWorkspaceObservationCurrent();
             integerReport=workspaceIntegerReport(workspaceIntegerPath,result.output);
           }
-          report = noteReport||verbatimReport||integerReport ? undefined : utilityReport(firstTool, result.output, objective);
+          if(countRequest){
+            this.assertWorkspaceObservationCurrent();
+            if(!nextCountReport)throw Error(workspaceLiteralCountUnavailable);
+            literalCountReport=nextCountReport;
+          }
+          report = literalCountReport||noteReport||verbatimReport||integerReport ? undefined : utilityReport(firstTool, result.output, objective);
           firstTool = undefined;
           literalArgs = undefined;
           reviewedInput = undefined;

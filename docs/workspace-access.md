@@ -39,3 +39,33 @@ For a nonempty UTF-8 `.txt`, `.md`, `.markdown` or `.csv` file (maximum 4 KiB), 
 Small, balanced UTF-8 HTML fragments may be attached with the `.html` or `.htm` extension and the platform MIME type `text/html` (maximum 4 KiB input and extracted output). This is not general web-page rendering or PDF/Word/spreadsheet/image import. The first approval allows Manus to read and locally extract using its bounded lexical text parser. No markup, extracted text, embedded URL or attributes are sent by that approval. Review the entire exact plain-text preview and approve the separate transfer to the configured loopback recipient before the model receives it; the loopback service may relay data elsewhere. Script/style bodies and attributes are not included, and no DOM, scripts, styling, remote resource loading or external decoding is used. The parser does not interpret CSS visibility and may extract text hidden in rendered HTML. Line breaks, tabs and other whitespace runs are folded into spaces; the second preview is the exact extracted value, not the original layout. Raw Unicode format controls (including soft hyphens and joiners) anywhere in the fragment, decoded format/control characters, and incomplete or invalid numeric text references are refused before whitespace folding; an initial UTF-8 encoding signature is not included in the extracted text. Some legitimate text using these controls will require a plain UTF-8 text export instead. Unsupported or malformed fragments, invalid UTF-8, empty output and oversized data fail closed without raw markup fallback. Deny, revoke or cancel either phase to prevent a new text transfer. Already transmitted text cannot be recalled. PDF, DOCX, XLSX and image attachments are unsupported; provide an explicitly chosen small UTF-8 text export instead.
 
 For a verbatim model report of one selected HTML fragment, ask exactly **Use Attachments.readText on the selected file name.html. Reply with only the exact extracted plain text.** (replace `name.html` with its exact selected filename). This closed task still requires both approvals. After the real read, the same pinned loopback model receives only the approved extracted observation and a generic JSON-string reporting instruction. Manus checks the entire model-authored string against the actual extracted text, without trimming, guessing, or substituting a locally computed answer. One bounded model repair is allowed for a mismatch; otherwise the task stops with no exact final answer. The verified matching model-authored text is displayed literally, not rendered as Markdown, and stays in the private conversation. Revoking the selection prevents later reporting or unpublished final delivery; already sent text cannot be recalled. Normal summary/research questions and plain-text attachments without the explicit exact-text request retain their existing flow.
+
+## Exact matching-line count report
+
+With the same selected read-only workspace, tools enabled, and the configured
+loopback Ollama model, enter the explicit closed request:
+
+`Use Workspace.findLiteralLines with arguments: {"path":"notes.txt","literal":"invoice"}. Reply with only the exact matching-line count.`
+
+Replace the path and literal inside the JSON with the exact selected relative
+filename and exact case-sensitive single-line text. Use a complete valid
+two-string object; duplicate/extra fields, malformed JSON, a changed selection
+and a model proposal that differs from the exact requested arguments are
+refused. The exact file selection is bound at task-run start. A request with the exact closing directive but malformed arguments
+does not silently become an ordinary search. This mode does not use history,
+attachments, notes, another provider, or review helpers. Review the existing
+one-time search preview and recipient before permitting the same bounded search.
+No file is read before approval.
+
+The search sends only its existing approved metadata (relative path, ordered
+matching line numbers, count), not file line contents. The actual selected model
+must report the exact count as a single JSON integer, including zero for no
+matching lines. Manus compares the authored response to the authentic approved
+result; it does not substitute a locally calculated answer for an incorrect or
+absent reply. An explicit null stops, and one bounded repair may reuse only the
+same approved observation at the same recipient. Wrong/malformed repeated
+answers, result overflow, denial, cancellation, stale selection or recipient
+stop without a final count; they do not authorize another read or tool.
+Private selected-file activity and history restrictions continue to apply.
+Ordinary literal search requests (including those asking for line numbers or a
+summary) retain their existing behavior.
