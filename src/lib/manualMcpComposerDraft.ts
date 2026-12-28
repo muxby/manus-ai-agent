@@ -7,19 +7,20 @@ export type ManualMcpDraftReview = Readonly<{text:string;scope:ComposerDraftScop
 export type ManualMcpDraftResult = {ok:true;scope:ComposerDraftScope}|{ok:false;message:string};
 export type CommitManualMcpDraft = (review:ManualMcpDraftReview, manifest:ManualManifest, signal:AbortSignal)=>ManualMcpDraftResult;
 const reviews = new WeakMap<ManualMcpDraftReview,Readonly<{
-  manifest:ManualManifest;signal:AbortSignal;drafts:SessionComposerDrafts;
+  manifest:ManualManifest;signal:AbortSignal;drafts:SessionComposerDrafts;current?:()=>boolean;
 }>>();
 const stale = 'The selected MCP contract or composer session changed. Prepare and review a new draft.';
 
 export function prepareManualMcpDraft(
-  manifest:ManualManifest, signal:AbortSignal, drafts:SessionComposerDrafts=composerDrafts,
+  manifest:ManualManifest, signal:AbortSignal, drafts:SessionComposerDrafts=composerDrafts, stillCurrent?:()=>boolean,
 ):ManualMcpDraftReview {
   const scope=drafts.getScope();
-  if(signal.aborted||!drafts.isCurrent(scope))throw Error(stale);
+  const current=()=>!signal.aborted&&drafts.isCurrent(scope)&&(!stillCurrent||stillCurrent()===true)&&!signal.aborted&&drafts.isCurrent(scope);
+  if(!current())throw Error(stale);
   const text=manualArgumentHelpText(manifest);
-  if(signal.aborted||!drafts.isCurrent(scope))throw Error(stale);
+  if(!current())throw Error(stale);
   const review=Object.freeze({text,scope});
-  reviews.set(review,Object.freeze({manifest,signal,drafts}));
+  reviews.set(review,Object.freeze({manifest,signal,drafts,current:stillCurrent}));
   return review;
 }
 
@@ -37,9 +38,11 @@ export function commitManualMcpDraft(
   if(!staged||staged.manifest!==manifest||staged.signal!==signal||staged.drafts!==drafts||
       signal.aborted||!drafts.isCurrent(review.scope))return {ok:false,message:stale};
   try{
-    if(review.text!==manualArgumentHelpText(manifest)||signal.aborted||!drafts.isCurrent(review.scope))return {ok:false,message:stale};
+    const current=()=>!signal.aborted&&drafts.isCurrent(review.scope)&&(!staged.current||staged.current()===true)&&!signal.aborted&&drafts.isCurrent(review.scope);
+    if(!current()||review.text!==manualArgumentHelpText(manifest)||!current())return {ok:false,message:stale};
     const existing=drafts.snapshot(review.scope);
-    const outcome=drafts.appendReviewed(review.scope,existing,review.text,signal);
+    if(!current())return {ok:false,message:stale};
+    const outcome=drafts.appendReviewed(review.scope,existing,review.text,signal,staged.current?current:undefined);
     switch(outcome){
       case 'applied':return {ok:true,scope:review.scope};
       case 'storage-warning':return {ok:false,message:'Resolve the current composer draft storage warning before adding this summary.'};

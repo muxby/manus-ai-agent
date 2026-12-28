@@ -13,12 +13,60 @@ interface AgentCoordinationPanelProps {
 
 const NodeWidth = 180;
 const NodeHeight = 80;
+const NodeGap = 20;
+
+function statusColor(status: AgentNode['status']) {
+  if (status === 'thinking') return '#8b5cf6';
+  if (status === 'acting') return '#3b82f6';
+  if (status === 'completed') return '#10b981';
+  if (status === 'failed') return '#ef4444';
+  return '#9ca3af';
+}
+
+// Preserve the existing graph's spacing on a wide canvas. Its fixed-size
+// cards would overlap on a narrow tools pane or cross levels on a short one.
+// The roomier two-helper threshold also keeps solo and team runs on the
+// same presentation in a compact pane. Unknown initial size is compact.
+function graphHasRoom(dimensions: {width:number;height:number} | null, children:number) {
+  return !!dimensions && Number.isFinite(dimensions.width) && Number.isFinite(dimensions.height)
+    && dimensions.width >= 100 + Math.max(2,children) * (NodeWidth + NodeGap)
+    && dimensions.height >= 320;
+}
+
+function CompactCoordinationRoster({ tree }: {tree: AgentNode}) {
+  // Use exactly the same current-run presentation as the graph. No extra
+  // subscriptions, history inference, or execution controls.
+  return <div role="group" aria-label="Compact coordination roster" tabIndex={0}
+    className="h-full w-full min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent-purple">
+    <ol className="m-0 flex min-w-0 list-none flex-col gap-2 p-0">
+      {[tree, ...tree.children].map(node => {
+        const active = node.status === 'thinking' || node.status === 'acting';
+        const color = statusColor(node.status);
+        return <li key={node.id} data-coordination-agent={node.name}
+          className="flex min-w-0 flex-col gap-1 rounded-lg border-2 bg-bg-primary p-2 shadow-sm"
+          style={{borderColor:color}}>
+          <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+            <span data-coordination-label className="min-w-0 text-xs font-semibold text-text-primary [overflow-wrap:anywhere]">{node.name}</span>
+            <span data-coordination-status className="flex min-w-0 items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-secondary [overflow-wrap:anywhere]">
+              <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full"
+                data-coordination-activity={active ? 'node' : undefined} style={{backgroundColor:color}} />
+              <span className="min-w-0">{node.status}</span>
+            </span>
+          </div>
+          <span className="min-w-0 text-[11px] text-text-tertiary [overflow-wrap:anywhere]">
+            {node.task ? (node.task.length > 25 ? node.task.substring(0,25) + '...' : node.task) : 'Waiting'}
+          </span>
+        </li>;
+      })}
+    </ol>
+  </div>;
+}
 
 export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ events }) => {
   const treeData = useMemo(() => coordinationPresentation(events), [events]);
 
   const resizeRef = useRef<HTMLDivElement>(null);
-  const [dimensions, setDimensions] = useState({ width: 800, height: 600 });
+  const [dimensions, setDimensions] = useState<{width:number;height:number} | null>(null);
 
   useEffect(() => {
     if (!resizeRef.current) return;
@@ -35,6 +83,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
   }, []);
 
   const layout = useMemo(() => {
+    if (!dimensions || !graphHasRoom(dimensions,treeData.children.length)) return null;
     const root = d3.hierarchy<AgentNode>(treeData);
     // Dynamic tree sizing based on available dimensions
     const treeLayout = d3.tree<AgentNode>().size([dimensions.width - 100, dimensions.height - 200]);
@@ -43,7 +92,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
 
   return (
     <div role="region" aria-label="Agent coordination" className="w-full h-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden relative" ref={resizeRef}>
-      <svg width="100%" height="100%">
+      {layout ? <svg width="100%" height="100%" data-coordination-layout="graph">
         <g transform="translate(50, 50)">
           {/* Render Links */}
           <AnimatePresence>
@@ -88,11 +137,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
                const colorIndex = initial.charCodeAt(0) % colors.length;
                const avatarColor = colors[colorIndex];
 
-               let statusColor = '#9ca3af';
-               if (node.data.status === 'thinking') statusColor = '#8b5cf6';
-               if (node.data.status === 'acting') statusColor = '#3b82f6';
-               if (node.data.status === 'completed') statusColor = '#10b981';
-               if (node.data.status === 'failed') statusColor = '#ef4444';
+               const color = statusColor(node.data.status);
 
                return (
                   <motion.g
@@ -108,7 +153,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
                        height={NodeHeight}
                        rx={8}
                        fill="var(--color-bg-primary, white)"
-                       stroke={statusColor}
+                       stroke={color}
                        strokeWidth={2}
                        className="shadow-sm filter dark:brightness-75"
                      />
@@ -118,20 +163,20 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
                      <text x={10} y={55} fontSize={11} fill="#6b7280" className="dark:fill-gray-400">
                         {node.data.task ? (node.data.task.length > 25 ? node.data.task.substring(0, 25) + '...' : node.data.task) : 'Waiting'}
                      </text>
-                     <text x={10} y={70} fontSize={10} fill={statusColor} fontWeight="bold" className="uppercase tracking-wider">
+                     <text x={10} y={70} fontSize={10} fill={color} fontWeight="bold" className="uppercase tracking-wider">
                         {node.data.status}
                      </text>
 
                      {/* Mini progress indicator if active */}
                      {['thinking', 'acting'].includes(node.data.status) && (
                         <g data-coordination-activity="node" transform={`translate(${NodeWidth - 25}, 65)`}>
-                           <circle cx="0" cy="0" r="4" fill={statusColor}>
+                           <circle cx="0" cy="0" r="4" fill={color}>
                              <animate attributeName="opacity" values="1;0;1" dur="1s" repeatCount="indefinite" />
                            </circle>
-                           <circle cx="8" cy="0" r="4" fill={statusColor}>
+                           <circle cx="8" cy="0" r="4" fill={color}>
                              <animate attributeName="opacity" values="1;0;1" dur="1s" begin="0.3s" repeatCount="indefinite" />
                            </circle>
-                           <circle cx="16" cy="0" r="4" fill={statusColor}>
+                           <circle cx="16" cy="0" r="4" fill={color}>
                              <animate attributeName="opacity" values="1;0;1" dur="1s" begin="0.6s" repeatCount="indefinite" />
                            </circle>
                         </g>
@@ -141,7 +186,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
             })}
           </AnimatePresence>
         </g>
-      </svg>
+      </svg> : <CompactCoordinationRoster tree={treeData} />}
     </div>
   );
 }

@@ -605,10 +605,240 @@ test.describe('explicit local ordinary attachment inspection',()=>{
       otherDraft:localStorage.getItem('manus-composer-draft-v2:session:'+other),
     }),{owner,other});
     const startHeld=async()=>{
-      await hold();await inspect.click();
-      await expect(panel.getByRole('status')).toHaveText('Reading the selected file locally.');
-      await expect.poll(async()=>(await stats()).pending).toBe(1);
-      await expect(literal).toHaveCount(0);
+      await hold();
+      const beforeReads=(await stats()).reads.length;
+      // A center-clickable button alone does not establish the product's
+      // exact, fully exposed current-control requirement. The options/outer
+      // scroll geometry can still be settling after the file selection.
+      // Observe the same actual button, chip and synthetic owner before one
+      // genuine click, without moving/scanning another input or granting it.
+      await expect(inspect).toHaveCount(1);
+      const exact=await inspect.elementHandle();
+      if(!exact)throw Error('Missing current held inspection control.');
+      try{
+        let readiness=await exact.evaluate(async(button,owner)=>{
+          if(!(button instanceof HTMLButtonElement))return {ready:false,category:'not-button'};
+          const agentPath='/src/store/useAgentStore.ts',draftPath='/src/lib/composerDrafts.ts';
+          const {useAgentStore}=await import(agentPath),{composerDrafts}=await import(draftPath);
+          const ownerRecord=()=>{
+            const state=useAgentStore.getState();
+            const matches=state.sessions.filter((record:{id:string})=>record.id===owner);
+            return state.view==='workspace'&&state.currentSessionId===owner&&matches.length===1?matches[0]:null;
+          };
+          const record=ownerRecord(),scope=composerDrafts.getScope(),view=window.visualViewport;
+          const host=button.parentElement,group=host?.parentElement,scroller=group?.parentElement,stage=button.closest('.workspace-stage');
+          const chips=group?.querySelectorAll<HTMLButtonElement>(':scope > button[title="Remove attachment"]');
+          const chip=chips?.length===1?chips[0]:null,name=chip?.textContent;
+          if(!record||scope.owner!==owner||!composerDrafts.isCurrent(scope)||
+            !(host instanceof HTMLDivElement)||!group||!(scroller instanceof HTMLElement)||!stage||!chip||!name||!/^local-review-[a-z]+\.txt$/.test(name))
+            return {ready:false,category:'initial-owner-control'};
+          const owned=()=>ownerRecord()===record&&composerDrafts.getScope()===scope&&composerDrafts.isCurrent(scope)&&
+            document.querySelectorAll('.workspace-stage').length===1&&document.querySelector('.workspace-stage')===stage&&
+            stage.isConnected&&scroller.isConnected&&stage.contains(scroller)&&group.isConnected&&group.parentElement===scroller&&
+            host.isConnected&&host.parentElement===group&&
+            button.isConnected&&button.parentElement===host&&button.type==='button'&&!button.disabled&&
+            button.textContent==='Inspect selected text locally'&&button.hasAttribute('data-attachment-inspect-trigger')&&
+            host.querySelectorAll('[data-attachment-inspect-trigger]').length===1&&
+            group.querySelectorAll(':scope > button[title="Remove attachment"]').length===1&&
+            group.querySelector(':scope > button[title="Remove attachment"]')===chip&&chip.isConnected&&chip.textContent===name;
+          const geometry=(target:HTMLElement,viewport:number[])=>{
+            const box=target.getBoundingClientRect(),rect=[box.left,box.top,box.right,box.bottom];
+            let l=0,t=0,r=viewport[2],b=viewport[3],drawn=box.width>0&&box.height>0&&rect.every(Number.isFinite);
+            const chain:unknown[][]=[];
+            for(let current:HTMLElement|null=target;current;current=current.parentElement){
+              if(chain.length>=128){drawn=false;break;}
+              const bounds=current.getBoundingClientRect(),css=getComputedStyle(current);
+              const values=[bounds.left,bounds.top,bounds.right,bounds.bottom,current.clientLeft,current.clientTop,
+                current.clientWidth,current.clientHeight,current.scrollLeft,current.scrollTop];
+              if(!values.every(Number.isFinite)||css.display==='none'||css.visibility!=='visible'||
+                Number(css.opacity)!==1||current.hidden||current.inert||current.getAttribute('aria-hidden')==='true')drawn=false;
+              chain.push([...values,css.overflowX,css.overflowY]);
+              if(current===target)continue;
+              const x=bounds.left+current.clientLeft,y=bounds.top+current.clientTop;
+              if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowX)){l=Math.max(l,x);r=Math.min(r,x+current.clientWidth);}
+              if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowY)){t=Math.max(t,y);b=Math.min(b,y+current.clientHeight);}
+            }
+            const clip=[l,t,r,b],horizontal=drawn&&box.left>=l&&box.right<=r,vertical=drawn&&box.top>=t&&box.bottom<=b;
+            const dx=Math.min(6,box.width/4),dy=Math.min(6,box.height/4);
+            const hits=horizontal&&vertical?[[box.left+dx,box.top+dy],[box.right-dx,box.top+dy],[box.left+dx,box.bottom-dy],
+              [box.right-dx,box.bottom-dy],[(box.left+box.right)/2,(box.top+box.bottom)/2]].filter(([x,y])=>{
+                const hit=document.elementFromPoint(x,y);return !!hit&&target.contains(hit);
+              }).length:0;
+            return {ready:horizontal&&vertical&&hits===5,drawn,horizontal,vertical,rect:rect.every(Number.isFinite)?rect:[],
+              clip:clip.every(Number.isFinite)?clip:[],hits,ancestors:chain.length,key:JSON.stringify([chain,rect,clip,hits])};
+          };
+          const sample=()=>{
+            const fail=(category:string)=>({ready:false,category,key:'',target:null,source:null,viewport:null});
+            if(!owned())return fail('owner-control');
+            if(document.hidden||document.visibilityState!=='visible'||!document.hasFocus()||
+              document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]'))return fail('focus-visibility-dialog');
+            const v=window.visualViewport,width=window.innerWidth,height=window.innerHeight;
+            if(v!==view||![width,height].every(Number.isFinite)||width<=0||height<=0||
+              (v&&(![v.width,v.height].every(Number.isFinite)||v.width<=0||v.height<=0||
+                v.scale!==1||v.offsetLeft!==0||v.offsetTop!==0)))return fail('viewport');
+            const viewport=[width,height,v?Math.min(width,v.width):width,v?Math.min(height,v.height):height];
+            const target=geometry(button,viewport),source=geometry(chip,viewport);
+            if(!owned()||window.visualViewport!==view||window.innerWidth!==width||window.innerHeight!==height||
+              !document.hasFocus()||document.hidden)return fail('changed');
+            const ready=target.ready&&source.ready;
+            const brief=({rect,clip,hits,ancestors,drawn,horizontal,vertical}:ReturnType<typeof geometry>)=>
+              ({rect,clip,hits,ancestors,drawn,horizontal,vertical});
+            return {ready,category:ready?'exposed':!target.ready?'trigger-geometry':'chip-geometry',
+              key:JSON.stringify([viewport,target.key,source.key]),target:brief(target),source:brief(source),viewport};
+          };
+          const brief=({ready,category,target,source,viewport}:ReturnType<typeof sample>)=>({ready,category,target,source,viewport});
+          // The attachment group is a direct child of the existing optional
+          // controls scroller. If both controls are vertically clipped, an
+          // actual reader wheel on that surface may reveal both, not just
+          // the button center that Playwright can auto-scroll into view.
+          const outer=()=>{
+            const chain:number[][]=[];
+            for(let parent=scroller.parentElement;parent;parent=parent.parentElement)
+              chain.push([parent.scrollTop,parent.scrollLeft,parent.clientWidth,parent.clientHeight]);
+            return JSON.stringify([window.scrollX,window.scrollY,chain]);
+          };
+          const scrollerShape=()=>JSON.stringify([scroller.scrollHeight,scroller.clientWidth,scroller.clientHeight,scroller.scrollLeft]);
+          const scrollOffer=(current:ReturnType<typeof sample>)=>{
+            const fail=(category:string)=>({category});
+            const {target,source,viewport}=current;
+            if(current.ready||!target||!source||!viewport||!target.drawn||!source.drawn||
+              !target.horizontal||!source.horizontal||(target.vertical&&source.vertical))return fail('not-vertical-reveal');
+            if(!owned()||!/^(auto|scroll|overlay)$/.test(getComputedStyle(scroller).overflowY)||
+              scroller.scrollHeight<=scroller.clientHeight)return fail('no-owned-overflow');
+            // A clipping ancestor that moves with the row would invalidate
+            // the viewport fit interval. This fixture's host/group are not
+            // nested scrollers; refuse if that real structure has changed.
+            for(const el of [host,group]){
+              if(getComputedStyle(el).overflowY!=='visible')return fail('nested-clip');
+            }
+            const top=scroller.scrollTop,max=scroller.scrollHeight-scroller.clientHeight;
+            if(![top,max].every(Number.isFinite)||top<0||top>max)return fail('scroll-offset');
+            const low=Math.max(target.rect[3]-target.clip[3],source.rect[3]-source.clip[3],-top);
+            const high=Math.min(target.rect[1]-target.clip[1],source.rect[1]-source.clip[1],max-top);
+            if(![low,high].every(Number.isFinite)||Math.ceil(low)>Math.floor(high))return fail('no-exact-fit');
+            // A small bounded slack within the measured common fit interval
+            // allows integer wheel motion; never choose an overshoot.
+            const delta=low>0?Math.min(Math.ceil(low)+4,Math.floor(high)):
+              high<0?Math.max(Math.floor(high)-4,Math.ceil(low)):0;
+            if(!delta||Math.abs(delta)>Math.min(320,scroller.clientHeight))return fail('wheel-bound');
+            const g=geometry(scroller,viewport),box=scroller.getBoundingClientRect();
+            if(!g.drawn||g.clip.length!==4)return fail('scroller-geometry');
+            const left=Math.max(box.left+scroller.clientLeft,g.clip[0])+6;
+            const right=Math.min(box.left+scroller.clientLeft+scroller.clientWidth,g.clip[2])-6;
+            const upper=Math.max(box.top+scroller.clientTop,g.clip[1])+6;
+            const bottom=Math.min(box.top+scroller.clientTop+scroller.clientHeight,g.clip[3])-6;
+            if(right<=left||bottom<=upper)return fail('scroller-empty');
+            let point:{x:number;y:number}|null=null;
+            for(const fy of [.5,.25,.75,.1,.9]){
+              for(const fx of [.5,.25,.75,.1,.9]){
+                const x=left+(right-left)*fx,y=upper+(bottom-upper)*fy,hit=document.elementFromPoint(x,y);
+                if(!hit||!scroller.contains(hit)||hit.closest('input,textarea,select,[contenteditable="true"]'))continue;
+                let nested=false;
+                for(let el:Element|null=hit;el&&el!==scroller;el=el.parentElement){
+                  if(/^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowY)&&el.scrollHeight>el.clientHeight){nested=true;break;}
+                }
+                if(!nested){point={x,y};break;}
+              }
+              if(point)break;
+            }
+            if(!point||!owned())return fail('no-visible-wheel-hit');
+            const shape=scrollerShape(),outside=outer(),wheel={point,delta,top,max};
+            return {category:'vertical-reveal',wheel,shape,outside,key:JSON.stringify([current.key,g.key,shape,outside,wheel])};
+          };
+          const installMarker=(current:ReturnType<typeof sample>)=>{
+            const marker={calls:0,trusted:false,exact:false,visible:false,settledSame:false,at:null as ReturnType<typeof brief>|null};
+            const settled=current.key;
+            Object.defineProperty(button,'__fixturePositiveInspectionActivation',{configurable:true,value:marker});
+            button.addEventListener('click',event=>{
+              if(event.currentTarget!==button)return;
+              marker.calls++;marker.trusted=event.isTrusted;
+              marker.exact=owned()&&event.target instanceof Node&&button.contains(event.target);
+              const now=sample();marker.visible=now.ready;marker.settledSame=now.key===settled;marker.at=brief(now);
+            },{capture:true,once:true});
+            return {...brief(current),stable:3};
+          };
+          let previous='',stable=0,current=sample(),lastOffer=scrollOffer(current);
+          const deadline=performance.now()+4000;
+          for(let frame=0;frame<120&&performance.now()<deadline;frame++){
+            await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+            current=sample();lastOffer=scrollOffer(current);
+            const key=current.ready?'exposed:'+current.key:
+              ('wheel' in lastOffer&&lastOffer.wheel?'wheel:'+lastOffer.key:'');
+            stable=key?(key===previous?stable+1:1):0;previous=key;
+            if(stable===3)break;
+          }
+          if(stable!==3)return {...brief(current),ready:false,stable,scrollCategory:lastOffer.category};
+          if(current.ready)return installMarker(current);
+          if(!('wheel' in lastOffer)||!lastOffer.wheel)return {...brief(current),ready:false,stable,scrollCategory:lastOffer.category};
+          const plan=lastOffer;let positioned=false,finished=false;
+          // Keep the exact original DOM/owner binding through the external
+          // user-like wheel. The fixture's callbacks are read-only, except
+          // for the existing test marker after successful exposure.
+          const continuation=Object.freeze({
+            recheck:()=>{
+              const fresh=scrollOffer(sample());
+              if(positioned||finished||!('wheel' in fresh)||!fresh.wheel||fresh.key!==plan.key)
+                return {ready:false,category:'wheel-target-changed'};
+              positioned=true;return {ready:true,wheel:plan.wheel};
+            },
+            finish:async()=>{
+              if(!positioned||finished)return {ready:false,category:'wheel-not-current'};
+              finished=true;
+              const unchanged=()=>owned()&&outer()===plan.outside&&scrollerShape()===plan.shape;
+              const moved=()=>plan.wheel.delta*(scroller.scrollTop-plan.wheel.top)>0;
+              let old='',count=0,observed=sample();
+              const until=performance.now()+4000;
+              for(let frame=0;frame<120&&performance.now()<until;frame++){
+                await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+                observed=sample();
+                if(!unchanged())return {...brief(observed),ready:false,category:'wheel-outer-or-owner-changed'};
+                const key=observed.ready&&moved()?observed.key:'';
+                count=key?(key===old?count+1:1):0;old=key;
+                if(count===3)break;
+              }
+              if(count!==3||!unchanged()||!moved())return {...brief(observed),ready:false,stable:count,
+                category:'wheel-did-not-fully-reveal',before:plan.wheel.top,after:scroller.scrollTop};
+              return installMarker(observed);
+            },
+          });
+          Object.defineProperty(button,'__fixturePositiveInspectionReveal',{configurable:true,value:continuation});
+          return {...brief(current),ready:false,stable,wheel:plan.wheel};
+        },owner);
+        if(!readiness.ready&&'wheel' in readiness&&readiness.wheel){
+          const planned=readiness.wheel;
+          const invoke=async(operation:'recheck'|'finish')=>exact.evaluate(async(button,operation)=>{
+            const descriptor=Object.getOwnPropertyDescriptor(button,'__fixturePositiveInspectionReveal');
+            const value:unknown=descriptor&&Object.hasOwn(descriptor,'value')?descriptor.value:undefined;
+            if(!value||typeof value!=='object'||!('recheck' in value)||!('finish' in value)||
+              typeof value.recheck!=='function'||typeof value.finish!=='function')throw Error('Missing exact held inspection reveal.');
+            return operation==='recheck'?value.recheck():await value.finish();
+          },operation);
+          await page.mouse.move(planned.point.x,planned.point.y);
+          expect(await invoke('recheck')).toEqual({ready:true,wheel:planned});
+          // One genuine wheel on the fully hit, nonnested, visible scroller.
+          // No evaluator changes a scroll offset or activates the button.
+          await page.mouse.wheel(0,planned.delta);
+          readiness=await invoke('finish');
+        }
+        if(!readiness.ready)throw Error('Held inspection current-control precondition: '+JSON.stringify(readiness));
+        const activation=()=>exact.evaluate(button=>{
+          const descriptor=Object.getOwnPropertyDescriptor(button,'__fixturePositiveInspectionActivation');
+          const value:unknown=descriptor&&Object.hasOwn(descriptor,'value')?descriptor.value:undefined;
+          return value;
+        });
+        try{
+          await exact.click();
+          await expect(panel.getByRole('status')).toHaveText('Reading the selected file locally.');
+          await expect.poll(async()=>(await stats()).pending).toBe(1);
+          await expect(literal).toHaveCount(0);
+          expect(await activation()).toMatchObject({calls:1,trusted:true,exact:true,visible:true,settledSame:true});
+        }catch(error){
+          // Failure-only synthetic fixture counters and typed geometry. No
+          // selected text, chip label, saved draft or other data is reported.
+          const marker=await activation().catch(()=>null),counts=await stats().then(value=>({reads:value.reads.length,pending:value.pending})).catch(()=>null);
+          throw Error('Held attachment inspection did not reach the expected pending read: '+JSON.stringify({readiness,marker,beforeReads,counts}),{cause:error});
+        }
+      }finally{await exact.dispose();}
     };
     const retireHeld=async()=>{
       await expect(panel).toHaveCount(0);
