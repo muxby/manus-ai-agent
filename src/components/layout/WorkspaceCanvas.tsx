@@ -43,6 +43,7 @@ import { SelectedPngReview } from '../screen/SelectedPngReview';
 import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } from '../../tools/workspace';
 import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
 import {ComposerModelStatus} from './ComposerModelStatus';
+import {MemoryNoteFinder} from './MemoryNoteFinder';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, attachmentSelectionNotice, isHtmlAttachment, summarizeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
@@ -1530,6 +1531,7 @@ ${objective}` +
                 </select>
               </label>
               {selectedNote && <button type="button" className="underline" onClick={() => {clearNoteDraft();setNoteNotice('');}}>Remove selected note</button>}
+              <MemoryNoteFinder scope={draftScope} />
               <span>{textOnlyTask ? 'Text-only mode does not read notes.' : modelConfig.provider !== 'ollama'
                 ? 'Configured loopback Ollama is required.'
                 : requestedLocalNoteDigitsField(objective)

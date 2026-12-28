@@ -2,6 +2,8 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Server, Plus, Trash2 } from 'lucide-react';
 import { SettingsSection, useSettingsFilter } from './SharedUI';
 import { ManualMCPCall } from './ManualMCPCall';
+import {McpEndpointTransfer,type McpTransferOwner} from './McpEndpointTransfer';
+import {useAgentStore} from '../../store/useAgentStore';
 import type {ManualManifest} from '../../agent-core/mcp/ManualToolContract';
 import type { CommitManualMcpDraft } from '../../lib/manualMcpComposerDraft';
 import { discoverLocalMCP, localMCPEndpoint, type MCPDiscovery, type MCPSchemaPreview } from '../../agent-core/mcp';
@@ -48,14 +50,18 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
   const [name, setName] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [formError, setFormError] = useState('');
+  const [transferNotice,setTransferNotice]=useState('');
   const [manual,setManual]=useState<{manifest:ManualManifest; signal:AbortSignal; inventory:LocalMcpInventory}>();
   const manualLease=useRef<AbortController|null>(null);
   const [running, setRunning] = useState<DiscoveryAttempt>();
   const [results, setResults] = useState<Map<string,Outcome>>(() => new Map());
   const pending = useRef<DiscoveryAttempt | null>(null);
+  const [transfer,setTransfer]=useState<McpTransferOwner|null>(null),transferLease=useRef<McpTransferOwner|null>(null);
+  const transferButton=useRef<HTMLButtonElement>(null);
   const visible = useSettingsFilter(filterItems, searchQuery).size > 0;
   useLayoutEffect(() => {
     if (!visible) {
+      retireTransfer();
       pending.current?.controller.abort();
       pending.current = null;
       setRunning(undefined);
@@ -65,17 +71,54 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     // endpoint. Never let previously approved UI state outlive that change.
     const invalidate = (event: StorageEvent) => {
       if(event.key !== storageKey && event.key !== null)return;
-      resetDiscoveryForStorageChange();
+      retireTransfer();resetDiscoveryForStorageChange();
       setInventoryView(readSaved());
     };
-    window.addEventListener('storage',invalidate);
+    const off=useAgentStore.subscribe((next,previous)=>{
+      if(next.view!==previous.view||next.currentSessionId!==previous.currentSessionId)retireTransfer();
+    });
+    const hidden=()=>{if(document.hidden)retireTransfer();};
+    window.addEventListener('storage',invalidate);window.addEventListener('pagehide',retireTransfer);
+    document.addEventListener('visibilitychange',hidden);
     return () => {
+      off();window.removeEventListener('pagehide',retireTransfer);document.removeEventListener('visibilitychange',hidden);
       window.removeEventListener('storage',invalidate);
+      const former=transferLease.current;transferLease.current=null;former?.controller.abort();
       pending.current?.controller.abort();pending.current=null;
       manualLease.current?.abort();manualLease.current=null;
     };
   }, [visible]);
 
+  function retireTransfer() {
+    const former=transferLease.current;transferLease.current=null;
+    former?.controller.abort();setTransfer(null);
+  }
+  function ownsTransfer(owner:McpTransferOwner) {
+    const state=useAgentStore.getState();
+    return transferLease.current===owner&&!owner.controller.signal.aborted&&visible&&!document.hidden&&state.view==='settings'&&
+      state.currentSessionId===owner.sessionId&&!pending.current&&!manualLease.current&&
+      useAgentStore.getState()===state&&transferLease.current===owner&&!owner.controller.signal.aborted;
+  }
+  function openTransfer(event:React.MouseEvent<HTMLButtonElement>) {
+    const state=useAgentStore.getState(),trigger=event.currentTarget;
+    if(!event.nativeEvent.isTrusted||trigger!==transferButton.current||!trigger.isConnected||state.view!=='settings'||
+      document.hidden||!visible||editing||pending.current||manualLease.current||transferLease.current||!inventoryView.inventory)return;
+    const latest=readSaved();
+    if(!latest.inventory||latest.inventory.raw!==inventoryView.inventory.raw){
+      resetDiscoveryForStorageChange();setInventoryView(latest);setFormError('Saved MCP endpoints changed. Review the latest list before transferring.');return;
+    }
+    if(useAgentStore.getState()!==state||trigger!==transferButton.current||!trigger.isConnected||document.hidden||
+      pending.current||manualLease.current||transferLease.current)return;
+    const owner=Object.freeze({observed:latest.inventory,sessionId:state.currentSessionId,controller:new AbortController()});
+    transferLease.current=owner;setTransfer(owner);setFormError('');setTransferNotice('');
+  }
+  function receivedTransfer(owner:McpTransferOwner,inventory:LocalMcpInventory,added:number){
+    if(!ownsTransfer(owner))return;
+    retireTransfer();resetDiscoveryForStorageChange();setInventoryView({inventory,storageError:''});
+    setFormError('');
+    // A new inspection is always needed; saved addresses are not checked.
+    setTransferNotice('Added '+added+' new local MCP endpoint(s). No server was contacted.');
+  }
   function resetDiscoveryForStorageChange() {
     pending.current?.controller.abort();pending.current=null;
     manualLease.current?.abort();manualLease.current=null;
@@ -87,6 +130,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     // recheck must never reach tools/call after this selection is replaced.
     manualLease.current?.abort();manualLease.current=null;
     if(!manifest){setManual(undefined);return;}
+    if(transferLease.current)return;
     const observed=inventoryView.inventory;
     if(!observed||!discoveryInventoryCurrent(observed,manifest.endpoint,true)){setManual(undefined);return;}
     const lease=new AbortController();manualLease.current=lease;
@@ -94,7 +138,8 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
   }
   function persist(next: readonly SavedServer[]) {
     const observed = inventoryView.inventory;
-    if (!observed) return false;
+    if (!observed||transferLease.current) return false;
+    setTransferNotice('');
     try {
       const inventory = saveLocalMcpInventory(localStorage, observed, next);
       resetDiscoveryForStorageChange();
@@ -135,7 +180,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     return false;
   }
   async function discover(address: string) {
-    if (pending.current || !canDiscover(address)) return;
+    if (pending.current || transferLease.current || !canDiscover(address)) return;
     const observed=inventoryView.inventory;
     if (!observed || !discoveryInventoryCurrent(observed,address,true)) return;
     setFormError('');
@@ -195,11 +240,11 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
                   <p className="mt-1 break-all font-mono text-xs text-text-tertiary">{server.endpoint}</p>
                 </div>
                 <div className="flex gap-2">
-                  <button type="button" className={actionClass} disabled={!!running || !supported} onClick={() => void discover(server.endpoint)} aria-label={`Test and discover ${server.name}`}>
+                  <button type="button" className={actionClass} disabled={!!running || !!transfer || !supported} onClick={() => void discover(server.endpoint)} aria-label={`Test and discover ${server.name}`}>
                     Test &amp; discover
                   </button>
                   {running?.endpoint === server.endpoint && <button type="button" className={actionClass} onClick={()=>cancel(running)}>Cancel discovery</button>}
-                  <button type="button" className={actionClass} disabled={running?.endpoint === server.endpoint} onClick={() => remove(server.endpoint)} aria-label={`Remove ${server.name}`}><Trash2 size={14} /></button>
+                  <button type="button" className={actionClass} disabled={!!transfer || running?.endpoint === server.endpoint} onClick={() => remove(server.endpoint)} aria-label={`Remove ${server.name}`}><Trash2 size={14} /></button>
                 </div>
               </div>
               <p role="status" className={`text-xs ${outcome?.error ? 'text-red-400' : report ? 'text-accent-teal' : 'text-text-tertiary'}`}>
@@ -220,7 +265,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
                         <SchemaPreview title="Output schema" schema={tool.outputSchema} />
                       </div>
                     </details>
-                    {tool.manual ? <button type="button" disabled={!!running || manual?.manifest===tool.manual} className={actionClass+' mt-2'} onClick={()=>selectManual(tool.manual)}>
+                    {tool.manual ? <button type="button" disabled={!!running || !!transfer || manual?.manifest===tool.manual} className={actionClass+' mt-2'} onClick={()=>selectManual(tool.manual)}>
                       Prepare manual call
                     </button> : <p className="mt-2 text-text-tertiary"><span className="font-semibold text-text-secondary">Inspection only.</span> This reported contract is outside the supported manual-call subset. You can inspect its schemas, but cannot prepare or run it here.</p>}
                     {manual && manual.manifest===tool.manual && <ManualMCPCall key={tool.name} manifest={manual.manifest} selectionSignal={manual.signal} selectionCurrent={()=>manualLease.current?.signal===manual.signal&&!manual.signal.aborted&&discoveryInventoryCurrent(manual.inventory,manual.manifest.endpoint)} onComposerDraft={onComposerDraft} onClose={()=>selectManual()} />}
@@ -243,15 +288,22 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
               <button type="submit" disabled={Boolean(storageError)} className={actionClass}>Save MCP endpoint</button>
               <button type="button" className={actionClass} onClick={() => {setEditing(false);setFormError('');}}>Cancel</button>
             </div>
-          </form> : <button type="button" className={actionClass + ' gap-2'} onClick={() => setEditing(true)} disabled={Boolean(storageError) || saved.length >= maxSaved}>
+          </form> : <button type="button" className={actionClass + ' gap-2'} onClick={() => setEditing(true)} disabled={Boolean(storageError) || !!transfer || saved.length >= maxSaved}>
             <Plus size={16} /> Add MCP endpoint
           </button>}
+          <button ref={transferButton} type="button" className={actionClass+' ml-2'} disabled={!!storageError||editing||!!running||!!manual||!!transfer} onClick={openTransfer}>
+            Transfer MCP endpoints
+          </button>
+          {transferNotice&&<p role="status" className="mt-2 text-xs text-text-secondary">{transferNotice}</p>}
           {(storageError || formError) && <p role="alert" className="mt-2 text-xs text-red-400">{storageError || formError}</p>}
           {storageError && <button type="button" className={actionClass+' mt-2'} onClick={()=>{
             resetDiscoveryForStorageChange();setInventoryView(readSaved());setFormError('');
           }}>Reload saved endpoints</button>}
         </div>
       </div>
+      {transfer&&<McpEndpointTransfer owner={transfer} current={()=>ownsTransfer(transfer)}
+        onClose={()=>{if(ownsTransfer(transfer))retireTransfer();}}
+        onSaved={(inventory,added)=>receivedTransfer(transfer,inventory,added)}/>}
     </SettingsSection>
   );
 };
