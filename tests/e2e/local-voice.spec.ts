@@ -130,6 +130,38 @@ test('manual no-key speech setup remains passive, in bounds and keyboard-dismiss
       console.info('VOICE_SHORT_WORKSPACE_STATUS_GEOMETRY '+JSON.stringify(lastGeometry??{sample:false}));
       throw error;
     }
+    // During the held real UI check the reader can continue scrolling
+    // expanded setup help. The short checking status must stay fully hit at
+    // the top of that same body; it cannot cover the visible end of the help.
+    // No evaluator scroll, product reset, or extra health call.
+    const heldCheckGeometry=(before:number|null=null)=>body.evaluate((el,before)=>{
+      const statuses=el.querySelectorAll(':scope > [role="status"]');
+      const help=el.querySelectorAll(':scope > details[open] > p:last-child');
+      if(statuses.length!==1||help.length!==1||!el.isConnected||document.hidden)return {statusHit:false,helpHit:false,moved:false};
+      const b=el.getBoundingClientRect(),s=statuses[0].getBoundingClientRect(),h=help[0].getBoundingClientRect();
+      const full=(target:Element,r:DOMRect,top:number)=>{
+        if(![r.left,r.top,r.right,r.bottom].every(Number.isFinite)||r.width<=0||r.height<=0||
+          r.left<Math.max(0,b.left+el.clientLeft)||r.right>Math.min(innerWidth,b.left+el.clientLeft+el.clientWidth)||
+          r.top<Math.max(0,b.top+el.clientTop,top)||r.bottom>Math.min(innerHeight,b.top+el.clientTop+el.clientHeight))return false;
+        const dx=Math.min(6,r.width/4),dy=Math.min(6,r.height/4);
+        return [[r.left+dx,r.top+dy],[r.right-dx,r.top+dy],[r.left+dx,r.bottom-dy],[r.right-dx,r.bottom-dy],
+          [(r.left+r.right)/2,(r.top+r.bottom)/2]].every(([x,y])=>{
+            const hit=document.elementFromPoint(x,y);return !!hit&&target.contains(hit);
+          });
+      };
+      return {statusHit:full(statuses[0],s,b.top),helpHit:full(help[0],h,s.bottom),moved:before!==null&&el.scrollTop>before};
+    },before);
+    const beforeReaderWheel=await body.evaluate(el=>el.scrollTop);
+    const wheelPoint=await body.evaluate(el=>{
+      const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height*0.75,hit=document.elementFromPoint(x,y);
+      return hit&&el.contains(hit)&&!hit.closest('[role="status"]')?{x,y}:null;
+    });
+    if(!wheelPoint)throw Error('Expected visible instruction body below status');
+    await page.mouse.move(wheelPoint.x,wheelPoint.y);
+    await page.mouse.wheel(0,180);
+    await expect.poll(()=>heldCheckGeometry(beforeReaderWheel),{timeout:1800}).toMatchObject({statusHit:true,moved:true});
+    await body.focus();await page.keyboard.press('End');
+    await expect.poll(()=>heldCheckGeometry(),{timeout:1800}).toMatchObject({statusHit:true,helpHit:true});
     await expect.poll(()=>requests).toEqual(['GET /health']);
     expect(await page.evaluate(()=>(window as any).__micCalls)).toBe(0);
     releaseHealth();

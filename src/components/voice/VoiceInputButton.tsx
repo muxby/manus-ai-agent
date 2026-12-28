@@ -397,7 +397,10 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
       className="fixed z-50 flex flex-col overflow-hidden rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-primary shadow-xl">
       <div className="flex shrink-0 items-center justify-between gap-2"><strong>Voice dictation · local first</strong><button type="button" aria-label="Close and discard recording" onClick={() => {close(); trigger.current?.focus();}}><X size={16}/></button></div>
       <div ref={instructionBody} tabIndex={0} role="group" aria-label="Voice instructions and status" style={{overflowAnchor:'none'}} className="my-2 min-h-0 overflow-y-auto overscroll-contain pr-1 text-xs text-text-secondary focus:outline-accent-purple/40">
-        <div role="status">
+        {/* Keep the short pending-check status visible while the reader
+            scrolls the expanded manual help. Other (including reviewed
+            recording and cloud-consent) states keep their usual scroll. */}
+        <div role="status" className={state==='checking'?'sticky top-0 z-10 bg-bg-secondary':undefined}>
           {state === 'setup' && <>Voice dictation uses a separate speech service, not your Ollama/Qwen chat model. No API key is needed. Manus does not install or download it. {error?'No current ready result; check again after resolving the issue.':<>The service at <code>{VOICE_ORIGIN}</code> has not been checked.</>} Local Whisper is the default. You may also record up to {MAX_SECONDS} seconds privately for an optional FreeAPI cloud transcription, with a separate confirmation after recording.</>}
           {state === 'checking' && <>Checking the fixed local speech service at <code>{VOICE_ORIGIN}</code>. This does not open your microphone, download a model, or run transcription.</>}
           {state === 'ready' && <>Last local speech service check reported the model ready. No transcription has been tested. This check does not verify your microphone or the service's model identity. Record up to {MAX_SECONDS} seconds using the default microphone. You choose whether to transcribe.</>}
