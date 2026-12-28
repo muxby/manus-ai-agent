@@ -953,6 +953,20 @@ test('visible Split first line connects exact ports and approves both local part
   await expect(output).toHaveCount(0);await expect(prompt).toHaveCount(0);expect(posts).toEqual([]);expect(external).toEqual([]);
 });
 
+// The result dock precedes the graph in visual and DOM order. The
+// explicit keyboard navigation beside the later input provides a natural
+// Tab/Enter route, without changing positive tab order or auto-focusing.
+async function jumpFromWorkflowInput(page:import('@playwright/test').Page,input:import('@playwright/test').Locator){
+  const jump=page.getByRole('button',{name:'Jump to workflow result',exact:true});
+  const dock=page.getByRole('region',{name:'Workflow run result',exact:true});
+  await expect(jump).toHaveCount(1);
+  await input.focus();await page.keyboard.press('Tab');await expect(jump).toBeFocused();
+  // Script-only click cannot move focus on behalf of the user.
+  await jump.evaluate(el=>(el as HTMLButtonElement).click());await expect(jump).toBeFocused();
+  await page.keyboard.press('Enter');await expect(dock).toBeFocused();
+  await page.keyboard.press('Tab');
+}
+
 test.describe('exact manual workflow final text fields', () => {
   test.use({ serviceWorkers: 'block' });
 
@@ -982,6 +996,7 @@ test.describe('exact manual workflow final text fields', () => {
       await run.click();
       await expect(prompt.getByText('Workflow.filterLines', { exact: true })).toBeVisible();
       await expect(output).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
       await expect(empty).toHaveCount(0);
     };
     await input.fill('no matching line');
@@ -994,14 +1009,17 @@ test.describe('exact manual workflow final text fields', () => {
     await expect(output).toHaveAccessibleDescription('Empty text (0 characters).');
     await expect(empty).toBeVisible();
     await expect(output).not.toBeEditable();
-    await input.focus(); await page.keyboard.press('Tab'); await expect(output).toBeFocused();
+    await jumpFromWorkflowInput(page,input);
+    await expect(output).toBeFocused();
 
     await input.fill('(empty text)');
     await expect(output).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
     await start();
     await prompt.getByRole('button', { name: /^Deny/ }).click();
     await expect(page.getByText('Permission denied. Nothing was run.', { exact: true })).toBeVisible();
     await expect(output).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
     await start();
     await prompt.getByRole('button', { name: /^Allow once/ }).click();
     await expect(output).toBeVisible();
@@ -1009,12 +1027,14 @@ test.describe('exact manual workflow final text fields', () => {
     await expect(output).not.toBeEditable();
     await expect(output).toHaveAccessibleDescription('Read-only exact text. Scroll to review the entire result.');
     await expect(empty).toHaveCount(0);
-    await input.focus(); await page.keyboard.press('Tab'); await expect(output).toBeFocused();
+    await jumpFromWorkflowInput(page,input);
+    await expect(output).toBeFocused();
     expect(await page.evaluate(k => localStorage.getItem(k), key)).toBe(raw);
     await page.reload();
     await page.getByRole('button', { name: 'Workflows', exact: true }).click();
     await expect(input).toHaveValue('');
     await expect(output).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
     expect(forbidden).toEqual([]);
   });
 
@@ -1070,10 +1090,26 @@ test.describe('exact manual workflow final text fields', () => {
     await expect(first).toBeVisible(); await expect(first).toHaveValue(prefix); await expect(first).not.toBeEditable();
     await expect(rest).toBeVisible(); await expect(rest).toHaveValue(suffix); await expect(rest).not.toBeEditable();
     await expect(results.getByText('Empty text (0 characters).', { exact: true })).toHaveCount(0);
-    await input.focus(); await page.keyboard.press('Tab'); await expect(first).toBeFocused();
+    await jumpFromWorkflowInput(page,input);
+    await expect(first).toBeFocused();
     await page.keyboard.press('Tab'); await expect(rest).toBeFocused();
     expect(await page.evaluate(k => localStorage.getItem(k), key)).toBe(raw);
+    // A session A→B→A in the still-owned editor permanently retires the
+    // result navigation; the former region may remain displayed, but no
+    // old control can claim it for a new owner.
+    const oldJump=await page.getByRole('button',{name:'Jump to workflow result',exact:true}).elementHandle();
+    if(!oldJump)throw Error('Expected current result navigation control');
+    await page.evaluate(async()=>{
+      const path='/src/store/useAgentStore.ts';
+      const {useAgentStore}=await import(path);
+      const original=useAgentStore.getState().currentSessionId;
+      useAgentStore.setState({currentSessionId:'retired-workflow-navigation-fixture'});
+      useAgentStore.setState({currentSessionId:original});
+    });
+    await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
+    await input.focus();await oldJump.evaluate(el=>(el as HTMLButtonElement).click());await expect(input).toBeFocused();
     await input.fill('a different run'); await expect(results).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
     expect(forbidden).toEqual([]);
   });
 });

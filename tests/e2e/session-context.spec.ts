@@ -4,9 +4,10 @@ test('reloaded same-session follow-up receives chat only, no unrelated sessions 
   const url = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
   const origin = new URL(url).origin;
   const provider = 'http://127.0.0.1:11983';
-  const code = 'AZURE-KITE-742';
-  const toolText = 'uncopied purple tool token 8542';
-  const toolAnswer = 'PRIVATE TOOL EXCERPT ' + toolText;
+  // Harmless synthetic sample labels; no credentials or user data.
+  const noteLabel = 'synthetic orchard note';
+  const toolText = 'synthetic meadow words for counting';
+  const toolAnswer = 'Sample tool result: ' + toolText;
   const requests: Array<Array<{ role: string; content: string }>> = [];
 
   await page.addInitScript((baseUrl: string) => {
@@ -38,11 +39,11 @@ test('reloaded same-session follow-up receives chat only, no unrelated sessions 
       ? 'Action: Utility.wordCount\nAction Input: ' + JSON.stringify({ text: toolText })
       : last.startsWith('Observation: ')
         ? 'Final Answer: ' + toolAnswer
-        : last.includes('Store this note code')
-          ? 'Final Answer: Note stored: ' + code
+        : last.includes('Store this sample note label')
+          ? 'Final Answer: Note stored: ' + noteLabel
           : (messages.some((msg: {role: string; content: string}) =>
-              msg.role === 'assistant' && msg.content === 'Note stored: ' + code)
-            ? 'Prior note: ' + code
+              msg.role === 'assistant' && msg.content === 'Note stored: ' + noteLabel)
+            ? 'Prior note: ' + noteLabel
             : 'Earlier note unavailable.');
     return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
       JSON.stringify({done:false,message:{content:answer}})+'\n'+JSON.stringify({done:true})+'\n'});
@@ -51,9 +52,9 @@ test('reloaded same-session follow-up receives chat only, no unrelated sessions 
   await page.goto(url);
   const composer = page.getByPlaceholder('Describe your next objective...');
   const submit = async (text: string) => { await composer.fill(text); await composer.press('Enter'); };
-  const first = 'Store this note code: '+code+'. No tools.';
+  const first = 'Store this sample note label: '+noteLabel+'. No tools.';
   await submit(first);
-  await expect(page.getByText('Note stored: '+code,{exact:true}).first()).toBeVisible();
+  await expect(page.getByText('Note stored: '+noteLabel,{exact:true}).first()).toBeVisible();
   const firstRequest = requests[0];
   expect(firstRequest.map(message => message.role)).toEqual(['system','user']);
   expect(firstRequest[0].content).toContain('do not have access to tools');
@@ -62,7 +63,7 @@ test('reloaded same-session follow-up receives chat only, no unrelated sessions 
   // first no-tool turn and the later no-tool follow-up.
   await submit('Count the words in a synthetic note using Utility.wordCount.');
   await expect(page.getByRole('heading',{name:'Permission Required',exact:true})).toBeVisible();
-  expect(requests[1].filter(message => message.role==='assistant')).toContainEqual({role:'assistant',content:'Note stored: '+code});
+  expect(requests[1].filter(message => message.role==='assistant')).toContainEqual({role:'assistant',content:'Note stored: '+noteLabel});
   await page.getByRole('button',{name:/^Allow once/}).click();
   await expect(page.getByText(toolAnswer, {exact:true}).first()).toBeVisible();
   const wireAfterTool = requests.length;
@@ -75,15 +76,15 @@ test('reloaded same-session follow-up receives chat only, no unrelated sessions 
     const sessionId = JSON.parse(localStorage.getItem('manus-agent-store')!).state.currentSessionId;
     return JSON.parse(localStorage.getItem('manus-transcript-store')!).state.messagesBySession[sessionId]
       .some((message: { role: string; content: string }) => message.role === 'assistant' && message.content === answer);
-  }, 'Note stored: '+code)).toBe(true);
-  await submit('/text What was the earlier note code?');
-  const followup = 'Prior note: ' + code;
+  }, 'Note stored: '+noteLabel)).toBe(true);
+  await submit('/text What was the earlier sample note label?');
+  const followup = 'Prior note: ' + noteLabel;
   await expect(page.getByText(followup, {exact:true}).first()).toBeVisible();
   const wire = requests[wireAfterTool];
   expect(wire.map(message => message.role)).toEqual(['system','user','assistant','user']);
   expect(wire[1].content).toBe(first);
-  expect(wire[2].content).toBe('Note stored: ' + code);
-  expect(wire[3].content).toBe('What was the earlier note code?');
+  expect(wire[2].content).toBe('Note stored: ' + noteLabel);
+  expect(wire[3].content).toBe('What was the earlier sample note label?');
   expect(JSON.stringify(wire)).not.toContain(toolText);
   expect(JSON.stringify(wire)).not.toContain('Count the words');
   expect(JSON.stringify(wire)).not.toContain('Observation:');
@@ -100,18 +101,18 @@ test('reloaded same-session follow-up receives chat only, no unrelated sessions 
     return !!selected && selected !== originalSession;
   }).toBe(true);
   const wireBeforeSeparate = requests.length;
-  await submit('/text What was the earlier note code?');
+  await submit('/text What was the earlier sample note label?');
   await expect(page.getByText('Earlier note unavailable.',{exact:true}).first()).toBeVisible();
   expect(requests).toHaveLength(wireBeforeSeparate + 1);
   const separate = requests.at(-1)!;
   expect(separate.map(message => message.role)).toEqual(['system','user']);
-  expect(JSON.stringify(separate)).not.toContain(code);
+  expect(JSON.stringify(separate)).not.toContain(noteLabel);
 });
 
 test('same-endpoint model change and legacy scope omit prior chat without hiding it from the session',async({page})=>{
   const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
   const provider='http://127.0.0.1:11984',modelA='history-a:1b',modelB='history-b:1b';
-  const legacy='SYNTHETIC_LEGACY_CONTEXT_641',a='SYNTHETIC_MODEL_A_562',b='SYNTHETIC_MODEL_B_813';
+  const legacy='synthetic legacy maple note',a='synthetic model A garden note',b='synthetic model B hillside note';
   type Message={role:string;content:string};
   const requests:Array<{model:string;messages:Message[]}>=[];
   await page.addInitScript(({endpoint,initialModel,legacy})=>{
@@ -271,8 +272,70 @@ test.describe('temporary workspace message pins, no provider access', () => {
       await expect(row(47)).toBeVisible();
       await expect(row(0)).toHaveCount(0);
     };
+    // Overscan mounts a variable range as the composer/pins change the
+    // reader's viewport. Do not infer that all eight tail records are already
+    // mounted. Wheel-scroll the actual feed toward each exact record, with a
+    // bounded number of observed reader movements; a missing or covered row
+    // still fails rather than letting an absent Pin control pass.
+    const exposeTailRecord = async (index: number) => {
+      const sample = () => actualFeed.evaluate((feed, wanted) => {
+        const r = feed.getBoundingClientRect();
+        const l = Math.max(0, r.left), t = Math.max(0, r.top);
+        const rr = Math.min(innerWidth, r.right), bb = Math.min(innerHeight, r.bottom);
+        const x = (l + rr) / 2, y = (t + bb) / 2;
+        const hit = document.elementFromPoint(x, y);
+        if (rr <= l || bb - t < 24 || !hit || !feed.contains(hit))
+          throw new Error('Exact conversation feed is not exposed for reader scrolling.');
+        const mounted = Array.from(feed.querySelectorAll<HTMLDivElement>(':scope > div > div[data-index][data-message-id]'));
+        const matches = mounted.filter(el => el.dataset.messageId === 'pin-row-' + wanted);
+        if (matches.length > 1) throw new Error('Duplicate exact conversation row.');
+        const target = matches[0], top = feed.scrollTop;
+        const step = Math.max(120, Math.floor((bb - t) / 2));
+        let direction: number, amount = step;
+        if (target) {
+          if (Number(target.dataset.index) !== wanted) throw new Error('Exact conversation index changed.');
+          const box = target.getBoundingClientRect();
+          // Allow at most one CSS pixel of virtualizer/scroll rounding,
+          // while still proving the real exposed row intersection.
+          const rowTop = Math.max(t, box.top), rowBottom = Math.min(bb, box.bottom);
+          if (box.top >= t - 1 && box.bottom <= bb + 1 && rowBottom - rowTop >= 24) {
+            const left = Math.max(l, box.left), right = Math.min(rr, box.right);
+            const rowHit = document.elementFromPoint((left + right) / 2, (rowTop + rowBottom) / 2);
+            if (right <= left || !rowHit || !target.contains(rowHit))
+              throw new Error('Exact conversation row is obscured.');
+            return { exposed: true, direction: 0, amount: 0, x, y, top };
+          }
+          direction = box.top < t ? -1 : box.bottom > bb ? 1 : 0;
+          const overhang = direction < 0 ? t - box.top : box.bottom - bb;
+          amount = Math.max(direction < 0 ? 120 : 24, Math.min(step, Math.ceil(overhang) + 12));
+        } else {
+          const indexes = mounted.map(el => Number(el.dataset.index));
+          if (!indexes.length || indexes.some(i => !Number.isInteger(i)))
+            throw new Error('Conversation virtual range is unavailable.');
+          direction = wanted < Math.min(...indexes) ? -1 : wanted > Math.max(...indexes) ? 1 : 0;
+        }
+        if (!direction) throw new Error('Exact conversation row is not exposed within its virtual range.');
+        return { exposed: false, direction, amount, x, y, top };
+      }, index);
+      let current = await sample();
+      for (let movement = 0; movement < 16 && !current.exposed; movement++) {
+        await page.mouse.move(current.x, current.y);
+        await page.mouse.wheel(0, current.direction * current.amount);
+        const before = current;
+        await expect.poll(async () => before.direction * ((await sample()).top - before.top)).toBeGreaterThan(0);
+        await settled();
+        current = await sample();
+      }
+      expect(current.exposed).toBe(true);
+      const exact = row(index);
+      await expect(exact).toHaveCount(1);
+      await expect(exact).toBeInViewport();
+      await expect(exact.getByText(label(index), { exact: true })).toBeInViewport();
+      expect((await sample()).exposed).toBe(true);
+      return exact;
+    };
     const rawStorage = () => page.evaluate(() => localStorage.getItem('manus-transcript-store'));
-    return { row, panel, actualFeed, atTop, atTail, rawStorage, verifyNetwork: () => {
+    return { row, panel, actualFeed, atTop, atTail, exposeTailRecord, rawStorage, verifyNetwork: () => {
       expect(staticCount).toBeGreaterThan(0); expect(attempted).toEqual([]);
     } };
   }
@@ -325,10 +388,10 @@ test.describe('temporary workspace message pins, no provider access', () => {
     await f.panel.getByRole('button', { name: '8 of 8 temporary pins' }).click();
     await f.atTail();
     for (let i = 40; i < 48; i++) {
-      // Overscan mounts these eight tail records; no ineligible record
-      // exposes the Pin even though it still renders in the conversation.
-      await expect(f.row(i)).toHaveCount(1);
-      await expect(f.row(i).getByRole('button', { name: /^(Unpin|Pin) message$/ })).toHaveCount(0);
+      // Each ineligible record must really be visible in the conversation
+      // before the absence of its Pin/Unpin control is asserted.
+      const special = await f.exposeTailRecord(i);
+      await expect(special.getByRole('button', { name: /^(Unpin|Pin) message$/ })).toHaveCount(0);
     }
     await page.evaluate(async ({ A, B }) => {
       const module = '/src/store/useAgentStore.ts', { useAgentStore } = await import(module);
