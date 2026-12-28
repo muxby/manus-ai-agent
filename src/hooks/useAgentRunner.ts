@@ -487,7 +487,7 @@ export function useAgentRunner() {
         const content = failedTool
           ? final.content + '\n\nAt least one '+failedTool+' attempt did not complete; additional review skipped.'
           : await reviewDraft(remainingPlan, final.content, provider, ac.signal,
-              emitIfCurrent, usedTools);
+              emitIfCurrent, usedTools, final.answerSource);
         if (isCurrent()) await emitIfCurrent({...final, content, timestamp: Date.now()});
       } catch (err: any) {
         if (!isCurrent()) return;

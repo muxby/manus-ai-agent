@@ -2,10 +2,10 @@ import {describe,expect,it,vi} from 'vitest';
 import {Agent} from '../../src/agent-core/agent';
 import {selectTeam} from '../../src/agent-core/reviewTeam';
 import {parseReactStepWithProtocol} from '../../src/agent-core/reactStep';
-import {requireUtilityInputReviewTool} from '../../src/agent-core/utilityInputReview';
+import {formatClosedReviewedResult,requireUtilityInputReviewTool} from '../../src/agent-core/utilityInputReview';
 import {ToolRegistry} from '../../src/tools/registry';
-import {WordCountTool} from '../../src/tools/utilities';
-import type {AgentEvent,Message} from '../../src/agent-core/types';
+import {SlugifyTool,WordCountTool} from '../../src/tools/utilities';
+import type {AgentEvent,Message,ToolResult} from '../../src/agent-core/types';
 import type {ChatOptions} from '../../src/agent-core/os';
 
 const value='black cat\nwhite fox.';
@@ -22,7 +22,7 @@ function fixture(replies:string[],onEvent?:(event:AgentEvent,registry:ToolRegist
   const start=(signal?:AbortSignal,request=objective)=>agent.run('UI fixture',{signal},[
     {role:'assistant',content:'HISTORY-FIXTURE'},
   ],request,WordCountTool);
-  return {messages,events,execute,start,registry,options};
+  return {agent,messages,events,execute,start,registry,options};
 }
 describe('opt-in utility input agreement',()=>{
   it('only routes explicit team directives with a supported named utility',()=>{
@@ -36,11 +36,12 @@ describe('opt-in utility input agreement',()=>{
   });
   it('requires independently proposed arguments before a single primary dispatch',async()=>{
     const f=fixture([json,action(),'4']);
-    expect(await f.start()).toBe('4');
-    expect(f.messages).toHaveLength(3);
-    expect(f.options.map(o=>o?.utilityInputReview)).toEqual([true,undefined,undefined]);
+    const final='Actual approved local tool result (Utility.wordCount, not model-generated): 4';
+    expect(await f.start()).toBe(final);
+    expect(f.messages).toHaveLength(2);
+    expect(f.options.map(o=>o?.utilityInputReview)).toEqual([true,undefined]);
+    expect(f.events.filter(e=>e.type==='final_answer')).toEqual([{type:'final_answer',content:final,answerSource:'approved-local-utility-result',iteration:0}]);
     expect(Object.keys(f.options[0]!).sort()).toEqual(['signal','utilityInputReview']);
-    expect(f.options[2]?.scalar).toBe('integer');
     expect(JSON.parse(f.messages[0][1].content)).toMatchObject({objective,tool:'Utility.wordCount'});
     expect(f.messages[0]).toHaveLength(2);
     expect(JSON.stringify(f.messages[0])).not.toContain('HISTORY-FIXTURE');
@@ -49,6 +50,49 @@ describe('opt-in utility input agreement',()=>{
     expect(f.execute).toHaveBeenCalledExactlyOnceWith('Utility.wordCount',{text:value},expect.anything());
     expect(Object.isFrozen(f.execute.mock.calls[0][1])).toBe(true);
     expect(f.events.filter(event=>event.type==='tool_call')).toHaveLength(1);
+  });
+  it('formats zero and empty canonical slug without inventing an answer',()=>{
+    expect(formatClosedReviewedResult(WordCountTool,{text:''},0)).toBe('Actual approved local tool result (Utility.wordCount, not model-generated): 0');
+    expect(formatClosedReviewedResult(SlugifyTool,{text:'!!!'},'')).toBe('Actual approved local tool result (Utility.slugify, not model-generated): ""');
+    for(const invalid of ['A','a--b','/abc','a\n','-a','a-','x'.repeat(4097),false,{}]){
+      expect(()=>formatClosedReviewedResult(SlugifyTool,{text:value},invalid)).toThrow(/could not be verified/);
+    }
+  });
+  it('refuses malformed success or invalid counts and releases its exact owner',async()=>{
+    for(const [success,output] of [[1,4],[true,Infinity],[true,'4'],[true,-1],[true,-0],[true,500],[true,null],[true,2.5]]){
+      const f=fixture([json,action()]);
+      f.execute.mockResolvedValueOnce({success,output,duration_ms:0} as ToolResult);
+      await expect(f.start()).rejects.toThrow(/could not be verified/);
+      expect(f.events.some(e=>e.type==='final_answer')).toBe(false);
+      expect(f.messages).toHaveLength(2);
+      expect(f.agent.ownsActiveSignal(f.options[0]!.signal!)).toBe(false);
+    }
+  });
+  it('fails closed when the result, success, registry identity or active owner changes on result delivery',async()=>{
+    for(const change of ['output','success','registry','abort'] as const){
+      const ctrl=new AbortController(), actual={success:true,output:4,duration_ms:0};
+      const f=fixture([json,action()],(event,registry)=>{
+        if(event.type!=='tool_result')return;
+        if(change==='output')actual.output=1;
+        if(change==='success')actual.success=false;
+        if(change==='registry')vi.spyOn(registry,'getByName').mockReturnValue({...WordCountTool});
+        if(change==='abort')ctrl.abort();
+      });
+      f.execute.mockResolvedValueOnce(actual);
+      await expect(f.start(ctrl.signal)).rejects.toThrow();
+      expect(f.events.some(e=>e.type==='final_answer')).toBe(false);
+      expect(f.messages).toHaveLength(2);
+      expect(f.agent.ownsActiveSignal(f.options[0]!.signal!)).toBe(false);
+    }
+  });
+  it('retains model reporting on natural language or when the closed object has trailing instructions',async()=>{
+    for(const task of ['Use Utility.wordCount on the words black cat white fox',objective+' please']){
+      const f=fixture([json,action(),'4']);
+      expect(await f.start(undefined,task)).toBe('4');
+      expect(f.messages).toHaveLength(3);
+      expect(f.options[2]?.scalar).toBe('integer');
+      expect(f.events.find(e=>e.type==='final_answer')).not.toHaveProperty('answerSource');
+    }
   });
   it.each(['{"text":"different"}','{"text":"x","text":"black cat\\nwhite fox."}',
     '{"text":42}','{"text":"x","other":true}','{"text":"x"} trailing','{}','x'.repeat(4097)])(

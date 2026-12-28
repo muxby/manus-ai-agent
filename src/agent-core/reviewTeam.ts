@@ -52,7 +52,7 @@ async function readText(provider: ModelProvider, messages: Message[], signal: Ab
 
 export async function reviewDraft(
   plan: TeamPlan, draft: string, provider: ModelProvider, signal: AbortSignal, emit: Emit,
-  primaryUsedTools = false,
+  primaryUsedTools = false, answerSource?: Extract<AgentEvent,{type:'final_answer'}>['answerSource'],
 ): Promise<string> {
   signal.throwIfAborted();
   if (!plan.reviewers.length) return draft;
@@ -99,5 +99,7 @@ export async function reviewDraft(
   signal.throwIfAborted();
   // Never replace a primary description of actual tool results with generated
   // advice. Keep it visible verbatim and label the non-executing review.
+  if(answerSource==='approved-local-utility-result')
+    return draft+'\n\nUnverified AI review (no further tools used): '+result;
   return primaryUsedTools ? draft+'\n\nReview (no further tools used): '+result : result;
 }

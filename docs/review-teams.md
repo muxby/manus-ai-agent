@@ -50,6 +50,16 @@ requested) reviews the completed answer afterward. The objective must be no
 longer than 2,048 UTF-16 code units. This does not enable tools for reviewers
 or change automatic Review/Research routing.
 
+For a complete literal request such as
+`/review Use Utility.wordCount with {"text":"one two three"}`, the primary
+and helper must agree on the exact arguments and you must still choose
+**Allow once**. Manus displays the actual successful local result, explicitly
+labeled as not model-generated (including a zero count or an empty slug).
+It does not ask the model to copy the result. A panel may add a separately
+labeled, unverified AI review; it cannot replace the observed answer.
+Natural-language requests and requests with additional instructions keep
+their ordinary reporting behavior.
+
 Cancellation applies to the primary, active review, and synthesis. Reviewers
 cannot read additional files, run commands, call tools, or create more agents.
 
