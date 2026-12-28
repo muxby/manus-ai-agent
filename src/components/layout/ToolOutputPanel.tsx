@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState } from 'react';
+import React, { lazy, Suspense, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Terminal, Settings2, Layers, Loader2, Globe, GitBranch } from 'lucide-react';
 import { AgentCoordinationPanel } from '../AgentCoordination';
@@ -19,6 +19,8 @@ const LOG_EVENT_TYPES: ReadonlySet<TranscriptEvent['type']> = new Set([
 
 export const ToolOutputPanel: React.FC = () => {
   const [activeTab, setActiveTab] = useState<Tab>('coordination');
+  const activeTabRef=useRef<Tab>('coordination');
+  const retireBrowserOcr=useRef<(()=>void)|null>(null);
   const sessionId = useAgentStore(state => state.currentSessionId);
   const workspaceVisible = useAgentStore(state => state.view==='workspace');
   const { events } = useAgentStream(sessionId);
@@ -36,7 +38,7 @@ export const ToolOutputPanel: React.FC = () => {
             type="button"
             aria-label={tab[0].toUpperCase() + tab.slice(1)}
             aria-pressed={activeTab === tab}
-            onClick={() => setActiveTab(tab)}
+            onClick={() => {activeTabRef.current=tab;if(tab!=='browser')retireBrowserOcr.current?.();setActiveTab(tab);}}
             className={`
               relative h-full flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest transition-colors whitespace-nowrap
               ${activeTab === tab ? 'text-text-primary' : 'text-text-tertiary hover:text-text-secondary'}
@@ -95,7 +97,7 @@ export const ToolOutputPanel: React.FC = () => {
               className="h-full w-full"
             >
               <Suspense fallback={<div className="p-4"><Loader2 className="animate-spin text-blue-400" size={24} /></div>}>
-                {workspaceVisible&&<BrowserPanel key={sessionId ?? 'no-session'} />}
+                {workspaceVisible&&<BrowserPanel key={sessionId ?? 'no-session'} tabCurrent={()=>activeTabRef.current==='browser'} retireOcrRef={retireBrowserOcr}/>}
               </Suspense>
             </motion.div>
           )}
