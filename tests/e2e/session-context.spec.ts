@@ -261,13 +261,19 @@ test.describe('temporary workspace message pins, no provider access', () => {
       await expect.poll(() => feed.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
       const sample = () => feed.evaluate((el, owner) => {
         const state = JSON.parse(localStorage.getItem('manus-agent-store') || '{}').state;
-        if (!el.isConnected || state?.currentSessionId !== owner ||
-          state.sessions.filter((session: { id: string }) => session.id === owner).length !== 1 ||
-          !el.querySelector(':scope > div > div[data-index][data-message-id]'))
+        const stages = document.querySelectorAll('.workspace-stage');
+        const stage = stages.length === 1 ? stages[0] : null;
+        const mounted = Array.from(el.querySelectorAll<HTMLDivElement>(':scope > div > div[data-index][data-message-id]'));
+        const feeds = stage && new Set<Element | null | undefined>(Array.from(stage.querySelectorAll('div[data-index][data-message-id]'),
+          row => row.parentElement?.parentElement));
+        if (!el.isConnected || !stage || !stage.isConnected || !stage.contains(el) || !feeds || feeds.size !== 1 || !feeds.has(el) ||
+            state?.currentSessionId !== owner || !Array.isArray(state.sessions) ||
+            state.sessions.filter((session: { id: string }) => session.id === owner).length !== 1 || !mounted.length)
           throw Error('Exact fixture conversation owner or feed changed.');
         const r = el.getBoundingClientRect();
-        let l = Math.max(0, r.left), t = Math.max(0, r.top),
-          rr = Math.min(innerWidth, r.right), bb = Math.min(innerHeight, r.bottom);
+        let l = Math.max(0, r.left + el.clientLeft), t = Math.max(0, r.top + el.clientTop),
+          rr = Math.min(innerWidth, r.left + el.clientLeft + el.clientWidth),
+          bb = Math.min(innerHeight, r.top + el.clientTop + el.clientHeight);
         for (let node: Element | null = el; node; node = node.parentElement) {
           const css = getComputedStyle(node);
           if (node.hasAttribute('hidden') || node.hasAttribute('inert') || node.getAttribute('aria-hidden') === 'true' ||
@@ -278,28 +284,126 @@ test.describe('temporary workspace message pins, no provider access', () => {
           if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowX)) { l = Math.max(l, x); rr = Math.min(rr, x + node.clientWidth); }
           if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowY)) { t = Math.max(t, y); bb = Math.min(bb, y + node.clientHeight); }
         }
-        const x = (l + rr) / 2, y = (t + bb) / 2, hit = document.elementFromPoint(x, y);
-        const max = el.scrollHeight - el.clientHeight, top = el.scrollTop;
-        if (rr <= l || bb - t < 24 || !hit || !el.contains(hit) ||
-            ![x, y, max, top].every(Number.isFinite) || max <= 100 || top < 0 || top > max + 2)
+        const max = el.scrollHeight - el.clientHeight, top = el.scrollTop, viewport = bb - t;
+        const bounded = (n: number) => Number.isFinite(n) && Math.abs(n) <= 100000;
+        if (rr - l < 24 || viewport < 24 || ![l, t, rr, bb, max, top, el.clientWidth, el.clientHeight].every(bounded) ||
+            max <= 100 || top < 0 || top > max + 2)
           throw Error('Exact fixture conversation feed is not exposed for reader movement.');
-        return { x, y, max, top, distance: max - top };
+        let point: { x: number; y: number } | undefined;
+        const xs = [rr - Math.min(24, (rr - l) / 4), (l + rr) / 2, l + Math.min(24, (rr - l) / 4)];
+        const ys = [(t + bb) / 2, t + viewport / 4, bb - viewport / 4];
+        for (const y of ys) {
+          for (const x of xs) {
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || !el.contains(hit)) continue;
+            let surface = true;
+            for (let node: Element | null = hit; node && node !== el; node = node.parentElement) {
+              if (/^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1) {
+                surface = false; break;
+              }
+            }
+            if (surface) { point = { x, y }; break; }
+          }
+          if (point) break;
+        }
+        if (!point) throw Error('No exposed exact conversation reader surface.');
+        // A fresh keyed feed may still have initial tail RAF and virtual
+        // measurement pending although overflow is already present. Compare
+        // actual measured ranges and geometry, never hidden text or estimates
+        // accepted as proof of a reader movement.
+        const rowGeometry = mounted.map(row => {
+          const index = Number(row.dataset.index), bounds = row.getBoundingClientRect();
+          return [index, bounds.top, bounds.bottom, bounds.left, bounds.right];
+        });
+        const indexes = rowGeometry.map(row => row[0]);
+        if (mounted.length > 48 || new Set(indexes).size !== indexes.length ||
+            indexes.some(i => !Number.isInteger(i) || i < 0 || i > 47) ||
+            rowGeometry.some(row => !row.every(bounded)))
+          throw Error('Exact fixture conversation virtual geometry is unavailable.');
+        const virtual = mounted[0].parentElement;
+        if (!virtual || virtual.parentElement !== el || mounted.some(row => row.parentElement !== virtual))
+          throw Error('Exact fixture conversation virtual container changed.');
+        const virtualHeight = virtual.getBoundingClientRect().height;
+        if (!bounded(virtualHeight)) throw Error('Exact fixture conversation virtual height is unavailable.');
+        const first = Math.min(...indexes), last = Math.max(...indexes);
+        const geometry = JSON.stringify([l, t, rr, bb, max, top, el.clientWidth, el.clientHeight, virtualHeight, ...rowGeometry]);
+        return { ...point, max, top, distance: max - top, viewport, width: rr - l,
+          clientHeight: el.clientHeight, clientWidth: el.clientWidth, virtualHeight, first, last, count: mounted.length, geometry };
       }, A);
+      type EdgeSample = Awaited<ReturnType<typeof sample>>;
       const remaining = (sample: { top: number; distance: number }) => edge === 'top' ? sample.top : sample.distance;
       const direction = edge === 'top' ? -1 : 1;
-      let current = await sample();
+      const diagnostic = (phase: 'unstable-before-pointer' | 'unstable-after-pointer' | 'pointer-rebind' | 'wheel-direction' | 'unstable-after-wheel' | 'final-edge',
+          prior: EdgeSample | undefined, current: EdgeSample | undefined) => {
+        const safe = (s: EdgeSample | undefined) => s ? ({
+          top: s.top, max: s.max, distance: s.distance, viewport: s.viewport, width: s.width,
+          clientHeight: s.clientHeight, clientWidth: s.clientWidth, virtualHeight: s.virtualHeight,
+          first: s.first, last: s.last, count: s.count,
+        }) : null;
+        console.info('PIN_READER_EDGE_GEOMETRY ' + JSON.stringify({ phase, edge, direction, prior: safe(prior), current: safe(current) }));
+      };
+      const frame = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+      const sameGeometry = (a: EdgeSample, b: EdgeSample) => a.geometry === b.geometry && a.x === b.x && a.y === b.y;
+      const stableSample = async (phase: 'unstable-before-pointer' | 'unstable-after-pointer' | 'unstable-after-wheel' | 'final-edge') => {
+        const receipt: { before?: EdgeSample; after?: EdgeSample } = {};
+        try {
+          await expect.poll(async () => {
+            await frame();
+            const before = await sample(); receipt.before = before;
+            await frame();
+            const middle = await sample();
+            await frame();
+            const after = await sample(); receipt.after = after;
+            return sameGeometry(before, middle) && sameGeometry(middle, after);
+          }).toBe(true);
+        } catch (error) {
+          diagnostic(phase, receipt.before, receipt.after); throw error;
+        }
+        if (!receipt.after) throw Error('Exact fixture conversation did not settle.');
+        return receipt.after;
+      };
+      let current = await stableSample('unstable-before-pointer');
       for (let movement = 0; movement < 16 && remaining(current) > 2; movement++) {
-        const prior = current;
-        const amount = Math.max(120, Math.min(1600, Math.ceil(remaining(prior)) + 24));
-        await page.mouse.move(prior.x, prior.y);
+        // Mouse movement can also change hit geometry through hover. Bind the
+        // current real nonnested reader point again before any actual wheel.
+        let target = current, prior: EdgeSample | undefined;
+        for (let reposition = 0; reposition < 3; reposition++) {
+          await page.mouse.move(target.x, target.y);
+          const rebound = await stableSample('unstable-after-pointer');
+          if (rebound.x === target.x && rebound.y === target.y) { prior = rebound; break; }
+          target = rebound;
+        }
+        if (!prior) {
+          diagnostic('pointer-rebind', current, target);
+          throw Error('Exact fixture conversation reader point changed.');
+        }
+        const baseline = prior;
+        current = baseline;
+        // Initial natural follow may have reached the exact tail while the
+        // new feed settled. No wheel is needed if that actual edge is reached.
+        if (remaining(baseline) <= 2) break;
+        const amount = Math.max(120, Math.min(1600, Math.ceil(remaining(baseline)) + 24));
         await page.mouse.wheel(0, direction * amount);
-        await expect.poll(async () => direction * ((await sample()).top - prior.top)).toBeGreaterThan(0);
-        await settled();
-        current = await sample();
+        let observed: EdgeSample | undefined;
+        try {
+          await expect.poll(async () => {
+            observed = await sample();
+            return direction * (observed.top - baseline.top);
+          }).toBeGreaterThan(0);
+        } catch (error) {
+          diagnostic('wheel-direction', baseline, observed); throw error;
+        }
+        current = await stableSample('unstable-after-wheel');
       }
-      expect(remaining(current)).toBeLessThanOrEqual(2);
-      await settled();
-      expect(remaining(await sample())).toBeLessThanOrEqual(2);
+      let final: EdgeSample | undefined;
+      try {
+        expect(remaining(current)).toBeLessThanOrEqual(2);
+        await settled();
+        final = await stableSample('final-edge');
+        expect(remaining(final)).toBeLessThanOrEqual(2);
+      } catch (error) {
+        diagnostic('final-edge', current, final); throw error;
+      }
     };
     const atTop = async () => {
       // Start at the tail before reading earlier rows, ensuring the actual
