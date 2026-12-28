@@ -1245,9 +1245,13 @@ ${objective}` +
         />
       )}
 
-      {/* A busy queue/timeline must not push the next task field out of a clipped window. */}
+      {/* The queue/timeline and chat share the space left after the header
+          and composer. Bound the details against this actual middle height,
+          so a growing timeline cannot consume the conversation's viewport. */}
+      <div className="min-h-0 min-w-0 flex flex-1 flex-col overflow-hidden">
       <div role="region" aria-label="Run details" tabIndex={0}
-        className="min-h-0 max-h-[35%] shrink-0 overflow-y-auto overscroll-contain">
+        className="min-h-0 shrink-0 overflow-y-auto overscroll-contain"
+        style={{maxHeight:'min(35vh, calc(100% - min(12rem, 55%)))'}}>
       {showOperations && (
         <AgentOperationsPanel
           activeSessionId={activeSessionId}
@@ -1305,7 +1309,7 @@ ${objective}` +
           />
         </>
       )}
-
+      </div>
 
       {/* Task Input Area */}
       <div className="flex max-h-[45%] shrink-0 flex-col overflow-hidden p-6 pt-0 bg-gradient-to-t from-bg-primary via-bg-primary to-transparent z-10 w-full max-w-4xl mx-auto relative">

@@ -251,24 +251,66 @@ test.describe('temporary workspace message pins, no provider access', () => {
     const panel = page.getByRole('region', { name: 'Temporary pinned messages' });
     const settled = () => page.evaluate(() => new Promise<void>(resolve =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    const atTop = async () => {
+    // Establish the exact fixture reader position through ordinary
+    // trusted wheel input, not evaluator scroll writes. Keep the same
+    // connected feed throughout each bounded setup and verify movement.
+    const moveFeedTo = async (edge: 'top' | 'tail') => {
       await expect(actualFeed).toBeVisible();
-      await expect.poll(() => actualFeed.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
-      // Ensure a real position change and corresponding scroll event. If
-      // initial mount is still at zero, its queued auto-tail cannot win
-      // after an optimistic no-op scroll to zero.
-      await actualFeed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      const feed = await actualFeed.elementHandle();
+      if (!feed) throw Error('Expected the current fixture conversation feed.');
+      await expect.poll(() => feed.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
+      const sample = () => feed.evaluate((el, owner) => {
+        const state = JSON.parse(localStorage.getItem('manus-agent-store') || '{}').state;
+        if (!el.isConnected || state?.currentSessionId !== owner ||
+          state.sessions.filter((session: { id: string }) => session.id === owner).length !== 1 ||
+          !el.querySelector(':scope > div > div[data-index][data-message-id]'))
+          throw Error('Exact fixture conversation owner or feed changed.');
+        const r = el.getBoundingClientRect();
+        let l = Math.max(0, r.left), t = Math.max(0, r.top),
+          rr = Math.min(innerWidth, r.right), bb = Math.min(innerHeight, r.bottom);
+        for (let node: Element | null = el; node; node = node.parentElement) {
+          const css = getComputedStyle(node);
+          if (node.hasAttribute('hidden') || node.hasAttribute('inert') || node.getAttribute('aria-hidden') === 'true' ||
+              css.display === 'none' || css.visibility !== 'visible' || Number(css.opacity) <= 0)
+            throw Error('The fixture conversation feed is not visible.');
+          if (node === el) continue;
+          const bounds = node.getBoundingClientRect(), x = bounds.left + node.clientLeft, y = bounds.top + node.clientTop;
+          if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowX)) { l = Math.max(l, x); rr = Math.min(rr, x + node.clientWidth); }
+          if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowY)) { t = Math.max(t, y); bb = Math.min(bb, y + node.clientHeight); }
+        }
+        const x = (l + rr) / 2, y = (t + bb) / 2, hit = document.elementFromPoint(x, y);
+        const max = el.scrollHeight - el.clientHeight, top = el.scrollTop;
+        if (rr <= l || bb - t < 24 || !hit || !el.contains(hit) ||
+            ![x, y, max, top].every(Number.isFinite) || max <= 100 || top < 0 || top > max + 2)
+          throw Error('Exact fixture conversation feed is not exposed for reader movement.');
+        return { x, y, max, top, distance: max - top };
+      }, A);
+      const remaining = (sample: { top: number; distance: number }) => edge === 'top' ? sample.top : sample.distance;
+      const direction = edge === 'top' ? -1 : 1;
+      let current = await sample();
+      for (let movement = 0; movement < 16 && remaining(current) > 2; movement++) {
+        const prior = current;
+        const amount = Math.max(120, Math.min(1600, Math.ceil(remaining(prior)) + 24));
+        await page.mouse.move(prior.x, prior.y);
+        await page.mouse.wheel(0, direction * amount);
+        await expect.poll(async () => direction * ((await sample()).top - prior.top)).toBeGreaterThan(0);
+        await settled();
+        current = await sample();
+      }
+      expect(remaining(current)).toBeLessThanOrEqual(2);
       await settled();
-      await actualFeed.evaluate(el => { el.scrollTop = 0; });
-      await settled();
+      expect(remaining(await sample())).toBeLessThanOrEqual(2);
+    };
+    const atTop = async () => {
+      // Start at the tail before reading earlier rows, ensuring the actual
+      // upward reader gesture wins instead of racing initial tail follow.
+      await moveFeedTo('tail');
+      await moveFeedTo('top');
       await expect(row(0)).toBeVisible();
       await expect.poll(() => actualFeed.evaluate(el => el.scrollTop)).toBeLessThanOrEqual(2);
     };
     const atTail = async () => {
-      await actualFeed.evaluate(el => { el.scrollTop = el.scrollHeight; });
-      await settled();
-      await actualFeed.evaluate(el => { el.scrollTop = el.scrollHeight; });
-      await settled();
+      await moveFeedTo('tail');
       await expect(row(47)).toBeVisible();
       await expect(row(0)).toHaveCount(0);
     };
