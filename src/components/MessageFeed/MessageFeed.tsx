@@ -37,6 +37,44 @@ interface MessageFeedProps {
 const noPins = () => EMPTY_MESSAGE_PINS;
 const noSubscription = () => () => {};
 const emptyRecords: readonly TranscriptMessage[] = [];
+const latestControlLabel='Go to latest messages';
+
+// The reader explicitly resumes the ordinary live tail, not a particular
+// task or a different ancestor. Refuse clipped, covered or stale controls.
+function visibleLatestControl(feed:HTMLDivElement,button:HTMLButtonElement):boolean{
+  try{
+    const strip=button.parentElement,middle=feed.parentElement;
+    const stages=document.querySelectorAll('.workspace-stage');
+    if(!feed.isConnected||!button.isConnected||!strip||!middle||strip.parentElement!==middle||
+      feed.nextElementSibling!==strip||strip.getAttribute('data-latest-messages-controls')!=='true'||
+      button.type!=='button'||button.disabled||button.textContent!==latestControlLabel||
+      stages.length!==1||!stages[0].contains(middle)||
+      document.querySelectorAll('[data-latest-messages-controls="true"]').length!==1||document.hidden||document.visibilityState!=='visible'||
+      !document.hasFocus()||document.querySelector('dialog[open],[role="dialog"]'))return false;
+    const vv=window.visualViewport;
+    if(vv&&(![vv.width,vv.height,vv.offsetLeft,vv.offsetTop,vv.scale].every(Number.isFinite)||
+      vv.width<=0||vv.height<=0||vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0))return false;
+    let l=0,t=0,r=vv?Math.min(innerWidth,vv.width):innerWidth,b=vv?Math.min(innerHeight,vv.height):innerHeight;
+    const box=button.getBoundingClientRect();
+    if(![l,t,r,b,box.left,box.top,box.right,box.bottom].every(Number.isFinite)||box.width<=0||box.height<=0)return false;
+    for(let el:HTMLElement|null=button,depth=0;el;el=el.parentElement){
+      if(++depth>128||el.hidden||el.inert||el.getAttribute('aria-hidden')==='true')return false;
+      const css=getComputedStyle(el);
+      if(css.display==='none'||css.visibility!=='visible'||!Number.isFinite(Number(css.opacity))||Number(css.opacity)<=0)return false;
+      if(el===button)continue;
+      const q=el.getBoundingClientRect(),x=q.left+el.clientLeft,y=q.top+el.clientTop;
+      if(![x,y,el.clientWidth,el.clientHeight].every(Number.isFinite))return false;
+      if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowX)){l=Math.max(l,x);r=Math.min(r,x+el.clientWidth);}
+      if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowY)){t=Math.max(t,y);b=Math.min(b,y+el.clientHeight);}
+    }
+    if(box.left<l||box.top<t||box.right>r||box.bottom>b)return false;
+    const dx=Math.min(6,box.width/4),dy=Math.min(6,box.height/4);
+    const points=[[box.left+dx,box.top+dy],[box.right-dx,box.top+dy],[box.left+dx,box.bottom-dy],
+      [box.right-dx,box.bottom-dy],[(box.left+box.right)/2,(box.top+box.bottom)/2]];
+    return points.every(([x,y])=>{const hit=document.elementFromPoint(x,y);return !!hit&&button.contains(hit);})&&
+      button.isConnected&&feed.isConnected&&feed.nextElementSibling===strip&&strip.parentElement===middle;
+  }catch{return false;}
+}
 
 export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = false, ownerSessionId, readAloud, pins,
   pinSessionId, pinRecords = emptyRecords }) => {
@@ -53,6 +91,11 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
   // queued movement even if React batches A→B→A into the same element.
   type TailLife={element:HTMLDivElement;owner:string;epoch:number;active:boolean;pageHidden:boolean};
   const tailLife=useRef<TailLife|null>(null);
+  type LatestReceipt=Readonly<{life:TailLife;epoch:number;feed:HTMLDivElement;button:HTMLButtonElement}>;
+  const latestButton=useRef<HTMLButtonElement>(null);
+  const latestReceipt=useRef<LatestReceipt|null>(null);
+  const latestActivation=useRef<{event:MouseEvent;receipt:LatestReceipt}|null>(null);
+  const [,refreshLatestControl]=React.useState(0);
   const pinSnapshot = useSyncExternalStore(pins?.subscribe ?? noSubscription,
     pins?.snapshot ?? noPins, noPins);
   const latest = useRef({ messages, pinSessionId });
@@ -106,8 +149,13 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
     tailLife.current=life;shouldAutoScroll.current=true;scrollStamp.current=measureFeedScroll(element,committedVirtualSize.current);
     const retire=()=>{
       if(tailLife.current!==life)return;
+      const refresh=life.active&&(latestReceipt.current?.life===life||liveTail(life));
+      latestReceipt.current=null;latestActivation.current=null;
       life.epoch++;shouldAutoScroll.current=false;scrollStamp.current=undefined;readerDirection.current=undefined;
       pointerReading.current=false;touchReading.current=false;touchOrigin.current=null;cancelPendingTail();
+      // A newly visible owner can use a fresh control, but the in-flight
+      // native click from before an owner/visibility ABA stays retired.
+      if(refresh)refreshLatestControl(value=>value+1);
     };
     const off=useAgentStore.subscribe((next,previous)=>{
       if(pinOwnerFromState(next)!==life.owner||pinOwnerFromState(previous)!==life.owner)retire();
@@ -132,7 +180,19 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
       window.removeEventListener('blur',clearGesturesOnBlur);
       retire();if(tailLife.current===life)tailLife.current=null;
     };
-  },[ownerSessionId,cancelPendingTail]);
+  },[ownerSessionId,cancelPendingTail,liveTail]);
+  useLayoutEffect(()=>{
+    const life=tailLife.current,feed=parentRef.current,button=latestButton.current;
+    if(!life||!feed||!button||!liveTail(life)||!button.isConnected||
+      feed.nextElementSibling!==button.parentElement){
+      latestReceipt.current=null;latestActivation.current=null;return;
+    }
+    const existing=latestReceipt.current;
+    if(!existing||existing.life!==life||existing.epoch!==life.epoch||existing.feed!==feed||existing.button!==button){
+      latestActivation.current=null;
+      latestReceipt.current=Object.freeze({life,epoch:life.epoch,feed,button});
+    }
+  });
   const followTail = useCallback(() => {
     const life=tailLife.current,el=parentRef.current;
     if (!life||!el||!liveTail(life)||!shouldAutoScroll.current||pinScrollHold.current||pins?.snapshot().jump||pendingTail.current)return;
@@ -304,7 +364,38 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
     }
   };
 
+  const ownsLatestControl=(receipt:LatestReceipt)=>{
+    const current=()=>latestReceipt.current===receipt&&liveTail(receipt.life)&&
+      receipt.life.epoch===receipt.epoch&&parentRef.current===receipt.feed&&
+      latestButton.current===receipt.button&&!pins?.snapshot().jump;
+    try{return current()&&visibleLatestControl(receipt.feed,receipt.button)&&current();}
+    catch{return false;}
+  };
+  const captureLatest=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    latestActivation.current=null;
+    const receipt=latestReceipt.current;
+    if(event.nativeEvent.isTrusted&&receipt&&event.currentTarget===receipt.button&&ownsLatestControl(receipt))
+      latestActivation.current={event:event.nativeEvent,receipt};
+  };
+  const goLatest=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    const activation=latestActivation.current;
+    latestActivation.current=null;
+    if(!event.nativeEvent.isTrusted||!activation||activation.event!==event.nativeEvent||
+      event.currentTarget!==activation.receipt.button||!ownsLatestControl(activation.receipt))return;
+    const {feed,life,epoch}=activation.receipt;
+    const stamp=measureFeedScroll(feed,committedVirtualSize.current);
+    if(!stamp||!ownsLatestControl(activation.receipt)||life.epoch!==epoch)return;
+    // This trusted reader action (including keyboard activation) opts into
+    // following again. It does not move focus, submit, or own a task.
+    cancelPendingTail();
+    pointerReading.current=false;touchReading.current=false;touchOrigin.current=null;
+    readerDirection.current=undefined;pinScrollHold.current=false;
+    scrollStamp.current=stamp;shouldAutoScroll.current=true;
+    followTail(); // existing single, current-feed/epoch-checked local RAF
+  };
+
   return (
+    <>
     <div
       ref={parentRef}
       onWheelCapture={event=>{
@@ -398,6 +489,14 @@ export const MessageFeed: React.FC<MessageFeedProps> = ({ messages, isLoading = 
         })}
       </div>
     </div>
+    {ownerSessionId&&messages.length>0&&<div data-latest-messages-controls="true"
+      className="flex h-7 shrink-0 items-center justify-end border-t border-border-subtle bg-bg-primary px-6">
+      <button ref={latestButton} type="button" onClickCapture={captureLatest} onClick={goLatest}
+        className="rounded border border-border-subtle px-2 py-0.5 text-[11px] leading-4 text-text-tertiary hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent-purple">
+        {latestControlLabel}
+      </button>
+    </div>}
+    </>
   );
 };
 
