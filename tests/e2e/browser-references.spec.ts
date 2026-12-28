@@ -290,7 +290,7 @@ test('reference OCR cancellation and selected-item ABA retire worker and stale r
   await panel.getByRole('button',{name:'View reference first.png',exact:true}).click();
   // Wait for the actual currently selected image, not just its history row.
   const img=panel.getByRole('img',{name:'Selected local browser reference',exact:true});
-  const ready=async(width:number)=>expect.poll(()=>img.evaluate((el:HTMLImageElement)=>el.complete&&el.naturalWidth===width)).toBe(true);
+  const ready=async(width:number)=>expect.poll(()=>img.evaluate((el:HTMLImageElement,expectedWidth:number)=>el.complete&&el.naturalWidth===expectedWidth,width)).toBe(true);
   await ready(1200);
   const region=panel.getByRole('region',{name:'Selected browser reference text'});
   const read=region.getByRole('button',{name:'Read reference text locally'});
