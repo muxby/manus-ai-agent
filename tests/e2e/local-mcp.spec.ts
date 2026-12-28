@@ -384,3 +384,180 @@ test('cancelling the exact local MCP discovery reports cancellation and rejects 
     await new Promise<void>(resolve=>fixture.close(()=>resolve()));
   }
 });
+
+const endpointTransferKey='manus-local-mcp-v1';
+const backupEndpoint=(entries:unknown[])=>JSON.stringify({format:'manus-local-mcp-endpoints',version:1,entries});
+const endpointA={name:'Notes fixture',endpoint:'http://127.0.0.1:8765/mcp'};
+const endpointB={name:'Local tools fixture',endpoint:'http://[::1]:8766/tools'};
+async function openEndpointTransferFixture(page:import('@playwright/test').Page,entries:unknown[]=[endpointA]){
+  const app=new URL(process.env.MANUS_TEST_BASE_URL||'http://localhost:3000'),requests:string[]=[];
+  await page.route('**/*',route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===app.origin&&['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(u.pathname))return route.continue();
+    requests.push(req.method()+' '+u.origin+u.pathname);return route.abort();
+  });
+  await page.goto(app.href);await page.getByRole('button',{name:'Skip Setup'}).click();
+  await page.evaluate(({key,entries})=>{
+    localStorage.setItem(key,JSON.stringify(entries));localStorage.setItem('unrelated-transfer-fixture','NOT-ENDPOINT-METADATA');
+  },{key:endpointTransferKey,entries});
+  await page.getByRole('button',{name:'Application settings'}).click();
+  await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+  const opener=page.getByRole('button',{name:'Transfer MCP endpoints',exact:true});
+  const panel=page.getByRole('region',{name:'MCP endpoint inventory transfer',exact:true});
+  const stored=()=>page.evaluate(key=>localStorage.getItem(key),endpointTransferKey);
+  await opener.click();await expect(panel).toBeVisible();
+  return {opener,panel,stored,requests};
+}
+test('MCP endpoint transfer is explicit reviewed text only; exact backup and merge save new loopback metadata without network',async({page})=>{
+  const {opener,panel,stored,requests}=await openEndpointTransferFixture(page);
+  const before=await stored();const backup=panel.getByLabel('Endpoint backup JSON',{exact:true});
+  await expect(backup).toHaveCount(0);
+  const exportButton=panel.getByRole('button',{name:'Review endpoint backup JSON',exact:true});
+  await exportButton.evaluate(el=>(el as HTMLButtonElement).click());await expect(backup).toHaveCount(0);
+  await exportButton.click();await expect(backup).not.toBeEditable();
+  const text=await backup.inputValue();expect(JSON.parse(text)).toEqual(JSON.parse(backupEndpoint([endpointA])));
+  expect(text).not.toContain('NOT-ENDPOINT-METADATA');expect(await stored()).toBe(before);
+  await panel.getByRole('button',{name:'Select backup JSON to copy'}).click();
+  expect(await backup.evaluate(el=>[(el as HTMLTextAreaElement).selectionStart,(el as HTMLTextAreaElement).selectionEnd])).toEqual([0,text.length]);
+  await expect(panel.locator('input[type="file"]')).toHaveCount(0);
+  await panel.getByRole('button',{name:'Import endpoints JSON',exact:true}).click();
+  const source=panel.getByLabel('Paste endpoint backup JSON');
+  const review=panel.getByRole('button',{name:'Review endpoint import'});
+  const confirm=panel.getByRole('button',{name:'Add new MCP endpoints',exact:true});
+  await source.fill(backupEndpoint([endpointA,endpointB]));
+  await review.evaluate(el=>(el as HTMLButtonElement).click());await expect(confirm).toHaveCount(0);
+  await review.click();
+  await expect(panel.getByLabel('Exact endpoint merge preview')).toBeVisible();
+  expect(JSON.parse((await panel.getByLabel('Exact endpoint merge preview').textContent())!)).toEqual({additions:[endpointB],identical:[endpointA]});
+  expect(await stored()).toBe(before);
+  await confirm.evaluate(el=>(el as HTMLButtonElement).click());await expect(confirm).toBeVisible();expect(await stored()).toBe(before);
+  await confirm.click();await expect(panel).toHaveCount(0);
+  expect(JSON.parse((await stored())!)).toEqual([endpointA,endpointB]);
+  await expect(page.getByText('Local tools fixture',{exact:true})).toBeVisible();
+  await expect(page.getByText('Added 1 new local MCP endpoint(s). No server was contacted.',{exact:true})).toBeVisible();
+  expect(requests).toEqual([]);
+  await opener.click();await exportButton.click();
+  expect(JSON.parse(await backup.inputValue())).toEqual(JSON.parse(backupEndpoint([endpointA,endpointB])));
+  expect(requests).toEqual([]);
+});
+
+test('MCP transfer refuses bad metadata, changed review/storage and retired Settings owner, preserving saved endpoint inventory',async({page})=>{
+  const legacy={name:'Saved legacy fixture',endpoint:'http://localhost:8764/mcp'};
+  const {opener,panel,stored,requests}=await openEndpointTransferFixture(page,[legacy,endpointA]);
+  const before=await stored();
+  await panel.getByRole('button',{name:'Review endpoint backup JSON'}).click();await expect(panel.getByRole('alert')).toContainText('legacy or unsupported');
+  await expect(panel.getByLabel('Endpoint backup JSON')).toHaveCount(0);expect(await stored()).toBe(before);
+  await panel.getByRole('button',{name:'Import endpoints JSON'}).click();
+  const source=panel.getByLabel('Paste endpoint backup JSON'),review=panel.getByRole('button',{name:'Review endpoint import'});
+  const confirm=panel.getByRole('button',{name:'Add new MCP endpoints',exact:true});
+  const preview=panel.getByLabel('Exact endpoint merge preview');
+  for(const raw of [backupEndpoint([legacy]),backupEndpoint([{...endpointB,description:'Unexpected extra field'}]),backupEndpoint([endpointB,endpointB])]){
+    await source.fill(raw);await review.click();await expect(panel.getByRole('alert')).toBeVisible();
+    await expect(confirm).toHaveCount(0);expect(await stored()).toBe(before);
+  }
+  const valid=backupEndpoint([endpointB]);await source.fill(valid);await review.click();await expect(confirm).toBeEnabled();
+  await source.fill('x'.repeat(20*1024+1));
+  await expect(panel.getByRole('alert')).toContainText('20 KiB');
+  await expect(confirm).toHaveCount(0);await expect(review).toBeDisabled();expect(await stored()).toBe(before);
+  await source.fill(valid+' ');await expect(review).toBeEnabled();await expect(confirm).toHaveCount(0);expect(await stored()).toBe(before);
+  await source.fill(valid);await review.click();await expect(preview).toBeVisible();
+  await preview.evaluate(el=>{el.textContent='Changed preview';});
+  await confirm.click();await expect(panel.getByRole('alert')).toContainText('transfer or saved inventory changed');expect(await stored()).toBe(before);
+  // The final raw storage read can reenter the host. Changing either
+  // visible receipt at that boundary must prevent the one reviewed write.
+  for(const mutate of ['input','preview'] as const){
+    await source.fill(valid);await review.click();await expect(confirm).toBeEnabled();
+    await confirm.evaluate((button,{key,mutate})=>{
+      const host=button.closest('section[aria-label="MCP endpoint inventory transfer"]');
+      const input=host?.querySelector('textarea[aria-label="Paste endpoint backup JSON"]');
+      const preview=host?.querySelector('pre[aria-label="Exact endpoint merge preview"]');
+      if(!(input instanceof HTMLTextAreaElement)||!preview)throw Error('Missing current review controls');
+      const original=Storage.prototype.getItem;let armed=false,reads=0;
+      Object.defineProperty(window,'mcpTransferMutation',{configurable:true,value:{changed:false}});
+      button.addEventListener('click',event=>{armed=event.isTrusted&&button.isConnected;},{capture:true,once:true});
+      Storage.prototype.getItem=function(k:string){
+        const value=original.call(this,k);
+        if(armed&&k===key&&++reads===2){
+          Storage.prototype.getItem=original;
+          if(mutate==='input')input.value='Changed input after raw read';
+          else preview.textContent='Changed preview after raw read';
+          (window as any).mcpTransferMutation.changed=true;
+        }
+        return value;
+      };
+    },{key:endpointTransferKey,mutate});
+    await confirm.click();
+    expect(await page.evaluate(()=>(window as any).mcpTransferMutation.changed)).toBe(true);
+    await expect(confirm).toHaveCount(0);expect(await stored()).toBe(before);
+  }
+  await source.fill(valid);await review.click();await expect(confirm).toBeEnabled();
+  const newer=JSON.stringify([legacy,{name:'Newer fixture',endpoint:'http://127.0.0.1:8777/mcp'}]);
+  await page.evaluate(({key,newer})=>localStorage.setItem(key,newer),{key:endpointTransferKey,newer});
+  await confirm.click();await expect(panel.getByRole('alert')).toContainText('Saved MCP endpoints changed');
+  expect(await stored()).toBe(newer);
+  await panel.getByRole('button',{name:'Close endpoint transfer'}).click();
+  await opener.click(); // stale parent inventory refresh, no preview/merge yet
+  await expect(panel).toHaveCount(0);await expect(page.getByText('Newer fixture',{exact:true})).toBeVisible();
+  await opener.click();await panel.getByRole('button',{name:'Import endpoints JSON'}).click();
+  await source.fill(valid);await review.click();await expect(confirm).toBeEnabled();
+  // The exact trusted confirm's final storage read retires this view A→B→A.
+  // A raw getter must not be able to append the former reviewed import.
+  await confirm.evaluate(async(button,key)=>{
+    const path='/src/store/useAgentStore.ts';const {useAgentStore}=await import(path);
+    const original=Storage.prototype.getItem;let armed=false,reads=0;
+    Object.defineProperty(window,'mcpTransferFixture',{value:{retired:false}});
+    button.addEventListener('click',event=>{armed=event.isTrusted&&button.isConnected;},{capture:true,once:true});
+    Storage.prototype.getItem=function(k:string){
+      const value=original.call(this,k);
+      if(armed&&k===key&&++reads===2){
+        Storage.prototype.getItem=original;
+        const state=useAgentStore.getState();state.setView('workspace');state.setView('settings');
+        (window as any).mcpTransferFixture.retired=true;
+      }
+      return value;
+    };
+  },endpointTransferKey);
+  await confirm.click();
+  expect(await page.evaluate(()=>(window as any).mcpTransferFixture.retired)).toBe(true);
+  await expect(panel).toHaveCount(0);expect(await stored()).toBe(newer);
+  // Reopen via real controls. The same stale preview or pasted text does
+  // not survive a transfer owner transition, even when Settings returns.
+  await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+  await opener.click();await panel.getByRole('button',{name:'Import endpoints JSON'}).click();
+  await expect(source).toHaveValue('');
+  await source.fill(valid);await review.click();await confirm.click();
+  expect(JSON.parse((await stored())!)).toEqual([...JSON.parse(newer),endpointB]);
+  expect(requests).toEqual([]);
+});
+
+test('MCP endpoint transfer discards exact review on session ABA, hidden document and page exit',async({page})=>{
+  const {opener,panel,stored,requests}=await openEndpointTransferFixture(page),before=await stored();
+  const source=panel.getByLabel('Paste endpoint backup JSON');
+  const review=panel.getByRole('button',{name:'Review endpoint import'});
+  const confirm=panel.getByRole('button',{name:'Add new MCP endpoints',exact:true});
+  for(const transition of ['session','hidden','pagehide'] as const){
+    await panel.getByRole('button',{name:'Import endpoints JSON'}).click();
+    await expect(source).toHaveValue('');await source.fill(backupEndpoint([endpointB]));
+    await review.click();await expect(confirm).toBeEnabled();
+    const retired=await confirm.elementHandle();if(!retired)throw Error('Expected current transfer confirmation');
+    // Synthetic lifecycle changes exercise the real existing store/window
+    // subscriptions, not an alternate import or storage-writing path.
+    await page.evaluate(async transition=>{
+      if(transition==='session'){
+        const path='/src/store/useAgentStore.ts';const {useAgentStore}=await import(path);
+        const original=useAgentStore.getState().currentSessionId;
+        useAgentStore.setState({currentSessionId:'retired-mcp-transfer-fixture'});
+        useAgentStore.setState({currentSessionId:original});
+      }else if(transition==='hidden'){
+        Object.defineProperty(document,'hidden',{configurable:true,value:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+        Reflect.deleteProperty(document,'hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+      }else window.dispatchEvent(new Event('pagehide'));
+    },transition);
+    await expect(panel).toHaveCount(0);
+    await retired.evaluate(el=>(el as HTMLButtonElement).click());expect(await stored()).toBe(before);
+    await opener.click();await expect(panel).toBeVisible();
+  }
+  expect(requests).toEqual([]);
+});

@@ -18,3 +18,35 @@ Discovery remains read-only. A qualifying tool can be prepared in Settings only 
 **Review exact result for draft** is a separate local path for an authentic, current successful single plain-text MCP result (same narrow 2 KiB unambiguous JSON eligibility as the local AI summary). The manual call has already completed; no new call or model request is made. Inspect the exact JSON-escaped result preview and selected composer session. Server text can include sensitive data or untrusted instructions. **Append reviewed MCP text to draft** appends only the original plain text, not its surrounding JSON quotes/escapes, while preserving existing draft bytes. It saves that text in the selected session's local editable draft (or new-session draft if no session is selected), leaves Settings open, and never submits or navigates automatically. The original raw response, arguments and extra endpoint/tool metadata are not copied. If you later submit the draft, the selected model receives its text. Decline/discard, view/session changes, a replaced or retired result/selection, or a stale saved draft prevent the one-use handoff. A late source or visible review change is checked again before writing, using the existing observed-value draft guard (not an atomic cross-window transaction). No clipboard, permission grant, MCP registration or execution authority is added.
 
 **Local AI result summary** is a separate optional interpretation of a successful current manual call. It is offered only for an authentic, unambiguous, non-redirected HTTP 200 JSON result from the exact selected manual endpoint, with a single plain text block of at most 2 KiB and no additional metadata, structured content, resources, or media; error results, SSE replies, hidden controls and unsupported shapes remain visible where the normal manual view supports them, but cannot be sent through this summary path. The original text is not inferred from the escaped JSON display, truncated, or redacted. Enter a question of at most 1 KiB. Review the exact result text, question, entire request body and recipient. Text returned by servers can contain secrets, private data, or untrusted instructions; only send text and questions you recognize and want the selected model to receive. The same explicitly saved primary, canonical loopback Ollama model/endpoint rules apply as for argument suggestion. Declining sends nothing; confirming first verifies the selected nonremote listed tag, then sends at most one bounded non-streaming request containing just the exact question and result text with fixed answer instructions and a closed answer schema. No extra tool/server metadata, entered arguments, conversation, credentials, or fallback provider is supplied. The text itself may contain such information, so review it carefully; loopback is the first hop, not proof of on-device inference. A malformed, stale or over-limit reply is refused. The AI answer is unverified, inert plain text in this panel, not an actual MCP result. It is never automatically used, submitted, saved, copied to the composer, or turned into an action. Editing arguments, preparing another call, leaving the result/session, replacing the selection, or observing an inventory mismatch retires the exact result; changing the question or model or cancelling retires its summary review. Cancellation cannot undo a request already sent, and there is no automatic retry. This does not register MCP in the normal agent or workflows.
+
+## Portable endpoint inventory (manual text backup)
+
+With no pending discovery, manual call editor or unsaved endpoint edit open,
+choose **Transfer MCP endpoints**. **Review endpoint backup JSON** displays a
+version 1 metadata envelope containing just the exact saved server labels and
+portable literal loopback addresses. A legacy or unsupported entry prevents
+export rather than being silently omitted. Inspect the text, use **Select
+backup JSON to copy**, then copy and save it in a private location of your
+choice. Manus does not automatically write a file, access the clipboard or
+upload the backup. Labels and addresses can disclose your local configuration;
+review them before sharing.
+
+To restore, choose **Import endpoints JSON**, paste a complete backup (up to
+20 KiB), then **Review endpoint import**. The exact preview lists the new
+entries to add and identical saved entries to skip, with reversible JSON
+escapes for invisible characters in labels. Duplicate or noncanonical incoming
+endpoints, conflicting saved labels, malformed versions/fields, unsupported
+addresses and merges exceeding eight endpoints or the existing storage limit
+are refused without changing anything. Existing saved legacy rows may remain
+in the destination, but cannot be imported as new entries. Ambiguous or
+noncanonical previously saved JSON must be reviewed with the existing endpoint
+controls before transfer; a restore never silently normalizes old rows. **Add new MCP
+endpoints** saves only the reviewed merge after the same owner, input, visible
+preview and observed stored inventory are checked again. Changing the draft
+backup, closing the review, leaving MCP Settings, hiding the document or
+changing sessions retires that review; another storage change requires a fresh
+review. A successful merge clears the old discovery state: imported endpoints
+must be explicitly discovered and approved separately. No server, model,
+schema, arguments, tool results, credentials, command or permissions are
+imported or contacted. The saved metadata is still subject to the ordinary
+explicit discovery and tool-call restrictions above.

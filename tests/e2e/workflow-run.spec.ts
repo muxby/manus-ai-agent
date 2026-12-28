@@ -997,6 +997,7 @@ test.describe('exact manual workflow final text fields', () => {
       await expect(prompt.getByText('Workflow.filterLines', { exact: true })).toBeVisible();
       await expect(output).toHaveCount(0);
       await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'Return to workflow input',exact:true})).toHaveCount(0);
       await expect(empty).toHaveCount(0);
     };
     await input.fill('no matching line');
@@ -1015,11 +1016,13 @@ test.describe('exact manual workflow final text fields', () => {
     await input.fill('(empty text)');
     await expect(output).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Return to workflow input',exact:true})).toHaveCount(0);
     await start();
     await prompt.getByRole('button', { name: /^Deny/ }).click();
     await expect(page.getByText('Permission denied. Nothing was run.', { exact: true })).toBeVisible();
     await expect(output).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Return to workflow input',exact:true})).toHaveCount(0);
     await start();
     await prompt.getByRole('button', { name: /^Allow once/ }).click();
     await expect(output).toBeVisible();
@@ -1035,6 +1038,7 @@ test.describe('exact manual workflow final text fields', () => {
     await expect(input).toHaveValue('');
     await expect(output).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Return to workflow input',exact:true})).toHaveCount(0);
     expect(forbidden).toEqual([]);
   });
 
@@ -1098,7 +1102,8 @@ test.describe('exact manual workflow final text fields', () => {
     // result navigation; the former region may remain displayed, but no
     // old control can claim it for a new owner.
     const oldJump=await page.getByRole('button',{name:'Jump to workflow result',exact:true}).elementHandle();
-    if(!oldJump)throw Error('Expected current result navigation control');
+    const oldReturn=await page.getByRole('button',{name:'Return to workflow input',exact:true}).elementHandle();
+    if(!oldJump||!oldReturn)throw Error('Expected current result navigation controls');
     await page.evaluate(async()=>{
       const path='/src/store/useAgentStore.ts';
       const {useAgentStore}=await import(path);
@@ -1107,9 +1112,12 @@ test.describe('exact manual workflow final text fields', () => {
       useAgentStore.setState({currentSessionId:original});
     });
     await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Return to workflow input',exact:true})).toHaveCount(0);
     await input.focus();await oldJump.evaluate(el=>(el as HTMLButtonElement).click());await expect(input).toBeFocused();
+    await rest.focus();await oldReturn.evaluate(el=>(el as HTMLButtonElement).click());await expect(rest).toBeFocused();
     await input.fill('a different run'); await expect(results).toHaveCount(0);
     await expect(page.getByRole('button',{name:'Jump to workflow result',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Return to workflow input',exact:true})).toHaveCount(0);
     expect(forbidden).toEqual([]);
   });
 });
@@ -1392,6 +1400,33 @@ async function visibleWorkflowFinal(page:import('@playwright/test').Page,expecte
   return {dock,output};
 }
 
+// A separate browser-side observation, not the product helper. Do not
+// read a textarea value or auto-scroll a locator to establish reachability.
+async function workflowControlAccess(control:import('@playwright/test').Locator){
+  return control.evaluate(node=>{
+    const box=node.getBoundingClientRect(),viewport=window.visualViewport;
+    const pageGeometry=[innerWidth,innerHeight,scrollX,scrollY,viewport?.width??innerWidth,viewport?.height??innerHeight,
+      viewport?.offsetLeft??0,viewport?.offsetTop??0,viewport?.scale??1];
+    let l=0,t=0,r=innerWidth,b=innerHeight;
+    const outer: Array<[number,number]>=[];let panelTop:number|null=null,panelLeft:number|null=null;
+    let visible=box.width>0&&box.height>0;
+    for(let ancestor:Element|null=node;ancestor;ancestor=ancestor.parentElement){
+      const css=getComputedStyle(ancestor);
+      if(css.display==='none'||css.visibility!=='visible'||Number(css.opacity)<=0||ancestor.hasAttribute('hidden')||
+        ancestor.getAttribute('aria-hidden')==='true'||ancestor.hasAttribute('inert'))visible=false;
+      if(ancestor===node)continue;
+      if(ancestor.matches('.react-flow__panel.top.right')){panelTop=ancestor.scrollTop;panelLeft=ancestor.scrollLeft;}
+      else outer.push([ancestor.scrollLeft,ancestor.scrollTop]);
+      const rect=ancestor.getBoundingClientRect(),left=rect.left+ancestor.clientLeft,top=rect.top+ancestor.clientTop;
+      if(/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowX)){l=Math.max(l,left);r=Math.min(r,left+ancestor.clientWidth);}
+      if(/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowY)){t=Math.max(t,top);b=Math.min(b,top+ancestor.clientHeight);}
+    }
+    const fullHit=visible&&box.left>=l-1&&box.top>=t-1&&box.right<=r+1&&box.bottom<=b+1&&
+      document.elementFromPoint((box.left+box.right)/2,(box.top+box.bottom)/2)===node;
+    return {fullHit,panelTop,panelLeft,outer,pageGeometry,focused:document.activeElement===node};
+  });
+}
+
 test.describe('configured manual Parallel text pair (actual dedicated workers)',()=>{
 test.use({serviceWorkers:'block'});
 test('explicit version-3 pair uses two real dedicated workers only after both previews, then joins exact outputs',async({page})=>{
@@ -1448,6 +1483,47 @@ test('explicit version-3 pair uses two real dedicated workers only after both pr
   const {dock,output}=await visibleWorkflowFinal(page,first+'\n'+second);
   await expect(dock.getByRole('button',{name:'Use final text as next run input',exact:true})).toBeEnabled();
   await output.click();await expect(output).toBeFocused();
+  const back=dock.getByRole('button',{name:'Return to workflow input',exact:true});
+  await expect(page.getByRole('button',{name:'Return to workflow input',exact:true})).toHaveCount(1);
+  // This action must itself already be visible, not made visible by a
+  // locator click. Keyboard Tab from the exact result reaches it naturally.
+  await expect.poll(async()=>(await workflowControlAccess(back)).fullHit).toBe(true);
+  const priorInput=await workflowControlAccess(f.input);
+  expect(priorInput.panelTop).not.toBeNull();
+  const priorTrace=await f.trace();
+  await back.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(output).toBeFocused();
+  expect(await workflowControlAccess(f.input)).toEqual(priorInput);
+  await page.keyboard.press('Tab');await expect(back).toBeFocused();
+  await expect.poll(async()=>(await workflowControlAccess(back)).fullHit).toBe(true);
+  await page.keyboard.press('Enter');
+  await expect.poll(async()=>{
+    const access=await workflowControlAccess(f.input);
+    return access.fullHit&&access.focused;
+  }).toBe(true);
+  const afterInput=await workflowControlAccess(f.input);
+  expect(afterInput.pageGeometry).toEqual(priorInput.pageGeometry);
+  expect(afterInput.outer).toEqual(priorInput.outer);
+  expect(afterInput.panelLeft).toEqual(priorInput.panelLeft);
+  if(priorInput.fullHit)expect(afterInput.panelTop).toBe(priorInput.panelTop);
+  else expect(afterInput.panelTop).not.toBe(priorInput.panelTop);
+  // Only after actual full-hit focus can the original input be read.
+  await expect(f.input).toHaveValue(text);
+  await visibleWorkflowFinal(page,first+'\n'+second);
+  await expect(f.dialog).toHaveCount(0);expect(await f.trace()).toEqual(priorTrace);
+  // A directly visible real pointer action repeats navigation safely without
+  // changing the already reachable panel or exact input/result.
+  await expect.poll(async()=>(await workflowControlAccess(back)).fullHit).toBe(true);
+  const backBox=await back.boundingBox();
+  if(!backBox)throw Error('Expected reachable return button');
+  await page.mouse.click(backBox.x+backBox.width/2,backBox.y+backBox.height/2);
+  await expect.poll(async()=>{
+    const access=await workflowControlAccess(f.input);
+    return access.fullHit&&access.focused;
+  }).toBe(true);
+  expect(await workflowControlAccess(f.input)).toEqual(afterInput);
+  await expect(f.input).toHaveValue(text);expect(await f.trace()).toEqual(priorTrace);
+  await expect(f.dialog).toHaveCount(0);
   await page.getByRole('button',{name:'Save',exact:true}).click();
   const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
   expect(JSON.parse(saved)).toMatchObject({version:3,format:'bounded-parallel-text-pair',
@@ -1460,6 +1536,7 @@ test('explicit version-3 pair uses two real dedicated workers only after both pr
   await expect(f.run).toBeDisabled();
   await expect(page.getByLabel('Final text',{exact:true})).toHaveCount(0);
   await expect(page.getByRole('region',{name:'Workflow run result',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Return to workflow input',exact:true})).toHaveCount(0);
   expect(await f.trace()).toEqual([]);
   expect(f.staticCount()).toBeGreaterThan(0);
   expect(f.blocked).toEqual([]);

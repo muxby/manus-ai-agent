@@ -77,14 +77,27 @@ export function loadLocalMcpInventory(storage: Pick<Storage, 'getItem'>): LocalM
  */
 export function saveLocalMcpInventory(
   storage: Pick<Storage, 'getItem' | 'setItem'>, observed: LocalMcpInventory, entries: readonly SavedServer[],
+  stillReviewed?:()=>boolean,
 ): LocalMcpInventory {
+  const requireReview=()=>{
+    if(stillReviewed&&stillReviewed()!==true)throw Error('The endpoint transfer review changed. No settings were saved.');
+  };
+  requireReview();
   const current = loadLocalMcpInventory(storage);
   if (current.raw !== observed.raw) throw Error(conflict);
   const next = validateList(entries,current.entries);
   const raw = JSON.stringify(next);
   if (!withinLimit(raw)) throw Error('MCP settings exceed the local storage limit.');
+  // A reviewed transfer may retire during a host storage accessor. Resolve
+  // its setter before the final raw-value read, then recheck the exact live
+  // review immediately before the one write. Ordinary Add/Remove is unchanged.
+  const reviewedWrite=stillReviewed?storage.setItem:undefined;
   if (loadLocalMcpInventory(storage).raw !== observed.raw) throw Error(conflict);
-  try { storage.setItem(LOCAL_MCP_STORAGE_KEY, raw); }
+  requireReview();
+  try {
+    if(stillReviewed)Reflect.apply(reviewedWrite!,storage,[LOCAL_MCP_STORAGE_KEY,raw]);
+    else storage.setItem(LOCAL_MCP_STORAGE_KEY, raw);
+  }
   catch { throw Error('Could not save MCP settings. No changes were saved.'); }
   return Object.freeze({ raw, entries: next });
 }

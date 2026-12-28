@@ -26,6 +26,7 @@ import { createWorkflowResultReuseOwner,workflowResultReuseProblem,type Workflow
 import { prepareWorkflowComposerDraft,commitWorkflowComposerDraft,discardWorkflowComposerDraft,workflowResultDraftProblem,staleWorkflowDraft,type WorkflowComposerReview,type WorkflowComposerSource } from './workflowResultComposerDraft';
 import { clearStalePointerError, type WorkflowEditorError } from './workflowEditorStatus';
 import { workflowPasteExceedsLimit } from './workflowPasteGuard';
+import { revealWorkflowInput,workflowControlVisibleHit } from './workflowInputNavigation';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/dialog';
 import { MessageSquare, Terminal, GitBranch, Repeat, SplitSquareHorizontal, Workflow, Play, Square, Save, Settings2, Undo2, Redo2, AlignLeft, Link2, ListFilter, ListChecks, Plus, Filter, Eye } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -276,7 +277,10 @@ const Editor = () => {
   const [pasteBlocked, setPasteBlocked] = useState(false);
   const pasteBlockedRef = useRef(false);
   const workflowInput = useRef<HTMLTextAreaElement>(null);
+  const editorRootRef=useRef<HTMLDivElement>(null);
   const resultDockRef=useRef<HTMLElement>(null),resultJumpButton=useRef<HTMLButtonElement>(null);
+  const resultReturnButton=useRef<HTMLButtonElement>(null);
+  const [inputReturnNotice,setInputReturnNotice]=useState('');
   const setPasteGuard = (blocked: boolean) => {
     pasteBlockedRef.current = blocked;
     setPasteBlocked(blocked);
@@ -391,7 +395,7 @@ const Editor = () => {
     if(review?.handoff&&(lastRun!==review.record||result!==review.record.outcome||serialized!==review.diagram||textInput!==review.input)){
       reuseReviewRef.current=null;discardResultHandoff(review);setReuseReview(null);reuseFocus.current=null;
     }
-    setDraftNotice('');
+    setDraftNotice('');setInputReturnNotice('');
   },[lastRun,result,serialized,textInput]);
   const canRun = !running && !modalOpen && !graphProblem && !pasteBlocked && !parallelInputProblem && !parallelRuntimeProblem && !lineInputProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
@@ -557,7 +561,7 @@ const Editor = () => {
       if(reuseOwnerRef.current!==resultOwner)return;
       const retired=reuseReviewRef.current;
       reuseReviewRef.current=null;reuseFocus.current=null;
-      discardResultHandoff(retired);setDraftNotice('');
+      discardResultHandoff(retired);setDraftNotice('');setInputReturnNotice('');
       setReuseReview(null);refreshReuseOwner(value=>value+1);
     });
     reuseOwnerRef.current=resultOwner;
@@ -603,6 +607,49 @@ const Editor = () => {
       if(owner.current()&&exact())dock.focus({preventScroll:true});
     }catch{/* A retired or unreadable editor needs no focus action. */}
   };
+
+  // A completed result can reduce the graph's available height. On a
+  // separate explicit action, reveal only the original input in its own
+  // Manual workflow panel. Do not inspect either value or run anything.
+  const returnToWorkflowInput=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    const button=event.currentTarget,dock=resultDockRef.current,field=workflowInput.current,editor=editorRootRef.current;
+    const state=useAgentStore.getState(),owner=lastRun?.navigationOwner;
+    if(!event.nativeEvent.isTrusted||!canJumpToResult||!lastRun||!result||!dock||!field||!editor||!owner||
+      state.view!=='workflows'||resultReturnButton.current!==button)return;
+    const panel=field.parentElement,graph=dock.nextElementSibling,status=dock.querySelector('#workflow-run-status');
+    if(!panel||!graph||!status)return;
+    const exact=()=>useAgentStore.getState()===state&&editorRootRef.current===editor&&resultDockRef.current===dock&&
+      workflowInput.current===field&&resultReturnButton.current===button&&reuseOwnerRef.current===owner&&
+      !activeRun.current&&!modalBusy()&&!pasteBlockedRef.current&&!document.hidden&&
+      lastRun.diagram===serialized&&lastRun.outcome===result&&lastRun.submittedText===textInput;
+    const current=()=>{
+      try{
+        return exact()&&owner.current()&&editor.isConnected&&dock.isConnected&&button.isConnected&&field.isConnected&&panel.isConnected&&
+          dock.parentElement===editor&&dock.getAttribute('aria-label')==='Workflow run result'&&
+          dock.contains(button)&&button.getAttribute('type')==='button'&&button.getAttribute('aria-controls')==='workflow-run-text'&&
+          dock.nextElementSibling===graph&&graph.parentElement===editor&&
+          graph.contains(panel)&&field.parentElement===panel&&field.id==='workflow-run-text'&&
+          !field.hasAttribute('disabled')&&!field.hasAttribute('readonly')&&
+          editor.querySelector('#workflow-run-text')===field&&editor.querySelectorAll('#workflow-run-text').length===1&&
+          panel.matches('.react-flow__panel.top.right')&&editor.querySelectorAll('.react-flow__panel.top.right').length===1&&
+          dock.contains(status)&&status.getAttribute('role')==='status'&&
+          editor.querySelector('#workflow-run-status')===status&&editor.querySelectorAll('#workflow-run-status').length===1&&
+          owner.current()&&exact();
+      }catch{return false;}
+    };
+    if(!current()||!workflowControlVisibleHit(button)||!current())return;
+    const revealed=revealWorkflowInput(panel,field,current);
+    if(current())setInputReturnNotice(revealed?'Input focused.':'Input not fully visible. Resize or scroll Manual workflow.');
+  };
+
+  const returnInputControl=canJumpToResult&&<div className="min-w-0">
+    <button ref={resultReturnButton} type="button" aria-controls="workflow-run-text" aria-describedby="workflow-input-return-status"
+      className="w-full rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary"
+      onClick={returnToWorkflowInput}>Return to workflow input</button>
+    <p role="status" id="workflow-input-return-status" className="h-7 overflow-y-auto break-words text-[10px] text-text-tertiary">
+      {inputReturnNotice}
+    </p>
+  </div>;
 
   const reviewFinalText=(event:React.MouseEvent<HTMLButtonElement>)=>{
     if(!event.nativeEvent.isTrusted||event.currentTarget!==reuseButton.current||!event.currentTarget.isConnected||
@@ -783,7 +830,7 @@ const Editor = () => {
   }, []);
 
   return (
-    <div className="flex-1 flex flex-col h-full min-h-0 min-w-0 bg-bg-primary w-full overflow-hidden">
+    <div ref={editorRootRef} className="flex-1 flex flex-col h-full min-h-0 min-w-0 bg-bg-primary w-full overflow-hidden">
        <div className="h-14 border-b border-border-subtle flex justify-between items-center px-4 bg-bg-secondary shrink-0">
           <div className="flex items-center gap-4">
              <Workflow size={20} className="text-accent-teal" />
@@ -853,6 +900,7 @@ const Editor = () => {
            {result?.status === 'text' && <div className="grid min-w-0 gap-2 lg:grid-cols-[minmax(0,1fr)_minmax(12rem,16rem)]">
              <WorkflowFinalTextResult label="Final text" content={result.output} />
              <div className="flex min-w-0 flex-col gap-1">
+               {returnInputControl}
                <button ref={reuseButton} type="button" disabled={running||modalOpen||reuseProblem!==null}
                  className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
                  onClick={reviewFinalText}>Use final text as next run input</button>
@@ -878,6 +926,7 @@ const Editor = () => {
                ))}
              </div>
            )}
+           {result?.status!=='text'&&returnInputControl}
          </section>
        )}
        <div className="min-h-0 min-w-0 flex-1 flex overflow-hidden">
