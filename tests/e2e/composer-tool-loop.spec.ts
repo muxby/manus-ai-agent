@@ -824,3 +824,270 @@ test('actual same-millisecond utility records survive separate calls, runs, sess
   expect(unexpected).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+// Real normal UI and tool/permission/transcript path, with only synthetic
+// local model wire responses. The exact daily native suite remains a
+// separate genuine-Qwen check. Exercise a growing same-session feed and
+// timeline before a final Deny; no test scroll or hidden duplicate reads.
+test.describe('normal conversation readability',()=>{
+test.use({serviceWorkers:'block'});
+for (const [width,height] of [[1720,980],[1280,640]]) {
+  test(`same-session direct, Allow and Deny leave the actual chat denial readable at ${width}x${height}`,async({page})=>{
+    test.setTimeout(60_000);
+    await page.setViewportSize({width,height});
+    const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
+    const provider='http://127.0.0.1:11981';
+    const direct='/text What is six times seven? Answer with only the number.';
+    const allowText='copper hummingbird flies over seven green hills.';
+    const denyText='silver fox crosses river.';
+    const suffix=' Use exactly one Action and JSON Action Input first. Wait for the actual tool observation before the Final Answer.';
+    const allowTask='Use Utility.wordCount on this text: '+allowText+suffix;
+    const denyTask='Use Utility.wordCount to count the words in: '+denyText+suffix;
+    const denial='Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.';
+    const posts:string[]=[],unexpected:string[]=[],errors:string[]=[];
+    page.on('pageerror',err=>errors.push(err.message));
+    await page.addInitScript(baseUrl=>{
+      localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+        onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+        modelConfig:{provider:'ollama',model:'fixture',baseUrl,maxTokens:4096,temperature:0},
+        providerAccessPoints:{ollama:baseUrl},
+      }}));
+    },provider);
+    await page.route('**/*',async route=>{
+      const req=route.request(),target=new URL(req.url());
+      if(target.origin===origin&&['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+      if(target.origin!==provider||target.search!==''||!['/api/chat','/api/tags'].includes(target.pathname)){
+        unexpected.push(req.method()+' '+target.origin+target.pathname);return route.abort();
+      }
+      const cors={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+      if(req.method()==='OPTIONS')return route.fulfill({headers:cors,status:204});
+      if(req.method()==='GET'&&target.pathname==='/api/tags')return route.fulfill({headers:cors,json:{models:[{name:'fixture'}]}});
+      if(req.method()!=='POST'||target.pathname!=='/api/chat'||posts.length>=4){
+        unexpected.push('unexpected local model request');return route.abort();
+      }
+      const body=req.postDataJSON();
+      expect(body.model).toBe("fixture");
+      const last:string=body.messages.at(-1).content;
+      posts.push(last);
+      const action=(text:string)=>'Thought: Count the words.\nAction: Utility.wordCount\nAction Input: '+JSON.stringify({text});
+      let content:string;
+      switch(posts.length){
+        case 1:
+          expect(last).toContain('What is six times seven?');content='42';break;
+        case 2:
+          expect(last).toContain(allowTask);content=action(allowText);break;
+        case 3:
+          expect(last).toMatch(/\nObservation: 7$/);expect(body.format).toEqual({type:'integer'});content='7';break;
+        case 4:
+          expect(last).toContain(denyTask);content=action(denyText);break;
+        default:throw Error('Unexpected local model request');
+      }
+      return route.fulfill({headers:{...cors,'content-type':'application/x-ndjson'},
+        body:JSON.stringify({done:false,message:{role:'assistant',content}})+'\n'+JSON.stringify({done:true})+'\n'});
+    });
+    await page.goto(url);
+    const composer=page.getByPlaceholder('Describe your next objective...');
+    const send=page.getByRole('button',{name:'Send objective'});
+    const dialog=page.getByRole('dialog',{name:'Permission Required'});
+    // Geometry only. Report the exact failing category in browser results,
+    // not a global text matcher, intersection-only visibility, or auto-scroll.
+    const fullHit=async(target:import('@playwright/test').Locator)=>{
+      if(await target.count()!==1)return {category:'missing-or-ambiguous',ancestor:'none',edge:'none',fitsFeed:null,atTail:null};
+      return target.evaluate(el=>{
+        // Test-only, bounded failure clues. Never return coordinates, an
+        // arbitrary ancestor label or hidden text. Full-hit threshold below
+        // is identical to R2 (including all four inset corners and center).
+        const r=el.getBoundingClientRect();
+        const row=el.closest('[data-index][data-message-id]');
+        const feed=row?.parentElement?.parentElement??null;
+        const stage=el.closest('.workspace-stage');
+        const fitsFeed=feed?r.width<=feed.clientWidth&&r.height<=feed.clientHeight:null;
+        const atTail=feed?feed.scrollHeight-feed.scrollTop-feed.clientHeight<=2:null;
+        const result=(category:string,ancestor='none',edge='none')=>({category,ancestor,edge,fitsFeed,atTail});
+        const edges=(left:boolean,top:boolean,right:boolean,bottom:boolean)=>{
+          const set=[left?'left':'',top?'top':'',right?'right':'',bottom?'bottom':''].filter(Boolean);
+          return set.length>1?'multiple':set[0]||'none';
+        };
+        const classifyAncestor=(p:Element)=>p===feed?'feed':p===feed?.parentElement?'middle':p===stage?'stage':'other';
+        if(!el.isConnected||document.hidden||!document.hasFocus())return result('inactive');
+        if(row&&(!feed||!stage||!feed.isConnected||!stage.isConnected||!stage.contains(feed)||!feed.contains(row)||
+          document.querySelectorAll('.workspace-stage').length!==1))return result('owner-refused');
+        if(r.width<=0||r.height<=0)return result('zero');
+        if(r.left<0||r.top<0||r.right>innerWidth||r.bottom>innerHeight)
+          return result('viewport-clipped','viewport',edges(r.left<0,r.top<0,r.right>innerWidth,r.bottom>innerHeight));
+        let l=0,t=0,rt=innerWidth,b=innerHeight,clippedBy='none',clippedEdge='none';
+        for(let p:Element|null=el;p;p=p.parentElement){
+          const s=getComputedStyle(p),q=p.getBoundingClientRect();
+          if(p.hasAttribute('hidden')||p.hasAttribute('inert')||p.getAttribute('aria-hidden')==='true'||
+             s.display==='none'||s.visibility!=='visible'||Number(s.opacity)<=0)return result('ancestor-hidden',classifyAncestor(p));
+          if(p===el)continue;
+          const x=q.left+p.clientLeft,y=q.top+p.clientTop;
+          if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowX)){l=Math.max(l,x);rt=Math.min(rt,x+p.clientWidth);}
+          if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowY)){t=Math.max(t,y);b=Math.min(b,y+p.clientHeight);}
+          const edge=edges(r.left<l,r.top<t,r.right>rt,r.bottom>b);
+          if(edge!=='none'&&clippedBy==='none'){clippedBy=classifyAncestor(p);clippedEdge=edge;}
+        }
+        if(r.left<l||r.right>rt||r.top<t||r.bottom>b)return result('ancestor-clipped',clippedBy,clippedEdge);
+        const x=Math.min(6,r.width/4),y=Math.min(6,r.height/4);
+        const points=[[r.left+x,r.top+y],[r.right-x,r.top+y],[r.left+x,r.bottom-y],[r.right-x,r.bottom-y],
+          [(r.left+r.right)/2,(r.top+r.bottom)/2]];
+        return result(points.every(([px,py])=>{const h=document.elementFromPoint(px,py);return !!h&&(h===el||el.contains(h));})
+          ?'full-hit':'probe-covered');
+      });
+    };
+    const hit=async(target:import('@playwright/test').Locator,phase='normal control')=>
+      await expect.poll(()=>fullHit(target),{message:phase+' must be fully visible in the owned feed or composer'}).toMatchObject({category:'full-hit'});
+    const submit=async(text:string)=>{
+      await hit(composer);await hit(send);
+      await composer.fill(text);
+      await hit(composer);await hit(send);
+      await composer.press('Enter');
+      await expect(composer).toHaveValue('');
+    };
+    type Msg={id:string;role:string;source?:string;content:string;taskId?:string};
+    type Ev={sessionId:string;type:string;label:string;detail?:string;success?:boolean};
+    const snapshot=()=>page.evaluate(()=>{
+      const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+      const transcript=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+      const sessionId=state?.currentSessionId as string;
+      return {sessionId,unique:typeof sessionId==='string'&&state.sessions.filter((s:{id:string})=>s.id===sessionId).length===1,
+        msgs:(transcript?.messagesBySession?.[sessionId]||[]) as Msg[],events:(transcript?.eventsBySession?.[sessionId]||[]) as Ev[]};
+    });
+    const ownedParagraph=async(message:Msg,expectedSession:string,phase:string)=>{
+      expect(message.id).toMatch(/^msg_\d{1,20}_[a-z0-9]{1,6}$/);
+      const exactOwner=async()=>{
+        const live=await snapshot();
+        expect(live.sessionId).toBe(expectedSession);expect(live.unique).toBe(true);
+        expect(live.msgs.filter(m=>m.id===message.id)).toEqual([message]);
+      };
+      await exactOwner();
+      const row=page.locator('[data-index][data-message-id="'+message.id+'"]');
+      const prose=row.locator('.prose'),paragraph=prose.locator(':scope > p');
+      await expect(row).toHaveCount(1);await expect(prose).toHaveCount(1);
+      await expect(prose.locator(':scope > *')).toHaveCount(1);await expect(paragraph).toHaveCount(1);
+      await hit(prose,phase+' prose');await hit(paragraph,phase+' paragraph');
+      // The exact row rather than RunTimeline's normal duplicate, and only
+      // after the whole field and paragraph are visible, without test scroll.
+      await exactOwner();
+      expect(await paragraph.innerText()).toBe(message.content);
+      await hit(prose,phase+' prose after read');await hit(paragraph,phase+' paragraph after read');await exactOwner();
+    };
+    await submit(direct);
+    await expect.poll(async()=> (await snapshot()).msgs.filter(m=>m.role==='assistant'&&m.content==='42').length).toBe(1);
+    const first=await snapshot();
+    expect(first.unique).toBe(true);
+    await ownedParagraph(first.msgs.find(m=>m.role==='assistant'&&m.content==='42')!,first.sessionId,'direct answer');
+    await submit(allowTask);
+    await expect(dialog).toBeVisible();
+    const allowPreview=dialog.getByLabel('Exact utility input');
+    await hit(allowPreview);expect(JSON.parse(await allowPreview.innerText())).toEqual({text:allowText});
+    const allow=dialog.getByRole('button',{name:/^Allow once/});await hit(allow);await allow.click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(async()=> (await snapshot()).msgs.filter(m=>m.role==='assistant'&&m.content==='7').length).toBe(1);
+    const approved=await snapshot();
+    expect(approved.sessionId).toBe(first.sessionId);expect(approved.unique).toBe(true);
+    await ownedParagraph(approved.msgs.find(m=>m.role==='assistant'&&m.content==='7')!,first.sessionId,'approved answer');
+    expect(approved.events.slice(first.events.length).filter(e=>e.type==='tool_result'&&e.success===true&&e.label==='Result: Utility.wordCount')).toHaveLength(1);
+    expect(posts).toHaveLength(3);
+    await submit(denyTask);
+    await expect(dialog).toBeVisible();
+    const denyPreview=dialog.getByLabel('Exact utility input');
+    await hit(denyPreview);expect(JSON.parse(await denyPreview.innerText())).toEqual({text:denyText});
+    const deny=dialog.getByRole('button',{name:/^Deny/});await hit(deny);await deny.click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(async()=> (await snapshot()).msgs.filter(m=>m.role==='system'&&m.source==='diagnostic'&&m.content===denial).length).toBe(1);
+    const completed=await snapshot();
+    expect(completed.sessionId).toBe(first.sessionId);expect(completed.unique).toBe(true);
+    const added=completed.msgs.slice(approved.msgs.length);
+    expect(added.map(m=>[m.role,m.source,m.content])).toEqual([['user','composer',denyTask],['system','diagnostic',denial]]);
+    const deniedEvents=completed.events.slice(approved.events.length).filter(e=>['tool_call','tool_result','error','final_answer'].includes(e.type));
+    expect(deniedEvents.map(e=>e.type)).toEqual(['tool_call','tool_result','error']);
+    expect(deniedEvents[0]).toMatchObject({sessionId:first.sessionId,label:'Tool: Utility.wordCount'});
+    expect(JSON.parse(deniedEvents[0].detail!)).toEqual({text:denyText});
+    expect(deniedEvents[1]).toMatchObject({sessionId:first.sessionId,label:'Result: Utility.wordCount',success:false,detail:'Error: Permission denied for Utility.wordCount'});
+    expect(deniedEvents[2]).toMatchObject({sessionId:first.sessionId,detail:denial});
+    await ownedParagraph(added[1],first.sessionId,'terminal denial');
+    await hit(composer);await hit(send);
+    expect((await snapshot()).msgs).toEqual(completed.msgs);
+    expect(posts).toHaveLength(4);
+    expect(unexpected).toEqual([]);expect(errors).toEqual([]);
+  });
+}
+
+test('ordinary chat preserves earlier reader scroll while an actual task completes',async({page})=>{
+  test.setTimeout(60_000);
+  await page.setViewportSize({width:1720,height:980});
+  const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
+  const provider='http://127.0.0.1:11981',owner='reader-follow-fixture';
+  const task='/text Give one short answer about the synthetic test.';
+  let release!:()=>void,posts=0;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const external:string[]=[];
+  await page.addInitScript(({baseUrl,owner})=>{
+    const stamp=Date.now(),save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+    save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model:'fixture',baseUrl,maxTokens:4096,temperature:0},providerAccessPoints:{ollama:baseUrl}});
+    save('manus-agent-store',{sessions:[{id:owner,title:'Reader scroll fixture',status:'completed',timestamp:stamp}],currentSessionId:owner});
+    save('manus-transcript-store',{messagesBySession:{[owner]:Array.from({length:24},(_,i)=>({
+      id:'reader-history-'+i,role:'assistant',source:'agent',timestamp:stamp+i-1000,
+      content:('History '+i+' — a deliberately long synthetic conversation paragraph. ').repeat(12),
+    }))},eventsBySession:{},summariesBySession:{}});
+  },{baseUrl:provider,owner});
+  await page.route('**/*',async route=>{
+    const req=route.request(),target=new URL(req.url());
+    if(target.origin===origin&&['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+    if(target.origin!==provider||target.search!==''||!['/api/chat','/api/tags'].includes(target.pathname)){
+      external.push(req.method()+' '+target.origin);return route.abort();
+    }
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(req.method()==='GET'&&target.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'fixture'}]}});
+    if(req.method()!=='POST'||target.pathname!=='/api/chat'||posts!==0){external.push('unexpected request');return route.abort();}
+    const body=req.postDataJSON();expect(body.model).toBe('fixture');
+    posts++;expect(body.messages.at(-1).content).toContain('Give one short answer');
+    await gate;
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},
+      body:JSON.stringify({done:false,message:{role:'assistant',content:'Synthetic reader result'}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  try{
+    await page.goto(url);
+    const tail=page.locator('[data-index][data-message-id="reader-history-23"]');
+    await expect(tail).toHaveCount(1);
+    const feed=await tail.locator('xpath=../..').elementHandle();
+    if(!feed)throw Error('Expected current measured message feed');
+    const geometry=()=>feed.evaluate((el,expectedOwner)=>{
+      const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+      const stages=document.querySelectorAll('.workspace-stage'),stage=stages.length===1?stages[0]:null;
+      if(!el.isConnected||!stage?.isConnected||!stage.contains(el)||document.hidden||
+        state?.currentSessionId!==expectedOwner||!Array.isArray(state?.sessions)||
+        state.sessions.filter((s:{id:string})=>s.id===expectedOwner).length!==1)throw Error('Replaced owned feed');
+      const r=el.getBoundingClientRect(),delta=el.scrollHeight-el.scrollTop-el.clientHeight;
+      const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      return {tail:delta<=2,far:delta>100,hit:!!hit&&el.contains(hit)};
+    },owner);
+    await expect.poll(geometry).toMatchObject({tail:true,hit:true});
+    const composer=page.getByPlaceholder('Describe your next objective...');
+    await composer.fill(task);await composer.press('Enter');
+    await expect.poll(()=>posts).toBe(1);
+    await expect.poll(geometry).toMatchObject({tail:true,hit:true});
+    const box=await feed.boundingBox();if(!box)throw Error('Expected visible owned feed');
+    // Real reader input, not evaluator scrolling. It must win while the
+    // actual task is still waiting for the synthetic local model response.
+    await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await page.mouse.wheel(0,-3200);
+    await expect.poll(geometry).toMatchObject({far:true,hit:true});
+    const earlier=await geometry();expect(earlier.tail).toBe(false);
+    release();
+    await expect.poll(()=>page.evaluate(owner=>{
+      const t=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+      return (t?.messagesBySession?.[owner]||[]).filter((m:{role:string;content:string})=>m.role==='assistant'&&m.content==='Synthetic reader result').length;
+    },owner)).toBe(1);
+    // Let ordinary result and virtualizer measurement updates commit, then
+    // verify the same owned feed has not returned to the tail.
+    await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    const after=await geometry();
+    expect(after.far).toBe(true);expect(after.tail).toBe(false);expect(after.hit).toBe(true);
+    expect(posts).toBe(1);expect(external).toEqual([]);
+  }finally{release();}
+});
+});

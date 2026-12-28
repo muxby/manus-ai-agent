@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { browserWindowPreviewOffer, framePoint, framePointFromCanvasOffset, isWindowOnly, previewSize } from '../../src/components/screen/captureWindowFrame';
+import { browserWindowPreviewOffer, createWindowPreviewSlot, framePoint, framePointFromCanvasOffset, isWindowOnly, previewSize, WINDOW_SHARING_STOP_UNVERIFIED } from '../../src/components/screen/captureWindowFrame';
 
-function fakeStream(surface?: string, count = 1, live = true, video = true): MediaStream {
-  const track = { readyState: live ? 'live' : 'ended', getSettings: () => ({ displaySurface: surface }) };
+function fakeStream(surface?: string, count = 1, live = true, video = true, kind = 'video'): MediaStream {
+  const track = { kind, readyState: live ? 'live' : 'ended', getSettings: () => ({ displaySurface: surface }) };
   return { getTracks: () => Array(count).fill(track), getVideoTracks: () => video ? [track] : [] } as unknown as MediaStream;
 }
 
@@ -51,7 +51,31 @@ describe('local read-only preview', () => {
   it('accepts only exactly one live window video track', () => {
     expect(isWindowOnly(fakeStream('window'))).toBe(true);
     for (const s of [fakeStream('monitor'), fakeStream('browser'), fakeStream(undefined), fakeStream(''), fakeStream('window', 2),
-      fakeStream('window', 1, false), fakeStream('window', 1, true, false)]) expect(isWindowOnly(s)).toBe(false);
+      fakeStream('window', 1, false), fakeStream('window', 1, true, false),
+      fakeStream('window', 1, true, true, 'audio')]) expect(isWindowOnly(s)).toBe(false);
+  });
+  it('refuses a different video object even with the same reported single-window surface', () => {
+    const selected = fakeStream('window').getTracks()[0];
+    const different = fakeStream('window').getVideoTracks()[0];
+    const mismatched = { getTracks: () => [selected], getVideoTracks: () => [different] } as unknown as MediaStream;
+    expect(isWindowOnly(mismatched)).toBe(false);
+    const duplicateVideo = { getTracks: () => [selected], getVideoTracks: () => [selected, selected] } as unknown as MediaStream;
+    expect(isWindowOnly(duplicateVideo)).toBe(false);
+    expect(isWindowOnly({ getTracks: () => { throw new Error('synthetic unavailable track list'); } } as unknown as MediaStream)).toBe(false);
+  });
+  it('keeps exact one-shot shared ownership and permanently refuses another attempt after unconfirmed stop', () => {
+    const claim = createWindowPreviewSlot();
+    const a = claim();
+    expect(() => claim()).toThrow('Dismiss the previous system picker');
+    a();
+    const b = claim();
+    a(false); // stale release cannot revoke or clear a newer exact lease
+    expect(() => claim()).toThrow('Dismiss the previous system picker');
+    b();
+    const c = claim();
+    c(false);
+    c(); b(); // neither release may clear stop-unverified
+    expect(() => claim()).toThrow(WINDOW_SHARING_STOP_UNVERIFIED);
   });
   it('bounds portrait and landscape pixel allocations, rejects an empty or invalid frame', () => {
     expect(previewSize(3840, 2160)).toEqual({ width: 960, height: 540 });

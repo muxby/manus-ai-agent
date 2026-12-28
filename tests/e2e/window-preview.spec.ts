@@ -2,14 +2,17 @@ import { expect, test, type Page } from '@playwright/test';
 
 const PREVIEW_A = 'fixture-preview-owner-a', PREVIEW_B = 'fixture-preview-owner-b';
 const PREVIEW_DIALOG = 'dialog[aria-labelledby="window-preview-heading"]';
+type CaptureFault = 'replace-after-copy' | 'mute-after-copy' | 'end-after-copy' | 'dimension-after-copy' | 'draw-failure'
+  | 'replace-during-stop' | 'stop-unverified' | 'ended-but-active' | 'stop-active-unavailable' | 'late-track-after-listener-removal';
 type Fixture = { surface: string | null; reject?: boolean; delay?: boolean; unavailable?: boolean; audio?: boolean; ocrText?: string;
-  frameSizes?: { width: number; height: number }[] };
+  frameSizes?: { width: number; height: number }[]; captureFault?: CaptureFault };
 // The picker itself is substituted, never the app. Only a locally drawn test
 // card enters Chromium's real media-stream -> video -> canvas pipeline.
 async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen?: (page: Page) => Promise<void>,
   beforeNavigate?: (page: Page, origin: string) => Promise<void>) {
   await page.addInitScript((fixture: Fixture) => {
-    const state = { calls: 0, stopped: 0, resolve: () => {}, args: {} as DisplayMediaStreamOptions };
+    const state = { calls: 0, stopped: 0, resolve: () => {}, args: {} as DisplayMediaStreamOptions,
+      copiedCanvas: null as HTMLCanvasElement | null, copyCalls: 0, ownedTracks: [] as MediaStreamTrack[] };
     (window as any).__windowTest = state;
     const picker = async (options: DisplayMediaStreamOptions) => {
       state.calls++; state.args = options;
@@ -20,6 +23,7 @@ async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen
       const ctx = card.getContext('2d')!;
       const stream = card.captureStream(20);
       const track = stream.getVideoTracks()[0], settings = track.getSettings.bind(track);
+      state.ownedTracks.push(track);
       track.getSettings = () => ({ ...settings(), displaySurface: fixture.surface ?? undefined });
       let tick = 0;
       const interval = setInterval(() => {
@@ -32,7 +36,59 @@ async function open(page: Page, fixture: Fixture, seedOwners = false, beforeOpen
         }
       }, 30);
       const stop = track.stop.bind(track);
-      track.stop = () => { clearInterval(interval); state.stopped++; stop(); };
+      let replacementMade = false;
+      function replaceReturnedTrack() {
+        if (replacementMade) return;
+        replacementMade = true;
+        // Another genuine *local synthetic card* track, same dimensions and
+        // reported window surface. Not an OS window or desktop test.
+        const replacement = card.captureStream(20).getVideoTracks()[0];
+        const replacementSettings = replacement.getSettings.bind(replacement);
+        replacement.getSettings = () => ({ ...replacementSettings(), displaySurface: 'window' });
+        const stopReplacement = replacement.stop.bind(replacement);
+        replacement.stop = () => { state.stopped++; stopReplacement(); };
+        state.ownedTracks.push(replacement);
+        stream.removeTrack(track);
+        stream.addTrack(replacement);
+      }
+      track.stop = () => {
+        clearInterval(interval); state.stopped++;
+        if (fixture.captureFault === 'replace-during-stop') replaceReturnedTrack();
+        stop(); // always stop the actual synthetic track even on refusal
+        if (fixture.captureFault === 'stop-unverified') throw new Error('Synthetic stop reporting failure.');
+        if (fixture.captureFault === 'ended-but-active')
+          Object.defineProperty(stream, 'active', { configurable: true, get: () => true });
+        if (fixture.captureFault === 'stop-active-unavailable')
+          Object.defineProperty(stream, 'active', { configurable: true, get: () => { throw new Error('Synthetic stream inactivity unavailable.'); } });
+      };
+      if (fixture.captureFault === 'late-track-after-listener-removal') {
+        const removeListener = stream.removeEventListener.bind(stream);
+        stream.removeEventListener = ((...args: Parameters<EventTarget['removeEventListener']>) => {
+          removeListener(...args);
+          // At this point the intended two listeners have been removed.
+          // The returned stream changes even though no mutation event
+          // remains observable by the app's retired listeners.
+          if (args[0] === 'removetrack') replaceReturnedTrack();
+        }) as typeof stream.removeEventListener;
+      }
+      if (fixture.captureFault) {
+        const draw = CanvasRenderingContext2D.prototype.drawImage;
+        CanvasRenderingContext2D.prototype.drawImage = function (this: CanvasRenderingContext2D, ...args: any[]) {
+          Reflect.apply(draw, this, args);
+          const source = args[0];
+          if (!(source instanceof HTMLVideoElement) || source.srcObject !== stream) return;
+          state.copiedCanvas = this.canvas; state.copyCalls++;
+          // Apply a deterministic synthetic host change after genuine
+          // video->canvas drawing but before the product can publish.
+          switch (fixture.captureFault) {
+            case 'replace-after-copy': replaceReturnedTrack(); break;
+            case 'mute-after-copy': Object.defineProperty(track, 'muted', { configurable: true, get: () => true }); break;
+            case 'end-after-copy': stop(); break; // underlying real track ends, app still owns cleanup
+            case 'dimension-after-copy': Object.defineProperty(source, 'videoWidth', { configurable: true, get: () => size.width + 1 }); break;
+            case 'draw-failure': throw new Error('Synthetic drawing failure after local copy.');
+          }
+        } as typeof draw;
+      }
       if (fixture.audio) {
         const ctx = new AudioContext(); const a = ctx.createMediaStreamDestination().stream.getAudioTracks()[0];
         const stopAudio = a.stop.bind(a); a.stop = () => { stopAudio(); state.stopped++; void ctx.close(); }; stream.addTrack(a);
@@ -94,6 +150,54 @@ for (const [name, fixture] of Object.entries({
   await expect(d.getByRole('img')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__windowTest.stopped)).toBe(name === 'audio' ? 2 : 1);
 });
+for (const fault of ['replace-after-copy', 'mute-after-copy', 'end-after-copy', 'dimension-after-copy', 'draw-failure', 'replace-during-stop'] as const) {
+  test('refuses stale local still on ' + fault + ' and stops every observed owned track', async ({ page }) => {
+    const preview = await open(page, { surface: 'window', captureFault: fault });
+    await preview.getByRole('button', { name: 'Choose a window' }).click();
+    const status = preview.getByRole('status');
+    await expect(status).toHaveText(fault === 'draw-failure'
+      ? 'No preview: the host could not share a single window.'
+      : 'The selected window stream changed or is no longer available.');
+    await expect(preview.getByRole('img')).toHaveCount(0);
+    await expect(preview.getByRole('button', { name: 'Read English text locally' })).toHaveCount(0);
+    const report = await page.evaluate(() => {
+      const s = (window as any).__windowTest;
+      return { calls: s.calls, copies: s.copyCalls, stops: s.stopped,
+        owned: s.ownedTracks.map((t: MediaStreamTrack) => t.readyState),
+        discarded: s.copiedCanvas && [s.copiedCanvas.width, s.copiedCanvas.height] };
+    });
+    const two = fault === 'replace-after-copy' || fault === 'replace-during-stop';
+    expect(report).toEqual({ calls: 1, copies: 1, stops: two ? 2 : 1,
+      owned: two ? ['ended', 'ended'] : ['ended'], discarded: [0, 0] });
+  });
+}
+for (const fault of ['stop-unverified', 'ended-but-active', 'stop-active-unavailable', 'late-track-after-listener-removal'] as const) {
+  test('unconfirmed browser stop on ' + fault + ' discards local still and refuses another picker for this document', async ({ page }) => {
+    const preview = await open(page, { surface: 'window', captureFault: fault });
+    const choose = preview.getByRole('button', { name: 'Choose a window' });
+    await choose.click();
+    const status = preview.getByRole('status');
+    const refused = 'Window sharing did not confirm it stopped. Close the sharing indicator and reopen Manus before trying again.';
+    await expect(status).toHaveText(refused);
+    await expect(preview.getByRole('img')).toHaveCount(0);
+    await expect(preview.getByRole('button', { name: 'Read English text locally' })).toHaveCount(0);
+    const report = await page.evaluate(() => {
+      const s = (window as any).__windowTest;
+      return { calls: s.calls, copies: s.copyCalls, stops: s.stopped,
+        owned: s.ownedTracks.map((t: MediaStreamTrack) => t.readyState),
+        discarded: s.copiedCanvas && [s.copiedCanvas.width, s.copiedCanvas.height] };
+    });
+    const late = fault === 'late-track-after-listener-removal';
+    // Each real synthetic track ended; deliberately contradictory or late
+    // host observations prevent any claim of a confirmed stop.
+    expect(report).toEqual({ calls: 1, copies: 1, stops: late ? 2 : 1,
+      owned: late ? ['ended', 'ended'] : ['ended'], discarded: [0, 0] });
+    await choose.click();
+    await expect(status).toHaveText(refused);
+    await expect(preview.getByRole('img')).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).__windowTest.calls)).toBe(1);
+  });
+}
 test('discard clears a still and coordinate, keeps focus and panel, and only explicit reselection captures again', async ({ page }) => {
   const preview = await open(page, {surface: 'window'});
   const choose = preview.getByRole('button', {name: 'Choose a window'});
