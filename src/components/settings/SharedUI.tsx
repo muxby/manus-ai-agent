@@ -27,11 +27,12 @@ export const SettingsSection: React.FC<{
   title: string;
   children: React.ReactNode;
   isVisible: boolean;
-}> = ({ title, children, isVisible }) => {
+  animateEntrance?: boolean;
+}> = ({ title, children, isVisible, animateEntrance = true }) => {
   if (!isVisible) return null;
   return (
     <motion.section
-      initial={{ opacity: 0, y: 10 }}
+      initial={animateEntrance ? { opacity: 0, y: 10 } : false}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: 10 }}
       className="flex flex-col gap-6"

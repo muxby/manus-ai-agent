@@ -202,4 +202,24 @@ describe('reviewed local MCP argument-help draft (not executable MCP access)',()
     expect(values.get(key)).toBe(previous);
     expect(store.setItem).not.toHaveBeenCalled();expect(store.removeItem).not.toHaveBeenCalled();
   });
+  it('rechecks the exact current manual report at preparation and after the saved draft read before any write',()=>{
+    const {drafts,store,values}=localDrafts(),m=manifest(),signal=new AbortController().signal;
+    const scope=drafts.getScope(),key=composerDraftKey(scope.owner)!,previous='Original synthetic local draft';
+    drafts.update(scope,previous);
+    let current=true;
+    const owns=()=>current;
+    const review=prepareManualMcpDraft(m,signal,drafts,owns);
+    store.setItem.mockClear();store.removeItem.mockClear();
+    store.getItem.mockImplementationOnce(()=>{current=false;return previous;});
+    expect(commitManualMcpDraft(review,m,signal,drafts)).toMatchObject({ok:false});
+    expect(values.get(key)).toBe(previous);expect(drafts.snapshot(scope).text).toBe(previous);
+    expect(store.setItem).not.toHaveBeenCalled();expect(store.removeItem).not.toHaveBeenCalled();
+    expect(()=>prepareManualMcpDraft(m,signal,drafts,owns)).toThrow();
+    current=true;
+    expect(commitManualMcpDraft(review,m,signal,drafts).ok).toBe(false);
+    const fresh=prepareManualMcpDraft(m,signal,drafts,owns);
+    expect(commitManualMcpDraft(fresh,m,signal,drafts)).toEqual({ok:true,scope});
+    expect(values.get(key)).toBe(previous+'\n\n'+fresh.text);
+  });
+
 });

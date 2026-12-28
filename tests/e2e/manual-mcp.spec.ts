@@ -1,6 +1,10 @@
 import {expect,test} from '@playwright/test';
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
+import {clickExposedMcpAction} from './fixtures/mcp-action';
+const mcpDiscoveryWire=['initialize','notifications/initialized','tools/list'];
+const mcpManualWire=[...mcpDiscoveryWire,'tools/call'];
+const retiredManualText='Manual MCP selection retired.';
 
 test('manual MCP requires a trusted exact preview and rechecks a fresh literal endpoint contract',async({page})=>{
   const app=new URL(process.env.MANUS_TEST_BASE_URL||'http://localhost:3000');
@@ -59,7 +63,7 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
     await page.getByLabel('Local MCP endpoint').fill(endpoint);
     await page.getByRole('button',{name:'Save MCP endpoint'}).click();
     expect(records).toEqual([]);
-    await page.getByRole('button',{name:'Test and discover Synthetic echo'}).click();
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover Synthetic echo'}));
     const eligible=page.getByRole('listitem').filter({has:page.getByText('echo_count',{exact:true})}).last();
     const inspectionOnly=page.getByRole('listitem').filter({has:page.getByText('inspect_only',{exact:true})}).last();
     await expect(inspectionOnly.getByText('Inspection only.',{exact:true})).toBeVisible();
@@ -67,7 +71,7 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
     await expect(eligible.getByText('Inspection only.',{exact:true})).toHaveCount(0);
     await expect(eligible.getByRole('button',{name:'Prepare manual call'})).toBeEnabled();
     expect(records.map(x=>x.method)).toEqual(['initialize','notifications/initialized','tools/list']);
-    await eligible.getByRole('button',{name:'Prepare manual call'}).click();
+    await clickExposedMcpAction(page,eligible.getByRole('button',{name:'Prepare manual call'}));
     await expect(panel.getByText('Endpoint: '+endpoint)).toBeVisible();
     await prepare();
     await expect(panel.getByRole('status')).toContainText('required');
@@ -109,16 +113,31 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
     hold=true;
     const missingInventory=new Promise<void>(resolve=>{announce=resolve;});
     await prepare();await approve();await missingInventory;
+    const recheckWire=records.map(item=>item.method);
     const priorInventory=await page.evaluate(()=>{
       const key='manus-local-mcp-v1',prior=localStorage.getItem(key)!;
       localStorage.setItem(key,'[]');return prior;
     });
     hold=false;release?.();
-    await expect(panel.getByRole('status')).toContainText('call owner changed');
+    await expect(page.getByRole('alert')).toContainText('Saved MCP endpoints changed');
+    await expect(page.getByRole('status').filter({hasText:retiredManualText})).toContainText('server may have run it; no retry was sent');
+    await expect(panel).toHaveCount(0);
     await expect(panel.getByLabel('Actual MCP tool result')).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Prepare manual call'})).toHaveCount(0);
+    expect(records.map(item=>item.method)).toEqual(recheckWire);
     expect(records.filter(x=>x.method==='tools/call')).toHaveLength(1);
     await page.evaluate(value=>localStorage.setItem('manus-local-mcp-v1',value),priorInventory);
+    await expect(panel).toHaveCount(0);
+    // Restoring the fixture bytes does not restore the old report. Reopen
+    // the real Settings list and explicitly discover before another review.
+    await page.getByRole('button',{name:'Back to workspace'}).click();
+    await page.getByRole('button',{name:'Application settings'}).click();
+    await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover Synthetic echo'}));
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Prepare manual call'}));
+    expect(records.map(item=>item.method)).toEqual([...recheckWire,...mcpDiscoveryWire]);
     await expect(panel.getByRole('button',{name:'Run approved call once'})).toHaveCount(0);
+    await panel.getByLabel('Tool arguments (JSON)').fill('{"text":"MCP_ARGS_ONLY alpha beta"}');
     await prepare();
     await panel.getByRole('checkbox').check();
     await page.getByRole('button',{name:'Remove Synthetic echo'}).click();
@@ -129,8 +148,8 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
     await page.getByLabel('Server label').fill('Synthetic echo');
     await page.getByLabel('Local MCP endpoint').fill(endpoint);
     await page.getByRole('button',{name:'Save MCP endpoint'}).click();
-    await page.getByRole('button',{name:'Test and discover Synthetic echo'}).click();
-    await page.getByRole('button',{name:'Prepare manual call'}).click();
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover Synthetic echo'}));
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Prepare manual call'}));
     await expect(panel.getByRole('button',{name:'Run approved call once'})).toHaveCount(0);
     expect(records.filter(x=>x.method==='tools/call')).toHaveLength(1);
 
@@ -146,8 +165,8 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
     await page.getByRole('button',{name:'Application settings'}).click();
     await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
     await expect(page.getByText('Not checked in this view.')).toBeVisible();
-    await page.getByRole('button',{name:'Test and discover Synthetic echo'}).click();
-    await page.getByRole('button',{name:'Prepare manual call'}).click();
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover Synthetic echo'}));
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Prepare manual call'}));
     expect(records.filter(x=>x.method==='tools/call')).toHaveLength(1);
 
     // An actual second tab on the same app origin removes the endpoint while
@@ -165,17 +184,18 @@ test('manual MCP requires a trusted exact preview and rechecks a fresh literal e
       await expect(panel).toHaveCount(0);
       await expect(page.getByText('No MCP servers configured.')).toBeVisible();
       hold=false;release?.();
+      await other.close();await page.bringToFront();
       // A new explicit discovery provides a complete request barrier; the
       // removed endpoint's pending call must not reappear or dispatch.
       await page.getByRole('button',{name:'Add MCP endpoint'}).click();
       await page.getByLabel('Server label').fill('Synthetic echo');
       await page.getByLabel('Local MCP endpoint').fill(endpoint);
       await page.getByRole('button',{name:'Save MCP endpoint'}).click();
-      await page.getByRole('button',{name:'Test and discover Synthetic echo'}).click();
-      await page.getByRole('button',{name:'Prepare manual call'}).click();
+      await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover Synthetic echo'}));
+      await clickExposedMcpAction(page,page.getByRole('button',{name:'Prepare manual call'}));
       expect(records.filter(x=>x.method==='tools/call')).toHaveLength(1);
       await expect(panel.getByLabel('Actual MCP tool result')).toHaveCount(0);
-    }finally{await other.close();}
+    }finally{if(!other.isClosed())await other.close();}
     expect(await page.evaluate(()=>JSON.stringify(Object.entries(localStorage)))).not.toMatch(/MCP_ARGS_ONLY|MCP_RESULT_ONLY/);
     expect(external).toEqual([]);
   }finally{release?.();fixture.closeAllConnections();await new Promise<void>(resolve=>fixture.close(()=>resolve()));}
@@ -233,8 +253,8 @@ test('reviewed local MCP argument help appends only structural metadata to the e
     await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
   };
   const discover=async()=>{
-    await page.getByRole('button',{name:'Test and discover Synthetic help',exact:true}).click();
-    await page.getByRole('button',{name:'Prepare manual call',exact:true}).click();
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover Synthetic help',exact:true}));
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Prepare manual call',exact:true}));
   };
   await openSettings();
   await page.getByRole('button',{name:'Add MCP endpoint'}).click();
@@ -293,20 +313,23 @@ test('reviewed local MCP argument help appends only structural metadata to the e
     useAgentStore.getState().setCurrentSession('mcp_draft_b');
   });
   await expect(exact).toHaveCount(0);
-  await expect(panel.getByText(/selected composer session changed/)).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole('status').filter({hasText:retiredManualText})).toContainText('Test and discover again');
+  await expect(page.getByRole('button',{name:'Prepare manual call',exact:true})).toHaveCount(0);
   await page.evaluate(async()=>{
     const moduleUrl='/src/store/useAgentStore.ts';
     const {useAgentStore}=await import(moduleUrl);
     useAgentStore.getState().setCurrentSession('mcp_draft_a');
   });
-  await expect(add).toHaveCount(0);
+  await expect(add).toHaveCount(0);await expect(panel).toHaveCount(0);
+  expect(await page.evaluate(()=>(window as unknown as {__mcpHelpCalls:string[]}).__mcpHelpCalls)).toEqual([...mcpDiscoveryWire,...mcpDiscoveryWire]);
   expect(await page.evaluate(()=>localStorage.getItem('manus-composer-draft-v2:session:mcp_draft_a'))).toBe('A existing  \n\n\n'+reviewed);
   expect(await page.evaluate(()=>localStorage.getItem('manus-composer-draft-v2:session:mcp_draft_b'))).toBe('B unchanged');
-  await prepare.click();await expect(exact).toBeVisible();
+  await discover();await prepare.click();await expect(exact).toBeVisible();
   await page.getByRole('button',{name:'Remove Synthetic help',exact:true}).click();
   await expect(panel).toHaveCount(0);
   expect(await page.evaluate(()=>(window as unknown as {__mcpHelpCalls:string[]}).__mcpHelpCalls)).toEqual([
-    'initialize','notifications/initialized','tools/list','initialize','notifications/initialized','tools/list',
+    ...mcpDiscoveryWire,...mcpDiscoveryWire,...mcpDiscoveryWire,
   ]);
   expect(posts).toEqual([]);
 });
@@ -390,11 +413,14 @@ async function openSuggestionFixture(page:import('@playwright/test').Page){
     state('manus-transcript-store',{messagesBySession:{suggestion_a:[{id:'synthetic-message',role:'user',content:'PRIVATE_HISTORY_CANARY',sessionId:'suggestion_a',timestamp:Date.now()}]},eventsBySession:{}});
     localStorage.setItem('manus-local-mcp-v1',JSON.stringify([{name:'PRIVATE_SAVED_LABEL_CANARY',endpoint:mcp}]));
   },{mcp,ollama,model});
+  const discover=async()=>{
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY',exact:true}));
+    await clickExposedMcpAction(page,page.getByRole('button',{name:'Prepare manual call',exact:true}));
+  };
   const open=async()=>{
     await page.getByRole('button',{name:'Application settings'}).click();
     await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
-    await page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY',exact:true}).click();
-    await page.getByRole('button',{name:'Prepare manual call',exact:true}).click();
+    await discover();
   };
   await page.goto(app.href);await open();expect(staticReads.length).toBeGreaterThan(0);
   const panel=page.getByRole('group',{name:'Manual local MCP tool'}),suggest=panel.getByRole('group',{name:'Local AI argument suggestion'});
@@ -412,7 +438,7 @@ async function openSuggestionFixture(page:import('@playwright/test').Page){
     draft:localStorage.getItem('manus-composer-draft-v2:session:suggestion_a'),
     approvals:localStorage.getItem('manus-approval-store'),
   }));
-  return {fixture,app,mcp,ollama,model,modelRequests,mcpRequests,blocked,open,panel,suggest,input,review,send,body,use,result,args,reviewObjective,confirm,snapshot};
+  return {fixture,app,mcp,ollama,model,modelRequests,mcpRequests,blocked,open,discover,panel,suggest,input,review,send,body,use,result,args,reviewObjective,confirm,snapshot};
 }
 
 test.describe('reviewed local MCP suggestion',()=>{
@@ -505,15 +531,20 @@ test('local MCP suggestion cannot reuse approval across primary-model or session
   });
   await expect(f.body).toHaveCount(0);expect(f.modelRequests).toEqual([]);
   await f.review.click();await expect(f.body).toBeVisible();
+  const beforeOwner=await f.snapshot();
   await page.evaluate(async()=>{
     const mod='/src/store/useAgentStore.ts';const {useAgentStore}=await import(mod);
     const state=useAgentStore.getState();state.setCurrentSession('suggestion_b');state.setCurrentSession('suggestion_a');
   });
-  await expect(f.body).toHaveCount(0);expect(f.modelRequests).toEqual([]);
-  // A request already in flight cannot publish a result after an ABA of the
-  // selected endpoint, even when the same final address is restored.
+  await expect(f.body).toHaveCount(0);await expect(f.panel).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Prepare manual call',exact:true})).toHaveCount(0);
+  expect(f.mcpRequests).toEqual(mcpDiscoveryWire);expect(f.modelRequests).toEqual([]);
+  expect(await f.snapshot()).toEqual(beforeOwner);
+  // Only a fresh discovery and review belongs to the restored owner. A
+  // request already in flight then cannot publish after an endpoint ABA.
+  await f.discover();
   f.fixture.holdPost=true;const oldPost=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
-  await f.review.click();await f.confirm();await oldPost;
+  await f.reviewObjective();await f.confirm();await oldPost;
   await page.evaluate(async()=>{
     const mod='/src/store/useSettingsStore.ts';const {useSettingsStore}=await import(mod);
     const settings=useSettingsStore.getState();const previous=settings.providerAccessPoints.ollama;
@@ -533,14 +564,15 @@ test('local MCP suggestion cannot reuse approval across primary-model or session
     await other.evaluate(()=>localStorage.removeItem('manus-local-mcp-v1'));
     await expect(f.panel).toHaveCount(0);
   }finally{await other.close();}
-  expect(f.mcpRequests).toEqual(['initialize','notifications/initialized','tools/list']);
+  await page.bringToFront();
+  expect(f.mcpRequests).toEqual([...mcpDiscoveryWire,...mcpDiscoveryWire]);
   expect(f.modelRequests).toHaveLength(4);
   await page.getByRole('button',{name:'Add MCP endpoint'}).click();
   await page.getByLabel('Server label').fill('PRIVATE_SAVED_LABEL_CANARY');
   await page.getByLabel('Local MCP endpoint').fill(f.mcp);
   await page.getByRole('button',{name:'Save MCP endpoint'}).click();
-  await page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY'}).click();
-  await page.getByRole('button',{name:'Prepare manual call'}).click();
+  await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY'}));
+  await clickExposedMcpAction(page,page.getByRole('button',{name:'Prepare manual call'}));
   await expect(f.args).toHaveValue('{}');await expect(f.use).toHaveCount(0);
   f.fixture.holdPost=true;const held=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
   await f.reviewObjective();await f.confirm();await held;
@@ -553,6 +585,7 @@ test('local MCP suggestion cannot reuse approval across primary-model or session
   expect(f.modelRequests).toHaveLength(6);expect(f.blocked).toEqual([]);
   await page.getByRole('button',{name:'Back to workspace'}).click();
   await f.open();await expect(f.args).toHaveValue('{}');await expect(f.result).toHaveCount(0);
+  expect(f.mcpRequests).toEqual([...mcpDiscoveryWire,...mcpDiscoveryWire,...mcpDiscoveryWire,...mcpDiscoveryWire]);
   expect(f.modelRequests).toHaveLength(6);
 });
 
@@ -570,23 +603,26 @@ test('same-view raw settings or inventory changes, unsupported contracts and Clo
   expect(f.modelRequests).toEqual([]);f.fixture.permitGet=false;f.fixture.permitPost=false;
   await page.evaluate(raw=>localStorage.setItem('ai-agent-settings',raw),priorSettings);
   await f.review.click();await expect(f.body).toBeVisible();
+  const beforeInventory=await f.snapshot();
   const priorInventory=await page.evaluate(()=>{
     const original=localStorage.getItem('manus-local-mcp-v1')!;localStorage.setItem('manus-local-mcp-v1','[]');return original;
   });
-  await f.confirm();await expect(f.suggest.getByRole('status')).toContainText('review is no longer current');
-  expect(f.modelRequests).toEqual([]);f.fixture.permitGet=false;f.fixture.permitPost=false;
+  await f.confirm();await expect(page.getByRole('alert')).toContainText('Saved MCP endpoints changed');
+  await expect(f.panel).toHaveCount(0);await expect(f.body).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Prepare manual call',exact:true})).toHaveCount(0);
+  expect(f.mcpRequests).toEqual(mcpDiscoveryWire);expect(f.modelRequests).toEqual([]);
+  expect(await f.snapshot()).toEqual(beforeInventory);
+  f.fixture.permitGet=false;f.fixture.permitPost=false;
   await page.evaluate(raw=>localStorage.setItem('manus-local-mcp-v1',raw),priorInventory);
-  const discoverAgain=async()=>{
-    await page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY',exact:true}).click();
-    await page.getByRole('button',{name:'Prepare manual call',exact:true}).click();
-  };
-  await discoverAgain();
+  await expect(f.panel).toHaveCount(0);
+  await page.getByRole('button',{name:'Back to workspace'}).click();await f.open();
+  const discoverAgain=f.discover;
   f.fixture.holdGet=true;const waiting=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
   await f.reviewObjective();await f.confirm();await waiting;
   await f.panel.getByRole('button',{name:'Close manual call'}).click();
   await expect(f.panel).toHaveCount(0);
   f.fixture.holdGet=false;f.fixture.permitPost=false;f.fixture.release?.();
-  await page.getByRole('button',{name:'Prepare manual call',exact:true}).click();
+  await clickExposedMcpAction(page,page.getByRole('button',{name:'Prepare manual call',exact:true}));
   await expect(f.args).toHaveValue('{}');await expect(f.result).toHaveCount(0);
   expect(f.modelRequests.map(r=>r.method)).toEqual(['GET']);
   for(const kind of ['enum','number'] as const){
@@ -595,6 +631,7 @@ test('same-view raw settings or inventory changes, unsupported contracts and Clo
     await expect(f.panel.getByText(/AI suggestion is unavailable for this contract/)).toBeVisible();
     await expect(f.panel.getByRole('button',{name:'Validate and preview call'})).toBeVisible();
   }
+  expect(f.mcpRequests).toEqual([...mcpDiscoveryWire,...mcpDiscoveryWire,...mcpDiscoveryWire,...mcpDiscoveryWire]);
   expect(f.mcpRequests.filter(method=>method==='tools/call')).toHaveLength(0);
   expect(f.modelRequests.map(r=>r.method)).toEqual(['GET']);expect(f.blocked).toEqual([]);
 });
@@ -613,7 +650,8 @@ async function openResultSummaryFixture(page:import('@playwright/test').Page){
   const fixture={
     mode:'' as ''|'discovery'|'manual',pos:0,session:0,result:{content:[{type:'text',text}],isError:false} as unknown,
     rawResult:undefined as string|undefined,sse:false,remote:false,replyContent:JSON.stringify({answer}),
-    permitGet:false,permitPost:false,reviewedBody:undefined as string|undefined,holdGet:false,holdPost:false,holdManual:false,waiting:undefined as undefined|(()=>void),release:undefined as undefined|(()=>void),
+    permitGet:false,permitPost:false,reviewedBody:undefined as string|undefined,holdGet:false,holdPost:false,holdManual:false,
+    retiredManualReply:false,retiredManualReplySettled:false,waiting:undefined as undefined|(()=>void),release:undefined as undefined|(()=>void),
   };
   page.on('close',()=>fixture.release?.());
   function staticRequest(request:import('@playwright/test').Request){
@@ -664,12 +702,18 @@ async function openResultSummaryFixture(page:import('@playwright/test').Page){
       }
       expect(rpc.params).toEqual({name:'PRIVATE_TOOL_CANARY',arguments:JSON.parse(argsJson)});
       fixture.mode='';
-      if(fixture.holdManual){
+      const heldManual=fixture.holdManual;
+      if(heldManual){
         const wait=new Promise<void>(resolve=>{fixture.release=resolve;});fixture.waiting?.();await wait;
       }
       const raw=fixture.rawResult??JSON.stringify({jsonrpc:'2.0',id:3,result:fixture.result});
-      return route.fulfill({status:200,headers:cors,contentType:fixture.sse?'text/event-stream':'application/json',
-        body:fixture.sse?'data: '+raw+'\n\n':raw});
+      const retired=heldManual&&fixture.retiredManualReply;
+      try{
+        return await route.fulfill({status:200,headers:cors,contentType:fixture.sse?'text/event-stream':'application/json',
+          body:fixture.sse?'data: '+raw+'\n\n':raw});
+      }catch(error){
+        if(!retired)throw error; // the exact held request was explicitly retired in the filter test
+      }finally{if(retired)fixture.retiredManualReplySettled=true;}
     }
     if(url===ollama+'/api/tags'||url===ollama+'/api/chat'){
       const isGet=url.endsWith('/api/tags');
@@ -717,21 +761,24 @@ async function openResultSummaryFixture(page:import('@playwright/test').Page){
   const arm=(mode:'discovery'|'manual')=>{expect(fixture.mode).toBe('');fixture.mode=mode;fixture.pos=0;};
   const deselectModel=()=>{fixture.permitGet=false;fixture.permitPost=false;fixture.reviewedBody=undefined;};
   const discover=async()=>{
-    arm('discovery');await page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY',exact:true}).click();
+    arm('discovery');await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover PRIVATE_SAVED_LABEL_CANARY',exact:true}));
     const prepare=page.getByRole('button',{name:'Prepare manual call',exact:true});
-    await expect(prepare).toBeEnabled();expect(fixture.mode).toBe('');await prepare.click();
+    await expect(prepare).toBeEnabled();expect(fixture.mode).toBe('');await clickExposedMcpAction(page,prepare);
   };
   const open=async()=>{
     await page.getByRole('button',{name:'Application settings'}).click();
     await page.getByRole('button',{name:'MCP Servers',exact:true}).click();await discover();
   };
-  const call=async(expectActual=true)=>{
+  const call=async(expectActual:boolean|'retired'=true)=>{
     await args.fill(argsJson);await panel.getByRole('button',{name:'Validate and preview call'}).click();
     await expect(actual).toHaveCount(0);
     const run=panel.getByRole('button',{name:'Run approved call once'});
     await expect(run).toBeDisabled();await panel.getByRole('checkbox').check();
     arm('manual');await run.click();
-    if(expectActual)await expect(actual).toBeVisible();
+    if(expectActual==='retired'){
+      await expect(panel).toHaveCount(0);await expect(actual).toHaveCount(0);
+      await expect(page.getByRole('status').filter({hasText:retiredManualText})).toContainText('server may have run it; no retry was sent');
+    }else if(expectActual)await expect(actual).toBeVisible();
     else await expect(panel.getByRole('status')).toContainText('No confirmed tool result');
     expect(fixture.mode).toBe('');
   };
@@ -915,33 +962,49 @@ test('current-result eligibility and review are revoked across model/session ABA
   });
   await expect(f.body).toHaveCount(0);expect(f.modelRequests).toEqual([]);
   await f.review.click();await expect(f.body).toBeVisible();
+  const beforeOwner=await f.snapshot();
   await page.evaluate(async()=>{
     const mod='/src/store/useAgentStore.ts';const {useAgentStore}=await import(mod);
     const state=useAgentStore.getState();state.setCurrentSession('result_b');state.setCurrentSession('result_a');
   });
-  await expect(f.summary).toHaveCount(0);await expect(f.actual).toBeVisible();
-  expect(f.modelRequests).toEqual([]);
-  // A genuinely new approved manual call is needed to obtain another result.
-  await f.call();await f.reviewQuestion();
+  await expect(f.summary).toHaveCount(0);await expect(f.actual).toHaveCount(0);await expect(f.panel).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Prepare manual call',exact:true})).toHaveCount(0);
+  expect(f.mcpRequests).toEqual([...mcpDiscoveryWire,...mcpManualWire]);expect(f.modelRequests).toEqual([]);
+  expect(await f.snapshot()).toEqual(beforeOwner);
+  // The retired report is not recovered: explicitly discover then approve a
+  // new manual call for the restored owner.
+  await f.discover();await f.call();await f.reviewQuestion();
+  const beforeInventory=await f.snapshot();
   const inventory=await page.evaluate(()=>{
     const original=localStorage.getItem('manus-local-mcp-v1')!;
     localStorage.setItem('manus-local-mcp-v1','[]');return original;
   });
-  await f.confirm();await expect(f.summary).toHaveCount(0);
+  await f.confirm();await expect(page.getByRole('alert')).toContainText('Saved MCP endpoints changed');
+  await expect(f.summary).toHaveCount(0);await expect(f.actual).toHaveCount(0);await expect(f.panel).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Prepare manual call',exact:true})).toHaveCount(0);
+  expect(f.mcpRequests).toEqual([...mcpDiscoveryWire,...mcpManualWire,...mcpDiscoveryWire,...mcpManualWire]);
   expect(f.modelRequests).toEqual([]);f.deselectModel();
+  expect(await f.snapshot()).toEqual({...beforeInventory,inventory:'[]'});
   await page.evaluate(saved=>localStorage.setItem('manus-local-mcp-v1',saved),inventory);
-  await expect(f.summary).toHaveCount(0);await expect(f.actual).toBeVisible();
-  // The old result lease stays retired even after restoring the inventory.
+  await expect(f.summary).toHaveCount(0);await expect(f.actual).toHaveCount(0);await expect(f.panel).toHaveCount(0);
+  expect(await f.snapshot()).toEqual(beforeInventory);
+  // Restored fixture bytes cannot recover the old report. Reopen the list
+  // and expressly discover before a new approved manual call.
+  await page.getByRole('button',{name:'Back to workspace'}).click();await f.open();
   await f.call();await f.reviewQuestion();
   f.fixture.holdPost=true;const waiting=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
   await f.confirm();await waiting;
   await f.args.fill('{"text":"manual edit"}');
   f.fixture.holdPost=false;f.fixture.release?.();
   await expect(f.summary).toHaveCount(0);await expect(f.actual).toHaveCount(0);
+  expect(f.mcpRequests).toEqual([
+    ...mcpDiscoveryWire,...mcpManualWire,...mcpDiscoveryWire,...mcpManualWire,...mcpDiscoveryWire,...mcpManualWire]);
   expect(f.mcpRequests.filter(x=>x==='tools/call')).toHaveLength(3);
   expect(f.modelRequests.map(r=>r.method)).toEqual(['GET','POST']);expect(f.blocked).toEqual([]);
   await page.getByRole('button',{name:'Back to workspace'}).click();await f.open();
   await expect(f.actual).toHaveCount(0);await expect(f.summary).toHaveCount(0);
+  expect(f.mcpRequests).toEqual([
+    ...mcpDiscoveryWire,...mcpManualWire,...mcpDiscoveryWire,...mcpManualWire,...mcpDiscoveryWire,...mcpManualWire,...mcpDiscoveryWire]);
   expect(f.modelRequests).toHaveLength(2);
 });
 
@@ -951,7 +1014,7 @@ test('closing, endpoint ABA and cross-tab removal revoke the exact summary witho
   await f.confirm();await waiting;
   await f.panel.getByRole('button',{name:'Close manual call'}).click();await expect(f.panel).toHaveCount(0);
   f.fixture.holdGet=false;f.deselectModel();f.fixture.release?.();
-  await page.getByRole('button',{name:'Prepare manual call',exact:true}).click();
+  await clickExposedMcpAction(page,page.getByRole('button',{name:'Prepare manual call',exact:true}));
   await expect(f.actual).toHaveCount(0);await expect(f.summary).toHaveCount(0);
   expect(f.modelRequests.map(r=>r.method)).toEqual(['GET']);
   await f.call();await f.reviewQuestion();
@@ -987,7 +1050,8 @@ test('reentrant raw-storage reads cannot revive result or model permission after
   // Park the actual synthetic manual response. During receipt ownership
   // minting, return the old inventory value *after* session A→B→A.
   f.fixture.holdManual=true;const manualWaiting=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
-  const manual=f.call(false);await manualWaiting;
+  const beforeDispatch=await f.snapshot();
+  const manual=f.call('retired');await manualWaiting;
   await page.evaluate(async()=>{
     const mod='/src/store/useAgentStore.ts';const {useAgentStore}=await import(mod);
     const hook=window as unknown as {__resultSummaryInventoryABA?:boolean};
@@ -1004,12 +1068,14 @@ test('reentrant raw-storage reads cannot revive result or model permission after
   });
   f.fixture.holdManual=false;f.fixture.release?.();await manual;
   await expect.poll(()=>page.evaluate(()=>(window as unknown as {__resultSummaryInventoryABA?:boolean}).__resultSummaryInventoryABA)).toBe(true);
-  await expect(f.actual).toHaveCount(0);await expect(f.summary).toHaveCount(0);
-  expect(f.modelRequests).toEqual([]);
+  await expect(f.actual).toHaveCount(0);await expect(f.summary).toHaveCount(0);await expect(f.panel).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Prepare manual call',exact:true})).toHaveCount(0);
+  expect(await f.snapshot()).toEqual(beforeDispatch);
+  expect(f.modelRequests).toEqual([]);expect(f.mcpRequests).toEqual([...mcpDiscoveryWire,...mcpManualWire]);
   expect(f.mcpRequests.filter(x=>x==='tools/call')).toHaveLength(1);
-  // A new actual approved result, then a parked model answer. Reentrant
-  // preference change in the raw saved-primary read must not publish it.
-  await f.call();await f.reviewQuestion();
+  // A fresh discovery and new approved result, then a parked model answer.
+  // Reentrant preference change in the raw saved-primary read cannot publish it.
+  await f.discover();await f.call();await f.reviewQuestion();
   f.fixture.holdPost=true;const modelWaiting=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
   await f.confirm();await modelWaiting;
   await page.evaluate(async()=>{
@@ -1031,6 +1097,7 @@ test('reentrant raw-storage reads cannot revive result or model permission after
   await expect.poll(()=>page.evaluate(()=>(window as unknown as {__resultSummarySettingsABA?:boolean}).__resultSummarySettingsABA)).toBe(true);
   await expect(f.result).toHaveCount(0);await expect(f.body).toHaveCount(0);await expect(f.actual).toBeVisible();
   expect(f.modelRequests.map(r=>r.method)).toEqual(['GET','POST']);
+  expect(f.mcpRequests).toEqual([...mcpDiscoveryWire,...mcpManualWire,...mcpDiscoveryWire,...mcpManualWire]);
   expect(f.mcpRequests.filter(x=>x==='tools/call')).toHaveLength(2);
   expect(f.blocked).toEqual([]);
 });
@@ -1042,26 +1109,70 @@ test('an approved preview cannot migrate to a replacement session during its fin
   await f.panel.getByRole('checkbox').check();
   const approved=f.panel.getByRole('button',{name:'Run approved call once',exact:true});
   await expect(approved).toBeEnabled();
-  const calls=f.mcpRequests.slice();
+  const calls=f.mcpRequests.slice(),before=await f.snapshot();
   await page.evaluate(async()=>{
     const path='/src/store/useAgentStore.ts';const {useAgentStore}=await import(path);
     const getter=Storage.prototype.getItem;
+    const receipt={calls:0,changed:false,restored:false};
+    Object.defineProperty(window,'__fixtureApprovedMcpOwnerABA',{configurable:true,value:receipt});
     Storage.prototype.getItem=function(key){
       const raw=getter.call(this,key);
       if(key==='manus-local-mcp-v1'){
-        Storage.prototype.getItem=getter;
-        const state=useAgentStore.getState();state.setCurrentSession('result_b');state.setCurrentSession('result_a');
+        Storage.prototype.getItem=getter;receipt.calls++;
+        const state=useAgentStore.getState();state.setCurrentSession('result_b');
+        receipt.changed=useAgentStore.getState().currentSessionId==='result_b';
+        state.setCurrentSession('result_a');receipt.restored=useAgentStore.getState().currentSessionId==='result_a';
       }
       return raw;
     };
   });
   await approved.click();
-  await expect(f.panel.getByRole('status')).toContainText('call owner changed');
+  expect(await page.evaluate(()=>Object.getOwnPropertyDescriptor(window,'__fixtureApprovedMcpOwnerABA')?.value))
+    .toEqual({calls:1,changed:true,restored:true});
+  await expect(f.panel).toHaveCount(0);
   await expect(f.actual).toHaveCount(0);
   await expect(f.summary).toHaveCount(0);
   await expect(approved).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Prepare manual call',exact:true})).toHaveCount(0);
   expect(f.mcpRequests).toEqual(calls);expect(f.modelRequests).toEqual([]);expect(f.blocked).toEqual([]);
-  await f.call();
+  expect(await f.snapshot()).toEqual(before);
+  await f.discover();await f.call();
+  expect(f.mcpRequests).toEqual([...calls,...mcpDiscoveryWire,...mcpManualWire]);
   expect(f.mcpRequests.filter(method=>method==='tools/call')).toHaveLength(1);
+});
+
+test('committed MCP filter hide and show preserves only uncertainty for an already dispatched manual call',async({page})=>{
+  const f=await openResultSummaryFixture(page),before=await f.snapshot();
+  const initialWire=[...mcpDiscoveryWire,...mcpManualWire];
+  const search=page.getByPlaceholder('Search settings...'),heading=page.getByRole('heading',{name:'MCP Servers',exact:true});
+  const notice=page.getByRole('status').filter({hasText:retiredManualText});
+  const prepare=page.getByRole('button',{name:'Prepare manual call',exact:true});
+  f.fixture.holdManual=true;
+  const parked=new Promise<void>(resolve=>{f.fixture.waiting=resolve;});
+  const pending=f.call('retired');await parked;
+  expect(f.mcpRequests).toEqual(initialWire);expect(f.modelRequests).toEqual([]);
+  await expect(f.panel).toBeVisible();await expect(heading).toBeVisible();
+  await search.fill('fixture-zebra-unmatched-search-zzzz');
+  await expect(heading).toHaveCount(0);await expect(f.panel).toHaveCount(0);
+  await expect(prepare).toHaveCount(0);await expect(f.actual).toHaveCount(0);
+  expect(f.mcpRequests).toEqual(initialWire);expect(f.modelRequests).toEqual([]);
+  // Return to the same still-mounted Settings category, not a new page.
+  await search.fill('');
+  await expect(heading).toBeVisible();
+  await expect(notice).toContainText('server may have run it; no retry was sent');
+  await expect(f.panel).toHaveCount(0);await expect(prepare).toHaveCount(0);
+  expect(await f.snapshot()).toEqual(before);
+  f.fixture.retiredManualReply=true;f.fixture.holdManual=false;f.fixture.release?.();
+  await pending;
+  await expect.poll(()=>f.fixture.retiredManualReplySettled).toBe(true);
+  await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  await expect(notice).toContainText('server may have run it; no retry was sent');
+  await expect(f.actual).toHaveCount(0);await expect(f.summary).toHaveCount(0);await expect(prepare).toHaveCount(0);
+  expect(f.mcpRequests).toEqual(initialWire);expect(f.modelRequests).toEqual([]);expect(await f.snapshot()).toEqual(before);
+  // Only a deliberate fresh discovery clears the generic retirement notice.
+  await f.discover();await expect(notice).toHaveCount(0);await expect(f.panel).toBeVisible();
+  await expect(f.actual).toHaveCount(0);await expect(f.summary).toHaveCount(0);
+  expect(f.mcpRequests).toEqual([...initialWire,...mcpDiscoveryWire]);expect(f.modelRequests).toEqual([]);
+  expect(await f.snapshot()).toEqual(before);expect(f.blocked).toEqual([]);
 });
 });

@@ -2703,6 +2703,51 @@ test('selected image guide revokes a pending-picker generation and an existing g
   expect(await history(page)).toBe(before);offline(network);
 });
 
+test('selected PNG named guide point can be entered using the keyboard and retires with the exact image owner',async({page})=>{
+  const {dialog,network}=await open(page),before=await history(page);
+  await select(page,dialog,tiny());
+  const image=frame(dialog);
+  await expect(image).toBeVisible();
+  expect(await image.evaluate(el=>[(el as HTMLCanvasElement).width,(el as HTMLCanvasElement).height])).toEqual([2,1]);
+  const launch=dialog.getByRole('button',{name:'Open selected image guide'});
+  const guide=dialog.getByRole('region',{name:'Selected image guide'});
+  const assist=guide.getByRole('group',{name:'Local AI guide suggestion'});
+  const mode=assist.getByRole('checkbox',{name:'Enter local pixels instead of picking'});
+  const point=assist.getByRole('textbox',{name:/Local image point/}),label=assist.getByRole('textbox',{name:'Guide target label'});
+  const save=assist.getByRole('button',{name:'Save named point'});
+  async function openTyped(){
+    await launch.press('Enter');
+    await guide.getByRole('button',{name:'Open local AI guide suggestion'}).press('Enter');
+    await mode.focus();await page.keyboard.press('Space');
+    await expect(mode).toBeChecked();await expect(point).toBeVisible();
+  }
+  await openTyped();
+  await point.fill('1 0');await label.fill('Visible pixel');
+  await expect(save).toBeEnabled();
+  await save.press('Enter');
+  await expect(assist.getByText('#1 Visible pixel at 1, 0',{exact:true})).toBeVisible();
+  await expect(dialog.getByText(/^Selected image point:/)).toHaveCount(0); // no pointer selection minted
+  await expect(assist.getByLabel('Exact AI guide request')).toHaveCount(0);
+  await point.fill('0 0');await label.fill('Retired point');
+  const oldSave=(await save.elementHandle())!;
+  await select(page,dialog,tiny()); // equal size, different selected-image receipt
+  await openTyped();
+  await expect(point).toHaveValue('');await expect(label).toHaveValue('');
+  await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  await oldSave.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  await point.fill('0 0');await label.fill('New local pixel');
+  const retired=(await save.elementHandle())!;
+  await page.evaluate(async a=>{
+    const path='/src/lib/composerDrafts.ts';const {composerDrafts}=await import(path);
+    composerDrafts.selectOwner(undefined);composerDrafts.selectOwner(a);
+  },A);
+  await expect(guide).toHaveCount(0);await expect(image).toBeVisible();
+  await retired.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(guide).toHaveCount(0);
+  expect(await history(page)).toBe(before);offline(network);
+});
+
 test('selected image guide sends only separately approved manual labels and ignores a late proposal after replacement',async({page})=>{
   const origin='http://127.0.0.1:11984',model='qwen2.5:1.5b';
   const calls:{method:string;body:string|null}[]=[],unexpected:string[]=[];
@@ -2889,6 +2934,165 @@ test('an owner change while the picker is pending cannot grant a guide on the la
   await expect(d.getByRole('button',{name:'Open Freefall guide'})).toHaveCount(0);
 });
 
+test('typed Freefall named window points are keyboard-accessible, local, exact and retired on a new still',async({page})=>{
+  const d=await open(page,{surface:'window'},true);
+  const attempted=await previewNetworkProbe(page);
+  const historyNow=()=>page.evaluate(async()=>{
+    const t='/src/store/useTranscriptStore.ts',q='/src/store/useTaskQueueStore.ts';
+    const {useTranscriptStore}=await import(t),{useTaskQueueStore}=await import(q);const h=useTranscriptStore.getState();
+    return JSON.stringify({messages:h.messagesBySession,events:h.eventsBySession,summaries:h.summariesBySession,
+      tasks:useTaskQueueStore.getState().tasks,drafts:Object.keys(localStorage).filter(k=>k.startsWith('manus-composer-draft-v2:'))
+        .sort().map(k=>[k,localStorage.getItem(k)])});
+  });
+  const before=await historyNow();
+  const choose=d.getByRole('button',{name:'Choose a window'}),image=d.getByRole('img',{name:'Local snapshot of the chosen window'});
+  const guide=d.getByRole('region',{name:'Freefall window guide'}),assist=guide.getByRole('group',{name:'Local AI guide suggestion'});
+  const mode=assist.getByRole('checkbox',{name:'Enter local pixels instead of picking'});
+  const point=assist.getByRole('textbox',{name:/Local image point/}),label=assist.getByRole('textbox',{name:'Guide target label'});
+  const save=assist.getByRole('button',{name:'Save named point'});
+  async function openTyped(){
+    await d.getByRole('button',{name:'Open Freefall guide'}).press('Enter');
+    await guide.getByRole('button',{name:'Open local AI guide suggestion'}).press('Enter');
+    await mode.focus();await page.keyboard.press('Space');
+    await expect(mode).toBeChecked();await expect(point).toBeVisible();
+  }
+  await choose.press('Enter');await expect(image).toBeVisible();
+  // An ordinary pointer pick must not be used as fallback by invalid typed input.
+  await image.click({position:{x:40,y:45}});
+  await openTyped();await label.fill('Keyboard corner');
+  await expect(save).toBeDisabled();
+  for(const value of ['320 0','00 0','1.0 0','0 180','1e2 0']){
+    await point.fill(value);await expect(save).toBeDisabled();
+  }
+  await point.fill('319 179');await expect(save).toBeEnabled();
+  await save.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  const field=(await point.elementHandle())!;
+  for(const fault of ['clipped-input','covered-save','aria-hidden-ancestor','inert-ancestor','transparent-ancestor','unsupported-modal'] as const){
+    await save.focus();
+    const evidence=await save.evaluate((button,{input,fault})=>{
+      if(!(button instanceof HTMLButtonElement)||!(input instanceof HTMLInputElement)||
+          button.closest('dialog')!==input.closest('dialog')||document.activeElement!==button||
+          input.getClientRects().length!==1)throw Error('Expected exact focused synthetic save and typed field');
+      const root=button.closest('dialog'),parent=input.closest('label');
+      if(!(root instanceof HTMLDialogElement)||!root.matches(':modal')||!parent||!root.contains(parent))
+        throw Error('Expected actual current local guide modal');
+      const originalStyle=parent.getAttribute('style'),originalAria=parent.getAttribute('aria-hidden'),
+        originalInert=parent.getAttribute('inert');
+      let cover:HTMLDivElement|undefined,supportsDescriptor:PropertyDescriptor|undefined,observed=false;
+      if(fault==='clipped-input'){
+        parent.style.overflow='hidden';parent.style.height='1px';
+        const r=input.getBoundingClientRect(),clip=parent.getBoundingClientRect();
+        observed=r.width>0&&r.height>0&&r.bottom>clip.top+parent.clientTop+parent.clientHeight&&
+          document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)!==input;
+      }else if(fault==='covered-save'){
+        const r=button.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+        if(!button.contains(document.elementFromPoint(x,y)))throw Error('Expected exposed Save before covering');
+        cover=document.createElement('div');
+        Object.assign(cover.style,{position:'fixed',left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px',
+          zIndex:'2147483647',background:'#313131',pointerEvents:'auto'});
+        root.append(cover);observed=document.elementFromPoint(x,y)===cover;
+      }else if(fault==='aria-hidden-ancestor'){
+        parent.setAttribute('aria-hidden','true');
+        observed=parent.getAttribute('aria-hidden')==='true'&&input.isConnected&&input.getClientRects().length===1&&
+          getComputedStyle(parent).visibility==='visible';
+      }else if(fault==='inert-ancestor'){
+        parent.inert=true;
+        observed=parent.inert===true&&input.isConnected&&input.getClientRects().length===1;
+      }else if(fault==='transparent-ancestor'){
+        parent.style.opacity='0';
+        observed=getComputedStyle(parent).opacity==='0'&&getComputedStyle(input).opacity==='1'&&
+          input.isConnected&&input.getClientRects().length===1;
+      }else{
+        // Keep the actual current dialog, but make this host unable to
+        // certify the top-layer selector. No system selection or capture.
+        supportsDescriptor=Object.getOwnPropertyDescriptor(CSS,'supports');
+        if(!supportsDescriptor?.configurable||!('value' in supportsDescriptor)||
+            typeof supportsDescriptor.value!=='function'||!CSS.supports('selector(:modal)'))
+          throw Error('Expected original supported modal-selector observation');
+        const original=supportsDescriptor.value;
+        Object.defineProperty(CSS,'supports',{...supportsDescriptor,value:function(...args:string[]){
+          return args.length===1&&args[0]==='selector(:modal)'?false:original.apply(CSS,args);
+        }});
+        observed=root.matches(':modal')&&CSS.supports('selector(:modal)')===false;
+      }
+      if(!observed||document.activeElement!==button)throw Error('Expected actual hidden/covered control while Save retains keyboard focus');
+      Object.defineProperty(window,'__typedGuideFaultRestore',{configurable:true,value:()=>{
+        if(originalStyle===null)parent.removeAttribute('style');else parent.setAttribute('style',originalStyle);
+        if(originalAria===null)parent.removeAttribute('aria-hidden');else parent.setAttribute('aria-hidden',originalAria);
+        if(originalInert===null)parent.removeAttribute('inert');else parent.setAttribute('inert',originalInert);
+        if(supportsDescriptor)Object.defineProperty(CSS,'supports',supportsDescriptor);
+        cover?.remove();
+      }});
+      button.addEventListener('click',event=>Object.defineProperty(window,'__typedGuideFault',{configurable:true,
+        value:Object.freeze({fault,trusted:event.isTrusted===true&&event.currentTarget===button})}),{capture:true,once:true});
+      return {observed,focused:document.activeElement===button};
+    },{input:field,fault});
+    expect(evidence).toEqual({observed:true,focused:true});
+    // Genuine keyboard activation despite pointer coverage or a clipped
+    // field. The product, not Playwright click actionability, must refuse.
+    await page.keyboard.press('Enter');
+    expect(await page.evaluate(()=>{
+      const descriptor=Object.getOwnPropertyDescriptor(window,'__typedGuideFault');
+      const value:unknown=descriptor&&'value' in descriptor?descriptor.value:undefined;
+      if(!value||typeof value!=='object'||!('fault' in value)||!('trusted' in value)||
+          typeof value.fault!=='string'||typeof value.trusted!=='boolean')throw Error('Missing exact typed point refusal receipt');
+      return {fault:value.fault,trusted:value.trusted};
+    })).toEqual({fault,trusted:true});
+    await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+    if(fault==='unsupported-modal')
+      await expect(assist.getByRole('note')).toHaveText('Typed named points require a host that can confirm its active modal. No typed point was saved.');
+    await page.evaluate(()=>{
+      const descriptor=Object.getOwnPropertyDescriptor(window,'__typedGuideFaultRestore');
+      const restore:unknown=descriptor&&'value' in descriptor?descriptor.value:undefined;
+      if(typeof restore!=='function')throw Error('Missing exact local fixture cleanup');
+      restore();Reflect.deleteProperty(window,'__typedGuideFaultRestore');Reflect.deleteProperty(window,'__typedGuideFault');
+    });
+  }
+  await save.evaluate((button,input)=>{
+    if(!(input instanceof HTMLInputElement)||button.closest('dialog')!==input.closest('dialog'))throw Error('Expected exact typed local field');
+    button.addEventListener('click',event=>{
+      if(event.isTrusted&&input.isConnected){
+        input.value='1 1';
+        Object.defineProperty(window,'__typedGuideMutation',{configurable:true,value:Object.freeze({trusted:event.isTrusted,changed:input.value})});
+      }
+    },{capture:true,once:true});
+  },field);
+  await save.press('Enter');
+  expect(await page.evaluate(()=>{
+    const descriptor=Object.getOwnPropertyDescriptor(window,'__typedGuideMutation');
+    const value:unknown=descriptor&&'value' in descriptor?descriptor.value:undefined;
+    if(!value||typeof value!=='object'||!('trusted' in value)||!('changed' in value)||
+        typeof value.trusted!=='boolean'||typeof value.changed!=='string')throw Error('Missing exact typed field mutation receipt');
+    return {trusted:value.trusted,changed:value.changed};
+  })).toEqual({trusted:true,changed:'1 1'});
+  await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  await point.fill('0 0');await point.fill('319 179');await label.fill('Keyboard corner');
+  await save.press('Enter');
+  await expect(assist.getByText('#1 Keyboard corner at 319, 179',{exact:true})).toBeVisible();
+  await expect(point).toHaveValue('');await expect(label).toHaveValue('');
+  await expect(d.getByText(/Frame position: 40, 45/)).toBeVisible(); // unchanged ordinary picture pick
+  await expect(assist.getByRole('button',{name:'Review picked OCR line for named point'})).toHaveCount(0);
+  await expect(assist.getByLabel('Exact AI guide request')).toHaveCount(0);
+  // The old unconfirmed typed text and label cannot survive a same-size still.
+  await point.fill('0 0');await label.fill('Old local point');
+  const retired=(await save.elementHandle())!;
+  await choose.click();await expect(image).toBeVisible();await openTyped();
+  await expect(point).toHaveValue('');await expect(label).toHaveValue('');
+  await expect(save).toBeDisabled();await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  await retired.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  await point.fill('0 0');await label.fill('Retired owner point');
+  const stale=(await save.elementHandle())!;
+  await transitionPreviewOwner(page,'view');
+  await expect(d).toHaveCount(0);
+  await stale.evaluate(el=>(el as HTMLButtonElement).click());
+  await reopenEmptyPreview(page);
+  await expect(d.getByRole('region',{name:'Freefall window guide'})).toHaveCount(0);
+  expect(await historyNow()).toBe(before);
+  expect(await pickerCounts(page)).toEqual([2,2]);expect(attempted).toEqual([]);
+});
+
 test('local Freefall model proposal sends only confirmed labels, then requires a distinct draft and preview decision',async({page})=>{
   const calls:{method:string;body:string|null}[]=[];
   const origin='http://127.0.0.1:11984',model='qwen2.5:1.5b';
@@ -3057,6 +3261,13 @@ test('Freefall uses one explicitly reviewed current OCR line as a manually named
   await review.click();
   await expect(region).toContainText('local center '+center.x+', '+center.y);
   await expect(region).toContainText('Manual label: '+named);
+  const typedMode=d.getByRole('checkbox',{name:'Enter local pixels instead of picking'});
+  await typedMode.check();await expect(region).toHaveCount(0);await expect(review).toHaveCount(0);
+  await d.getByRole('textbox',{name:/Local image point/}).fill(center.x+' '+center.y);
+  await expect(d.getByRole('button',{name:'Save named point'})).toBeEnabled();
+  // Even the exact central typed pixel has no OCR-derived review authority.
+  await expect(review).toHaveCount(0);await expect(region).toHaveCount(0);
+  await typedMode.uncheck();await expect(review).toBeEnabled();await review.click();
   await region.getByRole('button',{name:'Cancel OCR line review'}).click();
   await expect(region).toHaveCount(0);
   await review.click();

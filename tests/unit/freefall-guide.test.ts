@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { center, guideArrow, parseGuide } from '../../src/components/screen/freefallGuideGeometry';
+import { center, guideArrow, parseGuide, parseGuidePoint } from '../../src/components/screen/freefallGuideGeometry';
 
 describe('Freefall still-local guide', () => {
   it('accepts only a bounded whole route entirely inside the reviewed bitmap', () => {
@@ -13,6 +13,17 @@ describe('Freefall still-local guide', () => {
     }
     for (const bad of [0, -1, 1.5, NaN, Infinity, 961]) expect(parseGuide('move 0 0',bad,50)).toBeNull();
     expect(parseGuide('move 0 0',20,641)).toBeNull();
+  });
+  it('parses one canonical typed image point with exactly the existing manual frame bounds',()=>{
+    expect(parseGuidePoint('0 0',960,640)).toEqual({x:0,y:0});
+    const last=parseGuidePoint('959 639',960,640);
+    expect(last).toEqual({x:959,y:639});expect(Object.isFrozen(last)).toBe(true);
+    expect(parseGuidePoint('1 0',2,1)).toEqual({x:1,y:0});
+    for(const bad of ['', '0', '0 0 ', ' 0 0', '0  0', '00 0', '0 00', '-1 0', '+1 0', '1.0 0',
+      '1e2 0', '1 2\n', '1 2\r', '1\t2', '１ 2', '1 ٢', '960 0', '0 640',
+      '1 2\nclick 3 4', 'move 1 2', '1 2\u2028', '1 20000'])expect(parseGuidePoint(bad,960,640),bad).toBeNull();
+    for(const [w,h] of [[0,1],[1,0],[1.5,1],[1,NaN],[961,640],[960,641]])expect(parseGuidePoint('0 0',w,h)).toBeNull();
+    expect(parseGuidePoint('1 1',2,1)).toBeNull();
   });
   it('places endpoints at pixel centers and bends arrows upward in either direction', () => {
     expect(center({x:0,y:0})).toEqual({x:.5,y:.5});

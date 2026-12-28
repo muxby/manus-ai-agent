@@ -22,6 +22,14 @@ export function parseGuide(text: string, width: number, height: number): GuideSt
   return out;
 }
 
+// One explicitly typed local named point, not a second route grammar.
+// Keep the same strict whole-pixel and bounded-bitmap rules as manual steps.
+export function parseGuidePoint(text: string, width: number, height: number): Pixel | null {
+  if (typeof text !== 'string' || !text || text.length > 7) return null;
+  const steps = parseGuide('move ' + text, width, height);
+  return steps?.length === 1 ? Object.freeze({ x: steps[0].x, y: steps[0].y }) : null;
+}
+
 // Pixel centers, just as Freefall Mapping::to_global with a frame-local
 // region [0, 0, w, h] and matching SVG viewBox. Never desktop coordinates.
 export function center(p: Pixel): Pixel { return {x: p.x + 0.5, y: p.y + 0.5}; }
