@@ -3,6 +3,7 @@ import {executeManualMCP,type MCPManualResult} from '../../agent-core/mcp';
 import {prepareManualProposal,type ManualManifest,type ManualProposal} from '../../agent-core/mcp/ManualToolContract';
 import { ManualMcpSuggestion } from './ManualMcpSuggestion';
 import { ManualMcpResultSummary } from './ManualMcpResultSummary';
+import { ManualMcpResultDraft } from './ManualMcpResultDraft';
 import {readEligibleManualMcpText} from '../../agent-core/mcp/MCPClient';
 import { composerDrafts,type ComposerDraftScope } from '../../lib/composerDrafts';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -215,7 +216,7 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
     <p className="break-all">Server: {manifest.serverName} · {manifest.serverVersion} · MCP {manifest.protocolVersion}</p>
     <p className="break-all">Tool: <span className="font-mono">{manifest.toolName}</span></p>
     <p>Server read-only and nondestructive annotations are claims, not guarantees. Only use a local server you trust. Calls may have effects and cannot be undone by Manus.</p>
-    <p>Arguments must match the supported schema. Manual arguments and server results are not saved or automatically handed to the agent or a model. Optional AI suggestion sends only a separately reviewed objective and structural schema. An eligible successful plain-text result can be sent only after its own separate model request review and confirmation.</p>
+    <p>Arguments must match the supported schema. Manual arguments and raw server results are not automatically saved or handed to the agent or a model. Eligible plain text can be separately reviewed for a local composer draft. Optional AI suggestion sends only a separately reviewed objective and structural schema. An eligible successful plain-text result can be sent only after its own separate model request review and confirmation.</p>
     <ul className="space-y-1">{manifest.fields.map(field=><li key={field.key} className="break-all">
       <span className="font-mono">{field.key}</span> · {field.type} · {field.required?'required':'optional'}
       {field.enum && ' · choices: '+JSON.stringify(field.enum).replace(/[\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))}
@@ -267,9 +268,13 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
       <p className="font-semibold">Actual server result (untrusted text)</p>
       <pre aria-label="Actual MCP tool result" dir="ltr" className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-bg-tertiary p-2 font-mono">{result.resultJson}</pre>
       {summaryOwner?.result===result&&!busy&&!selectionSignal.aborted
-        ?<ManualMcpResultSummary key={summaryOwner.generation} manifest={manifest} source={result} selectionSignal={selectionSignal} resultSignal={summaryOwner.lease.signal}
-          panelCurrent={()=>summaryCurrent(summaryOwner)} panelOwnerCurrent={()=>summaryIdentityCurrent(summaryOwner)}/>
-        :<p className="mt-2 text-text-tertiary">Local AI summary is unavailable for this result. Only a current successful single plain-text JSON result is supported.</p>}
+        ?<React.Fragment key={summaryOwner.generation}>
+          <ManualMcpResultDraft manifest={manifest} source={result} selectionSignal={selectionSignal} resultSignal={summaryOwner.lease.signal}
+            panelCurrent={()=>summaryCurrent(summaryOwner)} panelOwnerCurrent={()=>summaryIdentityCurrent(summaryOwner)}/>
+          <ManualMcpResultSummary manifest={manifest} source={result} selectionSignal={selectionSignal} resultSignal={summaryOwner.lease.signal}
+            panelCurrent={()=>summaryCurrent(summaryOwner)} panelOwnerCurrent={()=>summaryIdentityCurrent(summaryOwner)}/>
+        </React.Fragment>
+        :<p className="mt-2 text-text-tertiary">Local AI summary is unavailable for this result. Draft handoff is also unavailable. Only a current successful single plain-text JSON result is supported.</p>}
     </div>}
   </div>;
 }
