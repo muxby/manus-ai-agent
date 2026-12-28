@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 
 // Script only the model's wire responses. The real composer, provider decoder,
 // agent, permission dialog, tool registry, and word counter remain in use.
@@ -184,7 +184,49 @@ test('composer runs exact base, UTF-8 Base64 and color conversions after one-tim
 });
 
 
-test('coordination shows actual terminal receipts, preserves completed reviewers and retires cancelled activity', async ({page}) => {
+// Playwright's ordinary visibility assertion permits an element that is
+// completely outside a clipping ancestor (and even overlapping neighbors).
+// Check full card and label exposure before reading our synthetic statuses.
+async function expectCoordinationExposure(roster:Locator,names:readonly string[],shown:readonly string[]=names) {
+  await expect.poll(()=>roster.evaluate((group,{names,shown})=>{
+    if(!group.isConnected||document.querySelectorAll('[aria-label="Compact coordination roster"]').length!==1)return false;
+    const rows=Array.from(group.querySelectorAll('[data-coordination-agent]'));
+    if(rows.length!==names.length||rows.some((row,index)=>row.getAttribute('data-coordination-agent')!==names[index]))return false;
+    let previousBottom=-Infinity;
+    for(const row of rows){
+      const rect=row.getBoundingClientRect();
+      if(rect.top<previousBottom||rect.width<=0||rect.height<=0)return false;
+      previousBottom=rect.bottom;
+    }
+    const exposed=(element:Element)=>{
+      if(!element.isConnected||!group.contains(element))return false;
+      const box=element.getBoundingClientRect();
+      let left=0,top=0,right=document.documentElement.clientWidth,bottom=document.documentElement.clientHeight;
+      for(let current:Element|null=element;current;current=current.parentElement){
+        const css=getComputedStyle(current);
+        if(css.display==='none'||css.visibility!=='visible'||Number(css.opacity)!==1||current.hasAttribute('hidden')||
+          current.getAttribute('aria-hidden')==='true'||current.hasAttribute('inert'))return false;
+        if(current===element)continue;
+        const bound=current.getBoundingClientRect(),l=bound.left+current.clientLeft,t=bound.top+current.clientTop;
+        if(css.overflowX!=='visible'){left=Math.max(left,l);right=Math.min(right,l+current.clientWidth);}
+        if(css.overflowY!=='visible'){top=Math.max(top,t);bottom=Math.min(bottom,t+current.clientHeight);}
+      }
+      if(box.width<=0||box.height<=0||box.left<left||box.top<top||box.right>right||box.bottom>bottom)return false;
+      const hit=document.elementFromPoint((box.left+box.right)/2,(box.top+box.bottom)/2);
+      return !!hit&&element.contains(hit);
+    };
+    return shown.every(name=>{
+      const row=rows.find(item=>item.getAttribute('data-coordination-agent')===name);
+      if(!row)return false;
+      const labels=row.querySelectorAll('[data-coordination-label]'),statuses=row.querySelectorAll('[data-coordination-status]');
+      return labels.length===1&&statuses.length===1&&exposed(row)&&exposed(labels[0])&&exposed(statuses[0]);
+    });
+  },{names:[...names],shown:[...shown]})).toBe(true);
+}
+
+for (const compact of [false,true] as const) test(compact
+  ? 'compact coordination keeps exact live and terminal team labels exposed without overlapping or extra execution'
+  : 'coordination shows actual terminal receipts, preserves completed reviewers and retires cancelled activity', async ({page}) => {
   const app = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
   const origin = new URL(app).origin;
   const provider = 'http://127.0.0.1:11981';
@@ -204,7 +246,7 @@ test('coordination shows actual terminal receipts, preserves completed reviewers
   const nextGate = new Promise<void>(resolve => { releaseNext = resolve; });
   let userStopped = false;
 
-  await page.setViewportSize({width:1720,height:980});
+  await page.setViewportSize(compact?{width:1280,height:520}:{width:1720,height:980});
   await page.addInitScript(({sessionId,baseUrl}) => {
     const save = (key:string,state:unknown) => localStorage.setItem(key,JSON.stringify({version:0,state}));
     save('ai-agent-settings',{
@@ -282,11 +324,19 @@ test('coordination shows actual terminal receipts, preserves completed reviewers
     const reviewer=graph.locator('[data-coordination-agent="reviewer"]');
     const alternative=graph.locator('[data-coordination-agent="alternative"]');
     const activity=graph.locator('[data-coordination-activity]');
+    const roster=graph.getByRole('group',{name:'Compact coordination roster'});
+    const rootName='@orchestrator',teamNames=[rootName,'reviewer','alternative'];
     const submit=async (text:string)=>{ await composer.fill(text);await composer.press('Enter'); };
+    if(compact)await expectCoordinationExposure(roster,[rootName]);
+    else {
+      await expect(graph.locator('svg[data-coordination-layout="graph"]')).toHaveCount(1);
+      await expect(roster).toHaveCount(0);
+    }
     await expect(root.getByText('idle',{exact:true})).toBeVisible();
 
     await submit('/solo /text '+solo);
     await expect.poll(queueStatuses).toEqual(['completed']);
+    if(compact)await expectCoordinationExposure(roster,[rootName]);
     await expect(root.getByText('completed',{exact:true})).toBeVisible();
     await expect(activity).toHaveCount(0);
     await expect(graph.locator('[data-coordination-agent]')).toHaveCount(1);
@@ -295,15 +345,74 @@ test('coordination shows actual terminal receipts, preserves completed reviewers
 
     await submit('/panel /text '+panel);
     await expect.poll(()=>calls).toEqual(['solo','panel','reviewer','alternative']);
+    if(compact)await expectCoordinationExposure(roster,teamNames);
+    else await expect(graph.locator('svg[data-coordination-layout="graph"]')).toHaveCount(1);
     await expect(root.getByText('thinking',{exact:true})).toBeVisible();
     await expect(reviewer.getByText('completed',{exact:true})).toBeVisible();
     await expect(alternative.getByText('thinking',{exact:true})).toBeVisible();
     await expect(alternative.locator('[data-coordination-activity="node"]')).toHaveCount(1);
     await expect(reviewer.locator('[data-coordination-activity]')).toHaveCount(0);
 
+    if(compact){
+      await expect(graph.locator('svg[data-coordination-layout="graph"]')).toHaveCount(0);
+      // The second reviewer is still held. Shrink the actual desktop: the
+      // same roster must scroll locally, not clip its last status or
+      // resize the document. Use real wheel input on the owned visible
+      // scrolling surface; never assign its offset in this test.
+      const owned=await roster.elementHandle();
+      if(!owned)throw Error('Current coordination roster is missing.');
+      await page.setViewportSize({width:1280,height:280});
+      const sample=()=>owned.evaluate(el=>{
+        const box=el.getBoundingClientRect();
+        const x=(box.left+box.right)/2,y=(box.top+box.bottom)/2;
+        const hit=document.elementFromPoint(x,y);
+        let local=!!hit&&el.contains(hit);
+        for(let cursor=hit;local&&cursor&&cursor!==el;cursor=cursor.parentElement){
+          const css=getComputedStyle(cursor);
+          if(/^(auto|scroll|overlay)$/.test(css.overflowY)&&cursor.scrollHeight>cursor.clientHeight)local=false;
+        }
+        const outer:number[][]=[];
+        for(let parent=el.parentElement;parent;parent=parent.parentElement)outer.push([parent.scrollLeft,parent.scrollTop]);
+        return {valid:el.isConnected&&document.querySelectorAll('[aria-label="Compact coordination roster"]').length===1&&
+          box.width>0&&box.height>0&&local,
+          point:{x,y},top:el.scrollTop,left:el.scrollLeft,max:el.scrollHeight-el.clientHeight,
+          outer,window:[window.scrollX,window.scrollY]};
+      });
+      await expect.poll(async()=>{const current=await sample();return current.valid&&current.top<=1&&current.max>8;}).toBe(true);
+      const origin=await sample();
+      await page.mouse.move(origin.point.x,origin.point.y);
+      const positioned=await sample();
+      expect(positioned.valid).toBe(true);
+      expect(positioned.point).toEqual(origin.point);
+      expect(positioned.top).toBe(origin.top);
+      await page.mouse.wheel(0,Math.ceil(positioned.max)+80);
+      await expect.poll(async()=>{const current=await sample();return current.valid&&current.top>positioned.top&&current.max-current.top<=1;}).toBe(true);
+      const bottom=await sample();
+      expect(bottom.left).toBe(origin.left);expect(bottom.outer).toEqual(origin.outer);expect(bottom.window).toEqual(origin.window);
+      await expectCoordinationExposure(roster,teamNames,['alternative']);
+      await expect(alternative.getByText('thinking',{exact:true})).toBeVisible();
+      expect(calls).toEqual(['solo','panel','reviewer','alternative']);
+      await page.mouse.move(bottom.point.x,bottom.point.y);
+      const positionedBack=await sample();
+      expect(positionedBack.valid).toBe(true);expect(positionedBack.point).toEqual(bottom.point);
+      expect(positionedBack.top).toBe(bottom.top);
+      await page.mouse.wheel(0,-Math.ceil(positionedBack.max)-80);
+      await expect.poll(async()=>{const current=await sample();return current.valid&&current.top<positionedBack.top&&current.top<=1;}).toBe(true);
+      const top=await sample();
+      expect(top.left).toBe(origin.left);expect(top.outer).toEqual(origin.outer);expect(top.window).toEqual(origin.window);
+      await expectCoordinationExposure(roster,teamNames,[rootName]);
+      await expect(root.getByText('thinking',{exact:true})).toBeVisible();
+      await page.setViewportSize({width:1280,height:520});
+      await expectCoordinationExposure(roster,teamNames);
+      expect(calls).toEqual(['solo','panel','reviewer','alternative']);
+      await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+      await owned.dispose();
+    }
+
     await page.getByRole('button',{name:'Abort',exact:true}).click();
     userStopped=true;
     await expect.poll(queueStatuses).toEqual(['cancelled','completed']);
+    if(compact)await expectCoordinationExposure(roster,teamNames);
     await expect(root.getByText('cancelled',{exact:true})).toBeVisible();
     await expect(reviewer.getByText('completed',{exact:true})).toBeVisible();
     await expect(alternative.getByText('cancelled',{exact:true})).toBeVisible();
@@ -318,6 +427,7 @@ test('coordination shows actual terminal receipts, preserves completed reviewers
     await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
     expect(calls).toEqual(['solo','panel','reviewer','alternative']);
     expect(await recorded()).toEqual(stopped);
+    if(compact)await expectCoordinationExposure(roster,teamNames);
     await expect(root.getByText('cancelled',{exact:true})).toBeVisible();
     await expect(reviewer.getByText('completed',{exact:true})).toBeVisible();
     await expect(alternative.getByText('cancelled',{exact:true})).toBeVisible();
@@ -325,11 +435,13 @@ test('coordination shows actual terminal receipts, preserves completed reviewers
 
     await submit('/solo /text '+next);
     await expect.poll(()=>calls).toEqual(['solo','panel','reviewer','alternative','fresh']);
+    if(compact)await expectCoordinationExposure(roster,[rootName]);
     await expect(root.getByText('thinking',{exact:true})).toBeVisible();
     await expect(reviewer).toHaveCount(0);
     await expect(alternative).toHaveCount(0);
     releaseNext();
     await expect.poll(queueStatuses).toEqual(['completed','cancelled','completed']);
+    if(compact)await expectCoordinationExposure(roster,[rootName]);
     await expect(root.getByText('completed',{exact:true})).toBeVisible();
     await expect(activity).toHaveCount(0);
     const finished=await recorded();

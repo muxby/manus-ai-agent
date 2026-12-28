@@ -4,6 +4,7 @@ import { SettingsSection, useSettingsFilter } from './SharedUI';
 import { ManualMCPCall } from './ManualMCPCall';
 import {McpEndpointTransfer,type McpTransferOwner} from './McpEndpointTransfer';
 import {useAgentStore} from '../../store/useAgentStore';
+import {uniqueDraftOwner} from '../../lib/composerDrafts';
 import type {ManualManifest} from '../../agent-core/mcp/ManualToolContract';
 import type { CommitManualMcpDraft } from '../../lib/manualMcpComposerDraft';
 import { discoverLocalMCP, localMCPEndpoint, type MCPDiscovery, type MCPSchemaPreview } from '../../agent-core/mcp';
@@ -12,8 +13,60 @@ import {
   saveLocalMcpInventory, validateLocalMcpMetadata, type SavedServer, type LocalMcpInventory,
 } from '../../lib/localMcpInventory';
 const filterItems = [{id:'mcp', text:'MCP Servers local endpoints Model Context Protocol tools configuration connect test discovery'}];
-type Outcome = { endpoint: string; result?: MCPDiscovery; error?: string; cancelled?: true };
-type DiscoveryAttempt = Readonly<{ endpoint: string; controller: AbortController }>;
+type DiscoveryBinding = Readonly<{ generation:number; owner:object; sessionId:string|null; observed:LocalMcpInventory;
+  server:SavedServer; host:HTMLDivElement; row:HTMLElement; button:HTMLButtonElement }>;
+type DiscoveryAttempt = Readonly<{ endpoint:string; binding:DiscoveryBinding; controller:AbortController }>;
+type DiscoveryReport = Readonly<{ binding:DiscoveryBinding; result:MCPDiscovery }>;
+type Outcome = { endpoint:string; report?:DiscoveryReport; error?:string; cancelled?:true };
+type DiscoveryActivation = Readonly<{event:MouseEvent;
+  kind:'discover'; binding:DiscoveryBinding}> | Readonly<{event:MouseEvent; kind:'manual';
+  report:DiscoveryReport; index:number; button:HTMLButtonElement; row:HTMLElement}>;
+const newDiscoveryOwner=Object.freeze({});
+type AgentState=ReturnType<typeof useAgentStore.getState>;
+function discoveryOwnerRecord(state:AgentState):object|undefined{
+  try{
+    const selected=uniqueDraftOwner(state.currentSessionId,state.sessions);
+    if(state.view!=='settings'||selected===undefined||selected!==state.currentSessionId)return;
+    if(selected===null)return newDiscoveryOwner;
+    const matches=state.sessions.filter(session=>session?.id===state.currentSessionId);
+    return matches.length===1?matches[0]:undefined;
+  }catch{return;}
+}
+function visibleDiscoveryAction(button:HTMLButtonElement):boolean{
+  try{
+    if(!button.isConnected||button.disabled||document.hidden||document.visibilityState!=='visible'||
+      !document.hasFocus()||document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]'))return false;
+    const v=window.visualViewport,layoutWidth=innerWidth,layoutHeight=innerHeight;
+    if(![layoutWidth,layoutHeight].every(Number.isFinite)||layoutWidth<=0||layoutHeight<=0||
+      (v&&(v.scale!==1||v.offsetLeft!==0||v.offsetTop!==0||![v.width,v.height].every(Number.isFinite)||v.width<=0||v.height<=0)))return false;
+    const width=Math.min(layoutWidth,v?.width??layoutWidth),height=Math.min(layoutHeight,v?.height??layoutHeight);
+    const r=button.getBoundingClientRect();
+    let l=0,t=0,rr=width,bb=height;
+    if(![r.left,r.top,r.right,r.bottom,rr,bb].every(Number.isFinite)||r.width<=0||r.height<=0)return false;
+    for(let node:HTMLElement|null=button,depth=0;node;node=node.parentElement){
+      if(++depth>128||node.hidden||node.inert||node.getAttribute('aria-hidden')==='true')return false;
+      const css=getComputedStyle(node);
+      if(css.display==='none'||css.visibility!=='visible'||Number(css.opacity)!==1||
+        [css.filter,css.clipPath,css.getPropertyValue('mask-image'),css.getPropertyValue('-webkit-mask-image')].some(value=>value&&value!=='none'))return false;
+      if(node===button)continue;
+      const bounds=node.getBoundingClientRect(),x=bounds.left+node.clientLeft,y=bounds.top+node.clientTop;
+      if(![x,y,node.clientWidth,node.clientHeight].every(Number.isFinite))return false;
+      if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowX)){l=Math.max(l,x);rr=Math.min(rr,x+node.clientWidth);}
+      if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowY)){t=Math.max(t,y);bb=Math.min(bb,y+node.clientHeight);}
+    }
+    if(r.left<l||r.top<t||r.right>rr||r.bottom>bb)return false;
+    const dx=Math.min(6,r.width/4),dy=Math.min(6,r.height/4);
+    const hit=[[r.left+dx,r.top+dy],[r.right-dx,r.top+dy],[r.left+dx,r.bottom-dy],[r.right-dx,r.bottom-dy],
+      [(r.left+r.right)/2,(r.top+r.bottom)/2]].every(([x,y])=>{const el=document.elementFromPoint(x,y);return !!el&&button.contains(el);});
+    const after=button.getBoundingClientRect(),vv=window.visualViewport;
+    return hit&&v===vv&&innerWidth===layoutWidth&&innerHeight===layoutHeight&&
+      (!vv||(vv.scale===1&&vv.offsetLeft===0&&vv.offsetTop===0&&
+      Math.min(layoutWidth,vv.width)===width&&Math.min(layoutHeight,vv.height)===height))&&
+      after.left===r.left&&after.top===r.top&&after.right===r.right&&after.bottom===r.bottom&&
+      button.isConnected&&!button.disabled&&!document.hidden&&document.visibilityState==='visible'&&document.hasFocus()&&
+      !document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]');
+  }catch{return false;}
+}
 const inputClass = 'rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-purple/40';
 const actionClass = 'inline-flex items-center justify-center rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-1.5 text-xs font-semibold text-text-secondary hover:text-text-primary disabled:opacity-40';
 
@@ -51,21 +104,21 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
   const [endpoint, setEndpoint] = useState('');
   const [formError, setFormError] = useState('');
   const [transferNotice,setTransferNotice]=useState('');
-  const [manual,setManual]=useState<{manifest:ManualManifest; signal:AbortSignal; inventory:LocalMcpInventory}>();
+  const [manual,setManual]=useState<{manifest:ManualManifest; signal:AbortSignal; report:DiscoveryReport}>();
   const manualLease=useRef<AbortController|null>(null);
   const [running, setRunning] = useState<DiscoveryAttempt>();
   const [results, setResults] = useState<Map<string,Outcome>>(() => new Map());
   const pending = useRef<DiscoveryAttempt | null>(null);
+  const discoveryHost=useRef<HTMLDivElement>(null),discoveryGeneration=useRef(0),discoveryMounted=useRef(false),discoveryPageHidden=useRef(false);
+  const discoveryActivation=useRef<DiscoveryActivation|null>(null),discoveryReports=useRef(new Map<string,DiscoveryReport>());
   const [transfer,setTransfer]=useState<McpTransferOwner|null>(null),transferLease=useRef<McpTransferOwner|null>(null);
   const transferButton=useRef<HTMLButtonElement>(null);
   const visible = useSettingsFilter(filterItems, searchQuery).size > 0;
   useLayoutEffect(() => {
+    discoveryMounted.current=true;
     if (!visible) {
       retireTransfer();
-      pending.current?.controller.abort();
-      pending.current = null;
-      setRunning(undefined);
-      setManual(undefined);
+      resetDiscoveryForStorageChange();
     }
     // A second view of the same profile can remove or replace the saved
     // endpoint. Never let previously approved UI state outlive that change.
@@ -75,17 +128,21 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
       setInventoryView(readSaved());
     };
     const off=useAgentStore.subscribe((next,previous)=>{
-      if(next.view!==previous.view||next.currentSessionId!==previous.currentSessionId)retireTransfer();
+      const changed=next.view!==previous.view||next.currentSessionId!==previous.currentSessionId;
+      if(changed)retireTransfer();
+      // Retire on the delivered transition, not merely the restored state.
+      if(changed||discoveryOwnerRecord(next)!==discoveryOwnerRecord(previous))resetDiscoveryForStorageChange();
     });
-    const hidden=()=>{if(document.hidden)retireTransfer();};
-    window.addEventListener('storage',invalidate);window.addEventListener('pagehide',retireTransfer);
+    const hidden=()=>{if(document.hidden)retireTransfer();resetDiscoveryForStorageChange();};
+    const pageHide=()=>{discoveryPageHidden.current=true;retireTransfer();resetDiscoveryForStorageChange();};
+    const pageShow=()=>{discoveryPageHidden.current=false;resetDiscoveryForStorageChange();};
+    window.addEventListener('storage',invalidate);window.addEventListener('pagehide',pageHide);window.addEventListener('pageshow',pageShow);
     document.addEventListener('visibilitychange',hidden);
     return () => {
-      off();window.removeEventListener('pagehide',retireTransfer);document.removeEventListener('visibilitychange',hidden);
-      window.removeEventListener('storage',invalidate);
+      discoveryMounted.current=false;off();window.removeEventListener('pagehide',pageHide);window.removeEventListener('pageshow',pageShow);
+      document.removeEventListener('visibilitychange',hidden);window.removeEventListener('storage',invalidate);
       const former=transferLease.current;transferLease.current=null;former?.controller.abort();
-      pending.current?.controller.abort();pending.current=null;
-      manualLease.current?.abort();manualLease.current=null;
+      resetDiscoveryForStorageChange(false);
     };
   }, [visible]);
 
@@ -119,22 +176,89 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     // A new inspection is always needed; saved addresses are not checked.
     setTransferNotice('Added '+added+' new local MCP endpoint(s). No server was contacted.');
   }
-  function resetDiscoveryForStorageChange() {
-    pending.current?.controller.abort();pending.current=null;
-    manualLease.current?.abort();manualLease.current=null;
-    setManual(undefined);setRunning(undefined);setResults(new Map());
-  }
-
-  function selectManual(manifest?:ManualManifest) {
+  function closeManual(update=true) {
     // Revoke synchronously before changing the visible selection; an in-flight
     // recheck must never reach tools/call after this selection is replaced.
-    manualLease.current?.abort();manualLease.current=null;
-    if(!manifest){setManual(undefined);return;}
-    if(transferLease.current)return;
-    const observed=inventoryView.inventory;
-    if(!observed||!discoveryInventoryCurrent(observed,manifest.endpoint,true)){setManual(undefined);return;}
+    const former=manualLease.current;manualLease.current=null;former?.abort();
+    if(update)setManual(undefined);
+  }
+  function resetDiscoveryForStorageChange(update=true) {
+    ++discoveryGeneration.current;discoveryActivation.current=null;discoveryReports.current.clear();
+    const former=pending.current;pending.current=null;former?.controller.abort();
+    closeManual(update);
+    if(update){setRunning(undefined);setResults(new Map());}
+  }
+
+  function ownerCurrent(binding:DiscoveryBinding) {
+    try{
+      const state=useAgentStore.getState();
+      return discoveryMounted.current&&visible&&!discoveryPageHidden.current&&!document.hidden&&document.visibilityState==='visible'&&
+        discoveryGeneration.current===binding.generation&&state.currentSessionId===binding.sessionId&&
+        discoveryOwnerRecord(state)===binding.owner&&useAgentStore.getState()===state&&
+        discoveryGeneration.current===binding.generation&&discoveryHost.current===binding.host&&binding.host.isConnected&&
+        binding.row.isConnected&&binding.host.contains(binding.row)&&binding.button.isConnected&&binding.row.contains(binding.button);
+    }catch{return false;}
+  }
+  function exactDiscoveryControl(binding:DiscoveryBinding) {
+    const {host,row,server,button}=binding;
+    try{
+      const matching=Array.from(host.querySelectorAll('[data-local-mcp-row]')).filter(el=>el.getAttribute('data-local-mcp-row')===server.endpoint);
+      const buttons=row.querySelectorAll('[data-local-mcp-discover]'),titles=row.querySelectorAll('[data-local-mcp-name]'),addresses=row.querySelectorAll('[data-local-mcp-address]');
+      return matching.length===1&&matching[0]===row&&buttons.length===1&&buttons[0]===button&&titles.length===1&&titles[0].textContent===server.name&&
+        addresses.length===1&&addresses[0].textContent===server.endpoint&&
+        button.type==='button'&&button.getAttribute('aria-label')==='Test and discover '+server.name&&button.textContent?.trim()==='Test & discover'&&
+        binding.observed.entries.filter(item=>item.endpoint===server.endpoint&&item.name===server.name).length===1&&ownerCurrent(binding);
+    }catch{return false;}
+  }
+  function inventoryCurrent(binding:DiscoveryBinding,stillOwned:()=>boolean) {
+    if(!stillOwned()||!ownerCurrent(binding))return false;
+    const latest=readSaved();
+    // Raw storage reads can themselves retire the owner. Never refresh or
+    // revive a different/newer lease after a reentrant transition.
+    if(!stillOwned()||!ownerCurrent(binding))return false;
+    if(latest.inventory?.raw===binding.observed.raw&&latest.inventory.entries.some(row=>row.endpoint===binding.server.endpoint&&row.name===binding.server.name))
+      return stillOwned()&&ownerCurrent(binding);
+    resetDiscoveryForStorageChange();setInventoryView(latest);
+    setFormError('Saved MCP endpoints changed. Review the latest list before discovering again.');
+    return false;
+  }
+  function reportIdentity(report:DiscoveryReport) {
+    return discoveryReports.current.get(report.binding.server.endpoint)===report&&ownerCurrent(report.binding)&&exactDiscoveryControl(report.binding);
+  }
+  function currentReport(report:DiscoveryReport) {
+    const owns=()=>reportIdentity(report);
+    return owns()&&inventoryCurrent(report.binding,owns)&&owns();
+  }
+  function manualControl(report:DiscoveryReport,index:number,button:HTMLButtonElement,row:HTMLElement) {
+    try{
+      const tool=report.result.tools[index],names=row.querySelectorAll('[data-local-mcp-tool-name]');
+      const matches=Array.from(report.binding.row.querySelectorAll('[data-local-mcp-tool]')).filter(el=>el.getAttribute('data-local-mcp-tool')===String(index));
+      return !!tool?.manual&&reportIdentity(report)&&row.isConnected&&report.binding.row.contains(row)&&
+        row.closest('[data-local-mcp-row]')===report.binding.row&&matches.length===1&&matches[0]===row&&
+        names.length===1&&names[0].textContent===tool.name&&
+        row.querySelectorAll('[data-local-mcp-prepare]').length===1&&row.querySelector('[data-local-mcp-prepare]')===button&&
+        button.type==='button'&&button.textContent==='Prepare manual call'&&button.isConnected&&visibleDiscoveryAction(button)&&reportIdentity(report);
+    }catch{return false;}
+  }
+  function captureManual(event:React.MouseEvent<HTMLButtonElement>,report:DiscoveryReport,index:number) {
+    discoveryActivation.current=null;
+    const button=event.currentTarget,row=button.closest<HTMLElement>('[data-local-mcp-tool]');
+    if(!event.nativeEvent.isTrusted||!row||pending.current||transferLease.current||
+      !(event.target instanceof Node)||!button.contains(event.target)||!manualControl(report,index,button,row))return;
+    if(currentReport(report)&&manualControl(report,index,button,row))
+      discoveryActivation.current={event:event.nativeEvent,kind:'manual',report,index,button,row};
+  }
+  function prepareManual(event:React.MouseEvent<HTMLButtonElement>,report:DiscoveryReport,index:number) {
+    const accepted=discoveryActivation.current;discoveryActivation.current=null;
+    if(!accepted||accepted.kind!=='manual'||accepted.event!==event.nativeEvent||!event.nativeEvent.isTrusted||
+      accepted.report!==report||accepted.index!==index||accepted.button!==event.currentTarget||pending.current||transferLease.current||
+      !manualControl(report,index,accepted.button,accepted.row)||!currentReport(report)||!manualControl(report,index,accepted.button,accepted.row))return;
+    const manifest=report.result.tools[index]?.manual;
+    if(!manifest)return;
+    closeManual();
+    if(!currentReport(report)||!manualControl(report,index,accepted.button,accepted.row))return;
     const lease=new AbortController();manualLease.current=lease;
-    setManual({manifest,signal:lease.signal,inventory:observed});
+    setManual({manifest,signal:lease.signal,report});
   }
   function persist(next: readonly SavedServer[]) {
     const observed = inventoryView.inventory;
@@ -170,41 +294,46 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     setFormError('');
     persist(saved.filter(server => server.endpoint !== address));
   }
-  function discoveryInventoryCurrent(observed:LocalMcpInventory,address:string,refresh=false): boolean {
-    const latest=readSaved();
-    if (latest.inventory?.raw===observed.raw && latest.inventory.entries.some(row=>row.endpoint===address)) return true;
-    if (refresh) {
-      resetDiscoveryForStorageChange();setInventoryView(latest);
-      setFormError('Saved MCP endpoints changed. Review the latest list before discovering again.');
-    }
-    return false;
+  function captureDiscovery(event:React.MouseEvent<HTMLButtonElement>,server:SavedServer) {
+    discoveryActivation.current=null;
+    const button=event.currentTarget,row=button.closest<HTMLElement>('[data-local-mcp-row]'),host=discoveryHost.current;
+    const generation=discoveryGeneration.current,observed=inventoryView.inventory,state=useAgentStore.getState(),owner=discoveryOwnerRecord(state);
+    if(!event.nativeEvent.isTrusted||!row||!host||!observed||!owner||pending.current||transferLease.current||!canDiscover(server.endpoint)||
+      !(event.target instanceof Node)||!button.contains(event.target)||!observed.entries.includes(server)||useAgentStore.getState()!==state||
+      discoveryGeneration.current!==generation)return;
+    const binding=Object.freeze({generation,owner,sessionId:state.currentSessionId,observed,server,host,row,button});
+    const owns=()=>exactDiscoveryControl(binding)&&visibleDiscoveryAction(button)&&ownerCurrent(binding)&&!pending.current&&!transferLease.current;
+    if(owns()&&inventoryCurrent(binding,owns)&&owns())discoveryActivation.current={event:event.nativeEvent,kind:'discover',binding};
   }
-  async function discover(address: string) {
-    if (pending.current || transferLease.current || !canDiscover(address)) return;
-    const observed=inventoryView.inventory;
-    if (!observed || !discoveryInventoryCurrent(observed,address,true)) return;
-    setFormError('');
-    selectManual();
-    const controller = new AbortController();
-    const attempt = { endpoint: address, controller };
-    pending.current = attempt;
+  async function discover(event:React.MouseEvent<HTMLButtonElement>,server:SavedServer) {
+    const accepted=discoveryActivation.current;discoveryActivation.current=null;
+    if(!accepted||accepted.kind!=='discover'||accepted.event!==event.nativeEvent||!event.nativeEvent.isTrusted||
+      accepted.binding.server!==server||accepted.binding.button!==event.currentTarget||!canDiscover(server.endpoint))return;
+    const {binding}=accepted,address=server.endpoint;
+    const owns=()=>exactDiscoveryControl(binding)&&visibleDiscoveryAction(binding.button)&&ownerCurrent(binding)&&!pending.current&&!transferLease.current;
+    if(!owns()||!inventoryCurrent(binding,owns)||!owns())return;
+    setFormError('');closeManual();
+    if(!owns())return;
+    const controller=new AbortController();
+    const attempt=Object.freeze({endpoint:address,binding,controller});
+    pending.current=attempt;discoveryReports.current.delete(address);
     setRunning(attempt);
-    setResults(old => {const next=new Map(old);next.delete(address);return next;});
+    setResults(old=>{const next=new Map(old);next.delete(address);return next;});
+    const identity=()=>pending.current===attempt&&!controller.signal.aborted&&ownerCurrent(binding)&&exactDiscoveryControl(binding);
+    const current=()=>identity()&&inventoryCurrent(binding,identity)&&identity();
     try {
-      const result = await discoverLocalMCP(address, controller.signal,
-        ()=>discoveryInventoryCurrent(observed,address));
-      if (!controller.signal.aborted && pending.current===attempt && discoveryInventoryCurrent(observed,address,true)) {
-        setResults(old => new Map(old).set(address,{endpoint:address,result}));
+      const result=await discoverLocalMCP(address,controller.signal,current);
+      if(current()){
+        const report=Object.freeze({binding,result});
+        discoveryReports.current.set(address,report);
+        setResults(old=>reportIdentity(report)?new Map(old).set(address,{endpoint:address,report}):old);
       }
-    } catch (error) {
-      if (!controller.signal.aborted && pending.current===attempt && discoveryInventoryCurrent(observed,address,true)) {
-        setResults(old => new Map(old).set(address,{endpoint:address,error:
-          error instanceof Error && error.name !== 'TimeoutError' && error.name !== 'TypeError'
-            ? error.message : 'The local MCP discovery failed or timed out.'}));
-      }
+    } catch(error) {
+      if(current())setResults(old=>ownerCurrent(binding)?new Map(old).set(address,{endpoint:address,error:
+        error instanceof Error&&error.name!=='TimeoutError'&&error.name!=='TypeError'?error.message:'The local MCP discovery failed or timed out.'}):old);
     } finally {
-      if (pending.current === attempt) {
-        pending.current = null;
+      if(pending.current===attempt){
+        pending.current=null;
         setRunning(undefined);
       }
     }
@@ -226,21 +355,23 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
         Discovery does not run tools or make them available to the agent. Qualifying contracts can be prepared for a separate, explicitly approved manual call. Remote servers, authentication and command-line servers are not supported here.
         <p className="mt-2 text-xs text-text-tertiary">Manual-call eligibility requires a complete, unambiguous tool list, supported bounded flat scalar inputs, and explicit server claims of read-only, nondestructive and closed-world behavior. Other unsupported metadata can also prevent preparation. These claims do not guarantee how a tool behaves.</p>
       </div>
-      <div className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
+      <div ref={discoveryHost} className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
         {saved.length === 0 && !storageError && <p className="px-4 py-6 text-sm text-text-tertiary">No MCP servers configured.</p>}
         <ul className="divide-y divide-border-subtle">
           {saved.map(server => {
             const outcome = results.get(server.endpoint);
-            const report = outcome?.result;
+            const receipt=outcome?.report;
+            const report=receipt&&reportIdentity(receipt)?receipt.result:undefined;
             const supported = canDiscover(server.endpoint);
-            return <li key={server.endpoint} className="space-y-2 px-4 py-3">
+            return <li key={server.endpoint} data-local-mcp-row={server.endpoint} className="space-y-2 px-4 py-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <h3 className="flex items-center gap-2 text-sm font-semibold text-text-primary"><Server size={14} className="text-accent-teal" />{server.name}</h3>
-                  <p className="mt-1 break-all font-mono text-xs text-text-tertiary">{server.endpoint}</p>
+                  <h3 data-local-mcp-name="" className="flex items-center gap-2 text-sm font-semibold text-text-primary"><Server size={14} className="text-accent-teal" />{server.name}</h3>
+                  <p data-local-mcp-address="" className="mt-1 break-all font-mono text-xs text-text-tertiary">{server.endpoint}</p>
                 </div>
                 <div className="flex gap-2">
-                  <button type="button" className={actionClass} disabled={!!running || !!transfer || !supported} onClick={() => void discover(server.endpoint)} aria-label={`Test and discover ${server.name}`}>
+                  <button type="button" data-local-mcp-discover="" className={actionClass} disabled={!!running || !!transfer || !supported}
+                      onClickCapture={event=>captureDiscovery(event,server)} onClick={event=>void discover(event,server)} aria-label={`Test and discover ${server.name}`}>
                     Test &amp; discover
                   </button>
                   {running?.endpoint === server.endpoint && <button type="button" className={actionClass} onClick={()=>cancel(running)}>Cancel discovery</button>}
@@ -255,8 +386,8 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
               {report && <div className="space-y-1 rounded-lg border border-border-subtle bg-bg-primary p-3 text-xs text-text-secondary">
                 <p className="break-all">Server: {report.serverName} · MCP {report.protocolVersion}</p>
                 <ul className="space-y-2">
-                  {report.tools.map((tool,index) => <li key={index} className="min-w-0 break-words rounded-md border border-border-subtle p-2">
-                    <p><span className="font-mono">{tool.name}</span>{tool.description && ` — ${tool.description}`}</p>
+                  {report.tools.map((tool,index) => <li key={index} data-local-mcp-tool={index} className="min-w-0 break-words rounded-md border border-border-subtle p-2">
+                    <p><span data-local-mcp-tool-name="" className="font-mono">{tool.name}</span>{tool.description && ` — ${tool.description}`}</p>
                     <details className="mt-1">
                       <summary className="cursor-pointer font-semibold text-text-primary" aria-label={`Inspect schemas for ${tool.name}`}>Inspect schemas</summary>
                       <div className="mt-2 space-y-2">
@@ -265,10 +396,13 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
                         <SchemaPreview title="Output schema" schema={tool.outputSchema} />
                       </div>
                     </details>
-                    {tool.manual ? <button type="button" disabled={!!running || !!transfer || manual?.manifest===tool.manual} className={actionClass+' mt-2'} onClick={()=>selectManual(tool.manual)}>
+                    {tool.manual&&receipt ? <button type="button" data-local-mcp-prepare="" disabled={!!running || !!transfer || manual?.manifest===tool.manual} className={actionClass+' mt-2'}
+                      onClickCapture={event=>captureManual(event,receipt,index)} onClick={event=>prepareManual(event,receipt,index)}>
                       Prepare manual call
                     </button> : <p className="mt-2 text-text-tertiary"><span className="font-semibold text-text-secondary">Inspection only.</span> This reported contract is outside the supported manual-call subset. You can inspect its schemas, but cannot prepare or run it here.</p>}
-                    {manual && manual.manifest===tool.manual && <ManualMCPCall key={tool.name} manifest={manual.manifest} selectionSignal={manual.signal} selectionCurrent={()=>manualLease.current?.signal===manual.signal&&!manual.signal.aborted&&discoveryInventoryCurrent(manual.inventory,manual.manifest.endpoint)} onComposerDraft={onComposerDraft} onClose={()=>selectManual()} />}
+                    {manual && manual.report===receipt&&manual.manifest===tool.manual && <ManualMCPCall key={tool.name} manifest={manual.manifest} selectionSignal={manual.signal}
+                      selectionCurrent={()=>manualLease.current?.signal===manual.signal&&!manual.signal.aborted&&currentReport(manual.report)&&manualLease.current?.signal===manual.signal&&!manual.signal.aborted}
+                      onComposerDraft={onComposerDraft} onClose={()=>{if(manualLease.current?.signal===manual.signal)closeManual();}} />}
                   </li>)}
                 </ul>
                 {report.hasMoreTools && <p>Showing a limited preview from the first page.</p>}

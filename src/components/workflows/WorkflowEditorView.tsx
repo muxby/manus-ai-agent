@@ -23,6 +23,7 @@ import { hasLineIteration,planLineIterationInput,LINE_ITERATION_INPUT_PROBLEM } 
 import { parallelWorkerAvailabilityProblem } from './parallelTextWorkers';
 import { WorkflowFinalTextResult } from './WorkflowFinalTextResult';
 import { createWorkflowResultReuseOwner,workflowResultReuseProblem,type WorkflowResultReuseOwner } from './workflowResultReuse';
+import {captureWorkflowBranchText,branchDraftActionLabel,branchDraftReviewLabel,branchDraftControlExposed,workflowBranchOwnerRecord,type WorkflowBranchTextReceipt} from './workflowBranchComposerDraft';
 import { prepareWorkflowComposerDraft,commitWorkflowComposerDraft,discardWorkflowComposerDraft,workflowResultDraftProblem,staleWorkflowDraft,type WorkflowComposerReview,type WorkflowComposerSource } from './workflowResultComposerDraft';
 import { clearStalePointerError, type WorkflowEditorError } from './workflowEditorStatus';
 import { workflowPasteExceedsLimit } from './workflowPasteGuard';
@@ -44,9 +45,15 @@ import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies } from '.
 
 type WorkflowRun = ReturnType<typeof startTextWorkflow>;
 type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
-type CompletedWorkflowRun = Readonly<{diagram:string;submittedText:string;outcome:WorkflowOutcome;reuseOwner:WorkflowResultReuseOwner|null;navigationOwner:WorkflowResultReuseOwner|null}>;
+type CompletedWorkflowRun = Readonly<{diagram:string;submittedText:string;outcome:WorkflowOutcome;reuseOwner:WorkflowResultReuseOwner|null;navigationOwner:WorkflowResultReuseOwner|null;branchGeneration:number}>;
+type BranchActionSource=Readonly<{
+  record:CompletedWorkflowRun;outcome:WorkflowOutcome;diagram:string;input:string;generation:number;owner:WorkflowResultReuseOwner;ownerRecord:object;
+  source:WorkflowBranchTextReceipt;editor:HTMLDivElement;dock:HTMLElement;region:HTMLElement;card:HTMLElement;
+  trigger:HTMLButtonElement;field:HTMLTextAreaElement;
+}>;
+type BranchCommittedSource=Readonly<{record:CompletedWorkflowRun|null;outcome:WorkflowOutcome|null;diagram:string;input:string}>;
 type ComposerHandoff=Readonly<{source:WorkflowComposerSource;review:WorkflowComposerReview;controller:AbortController}>;
-type ResultReuseReview = Readonly<{record:CompletedWorkflowRun;diagram:string;input:string;output:string;inputPreview:string;outputPreview:string;owner:WorkflowResultReuseOwner;handoff?:ComposerHandoff}>;
+type ResultReuseReview = Readonly<{record:CompletedWorkflowRun;diagram:string;input:string;output:string;inputPreview:string;outputPreview:string;owner:WorkflowResultReuseOwner;handoff?:ComposerHandoff;branch?:BranchActionSource}>;
 function discardResultHandoff(review:ResultReuseReview|null){
   if(review?.handoff){discardWorkflowComposerDraft(review.handoff.review);review.handoff.controller.abort();}
 }
@@ -265,7 +272,18 @@ function RemovalControl({ graph, diagram, disabled, onRemove }: {
 
 const Editor = () => {
   const [loaded] = useState(loadDraft);
-  const [{ present, past, future }, dispatch] = useReducer(workflowReducer, loaded.graph, createHistory);
+  const [{ present, past, future }, dispatchDiagram] = useReducer(workflowReducer, loaded.graph, createHistory);
+  // Branch-draft receipts must not come back after an edit/undo within one
+  // React batch. This epoch changes only the new branch bridge, not graph
+  // history, ordinary runs or the existing single-final reuse paths.
+  const branchGeneration=useRef(0);
+  const dispatch=useCallback((action:Parameters<typeof workflowReducer>[1])=>{
+    const mutation=action.type==='nodes'
+      ? action.changes.some(change=>change.type!=='select'&&change.type!=='dimensions'&&change.type!=='remove')
+      : action.type==='edges'?action.changes.some(change=>change.type!=='select'&&change.type!=='remove'):true;
+    if(mutation)++branchGeneration.current;
+    dispatchDiagram(action);
+  },[dispatchDiagram]);
   const [observedDraft, setObservedDraft] = useState(loaded.observation);
   const [editorError, setEditorError] = useState<WorkflowEditorError>(() => ({ message: loaded.error }));
   const setError = useCallback((message: string) => setEditorError({ message }), []);
@@ -273,7 +291,10 @@ const Editor = () => {
   const saved = observedDraft.kind === 'valid' ? observedDraft.canonical : null;
   const rejectedDraft = observedDraft.kind === 'unreadable';
   const incompatibleDraft = observedDraft.kind === 'incompatible';
-  const [textInput, setTextInput] = useState('');
+  const [textInput, setEditorTextInput] = useState('');
+  const setTextInput=useCallback((text:string)=>{
+    ++branchGeneration.current;setEditorTextInput(text);
+  },[]);
   const [pasteBlocked, setPasteBlocked] = useState(false);
   const pasteBlockedRef = useRef(false);
   const workflowInput = useRef<HTMLTextAreaElement>(null);
@@ -295,11 +316,16 @@ const Editor = () => {
   const reuseOwnerRef=useRef<WorkflowResultReuseOwner|null>(null);
   const reuseButton=useRef<HTMLButtonElement>(null);
   const composerDraftButton=useRef<HTMLButtonElement>(null);
+  const branchButtons=useRef(new Map<number,HTMLButtonElement>());
+  const branchLive=useRef<BranchCommittedSource|null>(null);
+  const branchActivation=useRef<{event:React.MouseEvent<HTMLButtonElement>['nativeEvent'];source:BranchActionSource}|null>(null);
+  const branchFocus=useRef<BranchActionSource|null>(null);
+  const branchReviewLabel=useRef<HTMLParagraphElement>(null);
   const [draftNotice,setDraftNotice]=useState('');
   const reuseConfirmButton=useRef<HTMLButtonElement>(null);
   const reuseCurrentPreview=useRef<HTMLTextAreaElement>(null);
   const reuseNextPreview=useRef<HTMLTextAreaElement>(null);
-  const reuseFocus=useRef<'trigger'|'draft-trigger'|'input'|null>(null);
+  const reuseFocus=useRef<'trigger'|'draft-trigger'|'input'|'branch-trigger'|null>(null);
   const [,refreshReuseOwner]=useState(0);
   const modalOpen = transferOpen || connectOpen || presetOpen || reuseReview!==null;
   const modalBusy=()=>modalOpen||reuseReviewRef.current!==null;
@@ -316,7 +342,7 @@ const Editor = () => {
   useEffect(() => () => {
     discardResultHandoff(reuseReviewRef.current);
     reuseReviewRef.current=null;
-    reuseFocus.current=null;
+    reuseFocus.current=null;branchActivation.current=null;branchFocus.current=null;branchLive.current=null;
     reuseOwnerRef.current?.dispose();reuseOwnerRef.current=null;
     parallelLifetime.current?.dispose();
     parallelLifetime.current=null;
@@ -324,6 +350,23 @@ const Editor = () => {
     activeRun.current = null;
     stopRequested.current = null;
   }, []);
+  useLayoutEffect(()=>{
+    // The normal result owner already observes session/view ABA. For the
+    // new branch bridge, also retire a delivered replacement of the exact
+    // same-ID session record, without changing single-result/navigation flow.
+    const off=useAgentStore.subscribe((next,previous)=>{
+      const n=workflowBranchOwnerRecord(next),p=workflowBranchOwnerRecord(previous);
+      if(n&&n===p)return;
+      if(!n&&!p&&next.view!=='workflows'&&previous.view!=='workflows')return;
+      ++branchGeneration.current;branchActivation.current=null;branchFocus.current=null;
+      const review=reuseReviewRef.current;
+      if(review?.branch){
+        reuseReviewRef.current=null;reuseFocus.current=null;discardResultHandoff(review);setReuseReview(null);setDraftNotice('');
+      }
+      if(branchLive.current?.outcome?.status==='branches')refreshReuseOwner(value=>value+1);
+    });
+    return off;
+  },[]);
   useEffect(() => {
     // Another tab may write this key while an open editor owns unsaved work.
     // Warn only; never reload its diagram or erase current edits automatically.
@@ -375,6 +418,9 @@ const Editor = () => {
   const planInput=configuredIteration?textInput:undefined;
   const operationPlan = useMemo(() => previewTextWorkflow(present,planInput), [present,planInput]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
+  useLayoutEffect(()=>{
+    branchLive.current=Object.freeze({record:lastRun,outcome:result,diagram:serialized,input:textInput});
+  },[lastRun,result,serialized,textInput]);
   const canJumpToResult=!running&&!modalOpen&&!pasteBlocked&&
     (result?.status==='done'||result?.status==='text'||result?.status==='branches')&&
     lastRun?.navigationOwner===reuseOwnerRef.current&&lastRun?.navigationOwner?.current()===true;
@@ -393,7 +439,7 @@ const Editor = () => {
     // former result. The ordinary review owner independently retires on ABA.
     const review=reuseReviewRef.current;
     if(review?.handoff&&(lastRun!==review.record||result!==review.record.outcome||serialized!==review.diagram||textInput!==review.input)){
-      reuseReviewRef.current=null;discardResultHandoff(review);setReuseReview(null);reuseFocus.current=null;
+      reuseReviewRef.current=null;discardResultHandoff(review);setReuseReview(null);reuseFocus.current=null;branchFocus.current=null;
     }
     setDraftNotice('');setInputReturnNotice('');
   },[lastRun,result,serialized,textInput]);
@@ -553,6 +599,8 @@ const Editor = () => {
 
   const run = async () => {
     if (activeRun.current || modalBusy() || pasteBlockedRef.current || !canRun) return;
+    const executedBranchGeneration=++branchGeneration.current;
+    branchActivation.current=null;branchFocus.current=null;
     setLastRun(null);
     setStopping(false);
     stopRequested.current = null;
@@ -560,7 +608,7 @@ const Editor = () => {
     const resultOwner:WorkflowResultReuseOwner=createWorkflowResultReuseOwner(()=>{
       if(reuseOwnerRef.current!==resultOwner)return;
       const retired=reuseReviewRef.current;
-      reuseReviewRef.current=null;reuseFocus.current=null;
+      reuseReviewRef.current=null;reuseFocus.current=null;branchActivation.current=null;branchFocus.current=null;
       discardResultHandoff(retired);setDraftNotice('');setInputReturnNotice('');
       setReuseReview(null);refreshReuseOwner(value=>value+1);
     });
@@ -581,13 +629,14 @@ const Editor = () => {
     setStopping(false);
     setProgress(null);
     const finalOutcome:WorkflowOutcome=stopped && !(outcome.status==='failed'&&outcome.stopUnconfirmed) ? { status: 'cancelled' } : outcome;
-    // Successful non-text results retain the same existing owner lifetime
-    // only for keyboard navigation, not text reuse or composer handoff.
+    // The existing navigation owner remains shared by successful outcomes.
+    // Only the distinct completed branch-text bridge below may use it for
+    // a reviewed handoff; ordinary next-input and single-final reuse stay text-only.
     const navigationOwner=(finalOutcome.status==='text'||finalOutcome.status==='done'||finalOutcome.status==='branches')&&
       resultOwner.current()?resultOwner:null;
     const reuseOwner=finalOutcome.status==='text'?navigationOwner:null;
     if(!navigationOwner){resultOwner.dispose();if(reuseOwnerRef.current===resultOwner)reuseOwnerRef.current=null;}
-    setLastRun({diagram:serialized,submittedText:textInput,outcome:finalOutcome,reuseOwner,navigationOwner});
+    setLastRun({diagram:serialized,submittedText:textInput,outcome:finalOutcome,reuseOwner,navigationOwner,branchGeneration:executedBranchGeneration});
   };
 
   // Only this explicit keyboard/pointer action moves focus from the graph's
@@ -651,6 +700,135 @@ const Editor = () => {
     </p>
   </div>;
 
+  const branchAvailable=result?.status==='branches'&&!!lastRun?.navigationOwner&&
+    lastRun.navigationOwner===reuseOwnerRef.current&&lastRun.branchGeneration===branchGeneration.current&&
+    !pasteBlocked&&!!workflowBranchOwnerRecord(useAgentStore.getState())&&lastRun.navigationOwner.current();
+
+  const branchSourceCurrent=(selection:BranchActionSource,visible=false)=>{
+    const live=branchLive.current,{record,outcome,owner,ownerRecord,source,editor,dock,region,card,trigger,field}=selection;
+    const currentOwner=()=>{
+      const state=useAgentStore.getState();
+      return workflowBranchOwnerRecord(state)===ownerRecord&&useAgentStore.getState()===state;
+    };
+    const exact=()=>!!live&&branchLive.current===live&&live.record===record&&live.outcome===outcome&&
+      live.diagram===selection.diagram&&live.input===selection.input&&record.diagram===selection.diagram&&
+      record.submittedText===selection.input&&record.outcome===outcome&&record.branchGeneration===selection.generation&&
+      branchGeneration.current===selection.generation&&record.navigationOwner===owner&&reuseOwnerRef.current===owner&&
+      !activeRun.current&&!pasteBlockedRef.current&&!document.hidden&&document.visibilityState==='visible'&&
+      editorRootRef.current===editor&&resultDockRef.current===dock&&branchButtons.current.get(source.step)===trigger;
+    const structure=()=>editor.isConnected&&dock.isConnected&&region.isConnected&&card.isConnected&&
+      trigger.isConnected&&field.isConnected&&dock.parentElement===editor&&dock.getAttribute('aria-label')==='Workflow run result'&&
+      region.parentElement===dock&&region.getAttribute('aria-label')==='Final branch results'&&
+      dock.querySelectorAll('[aria-label="Final branch results"]').length===1&&
+      card.parentElement===region&&card.getAttribute('data-workflow-branch-step')===String(source.step)&&
+      card.getAttribute('data-workflow-branch-label')===source.label&&
+      region.querySelectorAll('[data-workflow-branch-step="'+source.step+'"]').length===1&&
+      card.contains(trigger)&&card.querySelectorAll('[data-branch-draft-trigger]').length===1&&
+      trigger.getAttribute('data-branch-draft-trigger')===String(source.step)&&trigger.type==='button'&&
+      card.contains(field)&&card.querySelectorAll('textarea').length===1&&
+      field.readOnly&&field.getAttribute('aria-label')==='Final branch text for step '+source.step;
+    const exposed=()=>!visible||(!trigger.disabled&&!modalBusy()&&
+      !document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]')&&branchDraftControlExposed(trigger)&&
+      trigger.textContent===branchDraftActionLabel(source.step));
+    // Only the exact in-memory completed branch and submitted input state
+    // are inspected. The original editor input/output fields may be clipped
+    // or modal-inert: never read either value to authorize this new bridge.
+    try{return exact()&&structure()&&exposed()&&owner.current()&&currentOwner()&&source.current(outcome)&&
+      exact()&&structure()&&exposed()&&owner.current()&&currentOwner()&&source.current(outcome)&&exact();}
+    catch{return false;}
+  };
+
+  const captureBranchDraft=(event:React.MouseEvent<HTMLButtonElement>,step:number,expectedBranch:object)=>{
+    branchActivation.current=null;
+    const trigger=event.currentTarget,live=branchLive.current,record=live?.record,outcome=live?.outcome;
+    const editor=editorRootRef.current,dock=resultDockRef.current,owner=record?.navigationOwner;
+    if(!event.nativeEvent.isTrusted||!(event.target instanceof Node)||!trigger.contains(event.target)||
+      modalBusy()||activeRun.current||pasteBlockedRef.current||!record||!outcome||outcome.status!=='branches'||
+      record.outcome!==outcome||record.diagram!==live?.diagram||record.submittedText!==live.input||
+      record.branchGeneration!==branchGeneration.current||!editor||!dock||!owner||owner!==reuseOwnerRef.current||
+      branchButtons.current.get(step)!==trigger||!!document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]'))return;
+    try{
+      // Actual trusted user control before even reading the selected result.
+      if(!branchDraftControlExposed(trigger)||trigger.disabled||!owner.current()||branchLive.current!==live||
+        branchGeneration.current!==record.branchGeneration)return;
+      const card=trigger.closest<HTMLElement>('[data-workflow-branch-step]'),region=card?.parentElement;
+      const field=card?.querySelector('textarea');
+      if(!card||!region||!field||!(field instanceof HTMLTextAreaElement))return;
+      const state=useAgentStore.getState(),ownerRecord=workflowBranchOwnerRecord(state);
+      if(!ownerRecord||useAgentStore.getState()!==state||record.branchGeneration!==branchGeneration.current)return;
+      const source=captureWorkflowBranchText(outcome,step,expectedBranch);
+      if(!source)return;
+      const selection=Object.freeze({record,outcome,diagram:record.diagram,input:record.submittedText,
+        generation:record.branchGeneration,owner,ownerRecord,source,editor,dock,region,card,trigger,field});
+      if(branchSourceCurrent(selection,true))branchActivation.current={event:event.nativeEvent,source:selection};
+    }catch{/* A changed source never authorizes a preview. */}
+  };
+
+  const reviewBranchDraft=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    const activation=branchActivation.current;branchActivation.current=null;
+    if(!event.nativeEvent.isTrusted||!activation||activation.event!==event.nativeEvent||
+      activation.source.trigger!==event.currentTarget||!(event.target instanceof Node)||
+      !event.currentTarget.contains(event.target)||!branchSourceCurrent(activation.source,true))return;
+    const branch=activation.source,{record,owner}=branch;
+    const source=Object.freeze({owner,text:branch.source.text}),controller=new AbortController();
+    const common=Object.freeze({record,diagram:branch.diagram,input:branch.input,output:source.text,
+      inputPreview:parallelConsentPreview(branch.input),outputPreview:parallelConsentPreview(source.text),owner,branch});
+    let receipt:ResultReuseReview|null=null;
+    // The visible trigger owns preparation; after the modal opens the exact
+    // source still has to be current, but is intentionally not read under it.
+    const current=()=>reuseReviewRef.current===receipt&&!activeRun.current&&!transferOpen&&!connectOpen&&!presetOpen&&
+      (!receipt||receipt.branch===branch)&&branchSourceCurrent(branch,receipt===null)&&reuseReviewRef.current===receipt;
+    setDraftNotice('');
+    const prepared=prepareWorkflowComposerDraft(source,controller.signal,current);
+    if('message' in prepared){controller.abort();if(branchSourceCurrent(branch))setDraftNotice(prepared.message);return;}
+    if(!current()){discardWorkflowComposerDraft(prepared.review);controller.abort();return;}
+    receipt=Object.freeze({...common,handoff:Object.freeze({source,review:prepared.review,controller})});
+    reuseReviewRef.current=receipt;reuseFocus.current=null;branchFocus.current=null;setReuseReview(receipt);
+  };
+
+  const appendReviewedBranchDraft=(event:React.MouseEvent<HTMLButtonElement>,review:ResultReuseReview)=>{
+    const button=event.currentTarget,handoff=review.handoff,branch=review.branch;
+    if(!branch||!handoff||!event.nativeEvent.isTrusted||button!==reuseConfirmButton.current||!button.isConnected||
+      !(event.target instanceof Node)||!button.contains(event.target))return;
+    const oldPreview=reuseCurrentPreview.current,newPreview=reuseNextPreview.current,label=branchReviewLabel.current;
+    const dialog=button.closest('[role="dialog"][data-slot="dialog-content"]');
+    if(!dialog||!oldPreview||!newPreview||!label)return;
+    const exact=()=>reuseReviewRef.current===review&&review.branch===branch&&review.handoff===handoff&&
+      !activeRun.current&&!transferOpen&&!connectOpen&&!presetOpen&&!pasteBlockedRef.current&&
+      review.record===branch.record&&review.owner===branch.owner&&review.diagram===branch.diagram&&
+      review.input===branch.input&&review.output===branch.source.text&&handoff.source.text===review.output&&
+      handoff.review.text===review.output&&branchSourceCurrent(branch)&&reuseReviewRef.current===review;
+    const references=()=>exact()&&button===reuseConfirmButton.current&&oldPreview===reuseCurrentPreview.current&&
+      newPreview===reuseNextPreview.current&&label===branchReviewLabel.current&&dialog.isConnected&&
+      dialog.getAttribute('data-state')==='open'&&dialog.getAttribute('aria-hidden')!=='true'&&
+      document.querySelectorAll('[role="dialog"][data-slot="dialog-content"][data-state="open"]').length===1&&
+      document.querySelector('[role="dialog"][data-slot="dialog-content"][data-state="open"]')===dialog&&
+      button.closest('[role="dialog"][data-slot="dialog-content"]')===dialog&&dialog.contains(oldPreview)&&
+      dialog.contains(newPreview)&&dialog.contains(label)&&dialog.contains(button)&&
+      oldPreview.isConnected&&newPreview.isConnected&&label.isConnected&&button.isConnected&&!button.disabled&&
+      oldPreview.readOnly&&newPreview.readOnly&&oldPreview.getAttribute('aria-label')==='Exact submitted branch run input'&&
+      newPreview.getAttribute('aria-label')==='Exact selected branch text';
+    const exposed=()=>references()&&[button,oldPreview,newPreview,label].every(branchDraftControlExposed)&&references();
+    const fields=()=>exposed()&&button.textContent==='Append reviewed branch text to draft'&&
+      label.textContent===branchDraftReviewLabel(branch.source)&&oldPreview.value===review.inputPreview&&
+      newPreview.value===review.outputPreview&&exposed();
+    const confirmCurrent=()=>{
+      // Only read the actual exposed modal preview controls, never a
+      // hidden original workflow input or unchosen branch output.
+      try{return references()&&branch.owner.current()&&fields()&&branch.owner.current()&&fields()&&exact();}
+      catch{return false;}
+    };
+    if(!confirmCurrent()){
+      if(reuseReviewRef.current===review){closeReuseReview(review);setDraftNotice(staleWorkflowDraft);}
+      return;
+    }
+    const outcome=commitWorkflowComposerDraft(handoff.review,handoff.source,handoff.controller.signal,confirmCurrent);
+    if(reuseReviewRef.current===review){
+      closeReuseReview(review);
+      setDraftNotice('message' in outcome?outcome.message:'Added only the selected completed branch text to this session’s editable composer draft. No task was submitted; the workflow remains open.');
+    }
+  };
+
   const reviewFinalText=(event:React.MouseEvent<HTMLButtonElement>)=>{
     if(!event.nativeEvent.isTrusted||event.currentTarget!==reuseButton.current||!event.currentTarget.isConnected||
       activeRun.current||modalBusy()||pasteBlockedRef.current||!lastRun||result?.status!=='text'||reuseProblem)return;
@@ -700,7 +878,13 @@ const Editor = () => {
   const closeReuseReview=(review:ResultReuseReview)=>{
     if(reuseReviewRef.current!==review)return;
     reuseReviewRef.current=null;discardResultHandoff(review);
-    reuseFocus.current=review.owner.current()?(review.handoff?'draft-trigger':'trigger'):null;
+    if(review.branch){
+      branchFocus.current=review.owner.current()?review.branch:null;
+      reuseFocus.current=branchFocus.current?'branch-trigger':null;
+    }else{
+      branchFocus.current=null;
+      reuseFocus.current=review.owner.current()?(review.handoff?'draft-trigger':'trigger'):null;
+    }
     setReuseReview(null);
   };
 
@@ -915,17 +1099,30 @@ const Editor = () => {
            {result?.status === 'branches' && (
              <div role="region" aria-label="Final branch results" className="nowheel max-h-44 overflow-y-auto space-y-2">
                {result.outputs.map(output => (
-                 <section key={output.step} className="rounded border border-border-subtle bg-bg-primary p-2">
+                 <section key={output.step} data-workflow-branch-step={output.step} data-workflow-branch-label={output.label}
+                   className="rounded border border-border-subtle bg-bg-primary p-2">
                    <p className="text-[10px] font-bold">{repeatNodes.length ? 'Graph step' : 'Step'} {output.step}: {output.label}</p>
                    {output.status === 'done' ? (
                      <p className="mt-1">Word count: {output.words}</p>
                    ) : (
-                     <WorkflowFinalTextResult label={`Final branch text for step ${output.step}`} content={output.output} />
+                     <>
+                       <WorkflowFinalTextResult label={`Final branch text for step ${output.step}`} content={output.output} />
+                       <button ref={control=>{if(control)branchButtons.current.set(output.step,control);else branchButtons.current.delete(output.step);}}
+                         type="button" data-branch-draft-trigger={output.step}
+                         disabled={running||modalOpen||!branchAvailable||workflowResultDraftProblem(output.output)!==null}
+                         className="mt-1 rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
+                         onClickCapture={event=>captureBranchDraft(event,output.step,output)}
+                         onClick={reviewBranchDraft}>{branchDraftActionLabel(output.step)}</button>
+                     </>
                    )}
                  </section>
                ))}
              </div>
            )}
+           {result?.status==='branches'&&result.outputs.some(output=>output.status==='text')&&!branchAvailable&&<p className="text-[10px] text-text-tertiary">
+             {pasteBlocked?'Resolve the refused paste before reviewing branch text.':'Run the workflow again before reviewing text from a retired branch result.'}
+           </p>}
+           {result?.status==='branches'&&draftNotice&&<p role="status" className="text-[10px] text-text-secondary">{draftNotice}</p>}
            {result?.status!=='text'&&returnInputControl}
          </section>
        )}
@@ -1110,36 +1307,44 @@ const Editor = () => {
          <DialogContent className="max-h-[90vh] w-full max-w-2xl overflow-auto rounded-2xl border-border-subtle bg-bg-secondary p-6 text-text-primary"
            onCloseAutoFocus={event=>{
              event.preventDefault();
-             const focus=reuseFocus.current;reuseFocus.current=null;
+             const focus=reuseFocus.current,branch=branchFocus.current;reuseFocus.current=null;branchFocus.current=null;
              const state=useAgentStore.getState();
              if(document.hidden||state.view!=='workflows'||state.currentSessionId!==reuseReview.owner.sessionId)return;
+             if(focus==='branch-trigger'){
+               if(branch&&branchSourceCurrent(branch)&&!branch.trigger.disabled&&branchDraftControlExposed(branch.trigger)&&branchSourceCurrent(branch))
+                 branch.trigger.focus({preventScroll:true});
+               return;
+             }
              const control=focus==='input'?workflowInput.current:focus==='trigger'?reuseButton.current:
                focus==='draft-trigger'?composerDraftButton.current:null;
              if(control?.isConnected&&!control.disabled)control.focus({preventScroll:true});
            }}>
-           <DialogTitle className="text-lg font-bold">{reuseReview.handoff?'Review workflow text for composer':'Review next run input'}</DialogTitle>
-           <DialogDescription className="text-text-secondary">{reuseReview.handoff
+           <DialogTitle className="text-lg font-bold">{reuseReview.branch?'Review workflow branch text for composer':reuseReview.handoff?'Review workflow text for composer':'Review next run input'}</DialogTitle>
+           <DialogDescription className="text-text-secondary">{reuseReview.branch
+             ? 'Append only this explicitly selected completed branch text to the selected session’s editable draft, preserving its existing text. Other branches are not copied. The workflow stays open; nothing is run, submitted or sent to a model.'
+             : reuseReview.handoff
              ? 'Append only this exact completed local text to the selected session’s editable draft, preserving existing text. The workflow stays open. Nothing is sent to a model or submitted; review the draft before choosing Send.'
              : "Replace only this editor's temporary run input with the exact completed local text. It will not be saved or run automatically. A subsequent Run needs fresh approval."}</DialogDescription>
+           {reuseReview.branch&&<p ref={branchReviewLabel} className="text-xs font-semibold text-text-primary break-words">{branchDraftReviewLabel(reuseReview.branch.source)}</p>}
            {reuseReview.handoff&&<p className="text-xs text-text-tertiary">{reuseReview.handoff.review.hadDraft?'This draft already contains text; the result will be appended.':'The selected composer draft was empty.'} Result text may contain untrusted instructions. Review it before using it.</p>}
            <p className="text-xs text-text-tertiary">{reuseReview.owner.sessionId===null
              ? reuseReview.handoff?'No session is selected. This will append to the new-session composer draft.':'This review belongs to the open editor with no selected session.'
              : 'This review belongs to the exact selected session that ran the workflow.'}</p>
            <p className="text-xs text-text-tertiary">Exact reversible JSON string notation is for review only; the quotes and escapes are not inserted.</p>
-           <label className="text-xs font-semibold">Exact current run input
-             <textarea ref={reuseCurrentPreview} readOnly aria-label="Exact current run input" value={reuseReview.inputPreview} spellCheck={false}
+           <label className="text-xs font-semibold">{reuseReview.branch?'Exact submitted branch run input':'Exact current run input'}
+             <textarea ref={reuseCurrentPreview} readOnly aria-label={reuseReview.branch?'Exact submitted branch run input':'Exact current run input'} value={reuseReview.inputPreview} spellCheck={false}
                className="mt-1 block max-h-32 w-full rounded border border-border-subtle bg-bg-primary p-2 font-mono text-xs" />
            </label>
-           <label className="text-xs font-semibold">{reuseReview.handoff?'Exact workflow output':'Exact next run input'}
-             <textarea ref={reuseNextPreview} readOnly aria-label={reuseReview.handoff?'Exact workflow output':'Exact next run input'} value={reuseReview.outputPreview} spellCheck={false}
+           <label className="text-xs font-semibold">{reuseReview.branch?'Exact selected branch text':reuseReview.handoff?'Exact workflow output':'Exact next run input'}
+             <textarea ref={reuseNextPreview} readOnly aria-label={reuseReview.branch?'Exact selected branch text':reuseReview.handoff?'Exact workflow output':'Exact next run input'} value={reuseReview.outputPreview} spellCheck={false}
                className="mt-1 block max-h-32 w-full rounded border border-border-subtle bg-bg-primary p-2 font-mono text-xs" />
            </label>
            <div className="flex justify-end gap-2">
              <button type="button" className="rounded border border-border-subtle px-3 py-2 text-xs font-semibold"
                onClick={()=>closeReuseReview(reuseReview)}>Cancel</button>
              <button ref={reuseConfirmButton} type="button" className="rounded bg-accent-teal px-3 py-2 text-xs font-semibold text-white"
-               onClick={event=>reuseReview.handoff?appendReviewedFinalDraft(event,reuseReview):replaceRunInput(event,reuseReview)}>
-               {reuseReview.handoff?'Append reviewed text to draft':'Replace run input'}</button>
+               onClick={event=>reuseReview.branch?appendReviewedBranchDraft(event,reuseReview):reuseReview.handoff?appendReviewedFinalDraft(event,reuseReview):replaceRunInput(event,reuseReview)}>
+               {reuseReview.branch?'Append reviewed branch text to draft':reuseReview.handoff?'Append reviewed text to draft':'Replace run input'}</button>
            </div>
          </DialogContent>
        </Dialog>}

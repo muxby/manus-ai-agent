@@ -60,6 +60,14 @@ labeled, unverified AI review; it cannot replace the observed answer.
 Natural-language requests and requests with additional instructions keep
 their ordinary reporting behavior.
 
+The right workspace **Coordination** panel presents the current observed run's
+primary and helper statuses. A roomy pane retains the coordination graph; a
+narrow or short pane uses a single locally scrollable status roster so helper
+cards do not overlap. The roster is read-only and can be focused for keyboard
+scrolling. Both views use the same already-scoped live events; they do not
+create workers, recover missed event history, infer results, or expose new
+tool or model permissions.
+
 Cancellation applies to the primary, active review, and synthesis. Reviewers
 cannot read additional files, run commands, call tools, or create more agents.
 

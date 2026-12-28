@@ -605,10 +605,124 @@ test.describe('explicit local ordinary attachment inspection',()=>{
       otherDraft:localStorage.getItem('manus-composer-draft-v2:session:'+other),
     }),{owner,other});
     const startHeld=async()=>{
-      await hold();await inspect.click();
-      await expect(panel.getByRole('status')).toHaveText('Reading the selected file locally.');
-      await expect.poll(async()=>(await stats()).pending).toBe(1);
-      await expect(literal).toHaveCount(0);
+      await hold();
+      const beforeReads=(await stats()).reads.length;
+      // A center-clickable button alone does not establish the product's
+      // exact, fully exposed current-control requirement. The options/outer
+      // scroll geometry can still be settling after the file selection.
+      // Observe the same actual button, chip and synthetic owner before one
+      // genuine click, without moving/scanning another input or granting it.
+      await expect(inspect).toHaveCount(1);
+      const exact=await inspect.elementHandle();
+      if(!exact)throw Error('Missing current held inspection control.');
+      try{
+        const readiness=await exact.evaluate(async(button,owner)=>{
+          if(!(button instanceof HTMLButtonElement))return {ready:false,category:'not-button'};
+          const agentPath='/src/store/useAgentStore.ts',draftPath='/src/lib/composerDrafts.ts';
+          const {useAgentStore}=await import(agentPath),{composerDrafts}=await import(draftPath);
+          const ownerRecord=()=>{
+            const state=useAgentStore.getState();
+            const matches=state.sessions.filter((record:{id:string})=>record.id===owner);
+            return state.view==='workspace'&&state.currentSessionId===owner&&matches.length===1?matches[0]:null;
+          };
+          const record=ownerRecord(),scope=composerDrafts.getScope(),view=window.visualViewport;
+          const host=button.parentElement,group=host?.parentElement,stage=button.closest('.workspace-stage');
+          const chips=group?.querySelectorAll<HTMLButtonElement>(':scope > button[title="Remove attachment"]');
+          const chip=chips?.length===1?chips[0]:null,name=chip?.textContent;
+          if(!record||scope.owner!==owner||!composerDrafts.isCurrent(scope)||
+            !(host instanceof HTMLDivElement)||!group||!stage||!chip||!name||!/^local-review-[a-z]+\.txt$/.test(name))
+            return {ready:false,category:'initial-owner-control'};
+          const owned=()=>ownerRecord()===record&&composerDrafts.getScope()===scope&&composerDrafts.isCurrent(scope)&&
+            document.querySelectorAll('.workspace-stage').length===1&&document.querySelector('.workspace-stage')===stage&&
+            stage.isConnected&&group.isConnected&&stage.contains(group)&&host.isConnected&&host.parentElement===group&&
+            button.isConnected&&button.parentElement===host&&button.type==='button'&&!button.disabled&&
+            button.textContent==='Inspect selected text locally'&&button.hasAttribute('data-attachment-inspect-trigger')&&
+            host.querySelectorAll('[data-attachment-inspect-trigger]').length===1&&
+            group.querySelectorAll(':scope > button[title="Remove attachment"]').length===1&&
+            group.querySelector(':scope > button[title="Remove attachment"]')===chip&&chip.isConnected&&chip.textContent===name;
+          const sample=()=>{
+            const fail=(category:string)=>({ready:false,category,key:'',target:null,source:null});
+            if(!owned())return fail('owner-control');
+            if(document.hidden||document.visibilityState!=='visible'||!document.hasFocus()||
+              document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]'))return fail('focus-visibility-dialog');
+            const v=window.visualViewport,width=window.innerWidth,height=window.innerHeight;
+            if(v!==view||![width,height].every(Number.isFinite)||width<=0||height<=0||
+              (v&&(![v.width,v.height].every(Number.isFinite)||v.width<=0||v.height<=0||
+                v.scale!==1||v.offsetLeft!==0||v.offsetTop!==0)))return fail('viewport');
+            const viewport=[width,height,v?Math.min(width,v.width):width,v?Math.min(height,v.height):height];
+            const geometry=(target:HTMLElement)=>{
+              const box=target.getBoundingClientRect(),rect=[box.left,box.top,box.right,box.bottom];
+              let l=0,t=0,r=viewport[2],b=viewport[3],valid=box.width>0&&box.height>0&&rect.every(Number.isFinite);
+              const chain:unknown[][]=[];
+              for(let current:HTMLElement|null=target;current;current=current.parentElement){
+                if(chain.length>=128){valid=false;break;}
+                const bounds=current.getBoundingClientRect(),css=getComputedStyle(current);
+                const values=[bounds.left,bounds.top,bounds.right,bounds.bottom,current.clientLeft,current.clientTop,
+                  current.clientWidth,current.clientHeight,current.scrollLeft,current.scrollTop];
+                if(!values.every(Number.isFinite)||css.display==='none'||css.visibility!=='visible'||
+                  Number(css.opacity)!==1||current.hidden||current.inert||current.getAttribute('aria-hidden')==='true')valid=false;
+                chain.push([...values,css.overflowX,css.overflowY]);
+                if(current===target)continue;
+                const x=bounds.left+current.clientLeft,y=bounds.top+current.clientTop;
+                if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowX)){l=Math.max(l,x);r=Math.min(r,x+current.clientWidth);}
+                if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowY)){t=Math.max(t,y);b=Math.min(b,y+current.clientHeight);}
+              }
+              const clip=[l,t,r,b],fit=valid&&box.left>=l&&box.top>=t&&box.right<=r&&box.bottom<=b;
+              const dx=Math.min(6,box.width/4),dy=Math.min(6,box.height/4);
+              const hits=fit?[[box.left+dx,box.top+dy],[box.right-dx,box.top+dy],[box.left+dx,box.bottom-dy],
+                [box.right-dx,box.bottom-dy],[(box.left+box.right)/2,(box.top+box.bottom)/2]].filter(([x,y])=>{
+                  const hit=document.elementFromPoint(x,y);return !!hit&&target.contains(hit);
+                }).length:0;
+              return {ready:fit&&hits===5,rect:rect.every(Number.isFinite)?rect:[],clip:clip.every(Number.isFinite)?clip:[],
+                hits,ancestors:chain.length,key:JSON.stringify([chain,rect,clip,hits])};
+            };
+            const target=geometry(button),source=geometry(chip);
+            const ready=target.ready&&source.ready&&owned()&&window.visualViewport===view&&
+              window.innerWidth===width&&window.innerHeight===height&&document.hasFocus()&&!document.hidden;
+            const brief=({rect,clip,hits,ancestors}:{rect:number[];clip:number[];hits:number;ancestors:number})=>({rect,clip,hits,ancestors});
+            return {ready,category:ready?'exposed':!target.ready?'trigger-geometry':!source.ready?'chip-geometry':'changed',
+              key:ready?JSON.stringify([viewport,target.key,source.key]):'',target:brief(target),source:brief(source)};
+          };
+          let previous='',stable=0,current=sample();
+          const deadline=performance.now()+4000;
+          for(let frame=0;frame<120&&performance.now()<deadline;frame++){
+            await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+            current=sample();
+            stable=current.ready?(current.key===previous?stable+1:1):0;previous=current.key;
+            if(stable===3)break;
+          }
+          const brief=({ready,category,target,source}:ReturnType<typeof sample>)=>({ready,category,target,source});
+          if(stable!==3)return {...brief(current),ready:false,stable};
+          const marker={calls:0,trusted:false,exact:false,visible:false,settledSame:false,at:null as ReturnType<typeof brief>|null};
+          const settled=current.key;
+          Object.defineProperty(button,'__fixturePositiveInspectionActivation',{configurable:true,value:marker});
+          button.addEventListener('click',event=>{
+            if(event.currentTarget!==button)return;
+            marker.calls++;marker.trusted=event.isTrusted;
+            marker.exact=owned()&&event.target instanceof Node&&button.contains(event.target);
+            const now=sample();marker.visible=now.ready;marker.settledSame=now.key===settled;marker.at=brief(now);
+          },{capture:true,once:true});
+          return {...brief(current),stable};
+        },owner);
+        if(!readiness.ready)throw Error('Held inspection current-control precondition: '+JSON.stringify(readiness));
+        const activation=()=>exact.evaluate(button=>{
+          const descriptor=Object.getOwnPropertyDescriptor(button,'__fixturePositiveInspectionActivation');
+          const value:unknown=descriptor&&Object.hasOwn(descriptor,'value')?descriptor.value:undefined;
+          return value;
+        });
+        try{
+          await exact.click();
+          await expect(panel.getByRole('status')).toHaveText('Reading the selected file locally.');
+          await expect.poll(async()=>(await stats()).pending).toBe(1);
+          await expect(literal).toHaveCount(0);
+          expect(await activation()).toMatchObject({calls:1,trusted:true,exact:true,visible:true});
+        }catch(error){
+          // Failure-only synthetic fixture counters and typed geometry. No
+          // selected text, chip label, saved draft or other data is reported.
+          const marker=await activation().catch(()=>null),counts=await stats().then(value=>({reads:value.reads.length,pending:value.pending})).catch(()=>null);
+          throw Error('Held attachment inspection did not reach the expected pending read: '+JSON.stringify({readiness,marker,beforeReads,counts}),{cause:error});
+        }
+      }finally{await exact.dispose();}
     };
     const retireHeld=async()=>{
       await expect(panel).toHaveCount(0);
