@@ -5,10 +5,11 @@ import { MAX_REFERENCE_FILES,MAX_REFERENCE_TOTAL_BYTES,MAX_REFERENCE_TOTAL_PIXEL
 import { canonicalManualBrowserAddress,INVALID_MANUAL_ADDRESS,MAX_MANUAL_BROWSER_ADDRESS_BYTES,requestSystemBrowserOpen,systemBrowserAvailable } from '../../lib/manualBrowser';
 import { useAgentStore } from '../../store/useAgentStore';
 import { BrowserReviewScope } from './reviewScope';
+import {BrowserReferenceOcr} from './BrowserReferenceOcr';
 
 // This is intentionally a manual reference viewer, not a browser engine.
 // No arbitrary address navigation, agent event listeners, or remote iframe.
-export const BrowserPanel:React.FC=()=>{
+export const BrowserPanel:React.FC<{tabCurrent:()=>boolean;retireOcrRef:React.RefObject<(()=>void)|null>}>=({tabCurrent,retireOcrRef})=>{
   const [items,setItems]=useState<HistoryItem[]>([]);
   const itemsRef=useRef<HistoryItem[]>([]);
   const [selectedId,setSelectedId]=useState<string|undefined>();
@@ -25,6 +26,10 @@ export const BrowserPanel:React.FC=()=>{
   try{if(address)canonicalAddress=canonicalManualBrowserAddress(address);}catch{/* invalid stays inactive */}
   const openRequest=useRef<AbortController|null>(null);
   const picker=useRef<HTMLInputElement>(null);
+  const selectedImage=useRef<HTMLImageElement>(null);
+  const selectedItem=useRef<HistoryItem|undefined>(undefined);
+  const ocrRetire=useRef<(()=>void)|null>(null);
+  const panelRef=useRef<HTMLElement>(null);
   const pending=useRef<AbortController|null>(null);
   const mounted=useRef(false);
   const serial=useRef(0);
@@ -41,6 +46,7 @@ export const BrowserPanel:React.FC=()=>{
     pending.current=null;
   };
   const releaseReview=()=>{
+    selectedItem.current=undefined;ocrRetire.current?.();
     cancelPending();
     // A delivered native open request may already have been acted on. We
     // invalidate only its local pending status, never claim to undo it.
@@ -50,6 +56,7 @@ export const BrowserPanel:React.FC=()=>{
   };
   useLayoutEffect(()=>{
     mounted.current=true;setReviewEpoch(owner.generation);
+    const retireOcr=()=>ocrRetire.current?.();retireOcrRef.current=retireOcr;
     // AppShell keeps the workspace mounted for the queue/transcript. Revoke
     // the review synchronously on a view/session transition, before React can
     // hide that workspace or a deferred picker/decoder can publish there.
@@ -61,14 +68,20 @@ export const BrowserPanel:React.FC=()=>{
         setBusy(false);setNotice('');setError('');setAddress('');setOpening(false);setOpenNotice('');setOpenError('');
       }
     });
-    return ()=>{mounted.current=false;off();owner.invalidate();releaseReview();};
-  },[owner]);
+    return ()=>{mounted.current=false;if(retireOcrRef.current===retireOcr)retireOcrRef.current=null;off();owner.invalidate();releaseReview();};
+  },[owner,retireOcrRef]);
 
   const selectedIndex=items.findIndex(item=>item.id===selectedId);
   const selected=items[selectedIndex];
+  const ownsSelected=(exact:HistoryItem,image:HTMLImageElement)=>{
+    const panel=panelRef.current;
+    const owned=()=>current()&&tabCurrent()&&!pending.current&&panelRef.current===panel&&
+      selectedImage.current===image&&selectedItem.current===exact&&itemsRef.current.includes(exact);
+    return owned()&&panel?.contains(image)===true&&owned();
+  };
   const choose=(item:HistoryItem|undefined)=>{
     if(!current())return;
-    setSelectedId(item?.id);
+    selectedItem.current=item;ocrRetire.current?.();setSelectedId(item?.id);
     setLabelDraft(item?.label??'');
     setError('');
   };
@@ -79,6 +92,7 @@ export const BrowserPanel:React.FC=()=>{
       setError('At most four references per review. Remove one before adding another.');
       return;
     }
+    ocrRetire.current?.();
     const controller=new AbortController();
     pending.current=controller;setBusy(true);setNotice('');setError('');
     try{
@@ -90,7 +104,7 @@ export const BrowserPanel:React.FC=()=>{
       if(!current(epoch)||pending.current!==controller||controller.signal.aborted){
         URL.revokeObjectURL(prepared.previewUrl);return;
       }
-      const item:HistoryItem={...prepared,id:`reference-${++serial.current}`,label:prepared.fileName,timestamp:Date.now()};
+      const item:HistoryItem=Object.freeze({...prepared,id:`reference-${++serial.current}`,label:prepared.fileName,timestamp:Date.now()});
       replaceItems([...itemsRef.current,item]);
       choose(item);setNotice('Local reference added. Nothing was opened online or sent to the agent.');
     }catch(err){
@@ -102,6 +116,7 @@ export const BrowserPanel:React.FC=()=>{
   const removeSelected=()=>{
     if(!current()||!selected)return;
     const next=itemsRef.current.filter(item=>item.id!==selected.id);
+    selectedItem.current=undefined;ocrRetire.current?.();
     URL.revokeObjectURL(selected.previewUrl);
     replaceItems(next);
     choose(next[Math.min(selectedIndex,next.length-1)]);
@@ -109,6 +124,7 @@ export const BrowserPanel:React.FC=()=>{
   };
   const clearReview=()=>{
     if(!current())return;
+    selectedItem.current=undefined;ocrRetire.current?.();
     cancelPending();setBusy(false);
     itemsRef.current.forEach(item=>URL.revokeObjectURL(item.previewUrl));
     replaceItems([]);choose(undefined);
@@ -118,7 +134,7 @@ export const BrowserPanel:React.FC=()=>{
     if(!current()||!selected)return;
     try{
       const label=referenceSourceLabel(labelDraft);
-      const updated={...selected,label};
+      const updated=Object.freeze({...selected,label});
       replaceItems(itemsRef.current.map(item=>item.id===updated.id?updated:item));
       choose(updated);setNotice('Source label saved for this review only; no address was opened.');
     }catch(err){setError(referenceError(err));}
@@ -140,7 +156,7 @@ export const BrowserPanel:React.FC=()=>{
   };
   const iconButton='rounded-lg border border-border-subtle p-2 text-text-secondary hover:bg-bg-tertiary disabled:cursor-not-allowed disabled:opacity-40';
   return (
-    <section aria-label="Browser references" className="flex h-full min-h-0 flex-col overflow-y-auto bg-bg-primary text-text-primary">
+    <section ref={panelRef} aria-label="Browser references" className="flex h-full min-h-0 flex-col overflow-y-auto bg-bg-primary text-text-primary">
       <div className="shrink-0 space-y-3 border-b border-border-subtle bg-bg-secondary/60 p-3">
         <div className="flex items-center gap-2">
           <Globe size={16} className="text-accent-purple"/>
@@ -170,7 +186,7 @@ export const BrowserPanel:React.FC=()=>{
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" aria-label="Previous reference" title="Previous local reference" disabled={selectedIndex<=0} className={iconButton} onClick={()=>choose(items[selectedIndex-1])}><ArrowLeft size={15}/></button>
           <button type="button" aria-label="Next reference" title="Next local reference" disabled={selectedIndex<0||selectedIndex>=items.length-1} className={iconButton} onClick={()=>choose(items[selectedIndex+1])}><ArrowRight size={15}/></button>
-          <button type="button" disabled={busy||items.length>=MAX_REFERENCE_FILES} onClick={()=>{if(current())picker.current?.click();}}
+          <button type="button" disabled={busy||items.length>=MAX_REFERENCE_FILES} onClick={()=>{if(current()){ocrRetire.current?.();picker.current?.click();}}}
             className="flex items-center gap-1.5 rounded-lg bg-accent-purple px-2.5 py-2 text-xs font-medium text-white disabled:opacity-50">
             <ImagePlus size={14}/>{busy?'Preparing…':'Add image'}
           </button>
@@ -195,9 +211,9 @@ export const BrowserPanel:React.FC=()=>{
 
       <div className="flex min-h-24 flex-1 items-center justify-center overflow-auto p-3">
         {selected&&selected.previewUrl.startsWith('blob:')?<figure className="flex max-h-full min-h-0 w-full flex-col items-center gap-2">
-          <img key={selected.id} src={selected.previewUrl} alt="Selected local browser reference" draggable={false}
+          <img ref={selectedImage} key={selected.id} src={selected.previewUrl} alt="Selected local browser reference" draggable={false}
             className="max-h-[min(48vh,100%)] max-w-full rounded-lg border border-border-subtle object-contain"
-            onError={()=>{if(current())setError('This preview is unavailable. Remove it and select a valid image again.');}}/>
+            onError={()=>{if(current()){ocrRetire.current?.();setError('This preview is unavailable. Remove it and select a valid image again.');}}}/>
           <figcaption className="max-w-full shrink-0 text-center text-xs text-text-tertiary break-words">
             {selected.fileName} · {selected.width} × {selected.height} · {Math.max(1,Math.round(selected.bytes/1024))} KiB
           </figcaption>
@@ -208,6 +224,7 @@ export const BrowserPanel:React.FC=()=>{
         </div>}
       </div>
 
+      {selected&&<BrowserReferenceOcr key={selected.id} item={selected} imageRef={selectedImage} retireRef={ocrRetire} ownsSource={ownsSelected}/>}
       <div className="shrink-0 border-t border-border-subtle bg-bg-secondary/60">
         <div className="flex flex-wrap items-center justify-between gap-1.5 px-3 pt-2 text-xs text-text-tertiary">
           <span>{items.length} / {MAX_REFERENCE_FILES} local references</span>
