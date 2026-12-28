@@ -2,6 +2,8 @@ import {afterEach,describe,expect,it,vi} from 'vitest';
 import {executeManualMCP,readEligibleManualMcpText} from '../../src/agent-core/mcp/MCPClient';
 import {manualManifest,prepareManualProposal} from '../../src/agent-core/mcp/ManualToolContract';
 import {discardMcpResultSummaryReview,executeMcpResultSummary,prepareMcpResultSummaryReview} from '../../src/agent-core/mcp/manualMcpModelSuggestion';
+import {composerDraftKey,SessionComposerDrafts} from '../../src/lib/composerDrafts';
+import {prepareManualMcpResultDraft,commitManualMcpResultDraft,discardManualMcpResultDraft,type ManualMcpResultDraftSource} from '../../src/lib/manualMcpResultComposerDraft';
 
 const endpoint='http://127.0.0.1:18765/private-mcp-canary',ollama='http://127.0.0.1:11434',model='qwen2.5:1.5b';
 const info={name:'PRIVATE_SERVER_CANARY',version:'PRIVATE_VERSION_CANARY'};
@@ -162,5 +164,97 @@ describe('explicit reviewed local summary of a current manual MCP result',()=>{
     expect(fetch).toHaveBeenCalledTimes(5);
     await expect(execute(review)).rejects.toThrow();
     expect(fetch).toHaveBeenCalledTimes(5);
+  });
+});
+
+function resultDraftFixture(){
+  const values=new Map<string,string>();
+  const store={getItem:vi.fn((key:string)=>values.get(key)??null),
+    setItem:vi.fn((key:string,value:string)=>{values.set(key,value);}),
+    removeItem:vi.fn((key:string)=>{values.delete(key);})};
+  const drafts=new SessionComposerDrafts(()=>store);drafts.selectOwner('result-a');
+  const scope=drafts.getScope(),key=composerDraftKey(scope.owner)!,previous='Existing draft  \n';
+  drafts.update(scope,previous);store.setItem.mockClear();store.removeItem.mockClear();
+  return {drafts,store,values,scope,key,previous};
+}
+function draftSource(manifest:ReturnType<typeof makeManifest>,result:Awaited<ReturnType<typeof approvedCall>>){
+  const selection=new AbortController(),resultLease=new AbortController(),reviewLease=new AbortController();
+  const source=Object.freeze({manifest,result,selectionSignal:selection.signal,resultSignal:resultLease.signal});
+  const signal=AbortSignal.any([selection.signal,resultLease.signal,reviewLease.signal]);
+  return {source,signal,selection,resultLease,reviewLease};
+}
+function stageResultDraft(source:ManualMcpResultDraftSource,signal:AbortSignal,drafts:SessionComposerDrafts,owns=()=>true){
+  const prepared=prepareManualMcpResultDraft(source,signal,owns,drafts);
+  expect(prepared.ok).toBe(true);
+  if(!('review' in prepared))throw Error('Expected eligible synthetic result review');
+  return prepared.review;
+}
+describe('actual manual MCP result to explicit composer draft, no extra network',()=>{
+  it('copies only the eligible exact actual text, on a fresh one-shot review with preserved previous draft bytes',async()=>{
+    const fetch=transport(),manifest=makeManifest(),result=await approvedCall(manifest);
+    const local=resultDraftFixture(),lease=draftSource(manifest,result);
+    const review=stageResultDraft(lease.source,lease.signal,local.drafts);
+    expect(Object.isFrozen(review)).toBe(true);expect(review.text).toBe(text);expect(review.scope).toBe(local.scope);
+    expect(local.drafts.snapshot(local.scope).text).toBe(local.previous);expect(local.store.setItem).not.toHaveBeenCalled();
+    expect(commitManualMcpResultDraft(review,lease.source,lease.signal,()=>true,local.drafts)).toEqual({ok:true});
+    expect(local.values.get(local.key)).toBe(local.previous+'\n\n'+text);
+    expect(local.store.setItem).toHaveBeenCalledExactlyOnceWith(local.key,local.previous+'\n\n'+text);
+    expect(commitManualMcpResultDraft(review,lease.source,lease.signal,()=>true,local.drafts).ok).toBe(false);
+    expect(local.store.removeItem).not.toHaveBeenCalled();expect(local.store.setItem).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+  it('refuses fabricated or substituted result/manifest, discarded receipt, wrong owner or signal, and abort/ABA',async()=>{
+    const fetch=transport(),manifest=makeManifest(),result=await approvedCall(manifest),local=resultDraftFixture();
+    const lease=draftSource(manifest,result);
+    for(const source of [{...lease.source,result:{...result}},{...lease.source,manifest:makeManifest()}])
+      expect(prepareManualMcpResultDraft(source,lease.signal,()=>true,local.drafts).ok).toBe(false);
+    let review=stageResultDraft(lease.source,lease.signal,local.drafts);
+    expect(commitManualMcpResultDraft({...review},lease.source,lease.signal,()=>true,local.drafts).ok).toBe(false);
+    discardManualMcpResultDraft(review);
+    expect(commitManualMcpResultDraft(review,lease.source,lease.signal,()=>true,local.drafts).ok).toBe(false);
+    review=stageResultDraft(lease.source,lease.signal,local.drafts);
+    expect(commitManualMcpResultDraft(review,{...lease.source},lease.signal,()=>true,local.drafts).ok).toBe(false);
+    review=stageResultDraft(lease.source,lease.signal,local.drafts);
+    expect(commitManualMcpResultDraft(review,lease.source,new AbortController().signal,()=>true,local.drafts).ok).toBe(false);
+    review=stageResultDraft(lease.source,lease.signal,local.drafts);
+    lease.resultLease.abort();
+    expect(commitManualMcpResultDraft(review,lease.source,lease.signal,()=>true,local.drafts).ok).toBe(false);
+    const next=draftSource(manifest,result);
+    review=stageResultDraft(next.source,next.signal,local.drafts);
+    local.drafts.selectOwner('result-b');local.drafts.selectOwner('result-a');
+    expect(commitManualMcpResultDraft(review,next.source,next.signal,()=>true,local.drafts).ok).toBe(false);
+    expect(local.values.get(local.key)).toBe(local.previous);expect(local.store.setItem).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+  it('rechecks exact visible/source approval after the actual saved-value read and refuses changed draft without replacement',async()=>{
+    const fetch=transport(),manifest=makeManifest(),result=await approvedCall(manifest);
+    const local=resultDraftFixture(),lease=draftSource(manifest,result);
+    let live=true,preview=true;
+    let review=stageResultDraft(lease.source,lease.signal,local.drafts,()=>live);
+    // Only the exact observed-value read can change this visible review:
+    // earlier checks succeeded, but the CAS must refuse the now stale one.
+    local.store.getItem.mockImplementationOnce((key)=>{preview=false;return local.values.get(key)??null;});
+    expect(commitManualMcpResultDraft(review,lease.source,lease.signal,()=>preview,local.drafts).ok).toBe(false);
+    expect(local.values.get(local.key)).toBe(local.previous);expect(local.store.setItem).not.toHaveBeenCalled();
+    preview=true;review=stageResultDraft(lease.source,lease.signal,local.drafts,()=>live);
+    local.store.getItem.mockImplementationOnce((key)=>{live=false;return local.values.get(key)??null;});
+    expect(commitManualMcpResultDraft(review,lease.source,lease.signal,()=>preview,local.drafts).ok).toBe(false);
+    live=true;review=stageResultDraft(lease.source,lease.signal,local.drafts,()=>live);
+    local.values.set(local.key,'Another local saved draft');
+    expect(commitManualMcpResultDraft(review,lease.source,lease.signal,()=>true,local.drafts)).toMatchObject({ok:false,message:expect.stringContaining('Nothing was overwritten')});
+    expect(local.values.get(local.key)).toBe('Another local saved draft');
+    expect(local.store.setItem).not.toHaveBeenCalled();expect(local.store.removeItem).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+  it('does not make otherwise displayable error or ambiguous result content eligible',async()=>{
+    const local=resultDraftFixture();
+    for(const value of [{content:[{type:'text',text:'private failure'}],isError:true},
+      {content:[{type:'text',text:'one'},{type:'text',text:'two'}]},
+      {content:[{type:'text',text:'metadata present'}],_meta:{secret:'omitted'}}]){
+      const fetch=transport({result:value}),manifest=makeManifest(),result=await approvedCall(manifest);
+      const lease=draftSource(manifest,result);
+      expect(prepareManualMcpResultDraft(lease.source,lease.signal,()=>true,local.drafts).ok).toBe(false);
+      expect(local.store.setItem).not.toHaveBeenCalled();expect(fetch).toHaveBeenCalledTimes(4);
+    }
   });
 });

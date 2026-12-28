@@ -787,6 +787,68 @@ test('summary is separate consent for only exact current result text and questio
   expect(f.modelRequests).toHaveLength(2);expect(f.blocked).toEqual([]);
 });
 
+
+test('exact current MCP result can be separately reviewed and appended locally, never submitted or called again',async({page})=>{
+  const f=await openResultSummaryFixture(page);
+  const before=await f.snapshot();expect(before.draft).toBe('PRIVATE_DRAFT_CANARY');await f.call();
+  const handoff=f.panel.getByRole('group',{name:'Manual MCP result draft'});
+  const prepare=handoff.getByRole('button',{name:'Review exact result for draft',exact:true});
+  const preview=handoff.getByRole('textbox',{name:'Exact MCP result text for draft'});
+  const append=handoff.getByRole('button',{name:'Append reviewed MCP text to draft',exact:true});
+  await expect(handoff).toBeVisible();await expect(f.summary).toBeVisible();await expect(handoff.locator('a,img')).toHaveCount(0);
+  const actual=await f.actual.textContent();expect(actual).not.toBeNull();
+  expect(await f.snapshot()).toEqual(before);
+  await prepare.evaluate(el=>(el as HTMLButtonElement).click());await expect(preview).toHaveCount(0);
+  await prepare.click();await expect(preview).toHaveValue(JSON.stringify(f.text));
+  await expect(preview).toHaveJSProperty('readOnly',true);
+  await expect(handoff).toContainText('Draft destination: PRIVATE_SESSION_CANARY');
+  await append.evaluate(el=>(el as HTMLButtonElement).click());await expect(preview).toBeVisible();
+  expect(await f.snapshot()).toEqual(before);
+  await handoff.getByRole('button',{name:'Discard MCP draft review',exact:true}).click();
+  await expect(preview).toHaveCount(0);expect(await f.snapshot()).toEqual(before);
+  await prepare.click();await expect(preview).toHaveValue(JSON.stringify(f.text));
+  await preview.evaluate(el=>{(el as HTMLTextAreaElement).value='Tampered displayed text';});
+  await append.click();await expect(handoff.getByRole('status')).toContainText('changed. Prepare a new review');
+  await expect(preview).toHaveCount(0);expect(await f.snapshot()).toEqual(before);
+  await prepare.click();await expect(preview).toHaveValue(JSON.stringify(f.text));await append.click();
+  await expect(handoff.getByRole('status')).toContainText('Nothing was sent or submitted');
+  await expect(preview).toHaveCount(0);await expect(f.actual).toHaveText(actual!);await expect(f.summary).toBeVisible();
+  expect(await f.snapshot()).toEqual({...before,draft:before.draft+'\n\n'+f.text});
+  expect(f.mcpRequests).toHaveLength(7);expect(f.modelRequests).toEqual([]);expect(f.blocked).toEqual([]);
+  // The handoff did not leave Settings. Visiting the composer explicitly
+  // exposes the exact editable, not submitted, local draft.
+  await page.getByRole('button',{name:'Back to workspace'}).click();
+  await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue(before.draft+'\n\n'+f.text);
+  expect(f.mcpRequests).toHaveLength(7);expect(f.modelRequests).toEqual([]);expect(f.blocked).toEqual([]);
+});
+
+test('stale saved draft and session ABA retire the exact result handoff without touching either session or contacting a model',async({page})=>{
+  const f=await openResultSummaryFixture(page);await f.call();
+  const handoff=f.panel.getByRole('group',{name:'Manual MCP result draft'});
+  const prepare=handoff.getByRole('button',{name:'Review exact result for draft',exact:true});
+  const preview=handoff.getByRole('textbox',{name:'Exact MCP result text for draft'});
+  const append=handoff.getByRole('button',{name:'Append reviewed MCP text to draft',exact:true});
+  const before=await f.snapshot();await prepare.click();await expect(preview).toHaveValue(JSON.stringify(f.text));
+  await page.evaluate(()=>localStorage.setItem('manus-composer-draft-v2:session:result_a','Other locally saved draft'));
+  await append.click();await expect(handoff.getByRole('status')).toContainText('Nothing was overwritten');
+  expect(await f.snapshot()).toEqual({...before,draft:'Other locally saved draft'});
+  // Restore only the exact synthetic test's previous local draft; a new
+  // review is necessary. Retire that actual receipt on a session ABA.
+  await page.evaluate(saved=>localStorage.setItem('manus-composer-draft-v2:session:result_a',saved!),before.draft);
+  await prepare.click();await expect(preview).toBeVisible();
+  const old=await append.elementHandle();if(!old)throw Error('Missing exact review button');
+  await page.evaluate(async()=>{
+    const mod='/src/store/useAgentStore.ts';const {useAgentStore}=await import(mod);
+    const state=useAgentStore.getState();state.setCurrentSession('result_b');state.setCurrentSession('result_a');
+  });
+  await expect(handoff).toHaveCount(0);
+  expect(await old.evaluate(el=>el.isConnected)).toBe(false);
+  await old.evaluate(el=>(el as HTMLButtonElement).click());
+  expect(await f.snapshot()).toEqual(before);
+  expect(await page.evaluate(()=>localStorage.getItem('manus-composer-draft-v2:session:result_b'))).toBeNull();
+  expect(f.mcpRequests).toHaveLength(7);expect(f.modelRequests).toEqual([]);expect(f.blocked).toEqual([]);
+});
+
 test('unsupported or ambiguous actual server output stays visible but cannot be sent to the summary model',async({page})=>{
   const f=await openResultSummaryFixture(page);
   for(const value of [
@@ -799,12 +861,15 @@ test('unsupported or ambiguous actual server output stays visible but cannot be 
   ]){
     f.fixture.result=value;await f.call();
     await expect(f.actual).toBeVisible();await expect(f.summary).toHaveCount(0);
+    await expect(f.panel.getByRole('group',{name:'Manual MCP result draft'})).toHaveCount(0);
     await expect(f.panel.getByText(/Local AI summary is unavailable for this result/)).toBeVisible();
   }
   f.fixture.rawResult='{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"old","\\u0074ext":"new"}],"isError":false}}';
   await f.call();await expect(f.actual).toContainText('new');await expect(f.summary).toHaveCount(0);
+  await expect(f.panel.getByRole('group',{name:'Manual MCP result draft'})).toHaveCount(0);
   f.fixture.rawResult=undefined;f.fixture.sse=true;f.fixture.result={content:[{type:'text',text:'standard SSE result'}],isError:false};
   await f.call();await expect(f.actual).toContainText('standard SSE result');await expect(f.summary).toHaveCount(0);
+  await expect(f.panel.getByRole('group',{name:'Manual MCP result draft'})).toHaveCount(0);
   expect(f.modelRequests).toEqual([]);expect(f.mcpRequests.filter(x=>x==='tools/call')).toHaveLength(8);
   expect(f.blocked).toEqual([]);
 });
