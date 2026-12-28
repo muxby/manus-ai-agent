@@ -5,6 +5,7 @@ import { useAgentStore } from '../../store/useAgentStore';
 import { captureRecordedResult, ownsRecordedResult, visibleRecordedResult,
   type RecordedResultDisclosure, type RecordedResultPlacement } from './recordedUtilityResult';
 import {liveReplay,reconcileReplay,replayAction,replayIndex,replayTick,type ReplayAction,type TimelineReplay} from './timelineReplay';
+import {RecordedUtilityResultDraft} from './RecordedUtilityResultDraft';
 
 interface RunTimelineProps {
   events: TranscriptEvent[];
@@ -86,8 +87,11 @@ export const RunTimeline: React.FC<RunTimelineProps> = ({ events, summary }) => 
     const open=!!proposal&&openResult?.record===event&&openResult?.placement===where;
     return <>
       {open
-        ? <pre aria-label="Recorded utility result" tabIndex={0}
-            className="mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-bg-primary/50 p-2 select-text text-xs leading-5 text-text-secondary">{event.detail}</pre>
+        ? where==='live'&&openResult
+          ? <RecordedUtilityResultDraft selection={openResult}
+              parentCurrent={()=>disclosureRef.current===openResult&&placement==='live'&&resultRows.includes(event)}/>
+          : <pre aria-label="Recorded utility result" tabIndex={0}
+              className="mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-bg-primary/50 p-2 select-text text-xs leading-5 text-text-secondary">{event.detail}</pre>
         : <p role={where==='live'&&event.label==='History context'?'status':undefined} className={previewClass}>{event.detail}</p>}
       {proposal&&<button type="button" aria-expanded={!!open}
         aria-label={(open?'Hide':'Show')+' recorded result for '+event.label.slice('Result: '.length)}
@@ -117,7 +121,12 @@ export const RunTimeline: React.FC<RunTimelineProps> = ({ events, summary }) => 
     };
   },[replay,current]);
 
-  const act=(action:ReplayAction)=>setReplay(previous=>replayAction(previous,latestEvents.current,action));
+  const act=(action:ReplayAction)=>{
+    // Entering replay retires any live draft source synchronously, before
+    // React commits the new frame. A replay disclosure never offers a draft.
+    if(action!=='reset'&&disclosureRef.current?.placement==='live')setResult(undefined);
+    setReplay(previous=>replayAction(previous,latestEvents.current,action));
+  };
   const toggleLabel=playing?'Pause replay':replaying&&!atEnd?'Resume replay':'Replay run';
 
   return (
