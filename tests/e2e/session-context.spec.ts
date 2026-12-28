@@ -251,87 +251,177 @@ test.describe('temporary workspace message pins, no provider access', () => {
     const panel = page.getByRole('region', { name: 'Temporary pinned messages' });
     const settled = () => page.evaluate(() => new Promise<void>(resolve =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    const atTop = async () => {
+    // Establish the exact fixture reader position through ordinary
+    // trusted wheel input, not evaluator scroll writes. Keep the same
+    // connected feed throughout each bounded setup and verify movement.
+    const moveFeedTo = async (edge: 'top' | 'tail') => {
       await expect(actualFeed).toBeVisible();
-      await expect.poll(() => actualFeed.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
-      // Ensure a real position change and corresponding scroll event. If
-      // initial mount is still at zero, its queued auto-tail cannot win
-      // after an optimistic no-op scroll to zero.
-      await actualFeed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      const feed = await actualFeed.elementHandle();
+      if (!feed) throw Error('Expected the current fixture conversation feed.');
+      await expect.poll(() => feed.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
+      const sample = () => feed.evaluate((el, owner) => {
+        const state = JSON.parse(localStorage.getItem('manus-agent-store') || '{}').state;
+        if (!el.isConnected || state?.currentSessionId !== owner ||
+          state.sessions.filter((session: { id: string }) => session.id === owner).length !== 1 ||
+          !el.querySelector(':scope > div > div[data-index][data-message-id]'))
+          throw Error('Exact fixture conversation owner or feed changed.');
+        const r = el.getBoundingClientRect();
+        let l = Math.max(0, r.left), t = Math.max(0, r.top),
+          rr = Math.min(innerWidth, r.right), bb = Math.min(innerHeight, r.bottom);
+        for (let node: Element | null = el; node; node = node.parentElement) {
+          const css = getComputedStyle(node);
+          if (node.hasAttribute('hidden') || node.hasAttribute('inert') || node.getAttribute('aria-hidden') === 'true' ||
+              css.display === 'none' || css.visibility !== 'visible' || Number(css.opacity) <= 0)
+            throw Error('The fixture conversation feed is not visible.');
+          if (node === el) continue;
+          const bounds = node.getBoundingClientRect(), x = bounds.left + node.clientLeft, y = bounds.top + node.clientTop;
+          if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowX)) { l = Math.max(l, x); rr = Math.min(rr, x + node.clientWidth); }
+          if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowY)) { t = Math.max(t, y); bb = Math.min(bb, y + node.clientHeight); }
+        }
+        const x = (l + rr) / 2, y = (t + bb) / 2, hit = document.elementFromPoint(x, y);
+        const max = el.scrollHeight - el.clientHeight, top = el.scrollTop;
+        if (rr <= l || bb - t < 24 || !hit || !el.contains(hit) ||
+            ![x, y, max, top].every(Number.isFinite) || max <= 100 || top < 0 || top > max + 2)
+          throw Error('Exact fixture conversation feed is not exposed for reader movement.');
+        return { x, y, max, top, distance: max - top };
+      }, A);
+      const remaining = (sample: { top: number; distance: number }) => edge === 'top' ? sample.top : sample.distance;
+      const direction = edge === 'top' ? -1 : 1;
+      let current = await sample();
+      for (let movement = 0; movement < 16 && remaining(current) > 2; movement++) {
+        const prior = current;
+        const amount = Math.max(120, Math.min(1600, Math.ceil(remaining(prior)) + 24));
+        await page.mouse.move(prior.x, prior.y);
+        await page.mouse.wheel(0, direction * amount);
+        await expect.poll(async () => direction * ((await sample()).top - prior.top)).toBeGreaterThan(0);
+        await settled();
+        current = await sample();
+      }
+      expect(remaining(current)).toBeLessThanOrEqual(2);
       await settled();
-      await actualFeed.evaluate(el => { el.scrollTop = 0; });
-      await settled();
+      expect(remaining(await sample())).toBeLessThanOrEqual(2);
+    };
+    const atTop = async () => {
+      // Start at the tail before reading earlier rows, ensuring the actual
+      // upward reader gesture wins instead of racing initial tail follow.
+      await moveFeedTo('tail');
+      await moveFeedTo('top');
       await expect(row(0)).toBeVisible();
       await expect.poll(() => actualFeed.evaluate(el => el.scrollTop)).toBeLessThanOrEqual(2);
     };
     const atTail = async () => {
-      await actualFeed.evaluate(el => { el.scrollTop = el.scrollHeight; });
-      await settled();
-      await actualFeed.evaluate(el => { el.scrollTop = el.scrollHeight; });
-      await settled();
+      await moveFeedTo('tail');
       await expect(row(47)).toBeVisible();
       await expect(row(0)).toHaveCount(0);
     };
-    // Overscan mounts a variable range as the composer/pins change the
-    // reader's viewport. Do not infer that all eight tail records are already
-    // mounted. Wheel-scroll the actual feed toward each exact record, with a
-    // bounded number of observed reader movements; a missing or covered row
-    // still fails rather than letting an absent Pin control pass.
+    // Read the same eight ineligible tail records from the verified bottom
+    // toward earlier rows. A mounted row's actual clipped edge and available
+    // fit determine the next small step, including a minimal correction in
+    // the other direction only when measured reflow requires it;
+    // never jump past it, scroll by evaluator, or infer absence offscreen.
     const exposeTailRecord = async (index: number) => {
-      const sample = () => actualFeed.evaluate((feed, wanted) => {
-        const r = feed.getBoundingClientRect();
-        const l = Math.max(0, r.left), t = Math.max(0, r.top);
-        const rr = Math.min(innerWidth, r.right), bb = Math.min(innerHeight, r.bottom);
-        const x = (l + rr) / 2, y = (t + bb) / 2;
-        const hit = document.elementFromPoint(x, y);
-        if (rr <= l || bb - t < 24 || !hit || !feed.contains(hit))
-          throw new Error('Exact conversation feed is not exposed for reader scrolling.');
-        const mounted = Array.from(feed.querySelectorAll<HTMLDivElement>(':scope > div > div[data-index][data-message-id]'));
-        const matches = mounted.filter(el => el.dataset.messageId === 'pin-row-' + wanted);
-        if (matches.length > 1) throw new Error('Duplicate exact conversation row.');
-        const target = matches[0], top = feed.scrollTop;
-        const step = Math.max(120, Math.floor((bb - t) / 2));
-        let direction: number, amount = step;
-        if (target) {
-          if (Number(target.dataset.index) !== wanted) throw new Error('Exact conversation index changed.');
-          const box = target.getBoundingClientRect();
-          // Allow at most one CSS pixel of virtualizer/scroll rounding,
-          // while still proving the real exposed row intersection.
-          const rowTop = Math.max(t, box.top), rowBottom = Math.min(bb, box.bottom);
-          if (box.top >= t - 1 && box.bottom <= bb + 1 && rowBottom - rowTop >= 24) {
-            const left = Math.max(l, box.left), right = Math.min(rr, box.right);
-            const rowHit = document.elementFromPoint((left + right) / 2, (rowTop + rowBottom) / 2);
-            if (right <= left || !rowHit || !target.contains(rowHit))
-              throw new Error('Exact conversation row is obscured.');
-            return { exposed: true, direction: 0, amount: 0, x, y, top };
-          }
-          direction = box.top < t ? -1 : box.bottom > bb ? 1 : 0;
-          const overhang = direction < 0 ? t - box.top : box.bottom - bb;
-          amount = Math.max(direction < 0 ? 120 : 24, Math.min(step, Math.ceil(overhang) + 12));
-        } else {
-          const indexes = mounted.map(el => Number(el.dataset.index));
-          if (!indexes.length || indexes.some(i => !Number.isInteger(i)))
-            throw new Error('Conversation virtual range is unavailable.');
-          direction = wanted < Math.min(...indexes) ? -1 : wanted > Math.max(...indexes) ? 1 : 0;
+      const feed = await actualFeed.elementHandle();
+      if (!feed) throw Error('Expected the exact fixture conversation feed.');
+      const sample = () => feed.evaluate((el, { owner, wanted }) => {
+        const state = JSON.parse(localStorage.getItem('manus-agent-store') || '{}').state;
+        if (!el.isConnected || state?.currentSessionId !== owner ||
+            state.sessions.filter((session: { id: string }) => session.id === owner).length !== 1)
+          throw Error('Exact fixture conversation owner or feed changed.');
+        const box = el.getBoundingClientRect();
+        let l = Math.max(0, box.left + el.clientLeft), t = Math.max(0, box.top + el.clientTop),
+          rr = Math.min(innerWidth, box.left + el.clientLeft + el.clientWidth),
+          bb = Math.min(innerHeight, box.top + el.clientTop + el.clientHeight);
+        for (let node: Element | null = el; node; node = node.parentElement) {
+          const css = getComputedStyle(node);
+          if (node.hasAttribute('hidden') || node.hasAttribute('inert') || node.getAttribute('aria-hidden') === 'true' ||
+              css.display === 'none' || css.visibility !== 'visible' || Number(css.opacity) <= 0)
+            throw Error('Exact fixture conversation feed is not visible.');
+          if (node === el) continue;
+          const bounds = node.getBoundingClientRect(), x = bounds.left + node.clientLeft, y = bounds.top + node.clientTop;
+          if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowX)) { l = Math.max(l, x); rr = Math.min(rr, x + node.clientWidth); }
+          if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowY)) { t = Math.max(t, y); bb = Math.min(bb, y + node.clientHeight); }
         }
-        if (!direction) throw new Error('Exact conversation row is not exposed within its virtual range.');
-        return { exposed: false, direction, amount, x, y, top };
-      }, index);
+        const viewport = bb - t, offset = el.scrollTop;
+        if (rr - l < 24 || viewport < 24 || ![l, t, rr, bb, offset].every(Number.isFinite))
+          throw Error('Exact fixture conversation feed has no usable visible area.');
+        let point: { x: number; y: number } | undefined;
+        const xs = [rr - Math.min(24, (rr - l) / 4), (l + rr) / 2, l + Math.min(24, (rr - l) / 4)];
+        const ys = [(t + bb) / 2, t + viewport / 4, bb - viewport / 4];
+        for (const y of ys) {
+          for (const x of xs) {
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || !el.contains(hit)) continue;
+            let surface = true;
+            for (let node: Element | null = hit; node && node !== el; node = node.parentElement) {
+              if (/^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1) {
+                surface = false; break;
+              }
+            }
+            if (surface) { point = { x, y }; break; }
+          }
+          if (point) break;
+        }
+        if (!point) throw Error('No exposed exact conversation reader surface.');
+        const readerPoint = point;
+        const mounted = Array.from(el.querySelectorAll<HTMLDivElement>(':scope > div > div[data-index][data-message-id]'));
+        const indexes = mounted.map(row => Number(row.dataset.index));
+        if (!indexes.length || indexes.some(i => !Number.isInteger(i))) throw Error('Conversation virtual range is unavailable.');
+        const first = Math.min(...indexes), last = Math.max(...indexes);
+        const matches = mounted.filter(row => row.dataset.messageId === 'pin-row-' + wanted);
+        if (matches.length > 1) throw Error('Duplicate exact conversation row.');
+        const target = matches[0], step = Math.max(1, Math.min(600, Math.floor(viewport / 2)));
+        let rowHeight: number | null = null, overTop: number | null = null, overBottom: number | null = null;
+        const observed = (status: 'exposed' | 'wheel-up' | 'wheel-down' | 'row-too-large' | 'absent-range' | 'covered', amount = 0) =>
+          ({ status, exposed: status === 'exposed', direction: status === 'wheel-up' ? -1 : status === 'wheel-down' ? 1 : 0,
+            amount, ...readerPoint, offset, wanted, first, last, viewport, rowHeight, overTop, overBottom });
+        if (!target) return wanted < first ? observed('wheel-up', step) : observed('absent-range');
+        if (Number(target.dataset.index) !== wanted) throw Error('Exact conversation index changed.');
+        const row = target.getBoundingClientRect();
+        rowHeight = row.height; overTop = t - row.top; overBottom = row.bottom - bb;
+        if (![row.left, row.right, row.top, row.bottom, rowHeight].every(Number.isFinite) || rowHeight <= 0)
+          throw Error('Exact conversation row geometry is unavailable.');
+        const rowTop = Math.max(t, row.top), rowBottom = Math.min(bb, row.bottom);
+        // Keep the existing one-CSS-pixel rounding allowance, the whole
+        // row and its actual exposed intersection. No visibility relaxation.
+        if (row.left >= l - 1 && row.right <= rr + 1 && row.top >= t - 1 && row.bottom <= bb + 1 && rowBottom - rowTop >= 24) {
+          const left = Math.max(l, row.left), right = Math.min(rr, row.right);
+          const rowHit = document.elementFromPoint((left + right) / 2, (rowTop + rowBottom) / 2);
+          return right > left && !!rowHit && target.contains(rowHit) ? observed('exposed') : observed('covered');
+        }
+        if (rowHeight > viewport + 2 || (overTop > 1 && overBottom > 1)) return observed('row-too-large');
+        if (row.left < l - 1 || row.right > rr + 1 || (overTop <= 1 && overBottom <= 1)) return observed('covered');
+        // A wheel delta d shifts the row vertically by -d. The actual
+        // fit interval is [overBottom - 1, row.top - t + 1] using only
+        // the existing rounding allowance. Traverse earlier by default;
+        // measured reflow may require a minimal correction toward the tail.
+        // Never advance past the opposite fit edge or use a big minimum.
+        const upward = overTop > 1;
+        const minimum = Math.max(1, Math.ceil((upward ? overTop : overBottom) - 1));
+        const maximum = Math.floor((upward ? bb - row.bottom : row.top - t) + 1);
+        if (minimum > maximum) return observed('row-too-large');
+        const amount = Math.min(step, minimum);
+        return observed(upward ? 'wheel-up' : 'wheel-down', amount);
+      }, { owner: A, wanted: index });
       let current = await sample();
       for (let movement = 0; movement < 16 && !current.exposed; movement++) {
+        expect(current).toMatchObject({ status: expect.stringMatching(/^wheel-(up|down)$/) });
+        expect(current.amount).toBeGreaterThan(0);
+        expect(current.direction).toBe(current.status === 'wheel-up' ? -1 : 1);
         await page.mouse.move(current.x, current.y);
         await page.mouse.wheel(0, current.direction * current.amount);
-        const before = current;
-        await expect.poll(async () => before.direction * ((await sample()).top - before.top)).toBeGreaterThan(0);
+        const prior = current;
+        await expect.poll(async () => prior.direction * ((await sample()).offset - prior.offset)).toBeGreaterThan(0);
         await settled();
         current = await sample();
       }
-      expect(current.exposed).toBe(true);
+      // Failure leaves only bounded synthetic geometry/category evidence,
+      // never the row text, and never claims an offscreen absence.
+      expect(current).toMatchObject({ status: 'exposed', exposed: true });
       const exact = row(index);
       await expect(exact).toHaveCount(1);
       await expect(exact).toBeInViewport();
       await expect(exact.getByText(label(index), { exact: true })).toBeInViewport();
-      expect((await sample()).exposed).toBe(true);
+      expect(await sample()).toMatchObject({ status: 'exposed', exposed: true });
       return exact;
     };
     const rawStorage = () => page.evaluate(() => localStorage.getItem('manus-transcript-store'));
@@ -387,7 +477,7 @@ test.describe('temporary workspace message pins, no provider access', () => {
     await expect(f.row(8).getByRole('button', { name: 'Pin message', exact: true })).toBeDisabled();
     await f.panel.getByRole('button', { name: '8 of 8 temporary pins' }).click();
     await f.atTail();
-    for (let i = 40; i < 48; i++) {
+    for (let i = 47; i >= 40; i--) {
       // Each ineligible record must really be visible in the conversation
       // before the absence of its Pin/Unpin control is asserted.
       const special = await f.exposeTailRecord(i);

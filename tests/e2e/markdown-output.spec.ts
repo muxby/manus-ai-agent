@@ -1,4 +1,64 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page, type ElementHandle } from '@playwright/test';
+
+// Resume following the exact current fixture conversation with actual
+// trusted wheel movement. Do not make a passive evaluator offset represent
+// an intentional return to the tail, and do not address a nested scroller.
+async function wheelReaderToTail(page: Page, feed: ElementHandle<HTMLElement | SVGElement>, owner: string) {
+  await expect.poll(() => feed.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
+  const sample = () => feed.evaluate((el, owner) => {
+    const state = JSON.parse(localStorage.getItem('manus-agent-store') || '{}').state;
+    if (!el.isConnected || state?.currentSessionId !== owner ||
+        state.sessions.filter((session: { id: string }) => session.id === owner).length !== 1 ||
+        !el.querySelector(':scope > div > div[data-index][data-message-id]'))
+      throw Error('Exact fixture transcript owner or feed changed.');
+    const r = el.getBoundingClientRect();
+    let left = Math.max(0, r.left), top = Math.max(0, r.top),
+      right = Math.min(innerWidth, r.right), bottom = Math.min(innerHeight, r.bottom);
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const css = getComputedStyle(node);
+      if (node.hasAttribute('hidden') || node.hasAttribute('inert') || node.getAttribute('aria-hidden') === 'true' ||
+          css.display === 'none' || css.visibility !== 'visible' || Number(css.opacity) <= 0)
+        throw Error('Fixture transcript feed is not visible.');
+      if (node === el) continue;
+      const box = node.getBoundingClientRect(), x = box.left + node.clientLeft, y = box.top + node.clientTop;
+      if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowX)) { left = Math.max(left, x); right = Math.min(right, x + node.clientWidth); }
+      if (/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowY)) { top = Math.max(top, y); bottom = Math.min(bottom, y + node.clientHeight); }
+    }
+    const max = el.scrollHeight - el.clientHeight, offset = el.scrollTop;
+    if (right - left < 24 || bottom - top < 24 ||
+        ![left, top, right, bottom, max, offset].every(Number.isFinite) || max <= 100 || offset < 0 || offset > max + 2)
+      throw Error('Exact fixture transcript feed cannot be scrolled.');
+    // Prefer the own feed's gutter; a nested code/table/text control with
+    // its own vertical scroll cannot stand in for the conversation surface.
+    const xs = [right - Math.min(24, (right - left) / 4), (left + right) / 2, left + Math.min(24, (right - left) / 4)];
+    const ys = [(top + bottom) / 2, top + (bottom - top) / 4, bottom - (bottom - top) / 4];
+    for (const y of ys) for (const x of xs) {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !el.contains(hit)) continue;
+      let surface = true;
+      for (let node: Element | null = hit; node && node !== el; node = node.parentElement) {
+        if (/^(auto|scroll|overlay)$/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 1) {
+          surface = false; break;
+        }
+      }
+      if (surface) return { x, y, offset, distance: max - offset };
+    }
+    throw Error('No exposed fixture transcript reader surface.');
+  }, owner);
+  let current = await sample();
+  for (let movement = 0; movement < 16 && current.distance > 2; movement++) {
+    const prior = current;
+    const amount = Math.max(120, Math.min(1600, Math.ceil(prior.distance) + 24));
+    await page.mouse.move(prior.x, prior.y);
+    await page.mouse.wheel(0, amount);
+    await expect.poll(async () => (await sample()).offset - prior.offset).toBeGreaterThan(0);
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    current = await sample();
+  }
+  expect(current.distance).toBeLessThanOrEqual(2);
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect((await sample()).distance).toBeLessThanOrEqual(2);
+}
 test('default model response renders literal inert output and only copies on explicit user action',async({page})=>{
   const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000';
   const output=[
@@ -142,7 +202,9 @@ test('measured transcript rows never overlap and updates respect the reader scro
 
   // Exercise an actual upward scroll and a same-task unrelated store
   // update before the scroll event has necessarily reached React.
-  await feedA.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+  const readerFeed = await feedA.elementHandle();
+  if (!readerFeed) throw Error('Expected the current measured fixture feed.');
+  await wheelReaderToTail(page, readerFeed, A);
   await awaitCommit();
   await assertTail(feedA);
   const exactFeed=(await feedA.elementHandle())!;
@@ -188,7 +250,9 @@ test('measured transcript rows never overlap and updates respect the reader scro
 
   // When the reader explicitly follows the tail, a newly measured long
   // response must keep the actual last line reachable, not the old estimate.
-  await feedA.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+  const followerFeed = await feedA.elementHandle();
+  if (!followerFeed) throw Error('Expected the current measured fixture feed.');
+  await wheelReaderToTail(page, followerFeed, A);
   await awaitCommit();
   await assertTail(feedA);
   await append('row-4',long('TAIL_A_PARAGRAPH',10));
@@ -497,7 +561,7 @@ test.describe('current-assistant browser-reported local read aloud (synthetic AP
     await f.stale(2);
     await page.evaluate(() => (window as any).__readAloudFixture.voices('local', true));
     await f.choose(); await f.play.click(); await f.start(3);
-    await feedElement.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await wheelReaderToTail(page, feedElement, readAloudSessionA);
     await expect(f.answer).toHaveCount(0);
     await expect(f.group).toHaveCount(0);
     await expect.poll(async () => (await f.snapshot()).cancels).toBe(4);
