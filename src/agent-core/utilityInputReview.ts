@@ -57,3 +57,21 @@ export async function suggestUtilityInput(
     throw Error(utilityInputReviewFailed);
   }
 }
+
+export const reviewedResultUnavailable='The reviewed utility result could not be verified. No final answer was produced.';
+
+// A real registry result only, not a prediction or an independent recomputation.
+// This formatter does not give permission, run the utility or consult a provider.
+export function formatClosedReviewedResult(tool:Tool,input:UtilityParams,output:unknown):string {
+  if(typeof input.text!=='string')throw Error(reviewedResultUnavailable);
+  if(tool===WordCountTool){
+    if(typeof output!=='number'||!Number.isSafeInteger(output)||Object.is(output,-0)
+      ||output<0||output>input.text.length)throw Error(reviewedResultUnavailable);
+  }else if(tool===SlugifyTool){
+    // Lowercasing can expand a Unicode character before punctuation is collapsed.
+    // Bound the result independently of its contents; do not recreate the slug.
+    if(typeof output!=='string'||output.length>4096||
+      (/[^a-z0-9-]/.test(output)||output.startsWith('-')||output.endsWith('-')||output.includes('--')))throw Error(reviewedResultUnavailable);
+  }else throw Error(reviewedResultUnavailable);
+  return 'Actual approved local tool result ('+tool.name+', not model-generated): '+JSON.stringify(output);
+}

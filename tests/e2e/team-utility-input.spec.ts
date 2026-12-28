@@ -3,16 +3,17 @@ import {expect,test} from '@playwright/test';
 const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(app).origin;
 const provider='http://127.0.0.1:11981';
 const value='black cat\nwhite fox.';
-const json=JSON.stringify({text:value});
 
 test.describe('reviewed named utility input from the real composer',()=>{
   test.use({serviceWorkers:'block'});
-  for(const outcome of ['allow','panel-allow','slugify-allow','deny','disagree','duplicate-primary','wrong-case','malformed','different-helper','unsupported-format','abort-review'] as const){
+  for(const outcome of ['allow','panel-allow','slugify-allow','zero-count','empty-slug','deny','disagree','duplicate-primary','wrong-case','malformed','different-helper','unsupported-format','abort-review'] as const){
     test(outcome+' uses independent proposals and only existing exact approval',async({page})=>{
-      const panel=outcome==='panel-allow',slug=outcome==='slugify-allow';
+      const panel=outcome==='panel-allow',slug=outcome==='slugify-allow'||outcome==='empty-slug';
       const tool=slug?'Utility.slugify':'Utility.wordCount';
-      const input=slug?' Hello  World! ':value;
-      const args=slug?JSON.stringify({text:input}):json;
+      const input=outcome==='empty-slug'?'!!!':outcome==='zero-count'?'':slug?' Hello  World! ':value;
+      const output=slug?(outcome==='empty-slug'?'':'hello-world'):(outcome==='zero-count'?0:4);
+      const fact='Actual approved local tool result ('+tool+', not model-generated): '+JSON.stringify(output);
+      const args=JSON.stringify({text:input});
       const objective='Use '+(outcome==='wrong-case'?tool.toLowerCase():tool)+' with '+args;
       const action=(proposed=args)=>'Action: '+tool+'\nAction Input: '+proposed;
       const calls:Array<{messages:Array<{role:string,content:string}>,format?:unknown}>=[];
@@ -37,7 +38,7 @@ test.describe('reviewed named utility input from the real composer',()=>{
         const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
         if(u.origin===provider&&['/api/tags','/api/chat'].includes(u.pathname)&&method==='OPTIONS')return route.fulfill({headers,status:204});
         if(u.origin===provider&&u.pathname==='/api/tags'&&method==='GET'){tags++;return route.fulfill({headers,json:{models:[{name:'fixture'}]}});}
-        if(u.origin!==provider||u.pathname!=='/api/chat'||method!=='POST'||calls.length>=(panel?5:3)){
+        if(u.origin!==provider||u.pathname!=='/api/chat'||method!=='POST'||calls.length>=(panel?4:2)){
           unexpected.push(method+' '+u.origin+u.pathname);return route.abort();
         }
         const call=req.postDataJSON();calls.push(call);
@@ -48,15 +49,12 @@ test.describe('reviewed named utility input from the real composer',()=>{
         else if(outcome==='abort-review'&&at===2)reply='Fresh run.';
         else if(at===2)reply=outcome==='disagree'?action('{"text":"different"}')
           :outcome==='duplicate-primary'?action('{"text":"PRIMARY-DUPLICATE-CANARY","te\\u0078t":'+JSON.stringify(value)+'}'):action();
-        else if(at===3){
-          expect(call.messages.at(-1).content).toMatch(slug?/\n?Observation: hello-world$/:/\nObservation: 4$/);
-          reply=slug?'Final Answer: hello-world':'4';
+        else if(panel&&at===3){
+          expect(JSON.parse(call.messages.at(-1).content)).toEqual({objective,draft:fact});
+          reply='Propose the wrong count 99.';
         }else if(panel&&at===4){
-          expect(JSON.parse(call.messages.at(-1).content)).toEqual({objective,draft:'4'});
-          reply='Review of actual result.';
-        }else if(panel&&at===5){
-          expect(JSON.parse(call.messages.at(-1).content).reviews).toEqual([{role:'alternative',note:'Review of actual result.'}]);
-          reply='Advisory on actual result.';
+          expect(JSON.parse(call.messages.at(-1).content).reviews).toEqual([{role:'alternative',note:'Propose the wrong count 99.'}]);
+          reply='The count was 99.';
         }else throw Error('Unexpected model request');
         const delayed=outcome==='abort-review'&&at===1;
         try{
@@ -87,7 +85,7 @@ test.describe('reviewed named utility input from the real composer',()=>{
         expect(calls[0].messages).toHaveLength(2);
         expect(calls[0].format).toEqual(helperFormat);
         expect(calls[0]).not.toHaveProperty('tools');
-        expect(JSON.stringify(calls[0].format)).not.toContain(input);
+        if(input)expect(JSON.stringify(calls[0].format)).not.toContain(input);
         expect(JSON.parse(calls[0].messages[1].content)).toMatchObject({objective,tool});
         expect(calls[0].messages[0].content).toContain('cannot call any tools');
         if(outcome==='abort-review'){
@@ -130,13 +128,16 @@ test.describe('reviewed named utility input from the real composer',()=>{
             expect((await recorded()).filter(event=>event.type==='final_answer')).toEqual([]);
           }else{
             await dialog.getByRole('button',{name:/^Allow once/}).click();
-            if(panel)await expect(page.getByText('Review (no further tools used): Advisory on actual result.',{exact:false}).first()).toBeVisible();
-            else await expect(page.locator('[data-index] .prose').getByText(slug?'hello-world':'4',{exact:true}).last()).toBeVisible();
-            expect(calls).toHaveLength(panel?5:3);
-            if(slug)expect(calls[2]).not.toHaveProperty('format');
-            else expect(calls[2].format).toEqual({anyOf:[{type:'integer'},{type:'null'}]});
-            if(panel){expect(calls[3]).not.toHaveProperty('format');expect(calls[4]).not.toHaveProperty('format');}
-            expect((await recorded()).filter(event=>event.type==='tool_result')).toHaveLength(1);
+            const rendered=page.locator('[data-index] .prose').filter({hasText:fact}).last();
+            await expect(rendered).toContainText(fact);
+            if(panel)await expect(rendered).toContainText('Unverified AI review (no further tools used): The count was 99.');
+            expect(calls).toHaveLength(panel?4:2);
+            if(panel){expect(calls[2]).not.toHaveProperty('format');expect(calls[3]).not.toHaveProperty('format');}
+            const history=await recorded();
+            expect(history.filter(event=>event.type==='tool_result').map(e=>e.detail)).toEqual([String(output)]);
+            expect(history.filter(event=>event.type==='final_answer').map(e=>e.detail)).toEqual([
+              panel?fact+'\n\nUnverified AI review (no further tools used): The count was 99.':fact,
+            ]);
             await expect(graph.locator('[data-coordination-agent]')).toHaveCount(panel?3:2);
             if(panel)await expect(graph.locator('[data-coordination-agent="alternative"]').getByText('completed',{exact:true})).toBeVisible();
           }

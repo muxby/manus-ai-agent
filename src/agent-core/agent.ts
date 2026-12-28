@@ -24,7 +24,7 @@ import { requestedHtmlVerbatimFile, htmlVerbatimReport, htmlVerbatimMessages, te
   textVerbatimUnavailable, textVerbatimMismatch, requestsUnavailableJsonVerbatim, jsonVerbatimUnavailable, MAX_HTML_VERBATIM_WIRE_BYTES, type HtmlVerbatimReport } from './htmlVerbatimReport';
 import { prepareUtilityInput } from '../tools/utilityInput';
 import { literalUtilityArguments, namedUtility, namedUtilityPrompt, sameLiteralArgs } from './namedUtility';
-import { parseReviewedUtilityInput, requireUtilityInputReviewTool, suggestUtilityInput, utilityInputDisagreed, utilityInputReviewerId, utilityInputReviewFailed, utilityInputReviewUnavailable } from './utilityInputReview';
+import { formatClosedReviewedResult, reviewedResultUnavailable, parseReviewedUtilityInput, requireUtilityInputReviewTool, suggestUtilityInput, utilityInputDisagreed, utilityInputReviewerId, utilityInputReviewFailed, utilityInputReviewUnavailable } from './utilityInputReview';
 import { pureCallKey } from './pureObservation';
 import { PRIOR_CONVERSATION_NOTICE, type PriorConversationMessage } from './sessionHistory';
 import { activeAttachmentFiles, attachmentLocalRequired, attachmentRecipient, attachmentScopeCurrent,
@@ -455,6 +455,7 @@ export class Agent {
       const unavailable = step.kind === 'action' && (!offered || (firstTool !== undefined && firstTool !== offered));
       const preview = step.kind === 'action' && offered && !unavailable
         ? prepareUtilityInput(offered, step.actionInput) : undefined;
+      let agreedPrimary:typeof reviewedInput|undefined;
       if(reviewedInput){
         // Independent proposals; no helper response or instructions enter the
         // primary model prompt. Agreement is not permission or execution.
@@ -467,6 +468,7 @@ export class Agent {
           ||!sameLiteralArgs(checkedPrimary,preview.input)){
           this._abortCtrl=null;throw Error(utilityInputDisagreed);
         }
+        agreedPrimary=checkedPrimary;
         step={...step,actionInput:checkedPrimary};
       }else if(reviewTool&&step.kind==='action'){
         this._abortCtrl=null;throw Error('The reviewed utility already ran. This input-review task permits only its single approved action.');
@@ -562,6 +564,26 @@ export class Agent {
             throw error;
           }
         }
+        // Only the exact, closed literal syntax on the reviewed local route is
+        // complete after one approved observation. Other requests keep the normal reporter.
+        const dispatchInput=step.actionInput;
+        const closed = reviewTool && literalArgs && reviewedInput && agreedPrimary
+          ? {tool:reviewTool,literal:literalArgs,helper:reviewedInput,primary:agreedPrimary} : undefined;
+        const failClosed = ():never => {
+          if(this._abortCtrl?.controller===internalCtrl)this._abortCtrl=null;
+          throw Error(reviewedResultUnavailable);
+        };
+        const checkClosed = () => {
+          if(!closed)return;
+          if(activeSignal.aborted){
+            if(this._abortCtrl?.controller===internalCtrl)this._abortCtrl=null;
+            activeSignal.throwIfAborted();
+          }
+          if(this._abortCtrl?.controller!==internalCtrl||!reviewToolCurrent()||offered!==closed.tool
+            ||closed.primary!==dispatchInput||![closed.literal,closed.helper,closed.primary].every(Object.isFrozen)
+            ||!sameLiteralArgs(closed.literal,closed.helper)||!sameLiteralArgs(closed.literal,closed.primary))failClosed();
+        };
+        checkClosed();
         const key=pureCallKey(this.registry.getByName?.(step.action),step.actionInput);
         if (key !== undefined && key === lastPureKey) {
           // Reject before emitting a tool call or invoking the permission system.
@@ -593,6 +615,7 @@ export class Agent {
         });
 
         this.emit({ type: 'status_change', status: 'acting' });
+        checkClosed();
         if(reviewedInput&&reviewTool){
           activeSignal.throwIfAborted();
           if(!reviewToolCurrent()){
@@ -628,7 +651,7 @@ export class Agent {
           result = { success: false, output: null, error: e.message, duration_ms: 0 };
         }
         if (activeSignal.aborted) {
-          this._abortCtrl = null;
+          if(this._abortCtrl?.controller===internalCtrl)this._abortCtrl=null;
           activeSignal.throwIfAborted();
         }
 
@@ -650,6 +673,17 @@ export class Agent {
           approvedNoteRecipient = recipientBeforeRead;
         }
 
+        // Capture the actual scalar before notifying synchronous result observers.
+        // Never turn a failed registry response, changed output, or retired run into a final.
+        checkClosed();
+        const observedSuccess=result.success;
+        if(closed && typeof observedSuccess!=='boolean')failClosed();
+        const observed=closed && observedSuccess===true ? result.output : undefined;
+        let localAnswer:string|undefined;
+        if(closed && observedSuccess===true){
+          try {localAnswer=formatClosedReviewedResult(closed.tool,closed.primary,observed);}
+          catch {failClosed();}
+        }
         const observation = result.success
           ? typeof result.output === 'string'
             ? result.output
@@ -665,6 +699,15 @@ export class Agent {
           iteration,
         });
 
+        if(closed){
+          checkClosed();
+          if(observedSuccess!==result.success || (observedSuccess&&!Object.is(observed,result.output)))failClosed();
+          if(localAnswer!==undefined){
+            this.emit({type:'final_answer',content:localAnswer,answerSource:'approved-local-utility-result',iteration});
+            if(this._abortCtrl?.controller===internalCtrl)this._abortCtrl=null;
+            return localAnswer;
+          }
+        }
         if (!result.success && step.action === ReadAttachmentTool.name && result.error === attachmentMarkupUnsupported) {
           // Unsupported markup must stop rather than invite a guessed answer
           // or a retry that might treat a failed extraction as data.
