@@ -485,3 +485,290 @@ for(const newSession of [false,true]){
     expect(blockedRequests).toEqual([]);
   });
 }
+
+
+test.describe('explicit local ordinary attachment inspection',()=>{
+  test.use({serviceWorkers:'block'});
+  const owner='attachment-inspection-a',other='attachment-inspection-b';
+  const fixtureFile=(suffix:string,text:string|Buffer)=>({
+    name:'local-review-'+suffix+'.txt',mimeType:'text/plain',
+    buffer:typeof text==='string'?Buffer.from(text):text,
+  });
+  type InspectionFixture={reads:string[];hold:boolean;pending:Array<()=>void>};
+  async function inspectionSetup(page:import('@playwright/test').Page){
+    const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
+    const prohibited:string[]=[];
+    await page.route('**/*',route=>{
+      const request=route.request(),target=new URL(request.url());
+      let path:string;
+      try{path=decodeURIComponent(target.pathname);}catch{path='\u0000';}
+      if(target.origin===origin&&['GET','HEAD'].includes(request.method())&&
+        !/[\u0000-\u0020\u007f%\\]/.test(path)&&!path.split('/').some(part=>part==='.'||part==='..')&&
+        !/^\/+api(?:\/|$)/i.test(path))return route.continue();
+      prohibited.push(request.method()+' '+target.origin+target.pathname);return route.abort();
+    });
+    await page.setViewportSize({width:1600,height:1100});
+    await page.addInitScript(({owner,other})=>{
+      const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+      if(!localStorage.getItem('ai-agent-settings')){
+        const now=Date.now(),endpoint='http://127.0.0.1:11986';
+        save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+          modelConfig:{provider:'ollama',model:'attachment-inspection-fixture',baseUrl:endpoint,maxTokens:256,temperature:0},
+          providerAccessPoints:{ollama:endpoint}});
+        save('manus-agent-store',{currentSessionId:owner,sessions:[
+          {id:owner,title:'Local review fixture A',status:'idle',timestamp:now},
+          {id:other,title:'Local review fixture B',status:'idle',timestamp:now-1},
+        ]});
+        save('manus-task-queue-store',{tasks:[],runnerEnabled:false});
+        localStorage.setItem('manus-composer-draft-v2:session:'+owner,'Keep the original local draft.');
+        localStorage.setItem('manus-composer-draft-v2:session:'+other,'Keep the other local draft.');
+      }
+      const fixture:InspectionFixture={reads:[],hold:false,pending:[]};
+      Object.defineProperty(window,'__attachmentInspectionFixture',{configurable:true,value:fixture});
+      const original=File.prototype.arrayBuffer;
+      // Only the synthetic named fixture files are measured/held; the
+      // browser still reads the real selected File bytes through its method.
+      Object.defineProperty(File.prototype,'arrayBuffer',{configurable:true,writable:true,
+        value:async function(this:File){
+          if(!/^local-review-[a-z]+\.txt$/.test(this.name))return Reflect.apply(original,this,[]);
+          fixture.reads.push(this.name);
+          const held=fixture.hold,bytes=await Reflect.apply(original,this,[]);
+          if(held)return new Promise<ArrayBuffer>(resolve=>fixture.pending.push(()=>resolve(bytes)));
+          return bytes;
+        }});
+    },{owner,other});
+    await page.goto(url);
+    const editor=page.getByPlaceholder('Describe your next objective...');
+    await expect(editor).toHaveValue('Keep the original local draft.');
+    await page.getByRole('button',{name:'Options',exact:true}).click();
+    const input=page.getByLabel('Attach text files',{exact:true});
+    const inspect=page.getByRole('button',{name:'Inspect selected text locally',exact:true});
+    const panel=page.getByRole('region',{name:'Local attachment inspection',exact:true});
+    const literal=panel.locator('pre[aria-label="Complete escaped local attachment text"]');
+    const close=panel.getByRole('button',{name:'Close local file preview',exact:true});
+    const remove=page.getByTitle('Remove attachment');
+    const send=page.getByRole('button',{name:'Send objective',exact:true});
+    const stats=()=>page.evaluate(()=>{
+      const f=(window as Window&{__attachmentInspectionFixture:InspectionFixture}).__attachmentInspectionFixture;
+      return {reads:[...f.reads],pending:f.pending.length};
+    });
+    const hold=()=>page.evaluate(()=>{
+      const f=(window as Window&{__attachmentInspectionFixture:InspectionFixture}).__attachmentInspectionFixture;
+      f.hold=true;
+    });
+    const release=()=>page.evaluate(()=>{
+      const f=(window as Window&{__attachmentInspectionFixture:InspectionFixture}).__attachmentInspectionFixture;
+      f.hold=false;for(const finish of f.pending.splice(0))finish();
+    });
+    const settle=()=>page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    const saved=()=>page.evaluate(({owner,other})=>({
+      queue:localStorage.getItem('manus-task-queue-store'),
+      transcript:localStorage.getItem('manus-transcript-store'),
+      approvals:localStorage.getItem('manus-approval-store'),
+      draft:localStorage.getItem('manus-composer-draft-v2:session:'+owner),
+      otherDraft:localStorage.getItem('manus-composer-draft-v2:session:'+other),
+    }),{owner,other});
+    const startHeld=async()=>{
+      await hold();await inspect.click();
+      await expect(panel.getByRole('status')).toHaveText('Reading the selected file locally.');
+      await expect.poll(async()=>(await stats()).pending).toBe(1);
+      await expect(literal).toHaveCount(0);
+    };
+    const retireHeld=async()=>{
+      await expect(panel).toHaveCount(0);
+      await release();await settle();
+      await expect(panel).toHaveCount(0);await expect(literal).toHaveCount(0);
+      expect((await stats()).pending).toBe(0);
+    };
+    return {input,inspect,panel,literal,close,remove,editor,send,stats,hold,release,settle,saved,startHeld,retireHeld,prohibited};
+  }
+
+  test('one trusted inspection reads one selected ordinary file, displays a complete literal, and does not grant or send',async({page})=>{
+    test.setTimeout(60_000);
+    const f=await inspectionSetup(page);
+    await expect(f.inspect).toHaveCount(0);
+    const text='  <b>literal</b>\r\n\t"garden" ☃\u202e\r\n';
+    const expected='"  <b>literal</b>\\r\\n\\t\\"garden\\" ☃\\u202e\\r\\n"';
+    await f.input.setInputFiles(fixtureFile('plain',text));
+    await expect(f.inspect).toBeVisible();await f.settle();
+    const baseline=await f.saved();
+    expect(await f.stats()).toEqual({reads:[],pending:0});
+    await f.inspect.evaluate(button=>(button as HTMLButtonElement).click());
+    await f.settle();await expect(f.panel).toHaveCount(0);
+    expect((await f.stats()).reads).toEqual([]);
+    await f.inspect.click();
+    await expect(f.literal).toBeVisible();
+    expect(await f.literal.textContent()).toBe(expected);
+    expect(JSON.parse(expected)).toBe(text);
+    await expect(f.literal.locator('b')).toHaveCount(0);
+    expect(await f.stats()).toEqual({reads:['local-review-plain.txt'],pending:0});
+    expect(await f.saved()).toEqual(baseline);
+    await expect(f.editor).toHaveValue('Keep the original local draft.');
+    await f.close.click();await expect(f.panel).toHaveCount(0);
+    await f.remove.click();
+    await f.input.setInputFiles(fixtureFile('bad',Buffer.from([0xc3,0x28])));
+    await f.inspect.click();
+    await expect(f.panel.getByRole('status')).toHaveText(/not supported ordinary UTF-8 text/);
+    await expect(f.literal).toHaveCount(0);await f.close.click();await f.remove.click();
+    await f.input.setInputFiles(fixtureFile('empty',''));
+    await f.inspect.click();await expect(f.literal).toBeVisible();
+    expect(await f.literal.textContent()).toBe('""');
+    await f.close.click();await f.remove.click();
+    const count=(await f.stats()).reads;
+    expect(count).toEqual(['local-review-plain.txt','local-review-bad.txt','local-review-empty.txt']);
+    await f.input.setInputFiles([fixtureFile('first','first'),fixtureFile('second','second')]);
+    await expect(f.remove).toHaveCount(2);await expect(f.inspect).toHaveCount(0);
+    await f.remove.first().click();await expect(f.inspect).toBeVisible();await f.remove.click();
+    await f.input.setInputFiles({name:'local-review-page.html',mimeType:'text/html',buffer:Buffer.from('<p>separate</p>')});
+    await expect(f.remove).toHaveCount(1);await expect(f.inspect).toHaveCount(0);await f.remove.click();
+    await f.input.setInputFiles({name:'local-review-book.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4')});
+    await expect(f.remove).toHaveCount(0);await expect(f.inspect).toHaveCount(0);
+    expect((await f.stats()).reads).toEqual(count);expect(await f.saved()).toEqual(baseline);
+    await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+    expect(f.prohibited).toEqual([]);
+  });
+
+  test('replacement, removal, closing, Clear and Send retire an outstanding local inspection without leaking the bytes',async({page})=>{
+    test.setTimeout(90_000);
+    const f=await inspectionSetup(page);
+    await f.input.setInputFiles(fixtureFile('replace','Old synthetic local text.'));
+    await f.startHeld();
+    const baseline=await f.saved();
+    await f.input.setInputFiles(fixtureFile('replace','New synthetic local text.'));
+    await f.retireHeld();expect(await f.saved()).toEqual(baseline);
+    expect((await f.stats()).reads).toEqual(['local-review-replace.txt']);
+    await f.inspect.click();await expect(f.literal).toBeVisible();
+    expect(await f.literal.textContent()).toBe('"New synthetic local text."');
+    await f.close.click();await f.startHeld();
+    await f.remove.click();await f.retireHeld();
+    await expect(f.inspect).toHaveCount(0);expect(await f.saved()).toEqual(baseline);
+    await f.input.setInputFiles(fixtureFile('close','Retired close text.'));
+    await f.startHeld();await f.close.click();await f.retireHeld();
+    expect(await f.saved()).toEqual(baseline);
+    await f.startHeld();
+    await page.getByRole('button',{name:'Clear',exact:true}).click();
+    await f.retireHeld();await expect(f.inspect).toHaveCount(0);await expect(f.editor).toHaveValue('');
+    await f.editor.fill('Use the selected attachment later.');
+    await f.input.setInputFiles(fixtureFile('send','Never put this local preview in the queue.'));
+    await f.startHeld();
+    await f.send.click();await f.retireHeld();
+    await expect(f.inspect).toHaveCount(0);
+    const after=await f.saved(),queue=JSON.parse(after.queue||'{}').state;
+    expect(queue.runnerEnabled).toBe(false);expect(queue.tasks).toHaveLength(1);
+    expect(queue.tasks[0]).toMatchObject({sessionId:owner,status:'queued',attachmentCount:1});
+    expect(queue.tasks[0].payload).toContain('Use the selected attachment later.');
+    expect(JSON.stringify(after)).not.toContain('Never put this local preview in the queue.');
+    expect(JSON.stringify(after)).not.toContain('Old synthetic local text.');
+    expect(after.otherDraft).toBe(baseline.otherDraft);
+    expect((await f.stats()).reads).toEqual([
+      'local-review-replace.txt','local-review-replace.txt','local-review-replace.txt',
+      'local-review-close.txt','local-review-close.txt','local-review-send.txt',
+    ]);
+    await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+    expect(f.prohibited).toEqual([]);
+  });
+
+  test('the exact trusted activation and pending read retire across owner, same-id record, view and page lifetime changes',async({page})=>{
+    test.setTimeout(90_000);
+    const f=await inspectionSetup(page);
+    for(const mode of ['owner','record','view','selection'] as const){
+      await f.input.setInputFiles(fixtureFile('aba','Synthetic owner-lifetime text.'));
+      await expect(f.inspect).toBeVisible();
+      const exact=await f.inspect.elementHandle();if(!exact)throw Error('Expected current local inspection control');
+      await exact.evaluate(async(button,{owner,other,mode})=>{
+        const path='/src/store/useAgentStore.ts',{useAgentStore}=await import(path);
+        const marker={calls:0,trusted:false,transition:false,restored:false};
+        Object.defineProperty(button,'__fixtureInspectionActivation',{configurable:true,value:marker});
+        // Genuine React capture precedes native target capture. Retire
+        // that original acceptance before its same event reaches bubble.
+        button.addEventListener('click',event=>{
+          if(!event.isTrusted||event.currentTarget!==button||!button.isConnected||
+            useAgentStore.getState().currentSessionId!==owner)return;
+          marker.calls++;marker.trusted=true;
+          if(mode==='owner'){
+            useAgentStore.getState().setCurrentSession(other);
+            marker.transition=useAgentStore.getState().currentSessionId===other;
+            useAgentStore.getState().setCurrentSession(owner);
+            marker.restored=useAgentStore.getState().currentSessionId===owner;
+          }else if(mode==='view'){
+            useAgentStore.getState().setView('settings');
+            marker.transition=useAgentStore.getState().view==='settings';
+            useAgentStore.getState().setView('workspace');
+            marker.restored=useAgentStore.getState().view==='workspace';
+          }else if(mode==='selection'){
+            const stage=button.closest('.workspace-stage');
+            const inputs=stage?.querySelectorAll<HTMLInputElement>('input[type="file"][aria-label="Attach text files"]');
+            if(!inputs||inputs.length!==1||!inputs[0].isConnected)throw Error('Missing exact synthetic attachment chooser');
+            const input=inputs[0];
+            // Two synthetic picker-result events within the genuine click,
+            // with the same exact visible label but distinct File objects.
+            const change=(text:string)=>{
+              const picked=new File([text],'local-review-aba.txt',{type:'text/plain'}),transfer=new DataTransfer();
+              transfer.items.add(picked);input.files=transfer.files;
+              if(input.files?.length!==1||input.files[0].name!==picked.name||input.files[0].size!==picked.size)return false;
+              input.dispatchEvent(new Event('change',{bubbles:true}));
+              return input.isConnected&&Number(input.files?.length)===0;
+            };
+            marker.transition=change('Synthetic replacement text.');
+            marker.restored=change('Synthetic owner-lifetime text.');
+          }else{
+            const before=useAgentStore.getState().sessions,source=before.find((item:{id:string})=>item.id===owner);
+            if(!source)throw Error('Missing exact synthetic session');
+            const replacement={...source};
+            useAgentStore.setState({sessions:before.map((item:{id:string})=>item===source?replacement:item)});
+            marker.transition=useAgentStore.getState().sessions.find((item:{id:string})=>item.id===owner)===replacement;
+            useAgentStore.setState({sessions:before});
+            marker.restored=useAgentStore.getState().sessions===before;
+          }
+        },{capture:true,once:true});
+      },{owner,other,mode});
+      await exact.click();
+      expect(await exact.evaluate(el=>(el as HTMLElement&{__fixtureInspectionActivation?:unknown}).__fixtureInspectionActivation))
+        .toEqual({calls:1,trusted:true,transition:true,restored:true});
+      await f.settle();await expect(f.panel).toHaveCount(0);expect((await f.stats()).reads).toEqual([]);
+      if(await f.remove.count())await f.remove.click();
+    }
+    for(const mode of ['owner','view','page'] as const){
+      await f.input.setInputFiles(fixtureFile('pending','Retire this synthetic pending text.'));
+      const baseline=await f.saved();
+      await f.startHeld();
+      if(mode==='page'){
+        await page.evaluate(()=>{
+          window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+          window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+        });
+      }else{
+        const proof=await page.evaluate(async({owner,other,mode})=>{
+          const path='/src/store/useAgentStore.ts',{useAgentStore}=await import(path);
+          if(mode==='owner'){
+            useAgentStore.getState().setCurrentSession(other);
+            const changed=useAgentStore.getState().currentSessionId===other;
+            useAgentStore.getState().setCurrentSession(owner);
+            return changed&&useAgentStore.getState().currentSessionId===owner;
+          }
+          useAgentStore.getState().setView('settings');
+          const changed=useAgentStore.getState().view==='settings';
+          useAgentStore.getState().setView('workspace');
+          return changed&&useAgentStore.getState().view==='workspace';
+        },{owner,other,mode});
+        expect(proof).toBe(true);
+      }
+      await f.retireHeld();expect(await f.saved()).toEqual(baseline);
+      // A batched return may leave the selected File in the composer. Remove
+      // it through the real control so the next case owns just one fresh File.
+      if(await f.remove.count())await f.remove.click();
+    }
+    expect((await f.stats()).reads).toEqual(['local-review-pending.txt','local-review-pending.txt','local-review-pending.txt']);
+    await f.input.setInputFiles(fixtureFile('fresh','Fresh local inspection.'));
+    await f.inspect.click();await expect(f.literal).toBeVisible();
+    expect(await f.literal.textContent()).toBe('"Fresh local inspection."');
+    // A reload drops the unsent File and its local preview, but not the
+    // editable own draft. No saved preview is restored.
+    await page.reload();
+    await expect(f.editor).toHaveValue('Keep the original local draft.');
+    await expect(f.inspect).toHaveCount(0);await expect(f.panel).toHaveCount(0);
+    expect(JSON.stringify(await f.saved())).not.toContain('Fresh local inspection.');
+    await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
+    expect(f.prohibited).toEqual([]);
+  });
+});

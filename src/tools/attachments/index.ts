@@ -59,6 +59,42 @@ function eligible(file:File):boolean {
   return attachmentMetadataRefusal(file)===undefined;
 }
 
+// Metadata only, for the user's explicitly selected *unsent* attachment.
+// It does not create an AttachmentGrant or allow a registry tool read.
+export type OrdinaryAttachmentInspectionMetadata=Readonly<{name:string;size:number;type:string}>;
+export function ordinaryAttachmentInspectionMetadata(file:File):OrdinaryAttachmentInspectionMetadata|undefined{
+  try{
+    if(!eligible(file)||isHtmlAttachment(file))return;
+    const {name,size,type}=file;
+    if(!Number.isSafeInteger(size)||size<0||size>MAX_BYTES||typeof type!=='string'||type.length>256||
+      !permittedName.test(name)||excluded.test(name)||htmlFormat.test(name)||
+      file.name!==name||file.size!==size||file.type!==type||!eligible(file))return;
+    return Object.freeze({name,size,type});
+  }catch{return;}
+}
+
+function decodeAttachmentUtf8(bytes:ArrayBuffer,html:boolean):string{
+  if(bytes.byteLength>MAX_BYTES)throw Error(html?attachmentMarkupUnsupported:'Attachment exceeds 4 KiB.');
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
+  catch{throw Error(html?attachmentMarkupUnsupported:'Only UTF-8 text attachments are supported.');}
+}
+
+function ordinaryAttachmentText(text:string):string{
+  if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text))throw Error('This attachment is not plain UTF-8 text.');
+  return text;
+}
+
+// A display-only, complete escaped literal, not a renderer or a different
+// interpretation of the source. Reuse the ordinary read's exact decoder
+// and control policy; make otherwise accepted nonprinting format/control
+// codepoints and separators visible. Nothing here reads a File or sends data.
+export function ordinaryAttachmentInspectionLiteral(bytes:ArrayBuffer):string{
+  if(!(bytes instanceof ArrayBuffer))throw Error('Attachment contents unavailable.');
+  const text=ordinaryAttachmentText(decodeAttachmentUtf8(bytes,false));
+  return JSON.stringify(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,char=>
+    char.split('').map(unit=>'\\u'+unit.charCodeAt(0).toString(16).padStart(4,'0')).join(''));
+}
+
 export function summarizeAttachmentSelection(current:readonly File[],selection:readonly File[]):AttachmentSelectionSummary {
   const files = new Map(current.map(file=>[file.name.toLowerCase(),file]));
   const reasons:Record<AttachmentRefusal,number>={pickerItem:0,blockedName:0,unsupportedType:0,htmlMime:0,oversized:0,capacity:0};
@@ -194,10 +230,7 @@ export async function readApprovedAttachment(file:File,input:unknown,context:Too
     if(html&&!approveExtracted)throw Error(attachmentMarkupUnsupported);
     const bytes=await file.arrayBuffer();
     if(findAttachment(input,context)!==file || attachmentRecipient(context)!==recipient)throw Error(attachmentUnavailable);
-    if(bytes.byteLength>MAX_BYTES)throw Error(html?attachmentMarkupUnsupported:'Attachment exceeds 4 KiB.');
-    let text:string;
-    try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
-    catch{throw Error(html?attachmentMarkupUnsupported:'Only UTF-8 text attachments are supported.');}
+    const text=decodeAttachmentUtf8(bytes,html);
     if (html) {
       // This existing bounded lexical parser never creates DOM nodes, runs
       // script/CSS or follows resource attributes. Do not accept arbitrary
@@ -214,8 +247,8 @@ export async function readApprovedAttachment(file:File,input:unknown,context:Too
       if(!granted)return {success:false,output:null,error:attachmentTransferDenied,errorCode:'permission_denied',duration_ms:0};
       return {success:true,output:{name:file.name,text:extracted},duration_ms:0};
     }
-    if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text))throw Error('This attachment is not plain UTF-8 text.');
-    return {success:true,output:{name:file.name,text},duration_ms:0};
+    const ordinary=ordinaryAttachmentText(text);
+    return {success:true,output:{name:file.name,text:ordinary},duration_ms:0};
   }catch(error){
     const message=error instanceof Error?error.message:'Attachment read failed.';
     return {success:false,output:null,error:isHtmlAttachment(file)&&message!==attachmentUnavailable

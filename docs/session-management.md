@@ -17,3 +17,9 @@ An unsent chat draft belongs only to the exact selected session. Switching sessi
 ## Model context
 
 Automatic continuation may send up to four bounded, completed non-tool turns from the same session to one exact configured provider, model and endpoint. Switching model or endpoint does not silently replay chat recorded under another recipient. Older saved scope records did not identify the exact model; those messages stay visible in the conversation but are not automatically sent. Manus shows a run-timeline notice when it omits otherwise eligible older or different-recipient chat. Explicitly include any prior text you want a different model to receive. Private file/note turns and tool results are excluded from automatic history. A configured loopback model tag is not proof of inference locality or the identity of a service behind that endpoint.
+
+## Interrupted and retried queue records
+
+The Task Queue marks a previously running task interrupted on reopening the app; it does not automatically resume that old attempt. Only an ordinary paused, failed or cancelled task can be explicitly resumed or queued again. The retry control belongs to the exact displayed current task and saved session; changing the owner, queue record, Auto-run state or visible workspace retires an older action. Ambiguous or unavailable records cannot be retried through that control. Private note/file tasks still require a fresh selection and a new objective.
+
+Auto-run applies to the existing global queue. When off, a retry only queues the original objective in its existing position. When on, the normal oldest-first runner may start it when ready and idle and switch to that task's saved session. The retry does not itself change Auto-run, create a task or grant model/tool access. Any execution follows the existing runner and permission checks.

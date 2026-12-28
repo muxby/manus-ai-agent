@@ -1,8 +1,11 @@
 import React, { useLayoutEffect, useState } from 'react';
-import { Pause, Play, RotateCcw, Square, Trash2 } from 'lucide-react';
-import { TaskQueueItem, taskRequiresAttachmentSelection, useTaskQueueStore } from '../../store/useTaskQueueStore';
+import { Pause, Play, Square, Trash2 } from 'lucide-react';
+import { TaskQueueItem, useTaskQueueStore } from '../../store/useTaskQueueStore';
 import { taskQueuePage } from './taskQueuePage';
 import { isFinishedQueueRecord } from '../../agent-core/queueDispatch';
+import {INTERRUPTED_TASK_ERROR,queueRetryEffect} from '../../agent-core/queueRetryReceipt';
+import {OwnedTaskQueueRetry} from './TaskQueueRetryControls';
+export {TaskQueueRetryControls} from './TaskQueueRetryControls';
 
 interface TaskQueuePanelProps {
   currentSessionId?: string | null;
@@ -18,41 +21,6 @@ const STATUS_CLASS: Record<TaskQueueItem['status'], string> = {
   cancelled: 'text-text-tertiary border-border-subtle bg-bg-secondary',
 };
 
-// Presentation only: the queue store owns retry/lease decisions. Both private
-// selections must be made again in a new objective, not reused by these controls.
-export function TaskQueueRetryControls({ task, resumeTask, requeueTask }: {
-  task: TaskQueueItem;
-  resumeTask: (id: string) => void;
-  requeueTask: (id: string) => void;
-}) {
-  if (!['paused','failed','cancelled'].includes(task.status)) return null;
-  // Match the store's note-before-attachment refusal precedence.
-  if (task.requiresLocalNote) {
-    return <span className="text-xs text-text-tertiary" title="Select a memory note again and submit a new objective. Previous note access is not reused.">Select note again</span>;
-  }
-  if (taskRequiresAttachmentSelection(task)) {
-    return <span className="text-xs text-text-tertiary" title="Select the files again and submit a new objective">Attach again</span>;
-  }
-  if (task.status === 'paused') {
-    return <button
-      onClick={() => resumeTask(task.id)}
-      className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-teal"
-      title="Resume task"
-      type="button"
-    >
-      <Play size={13} />
-    </button>;
-  }
-  return <button
-    onClick={() => requeueTask(task.id)}
-    className="rounded-lg p-1.5 text-text-tertiary hover:bg-bg-tertiary hover:text-accent-purple"
-    title="Mark ready to rerun"
-    type="button"
-  >
-    <RotateCcw size={13} />
-  </button>;
-}
-
 // The presentation cursor belongs to one mounted session owner. Switching
 // sessions (or returning to the existing all-session view) starts at the
 // newest page; it does not inherit an older page from another owner.
@@ -64,8 +32,6 @@ const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
   const {
     tasks,
     runnerEnabled,
-    resumeTask,
-    requeueTask,
     cancelTask,
     setRunnerEnabled,
     clearFinished,
@@ -88,15 +54,14 @@ const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
   };
 
   return (
-    <section className="border-b border-border-subtle bg-bg-secondary/20 px-6 py-3">
+    <section data-task-queue-panel="true" data-task-queue-view={currentSessionId===undefined?'unavailable':currentSessionId===null?'all':'session'}
+      data-task-queue-owner={currentSessionId??undefined} className="border-b border-border-subtle bg-bg-secondary/20 px-6 py-3">
       <div className="mx-auto max-w-4xl rounded-lg border border-border-subtle bg-bg-primary/50 p-3">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-xs font-bold uppercase tracking-wider text-text-primary">Task Queue</h3>
             <p className="text-xs text-text-secondary">{currentSessionId == null ? 'All sessions' : 'This session'}</p>
-            <p className="text-[11px] text-text-tertiary">
-              Auto-run is {runnerEnabled ? 'on' : 'off'}; queued tasks run oldest-first when the agent is idle.
-            </p>
+            <p data-task-queue-retry-effect className="text-[11px] text-text-tertiary">{queueRetryEffect(runnerEnabled)}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -145,22 +110,25 @@ const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
         ) : (
           <div className="grid gap-2">
             {visibleTasks.map((task) => (
-              <div key={task.id} data-task-queue-row className="flex items-center gap-3 rounded-lg bg-bg-secondary/50 p-2">
+              <div key={task.id} data-task-queue-row data-task-queue-id={task.id} className="flex items-center gap-3 rounded-lg bg-bg-secondary/50 p-2">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span data-task-queue-title className="truncate text-xs font-semibold text-text-secondary">{task.title}</span>
-                    <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${STATUS_CLASS[task.status]}`}>
+                    <span data-task-queue-status className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${STATUS_CLASS[task.status]}`}>
                       {task.status}
                     </span>
                   </div>
                   <p className="mt-1 truncate text-[11px] text-text-tertiary">
                     Attempt {task.attempts} · Updated {new Date(task.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    {task.error ? ` · ${task.error}` : ''}
+                    {task.error && !(task.status==='failed'&&task.error===INTERRUPTED_TASK_ERROR) ? ` · ${task.error}` : ''}
                   </p>
+                  {task.status==='failed'&&task.error===INTERRUPTED_TASK_ERROR&&<p className="mt-1 break-words text-[11px] text-text-secondary">
+                    Interrupted · not resumed automatically. {INTERRUPTED_TASK_ERROR}
+                  </p>}
                 </div>
 
                 <div className="flex items-center gap-1">
-                  <TaskQueueRetryControls task={task} resumeTask={resumeTask} requeueTask={requeueTask} />
+                  <OwnedTaskQueueRetry task={task} tasks={tasks} runnerEnabled={runnerEnabled} scope={currentSessionId}/>
                   {(task.status === 'queued' || task.status === 'running' || task.status === 'paused') && (
                     <button
                       onClick={() => handleCancel(task)}

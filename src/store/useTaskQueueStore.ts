@@ -4,6 +4,7 @@ import { attachmentUnavailable, revokeAttachmentFiles } from '../tools/attachmen
 import { composerAttachmentCount } from '../agent-core/composerBrief';
 import { clearFinishedQueueRecords, insertQueuedTask, type ClearFinishedQueueScope } from '../agent-core/queueDispatch';
 import { memoryNoteUnavailable, revokeTaskMemoryNote } from '../tools/memoryNotes';
+import {INTERRUPTED_TASK_ERROR,consumeQueueRetry,matchesQueueRetry,reviewedQueueRetryTasks,type QueueRetryReceipt} from '../agent-core/queueRetryReceipt';
 
 export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 
@@ -42,6 +43,7 @@ interface TaskQueueState {
   pauseTask: (id: string) => void;
   resumeTask: (id: string) => void;
   requeueTask: (id: string) => void;
+  retryFromUi: (receipt: QueueRetryReceipt, ownsAction: () => boolean) => boolean;
   cancelTask: (id: string) => void;
   completeTask: (id: string) => void;
   failTask: (id: string, error?: string) => void;
@@ -101,7 +103,7 @@ function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQue
 
 export const useTaskQueueStore = create<TaskQueueState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       tasks: [],
       runnerEnabled: true,
       enqueueTask: (input) => {
@@ -149,6 +151,29 @@ export const useTaskQueueStore = create<TaskQueueState>()(
             error: undefined,
           }),
         })),
+      // Separate compare-and-set for the visible ordinary retry control.
+      // The older APIs above retain their internal expiry/FIFO semantics.
+      retryFromUi: (receipt, ownsAction) => {
+        let applied=false;
+        try{
+          const before=get();
+          if(!matchesQueueRetry(before,receipt)||ownsAction()!==true||get()!==before||
+            !matchesQueueRetry(before,receipt))return false;
+          const tasks=reviewedQueueRetryTasks(before,receipt,Date.now());
+          if(!tasks||get()!==before||ownsAction()!==true||get()!==before||
+            !matchesQueueRetry(before,receipt)||get()!==before)return false;
+          // No UI callback or potentially reentrant source read inside the
+          // updater. All source checks precede this same-stack identity CAS.
+          // Keep the existing ordinary retry's defensive note revocation.
+          set(state=>{
+            if(state!==before||!consumeQueueRetry(receipt))return state;
+            revokeTaskMemoryNote(receipt.sessionId,receipt.taskId);
+            applied=true;
+            return {tasks};
+          });
+        }catch{/* Existing persistence may fail after the in-memory update. */}
+        return applied;
+      },
       cancelTask: (id) =>
         set((state) => ({
           tasks: updateTask(state.tasks, id, {
@@ -197,7 +222,7 @@ export const useTaskQueueStore = create<TaskQueueState>()(
               : ['running','queued','paused'].includes(task.status) && taskRequiresAttachmentSelection(task)
                 ? attachmentExpired(task)
                 : task.status === 'running'
-                ? { ...task, status: 'failed', error: 'Task interrupted before this app session started. Rerun manually.',
+                ? { ...task, status: 'failed', error: INTERRUPTED_TASK_ERROR,
                     updatedAt: Date.now(), completedAt: Date.now() }
                 : task),
         };
