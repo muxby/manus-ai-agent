@@ -42,6 +42,7 @@ import { WindowPreview } from '../screen/WindowPreview';
 import { SelectedPngReview } from '../screen/SelectedPngReview';
 import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } from '../../tools/workspace';
 import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
+import {ComposerModelStatus} from './ComposerModelStatus';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, attachmentSelectionNotice, isHtmlAttachment, summarizeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
@@ -1383,6 +1384,8 @@ ${objective}` +
                 </button>
               </div>
             </div>
+
+            <ComposerModelStatus scope={draftScope} />
 
             <div role="group" aria-label="Composer context guidance" aria-describedby="composer-context-hint"
               className="flex flex-wrap items-center gap-1.5">

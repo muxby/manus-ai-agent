@@ -2,8 +2,10 @@
 
 1. Install and launch [Ollama](https://ollama.com/download). If Ollama is already running, you do not need another server.
 2. In PowerShell or a terminal, run `ollama pull qwen2.5:1.5b`.
-3. Open Manus **Settings → AI Models**. In **Local AI with Ollama**, choose **Find Ollama models** and then select **qwen2.5:1.5b**. This saves the model as primary without a Manus API key.
+3. Open Manus **Settings → AI Models**, or click **Configure AI models** beside the workspace composer after skipping setup. In **Local AI with Ollama**, choose **Find Ollama models** and then select **qwen2.5:1.5b**. This saves the model as primary without a Manus API key.
 4. Go back to the workspace and try `/text What color is a ripe banana?`.
+
+The workspace model label is a passive saved preference; it does not contact a provider or read a key. Opening **AI Models** keeps the existing selected Ollama tag check when configured. This is a model-list request, not inference. Opening or returning from settings does not submit the draft.
 
 **Manage Endpoints** opens **API Keys & Access Points**. To change Ollama's port, save the loopback URL under **Ollama Local Access**, such as `http://localhost:11434`, without an `/api` suffix. Then return to AI Models and scan again. Saving does not contact the provider. If Ollama responds but lists no eligible model tags, pull one first. Explicit remote/cloud-backed catalog entries are excluded; a remaining tag is not proof of on-device inference. If an older unconfirmed base URL is saved, confirm the exact loopback access point before checking availability.
 

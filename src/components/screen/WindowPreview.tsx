@@ -10,6 +10,7 @@ import { prepareLocalOcrDraft, commitLocalOcrDraft, discardLocalOcrDraft,
   type LocalOcrDraftSource, type LocalOcrDraftSelection, type LocalOcrDraftReview } from './localOcrDraft';
 import { composerDrafts, uniqueDraftOwner, type ComposerDraftScope } from '../../lib/composerDrafts';
 import { localRegionOverlayBounds, type LocalRegionOverlayBounds, type WindowOcrRegions } from './windowOcrRegions';
+import { pickOcrGuidePoint, type OcrGuideOffer } from './windowOcrGuidePoint';
 import { describeWindowSnapshot, type WindowSnapshotSource } from './windowSnapshotDetails';
 import { claimNativePreviewStatus, finishNativePreviewStatus, type NativePreviewStatusLease } from './nativePreviewStatusLease';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -24,6 +25,8 @@ type LocalDraftAttempt = Readonly<{
   receipt: LocalReadReceipt; input: HTMLTextAreaElement; selection: LocalOcrDraftSelection;
   review: LocalOcrDraftReview; controller: AbortController;
 }>;
+type RegionReceipt = Readonly<{ frame: Frame; result: WindowOcrRegions }>;
+type GuidePick = Readonly<{ frame: Frame; x: number; y: number; ocrReceipt?: RegionReceipt }>;
 type ReadFocusRestore = { review: symbol; frame: Frame; dialog: HTMLDialogElement; button: HTMLButtonElement };
 type NativeStatusFocusRestore = { lease: NativePreviewStatusLease; dialog: HTMLDialogElement; button: HTMLButtonElement };
 function statusScope(review: symbol | null) {
@@ -55,7 +58,12 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const [lineRegionFrame, setLineRegionFrame] = useState<Frame | null>(null);
   const lineRegionChoice = useRef<Frame | null>(null);
   // Geometry is only from the exact opted-in local recognition of this still.
-  const [windowRegions, setWindowRegions] = useState<{ frame: Frame; result: WindowOcrRegions } | null>(null);
+  const [windowRegions, setWindowRegions] = useState<RegionReceipt | null>(null);
+  const liveRegions = useRef<RegionReceipt | null>(null);
+  const guideRegionBinding = useRef<RegionReceipt | null>(null);
+  const guideEpoch = useRef(0);
+  const [guideVersion, setGuideVersion] = useState(0);
+  const retireGuideAssist = useRef<(() => void) | null>(null);
   const [regionLayout, setRegionLayout] = useState<{
     frame: Frame; result: WindowOcrRegions; bounds: LocalRegionOverlayBounds;
   } | null>(null);
@@ -64,7 +72,8 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const guideSerial = useRef(0);
   const [guideRevoked, setGuideRevoked] = useState(false);
-  const [guidePick, setGuidePick] = useState<{frame: Frame; x: number; y: number} | null>(null);
+  const [guidePick, setGuidePick] = useState<GuidePick | null>(null);
+  const liveGuidePick = useRef<GuidePick | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -93,14 +102,28 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     localReadReceipt.current = null;
     retireDraftAttempt();
   }, [retireDraftAttempt]);
+  const clearGuidePick = useCallback(() => {
+    liveGuidePick.current = null; setGuidePick(null);
+  }, []);
+  const retireRegions = useCallback(() => {
+    liveRegions.current = null;
+    if (guideRegionBinding.current) {
+      // If a confirmed named point depended on this read, retire the entire
+      // derived guide before aborting any pending suggestion or rerendering.
+      guideRegionBinding.current = null;
+      const next = ++guideEpoch.current;
+      clearGuidePick(); setGuideVersion(next); retireGuideAssist.current?.();
+    }
+    setWindowRegions(null);
+  }, [clearGuidePick]);
   const clear = useCallback(() => {
     restoreReadFocus.current = null;
-    setGuidePick(null);
+    clearGuidePick(); retireRegions();
     retireLocalRead();
     lineRegionChoice.current = null;
     try { retireVision.current?.(); }
     finally { discardWindowSnapshot({ request, extraction, frame, host }); }
-  }, [retireLocalRead]);
+  }, [retireLocalRead, clearGuidePick, retireRegions]);
   const close = useCallback(() => {
     previewActive.current = null;
     nativeStatusAttempt.current = null;
@@ -133,7 +156,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         if (dialog.current?.contains(document.activeElement) && document.activeElement?.closest('[data-freefall-guide]')) {
           closeButton.current?.focus({preventScroll:true});
         }
-        setGuideRevoked(true); setGuidePick(null);
+        setGuideRevoked(true); clearGuidePick(); retireGuideAssist.current?.();
       }
       if (localReadReceipt.current && !composerDrafts.isCurrent(localReadReceipt.current.scope)) {
         // A same-ID invalid/ambiguous owner generation also retires *only*
@@ -148,7 +171,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       off(); offDraft(); previewActive.current = null; nativeStatusAttempt.current = null;
       restoreNativeStatusFocus.current = null; clear();
     };
-  }, [close, clear, retireLocalRead]);
+  }, [close, clear, retireLocalRead, clearGuidePick]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) close(); };
     document.addEventListener('visibilitychange', hidden);
@@ -209,7 +232,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
 
   async function capture(native = false) {
     if (!opened || previewActive.current !== opened || busy || request.current || blocked || (native ? !nativeWindows : !supported)) return;
-    clear(); setGuideRevoked(false); setGuidePick(null); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null); setDraftReview(null); setDraftNotice(''); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
+    clear(); setGuideRevoked(false); clearGuidePick(); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null); setDraftReview(null); setDraftNotice(''); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
     const controller = new AbortController();
     request.current = controller;
     // Bind the guide to the owner at the actual picker request, not a later
@@ -248,7 +271,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     if (!cancelWindowTextExtraction(extraction)) return;
     retireLocalRead(); setDraftReview(null); setDraftNotice('');
     setWindowText(null);
-    setWindowRegions(null);
+    retireRegions();
     setStatus('Cancelling local text reading…');
   }
   useLayoutEffect(() => {
@@ -275,7 +298,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     extraction.current = controller;
     setReading(true);
     setWindowText(null);
-    setWindowRegions(null);
+    retireRegions();
     setStatus('Reading visible English text locally…');
     try {
       // Same explicit local read; the default legacy path is unchanged.
@@ -299,7 +322,13 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
           });
         }
         setWindowText(exactResult);
-        if (regions) setWindowRegions({ frame: currentFrame, result: regions });
+        if (regions) {
+          const receipt = Object.freeze({frame: currentFrame, result: Object.freeze({
+            ...regions, rectangles: Object.freeze(regions.rectangles.map(rect => Object.freeze({...rect}))),
+          })});
+          liveRegions.current = receipt;
+          setWindowRegions(receipt);
+        }
         setStatus('Text read locally. Nothing was sent to your chat or model.');
       } else {
         setStatus('No readable English text was found in this snapshot.');
@@ -321,7 +350,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
           // Close/Discard invalidate the slot before abort, so only the
           // explicit Cancel reading action can take this keep-snapshot path.
           setWindowText(null);
-          setWindowRegions(null);
+          retireRegions();
           setStatus('Text reading cancelled. Snapshot kept. No new window was requested.');
         }
         setReading(false);
@@ -409,11 +438,11 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const snapshot = frame.current;
   const guideIsCurrent = useCallback(() => {
     const scope = statusScope(previewActive.current);
-    return Boolean(!guideRevoked && snapshot && opened && scope.review === opened && scope.workspace &&
+    return Boolean(!guideRevoked && guideEpoch.current === guideVersion && snapshot && opened && scope.review === opened && scope.workspace &&
       scope.sessionId === ownerSessionId && snapshot.guideScope.owner === ownerSessionId &&
       composerDrafts.isCurrent(snapshot.guideScope) && frame.current === snapshot &&
       dialog.current?.open && !document.hidden && host.current?.contains(snapshot.canvas));
-  }, [guideRevoked, snapshot, opened, ownerSessionId]);
+  }, [guideRevoked, guideVersion, snapshot, opened, ownerSessionId]);
   const visibleLocalRead = localReadReceipt.current;
   const snapshotDetails = snapshot ? describeWindowSnapshot(snapshot.source, snapshot.width, snapshot.height,
     snapshot.canvas.width, snapshot.canvas.height) : null;
@@ -462,6 +491,36 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const regionBounds = snapshot && regionHost.current?.contains(snapshot.canvas) && regionLayout
     && regionLayout.frame === snapshot && regionLayout.result === localRegions
     ? regionLayout.bounds : null;
+  // Only a trusted earlier image pick and exact current OCR receipt can
+  // offer a region. The two explicit review/confirm gestures in the guide
+  // recheck this closure; an equal-sized replacement is a different receipt.
+  let ocrGuideOffer: OcrGuideOffer | undefined;
+  if (snapshot && windowRegions && localRegions && regionBounds && guidePick &&
+      guidePick.frame === snapshot && guidePick.ocrReceipt === windowRegions && liveGuidePick.current === guidePick) {
+    const receipt = windowRegions, selected = guidePick, layoutHost = regionHost.current;
+    const proposal = pickOcrGuidePoint(localRegions, selected, snapshot.canvas.width, snapshot.canvas.height);
+    if (proposal && layoutHost) {
+      const exact = () => guideIsCurrent() && liveRegions.current === receipt && lineRegionChoice.current === snapshot &&
+        liveGuidePick.current === selected && selected.ocrReceipt === receipt && receipt.frame === snapshot &&
+        !extraction.current && regionHost.current === layoutHost && layoutHost.isConnected &&
+        snapshot.canvas.isConnected && layoutHost.contains(snapshot.canvas) &&
+        receipt.result.width === snapshot.canvas.width && receipt.result.height === snapshot.canvas.height;
+      const current = () => {
+        try {
+          if (!exact()) return false;
+          const bounds = localRegionOverlayBounds(layoutHost.getBoundingClientRect(), snapshot.canvas.getBoundingClientRect(),
+            layoutHost.clientWidth, layoutHost.clientHeight);
+          return Boolean(bounds && bounds.left === regionBounds.left && bounds.top === regionBounds.top &&
+            bounds.width === regionBounds.width && bounds.height === regionBounds.height && exact());
+        } catch { return false; }
+      };
+      if (current()) ocrGuideOffer = Object.freeze({proposal, current, bind: () => {
+        if (!current() || (guideRegionBinding.current && guideRegionBinding.current !== receipt)) return false;
+        guideRegionBinding.current = receipt;
+        return current();
+      }});
+    }
+  }
   const button = 'inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
   return <>
     <button type="button" className={button} onClick={openPreview}><AppWindow size={14} />Window preview</button>
@@ -493,13 +552,37 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
           // it avoids subtracting a fractional viewport position from clientX/Y.
           if (!f || event.target !== f.canvas || event.nativeEvent.target !== f.canvas ||
               !opened || previewActive.current !== opened || !dialog.current?.open || !host.current?.contains(f.canvas)) return;
-          if (event.nativeEvent.isTrusted && guideIsCurrent()) {
+          const stillHere = () => frame.current === f && previewActive.current === opened &&
+            dialog.current?.open === true && !document.hidden && f.canvas.isConnected && host.current?.contains(f.canvas);
+          const imageRect = f.canvas.getBoundingClientRect();
+          if (event.nativeEvent.isTrusted && guideIsCurrent() && stillHere()) {
             const p = framePointFromCanvasOffset(event.nativeEvent.offsetX, event.nativeEvent.offsetY,
-              f.canvas.getBoundingClientRect(), f.canvas.width, f.canvas.height);
-            setGuidePick(p ? {frame:f,x:p.x,y:p.y} : null);
+              imageRect, f.canvas.width, f.canvas.height);
+            // A point chosen before this exact recognition (or while its
+            // local overlay is unavailable) cannot become an OCR selection
+            // merely because pixels or dimensions later happen to match.
+            let ocrReceipt: RegionReceipt | undefined;
+            if (p && windowRegions && localRegions && regionBounds && regionHost.current) {
+              const wrapper = regionHost.current;
+              const exact = () => stillHere() && guideIsCurrent() && liveRegions.current === windowRegions &&
+                lineRegionChoice.current === f && windowRegions.frame === f && !extraction.current &&
+                windowRegions.result.width === f.canvas.width && windowRegions.result.height === f.canvas.height &&
+                regionHost.current === wrapper && wrapper.isConnected && wrapper.contains(f.canvas);
+              try {
+                if (exact()) {
+                  const observed = localRegionOverlayBounds(wrapper.getBoundingClientRect(), imageRect,
+                    wrapper.clientWidth, wrapper.clientHeight);
+                  if (observed && observed.left === regionBounds.left && observed.top === regionBounds.top &&
+                    observed.width === regionBounds.width && observed.height === regionBounds.height && exact()) ocrReceipt = windowRegions;
+                }
+              } catch { /* still an ordinary manual point, not a reviewed OCR line */ }
+            }
+            if (!stillHere() || !guideIsCurrent()) return;
+            const next = p ? Object.freeze({frame:f,x:p.x,y:p.y,ocrReceipt}) : null;
+            liveGuidePick.current = next; setGuidePick(next);
           }
-          setPoint(framePointFromCanvasOffset(event.nativeEvent.offsetX, event.nativeEvent.offsetY,
-            f.canvas.getBoundingClientRect(), f.width, f.height));
+          if (stillHere()) setPoint(framePointFromCanvasOffset(event.nativeEvent.offsetX, event.nativeEvent.offsetY,
+            imageRect, f.width, f.height));
         }}></div>
         {localRegions && regionBounds && localRegions.rectangles.length > 0 && <svg
           data-testid="window-ocr-line-regions" aria-hidden="true" focusable="false"
@@ -510,9 +593,9 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
             fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />)}
         </svg>}
       </div>
-      {snapshot && regionHost.current && guideIsCurrent() && <FreefallGuide key={snapshot.guideSerial}
-        canvas={snapshot.canvas} host={regionHost.current} current={guideIsCurrent}
-        picked={guidePick?.frame === snapshot ? guidePick : null} />}
+      {snapshot && regionHost.current && guideIsCurrent() && <FreefallGuide key={snapshot.guideSerial + ':' + guideVersion}
+        canvas={snapshot.canvas} host={regionHost.current} current={guideIsCurrent} retireRef={retireGuideAssist}
+        picked={guidePick?.frame === snapshot ? guidePick : null} ocrOffer={ocrGuideOffer} />}
       {snapshotDetails && <p className="mt-2 text-sm text-text-secondary">{snapshotDetails}</p>}
       {snapshot && <label className="mt-2 flex items-start gap-2 text-sm text-text-secondary">
         <input type="checkbox" checked={lineRegionFrame === snapshot} disabled={reading}
@@ -520,7 +603,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
             if (frame.current !== snapshot || previewActive.current !== opened || extraction.current) return;
             lineRegionChoice.current = event.currentTarget.checked ? snapshot : null;
             setLineRegionFrame(lineRegionChoice.current);
-            if (!event.currentTarget.checked) setWindowRegions(null);
+            if (!event.currentTarget.checked) retireRegions();
           }} />
         Highlight recognized lines during the next local read
       </label>}

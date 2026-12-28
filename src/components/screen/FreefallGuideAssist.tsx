@@ -6,6 +6,7 @@ import {discardFreefallSuggestion,executeFreefallSuggestion,mcpSuggestionPrimary
   prepareFreefallSuggestionReview,sameMcpSuggestionPrimary,takeFreefallSuggestion,
   type FreefallSuggestionReview,type FreefallSuggestionResult} from '../../agent-core/mcp/manualMcpModelSuggestion';
 import {FREEFALL_TARGET_LIMIT,prepareGuideTargets,validGuideLabel,validGuideObjective,type GuideTarget} from '../../agent-core/mcp/freefallTargetGuide';
+import type { OcrGuideOffer } from './windowOcrGuidePoint';
 import type {Pixel} from './freefallGuideGeometry';
 
 const button='rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
@@ -22,11 +23,28 @@ function savedPrimary(){
 type Owned=Readonly<{review:FreefallSuggestionReview; width:number;height:number;targets:readonly GuideTarget[];objective:string}>;
 type Attempt=Readonly<{owner:Owned; controller:AbortController}>;
 type Proposed=Readonly<{owner:Owned;result:FreefallSuggestionResult}>;
+type RegionReview=Readonly<{offer:OcrGuideOffer; label:string; input:HTMLInputElement; host:HTMLDivElement; baseTargets:readonly GuideTarget[]}>;
+const regionDescription=(review:RegionReview)=>'Approximate line '+(review.offer.proposal.index+1)+
+  ', local center '+review.offer.proposal.point.x+', '+review.offer.proposal.point.y+'.';
+const regionLabelText=(review:RegionReview)=>'Manual label: '+review.label+
+  '. No recognized text, image or desktop position will be used. This is a guide point only.';
 type Props={canvas:HTMLCanvasElement;picked:Pixel|null;current:()=>boolean;onUse:(draft:string)=>void;onClose:()=>void;
-  retireRef?:{current:(()=>void)|null}};
+  ocrOffer?:OcrGuideOffer; retireRef?:{current:(()=>void)|null}};
 
-export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireRef}:Props){
+export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireRef,ocrOffer}:Props){
   const [label,setLabel]=useState('');
+  const labelRef=useRef('');
+  const [regionReview,setRegionReview]=useState<RegionReview>();
+  const regionReviewRef=useRef<RegionReview|undefined>(undefined);
+  const groupRef=useRef<HTMLDivElement>(null), labelInput=useRef<HTMLInputElement>(null);
+  const reviewButton=useRef<HTMLButtonElement>(null), confirmButton=useRef<HTMLButtonElement>(null);
+  const regionPanel=useRef<HTMLDivElement>(null), regionDescriptionRef=useRef<HTMLParagraphElement>(null);
+  const regionLabelRef=useRef<HTMLParagraphElement>(null);
+  const clearRegionReview=()=>{regionReviewRef.current=undefined;setRegionReview(undefined);};
+  const changeLabel=(value:string)=>{clearRegionReview();labelRef.current=value;setLabel(value);};
+  useLayoutEffect(()=>{
+    if(regionReviewRef.current&&!regionReviewRef.current.offer.current())clearRegionReview();
+  },[ocrOffer]);
   const [objective,setObjective]=useState('');
   const [targets,setTargets]=useState<readonly GuideTarget[]>([]);
   const targetsRef=useRef(targets), objectiveRef=useRef('');
@@ -66,7 +84,7 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
     });
     const storage=(e:StorageEvent)=>{if(e.key===settingsKey||e.key===null)invalidated();};
     const hidden=()=>{if(document.hidden)invalidated();};
-    const stop=()=>retire(false);
+    const stop=()=>{regionReviewRef.current=undefined;retire(false);};
     if(retireRef)retireRef.current=stop;
     window.addEventListener('storage',storage);window.addEventListener('pagehide',invalidated);
     document.addEventListener('visibilitychange',hidden);
@@ -76,13 +94,57 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
   },[canvas,current,retireRef]);
   const editTargets=(value:readonly GuideTarget[])=>{retire();targetsRef.current=value;setTargets(value);};
   function add(e:MouseEvent<HTMLButtonElement>){
-    if(!canAct(e)||pending.current||!picked||!validGuideLabel(label))return;
+    if(!canAct(e)||pending.current||regionReviewRef.current||!picked||!validGuideLabel(label))return;
     const checked=prepareGuideTargets([...targetsRef.current,{label,point:picked}],canvas.width,canvas.height);
     if(!checked){setNotice('Choose up to six different labels and image points.');return;}
-    editTargets(checked);setLabel('');
+    editTargets(checked);changeLabel('');
+  }
+  function reviewRegion(e:MouseEvent<HTMLButtonElement>){
+    const button=e.currentTarget, input=labelInput.current, host=groupRef.current, baseTargets=targetsRef.current;
+    if(!input||!host||!ocrOffer)return;
+    const currentLabel=()=>canAct(e)&&!pending.current&&!regionReviewRef.current&&
+      reviewButton.current===button&&!button.disabled&&groupRef.current===host&&host.isConnected&&
+      host.contains(button)&&labelInput.current===input&&input.isConnected&&host.contains(input)&&
+      validGuideLabel(labelRef.current)&&labelRef.current===label&&input.value===label&&targetsRef.current===baseTargets;
+    if(!currentLabel()||!ocrOffer.current()||!currentLabel())return;
+    if(!prepareGuideTargets([...baseTargets,{label,point:ocrOffer.proposal.point}],canvas.width,canvas.height)){
+      setNotice('Choose a distinct label and point within the six-target limit.');return;
+    }
+    retire();
+    if(!currentLabel()||!ocrOffer.current()||!currentLabel())return;
+    const review=Object.freeze({offer:ocrOffer,label,input,host,baseTargets});
+    regionReviewRef.current=review;setRegionReview(review);
+  }
+  function confirmRegion(e:MouseEvent<HTMLButtonElement>,review:RegionReview){
+    const button=e.currentTarget,panel=regionPanel.current,detail=regionDescriptionRef.current,labelField=regionLabelRef.current;
+    if(!e.nativeEvent.isTrusted||regionReviewRef.current!==review||!panel||!detail||!labelField)return;
+    const refs=()=>canAct(e)&&!pending.current&&regionReviewRef.current===review&&regionReview===review&&
+      labelRef.current===review.label&&targetsRef.current===review.baseTargets&&groupRef.current===review.host&&review.host.isConnected&&
+      labelInput.current===review.input&&review.input.isConnected&&review.host.contains(review.input)&&
+      review.input.value===review.label&&confirmButton.current===button&&!button.disabled&&
+      regionPanel.current===panel&&panel.isConnected&&review.host.contains(panel)&&panel.contains(button)&&
+      regionDescriptionRef.current===detail&&detail.isConnected&&panel.contains(detail)&&
+      regionLabelRef.current===labelField&&labelField.isConnected&&panel.contains(labelField);
+    const visible=(element:HTMLElement)=>{
+      const style=getComputedStyle(element);
+      return !element.hidden&&element.getClientRects().length>0&&style.display!=='none'&&
+        style.visibility==='visible'&&Number(style.opacity)>0;
+    };
+    const fields=()=>refs()&&detail.textContent===regionDescription(review)&&labelField.textContent===regionLabelText(review)&&
+      [review.host,panel,detail,labelField,button].every(visible)&&refs()&&
+      detail.textContent===regionDescription(review)&&labelField.textContent===regionLabelText(review);
+
+    const owns=()=>{try{return refs()&&review.offer.current()&&fields()&&review.offer.current()&&fields();}catch{return false;}};
+    const checked=prepareGuideTargets([...review.baseTargets,{label:review.label,point:review.offer.proposal.point}],canvas.width,canvas.height);
+    if(!checked||!owns()||!review.offer.bind()||!owns()){
+      if(regionReviewRef.current===review)clearRegionReview();return;
+    }
+    // A named point is only local guide data. Existing later model review,
+    // proposal approval and Preview guide remain separate user actions.
+    clearRegionReview();editTargets(checked);changeLabel('');
   }
   function prepare(e:MouseEvent<HTMLButtonElement>){
-    if(!canAct(e)||pending.current)return;
+    if(!canAct(e)||pending.current||regionReviewRef.current)return;
     retire();
     try{
       const width=canvas.width,height=canvas.height,targets=targetsRef.current,objective=objectiveRef.current;
@@ -118,20 +180,28 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
     retire();
     if(draft!==undefined&&current())onUse(draft);
   };
-  return <div className="space-y-2 rounded border border-border-subtle p-3" role="group" aria-label="Local AI guide suggestion">
+  return <div ref={groupRef} className="space-y-2 rounded border border-border-subtle p-3" role="group" aria-label="Local AI guide suggestion">
     <p>Optional text-only suggestion. Choose points in this still and enter visible, nonprivate labels for them. Your selected Ollama endpoint receives only the reviewed objective and labels with IDs, not pixels, coordinates, OCR, messages, account details or window names. Loopback is the first hop, not proof of on-device inference. Nothing controls the desktop.</p>
-    <label className="block">Guide target label<input className="block w-full rounded border border-border-subtle bg-bg-secondary p-1"
-      value={label} maxLength={64} disabled={!!attempt} onChange={e=>setLabel(e.target.value)}/></label>
-    <button type="button" className={button} disabled={!picked||!validGuideLabel(label)||!!attempt||targets.length===FREEFALL_TARGET_LIMIT}
+    <label className="block">Guide target label<input ref={labelInput} className="block w-full rounded border border-border-subtle bg-bg-secondary p-1"
+      value={label} maxLength={64} disabled={!!attempt} onChange={e=>changeLabel(e.target.value)}/></label>
+    <button type="button" className={button} disabled={!picked||!validGuideLabel(label)||!!attempt||!!regionReview||targets.length===FREEFALL_TARGET_LIMIT}
       onClick={add}>Save named point</button>
+    {ocrOffer&&<button ref={reviewButton} type="button" className={button} disabled={!validGuideLabel(label)||!!attempt||!!regionReview||targets.length===FREEFALL_TARGET_LIMIT}
+      onClick={reviewRegion}>Review picked OCR line for named point</button>}
+    {regionReview&&regionReview.offer.current()&&<div ref={regionPanel} role="group" aria-label="Approximate OCR line review" className="space-y-2 rounded border border-border-subtle p-2">
+      <p ref={regionDescriptionRef}>{regionDescription(regionReview)}</p>
+      <p ref={regionLabelRef} className="whitespace-pre-wrap break-all">{regionLabelText(regionReview)}</p>
+      <button ref={confirmButton} type="button" className={button} onClick={e=>confirmRegion(e,regionReview)}>Add reviewed OCR line point</button>
+      <button type="button" className={button} onClick={e=>{if(canAct(e)&&regionReviewRef.current===regionReview)clearRegionReview();}}>Cancel OCR line review</button>
+    </div>}
     {targets.map((target,index)=><div key={index} className="flex items-center justify-between gap-2">
       <span className="break-all">#{index+1} {target.label} at {target.point.x}, {target.point.y}</span>
-      <button type="button" className={button} disabled={!!attempt} onClick={e=>{if(canAct(e))editTargets(Object.freeze(targetsRef.current.filter((_,n)=>n!==index)));}}>Remove target {index+1}</button>
+      <button type="button" className={button} disabled={!!attempt||!!regionReview} onClick={e=>{if(canAct(e)&&!regionReviewRef.current)editTargets(Object.freeze(targetsRef.current.filter((_,n)=>n!==index)));}}>Remove target {index+1}</button>
     </div>)}
     <label className="block">Guide objective<textarea className="block w-full rounded border border-border-subtle bg-bg-secondary p-1"
       rows={2} value={objective} maxLength={512} disabled={!!attempt}
       onChange={e=>{retire();objectiveRef.current=e.target.value;setObjective(e.target.value);}}/></label>
-    {!owner&&!proposed&&!attempt&&<button type="button" className={button} disabled={!targets.length||!validGuideObjective(objective)} onClick={prepare}>Review AI guide request</button>}
+    {!owner&&!proposed&&!attempt&&<button type="button" className={button} disabled={!targets.length||!validGuideObjective(objective)||!!regionReview} onClick={prepare}>Review AI guide request</button>}
     {owner&&<div className="space-y-2 rounded border border-border-subtle p-2">
       <p>Availability check: GET {owner.review.catalogUrl} (no body). Exact one-time recipient: POST {owner.review.chatUrl}.</p>
       <pre aria-label="Exact AI guide request" dir="ltr" className="max-h-48 overflow-auto whitespace-pre-wrap break-all">{owner.review.body}</pre>
@@ -146,6 +216,6 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
       <button type="button" className={button} onClick={e=>{if(canAct(e)&&resultRef.current===proposed)retire();}}>Discard suggested steps</button>
     </div>}
     {notice&&<p role="note">{notice}</p>}
-    <button type="button" className={button} onClick={e=>{if(canAct(e)){retire();onClose();}}}>Close AI guide suggestion</button>
+    <button type="button" className={button} onClick={e=>{if(canAct(e)){clearRegionReview();retire();onClose();}}}>Close AI guide suggestion</button>
   </div>;
 }

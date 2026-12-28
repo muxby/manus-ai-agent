@@ -1316,6 +1316,46 @@ async function openRealParallelFixture(page:import('@playwright/test').Page,stri
   return {input,run,dialog,trace,workers,workerAssets,blocked,staticCount:()=>staticRequests,selectPair,approveBranch,setHold,release};
 }
 
+// An element existing in the DOM, even a Playwright-visible textarea,
+// need not intersect the actual WebView/graph clipping chain. Check the
+// real result dock geometry before any value getter or focus can scroll it.
+async function visibleWorkflowFinal(page:import('@playwright/test').Page,expected:string){
+  const dock=page.getByRole('region',{name:'Workflow run result',exact:true});
+  await expect(dock).toHaveCount(1);
+  const output=dock.getByLabel('Final text',{exact:true});
+  await expect(page.getByLabel('Final text',{exact:true})).toHaveCount(1);
+  await expect.poll(()=>dock.evaluate(region=>{
+    const output=region.querySelector('textarea[aria-label="Final text"]');
+    const statuses=document.querySelectorAll('#workflow-run-status');
+    const status=statuses.length===1&&region.contains(statuses[0])&&statuses[0].getAttribute('role')==='status'&&
+      statuses[0].textContent==='Workflow completed.'?statuses[0]:null;
+    const input=document.querySelector('textarea#workflow-run-text'),panel=input?.closest('.react-flow__panel.top.right');
+    if(!output||!status||!input||!panel||region.contains(input)||region.closest('.react-flow__panel')||
+        output.closest('.react-flow__panel')||!output.isConnected)return false;
+    const visible=(node:Element)=>{
+      const box=node.getBoundingClientRect();if(box.width<=0||box.height<=0)return false;
+      let l=0,t=0,r=innerWidth,b=innerHeight;
+      for(let cursor:Element|null=node;cursor;cursor=cursor.parentElement){
+        const css=getComputedStyle(cursor);
+        if(css.display==='none'||css.visibility!=='visible'||Number(css.opacity)<=0)return false;
+        if(cursor===node)continue;
+        const rect=cursor.getBoundingClientRect(),left=rect.left+cursor.clientLeft,top=rect.top+cursor.clientTop;
+        if(/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowX)){l=Math.max(l,left);r=Math.min(r,left+cursor.clientWidth);}
+        if(/^(auto|scroll|hidden|clip|overlay)$/.test(css.overflowY)){t=Math.max(t,top);b=Math.min(b,top+cursor.clientHeight);}
+      }
+      // One CSS pixel is solely the border/client rounding allowance. The
+      // whole control box must be in the actual visible clipping chain.
+      return box.left>=l-1&&box.right<=r+1&&box.top>=t-1&&box.bottom<=b+1&&
+        document.elementFromPoint((box.left+box.right)/2,(box.top+box.bottom)/2)===node;
+    };
+    const panelBox=panel.getBoundingClientRect();
+    return visible(output)&&visible(status)&&panelBox.top>=0&&panelBox.bottom<=innerHeight+1;
+  })).toBe(true);
+  await expect(output).not.toBeEditable();
+  await expect(output).toHaveValue(expected);
+  return {dock,output};
+}
+
 test.describe('configured manual Parallel text pair (actual dedicated workers)',()=>{
 test.use({serviceWorkers:'block'});
 test('explicit version-3 pair uses two real dedicated workers only after both previews, then joins exact outputs',async({page})=>{
@@ -1362,9 +1402,16 @@ test('explicit version-3 pair uses two real dedicated workers only after both pr
   expect(Math.max(...indices('receive','ready'))).toBeLessThan(Math.min(...indices('post','start')));
   expect(Math.max(...indices('post','start'))).toBeLessThan(Math.min(...indices('receive','result')));
   expect(events.filter(entry=>entry.kind==='terminate').map(entry=>entry.worker).sort()).toEqual(['manus-parallel-first','manus-parallel-second']);
+  // Resize while the real exact Join preview still owns approval. The
+  // initial completed render itself must fit the constrained desktop.
+  await page.setViewportSize({width:1280,height:520});
   await f.dialog.getByRole('button',{name:/^Allow once/}).click();
-  await expect(page.getByLabel('Final text',{exact:true})).toHaveValue(first+'\n'+second);
   await expect(f.dialog).toBeHidden();
+  // Prove the exact actual result is reachable without wheel, hidden value
+  // read or scroll-to-locator.
+  const {dock,output}=await visibleWorkflowFinal(page,first+'\n'+second);
+  await expect(dock.getByRole('button',{name:'Use final text as next run input',exact:true})).toBeEnabled();
+  await output.click();await expect(output).toBeFocused();
   await page.getByRole('button',{name:'Save',exact:true}).click();
   const saved=await page.evaluate(()=>localStorage.getItem('manus-workflow-draft')!);
   expect(JSON.parse(saved)).toMatchObject({version:3,format:'bounded-parallel-text-pair',
@@ -1376,6 +1423,7 @@ test('explicit version-3 pair uses two real dedicated workers only after both pr
   await expect(f.input).toHaveValue('');
   await expect(f.run).toBeDisabled();
   await expect(page.getByLabel('Final text',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('region',{name:'Workflow run result',exact:true})).toHaveCount(0);
   expect(await f.trace()).toEqual([]);
   expect(f.staticCount()).toBeGreaterThan(0);
   expect(f.blocked).toEqual([]);
@@ -1395,7 +1443,9 @@ test('completed real Parallel join can become exact next input; over-limit join 
     const preview=f.dialog.getByLabel('Exact parallel join inputs',{exact:true});
     await expect(preview).toBeVisible();expect(JSON.parse(await preview.inputValue())).toEqual({first,second});
     await f.dialog.getByRole('button',{name:/^Allow once/}).click();
-    await expect(result).toHaveValue(first+'\n'+second);
+    await expect(f.dialog).toBeHidden();
+    const {dock}=await visibleWorkflowFinal(page,first+'\n'+second);
+    await expect(dock.getByRole('button',{name:'Use final text as next run input',exact:true})).toHaveCount(1);
   };
   const text='  pair-reuse-canary\n beta\n  pair-reuse-canary',first='pair-reuse-canary beta pair-reuse-canary',second='  pair-reuse-canary\n beta';
   const joined=first+'\n'+second;

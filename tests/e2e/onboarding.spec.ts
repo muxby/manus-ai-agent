@@ -553,3 +553,89 @@ test('setup requires an explicit valid model choice after a malformed saved Olla
   expect(state.onboarding_complete).toBe(false);
   expect(requests).toEqual(Array(2).fill('GET '+accessPoint+'/api/tags'));
 });
+
+test('skipping setup leaves a passive model preference and a direct AI Models route without sending or losing the keyboard draft',async({page})=>{
+  const requests:string[]=[];
+  await page.route('**/*',route=>{
+    const request=route.request(),address=new URL(request.url());
+    if(address.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(address.pathname))return route.continue();
+    requests.push(request.method()+' '+address.origin+address.pathname);return route.abort();
+  });
+  await page.goto(url);
+  await page.getByRole('button',{name:'Skip Setup',exact:true}).click();
+  await expect(page.getByText('Manus Command Deck')).toBeVisible();
+  const model=page.getByRole('group',{name:'Composer model preference',exact:true});
+  await expect(model).toContainText('Primary preference: Anthropic / claude-3-5-sonnet-20241022');
+  await expect(model).toContainText('API key presence is unverified. Choose Ollama to use without an API key.');
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  const text='  Keep my local draft  \nSecond line ';
+  await composer.click();await page.keyboard.type('  Keep my local draft  ');
+  await composer.press('Shift+Enter');await page.keyboard.type('Second line ');
+  await expect(composer).toHaveValue(text);
+  const savedDraft=()=>page.evaluate(()=>localStorage.getItem('manus-composer-draft-v2:new'));
+  await expect.poll(savedDraft).toBe(text);
+  const capture=()=>page.evaluate(()=>({
+    settings:JSON.parse(localStorage.getItem('ai-agent-settings')!).state.modelConfig,
+    tasks:localStorage.getItem('manus-task-queue-store'),
+    transcript:localStorage.getItem('manus-transcript-store'),
+  }));
+  const before=await capture();
+  const configure=model.getByRole('button',{name:'Configure AI models',exact:true});
+  await configure.focus();await page.keyboard.press('Enter');
+  await expect(page.getByRole('button',{name:'Find Ollama models',exact:true})).toBeVisible();
+  await expect(page.getByText('Startup wizard preference',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Back to workspace',exact:true}).click();
+  await expect(composer).toHaveValue(text);expect(await savedDraft()).toBe(text);
+  expect(await capture()).toEqual(before);
+  // The explicit route is not a persisted preference or a later gear default.
+  await page.getByRole('button',{name:'Application settings',exact:true}).click();
+  await expect(page.getByText('Startup wizard preference',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Find Ollama models',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'Back to workspace',exact:true}).click();
+  await expect(composer).toHaveValue(text);expect(await savedDraft()).toBe(text);
+  expect(await capture()).toEqual(before);expect(requests).toEqual([]);
+  const persisted=await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')!).state);
+  expect(persisted).not.toHaveProperty('settingsEntry');
+});
+
+for(const fixture of [
+  {provider:'ollama',model:'qwen2.5:1.5b',bound:'http://127.0.0.1:12027',title:'Primary preference: Ollama / qwen2.5:1.5b',detail:'Server and selected tag are checked when a task starts'},
+  {provider:'ollama',model:'qwen2.5:1.5b',bound:'https://UNSAFE-POINT-CANARY.invalid',title:'Primary preference: Ollama / qwen2.5:1.5b',detail:'Confirm the Ollama loopback access point'},
+  {provider:'UNSUPPORTED-PROVIDER-CANARY',model:'UNSUPPORTED-MODEL-CANARY',bound:'',title:'Unsupported model preference',detail:'Choose a supported provider in AI Models'},
+] as const){
+  test('composer preference is passive and truthful for '+fixture.detail,async({page})=>{
+    const requests:string[]=[];
+    await page.route('**/*',route=>{
+      const request=route.request(),address=new URL(request.url());
+      if(address.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(address.pathname))return route.continue();
+      requests.push(request.method()+' '+address.origin+address.pathname);
+      if(fixture.bound==='http://127.0.0.1:12027'&&request.method()==='GET'&&address.href===fixture.bound+'/api/tags'){
+        return route.fulfill({headers:{'access-control-allow-origin':origin},json:{models:[{name:fixture.model}]}});
+      }
+      return route.abort();
+    });
+    await page.addInitScript(({provider,model,bound})=>{
+      localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:['tip1','tip2','tip3'],
+        providerAccessPoints:{ollama:bound},fallbackProviderIds:[],modelConfig:{provider,model,baseUrl:bound,maxTokens:4096,temperature:0.7}}}));
+    },fixture);
+    await page.goto(url);
+    const status=page.getByRole('group',{name:'Composer model preference',exact:true});
+    await expect(status).toContainText(fixture.title);await expect(status).toContainText(fixture.detail);
+    expect(await status.innerText()).not.toMatch(/UNSAFE-POINT-CANARY|UNSUPPORTED-PROVIDER-CANARY|UNSUPPORTED-MODEL-CANARY/);
+    await expect(status.getByRole('button',{name:'Configure AI models',exact:true})).toBeEnabled();
+    const composer=page.getByPlaceholder('Describe your next objective...');
+    await expect(composer).toBeEditable();
+    expect(requests).toEqual([]);
+    if(fixture.bound==='http://127.0.0.1:12027'){
+      await composer.click();await page.keyboard.type('Do not send this local draft.');
+      // Entering AI Models explicitly retains its existing selected-tag check.
+      // The passive composer itself must never contact the model.
+      await status.getByRole('button',{name:'Configure AI models',exact:true}).click();
+      await expect(page.getByText('Ollama is reachable and lists model tag qwen2.5:1.5b. No inference was run; on-device execution was not verified.',{exact:true})).toBeVisible();
+      expect(requests).toEqual(['GET '+fixture.bound+'/api/tags']);
+      await page.getByRole('button',{name:'Back to workspace',exact:true}).click();
+      await expect(composer).toHaveValue('Do not send this local draft.');
+      expect(requests).toEqual(['GET '+fixture.bound+'/api/tags']);
+    }
+  });
+}

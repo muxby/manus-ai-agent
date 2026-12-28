@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useAgentStore } from '../../store/useAgentStore';
 import { useSettingsStore } from '../../store/useSettingsStore';
+import {composerDrafts} from '../../lib/composerDrafts';
 import type { CommitManualMcpDraft } from '../../lib/manualMcpComposerDraft';
 
 import { GeneralSettings } from './GeneralSettings';
@@ -133,6 +134,15 @@ const SetupSettings: React.FC<{
 };
 
 function getInitialCategory(): SettingsCategory {
+  const {view,settingsEntry}=useAgentStore.getState();
+  if(view==='settings'&&settingsEntry){
+    // Repeated React initialization sees the same ephemeral route. Never
+    // restore a stale legacy category over it or write the composer draft.
+    try { window.localStorage.removeItem('manus-settings-category'); } catch {/* explicit entry still works */}
+    const current=useAgentStore.getState();
+    return current.view==='settings'&&current.settingsEntry===settingsEntry&&settingsEntry.category==='models'&&
+      composerDrafts.isCurrent(settingsEntry.scope)?'models':'setup';
+  }
   try {
     const stored = window.localStorage.getItem('manus-settings-category') as SettingsCategory | null;
     if (stored && SETTINGS_CATEGORIES.includes(stored)) {
