@@ -92,17 +92,18 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
   const scope=useSyncExternalStore(composerDrafts.subscribe,composerDrafts.getScope,composerDrafts.getScope);
   const selectedSessionTitle=useAgentStore(state=>state.sessions.find(session=>session.id===state.currentSessionId)?.title);
   const [helpReview,setHelpReview]=useState<ManualMcpDraftReview|null>(null);
-  const reviewRef=useRef<ManualMcpDraftReview|null>(null);
+  const reviewRef=useRef<ManualMcpDraftReview|null>(null),helpEpoch=useRef(0);
   const [helpNotice,setHelpNotice]=useState('');
   // Draft help is offered only before local call data or a result exists,
   // since navigating to the composer unmounts this manual panel.
   const canPrepareHelp=Boolean(onComposerDraft)&&args==='{}'&&!proposal&&!trusted&&!result&&!busy&&
     !selectionSignal.aborted&&composerDrafts.isCurrent(scope);
   function clearHelp(){
+    helpEpoch.current++;
     if(reviewRef.current)discardManualMcpDraft(reviewRef.current);
     reviewRef.current=null;setHelpReview(null);
   }
-  useLayoutEffect(()=>()=>{active.current?.abort();active.current=null;
+  useLayoutEffect(()=>()=>{active.current?.abort();active.current=null;helpEpoch.current++;
     if(reviewRef.current)discardManualMcpDraft(reviewRef.current);
     reviewRef.current=null;
   },[]);
@@ -114,25 +115,43 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
       clearHelp();setHelpNotice('The selected composer session changed. Prepare a new summary.');
     }
   },[scope]);
+  function helpCurrent(){
+    try{return canPrepareHelp&&!active.current&&!selectionSignal.aborted&&composerDrafts.isCurrent(scope)&&
+      selectionCurrent()===true&&!active.current&&!selectionSignal.aborted&&composerDrafts.isCurrent(scope);}
+    catch{return false;}
+  }
   function prepareHelp(){
-    if(!canPrepareHelp||active.current)return;
+    const initial=helpEpoch.current;
+    if(!helpCurrent()||helpEpoch.current!==initial)return;
     retireSuggestion();
     clearHelp();setHelpNotice('');
+    const generation=helpEpoch.current;
+    // The same closure is checked during preparation and after the observed
+    // saved draft read in the one-use append. It cannot revive a cleared,
+    // edited or substituted same-owner review once the reference is minted.
+    let exact:ManualMcpDraftReview|null=null;
+    const identity=()=>helpEpoch.current===generation&&reviewRef.current===exact;
+    const current=()=>identity()&&helpCurrent()&&identity();
     try{
-      const reviewed=prepareManualMcpDraft(manifest,selectionSignal);
-      reviewRef.current=reviewed;setHelpReview(reviewed);
-    }catch(error){setHelpNotice(error instanceof Error?error.message:'Could not prepare argument help.');}
+      const reviewed=prepareManualMcpDraft(manifest,selectionSignal,composerDrafts,current);
+      if(!current()){discardManualMcpDraft(reviewed);return;}
+      exact=reviewed;reviewRef.current=reviewed;setHelpReview(reviewed);
+    }catch(error){if(identity())setHelpNotice(error instanceof Error?error.message:'Could not prepare argument help.');}
   }
   function addReviewedHelp(){
-    const reviewed=reviewRef.current;
-    if(!reviewed||reviewed!==helpReview||!canPrepareHelp||active.current||
+    const reviewed=reviewRef.current,generation=helpEpoch.current;
+    const identity=()=>reviewRef.current===reviewed&&helpEpoch.current===generation;
+    if(!reviewed||reviewed!==helpReview||!identity()||!helpCurrent()||!identity()||
         reviewed.scope!==scope||!onComposerDraft){
-      clearHelp();setHelpNotice('The selected contract or composer session changed. Prepare a new summary.');return;
+      if(identity()){clearHelp();setHelpNotice('The selected contract or composer session changed. Prepare a new summary.');}
+      return;
     }
     const added=onComposerDraft(reviewed,manifest,selectionSignal);
-    clearHelp();
-    setHelpNotice(added.ok?'Summary added to the reviewed composer draft. Nothing was sent.':
-      'message' in added?added.message:'Could not add the reviewed summary.');
+    if(identity()){
+      clearHelp();
+      setHelpNotice(added.ok?'Summary added to the reviewed composer draft. Nothing was sent.':
+        'message' in added?added.message:'Could not add the reviewed summary.');
+    }
   }
   function prepare() {
     retirePreview();retireSummary();retireSuggestion();clearHelp();setHelpNotice('');
