@@ -331,3 +331,154 @@ test.describe('bounded literal search through the genuine default workspace agen
     expect(unexpected).toEqual([]);expect(pageErrors).toEqual([]);
   });
 });
+
+// Closed count uses the real composer, selected File, consent and Agent loop.
+// Only the loopback model wire is scripted; no real inference/network request.
+test.describe('exact workspace matching-line count with the existing one-time search',()=>{
+  test.use({serviceWorkers:'block'});
+  for(const scenario of ['nonzero','zero','repair','wrong-twice','abstain','deny','stop','wrong-path','wrong-literal','duplicate-proposal','malformed','missing-arguments','malformed-prefix','wrong-case','nonlocal','overflow','revoke-before-proposal','revoke-at-consent','revoke-during-report'] as const)
+    test('exact count: '+scenario,async({page,context},info)=>{
+      const folder=info.outputPath('exact-count-folder');await mkdir(folder,{recursive:true});
+      await writeFile(join(folder,'notes.txt'),scenario==='overflow'?('Invoice overflow meadow\n'.repeat(65))
+        :'Before meadow\r\nInvoice garden\rinvoice orchard\nInvoice Invoice river\r\nAfter sky\n');
+      await writeFile(join(folder,'neighbor.txt'),'Invoice distant mountain');
+      const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(app).origin;
+      const endpoint='http://127.0.0.1:11995',model='count-fixture',tool='Workspace.findLiteralLines';
+      const input={path:'notes.txt',literal:scenario==='zero'?'Absent phrase':'Invoice'};
+      const recipient={provider:'ollama',model,endpoint};
+      const expected=Object.freeze({path:input.path,matchingLines:scenario==='zero'?[]:[2,4],count:scenario==='zero'?0:2});
+      const exactArgs=scenario==='malformed'?'{"path":"notes.txt","literal":"other","literal":"Invoice"}':JSON.stringify(input);
+      const lead=scenario==='missing-arguments'?'Use '+tool:scenario==='malformed-prefix'?'Use '+tool+' arguments: '+exactArgs
+        :'Use '+(scenario==='wrong-case'?'Workspace.findliterallines':tool)+' with arguments: '+exactArgs;
+      const objective=lead+'. Reply with only the exact matching-line count.';
+      const content=/Before meadow|Invoice garden|invoice orchard|Invoice Invoice river|After sky|Invoice overflow meadow|distant mountain|neighbor\.txt/;
+      const posts:Array<{model:string;messages:Array<{role:string;content:string}>;format?:unknown}>=[],unexpected:string[]=[],errors:string[]=[];
+      let tags=0,release!:()=>void;
+      const gate=new Promise<void>(resolve=>{release=resolve;});
+      page.on('pageerror',error=>errors.push(error.message));
+      await context.route('**/*',route=>{
+        const request=route.request(),target=new URL(request.url());let path:string;
+        try{path=decodeURIComponent(target.pathname);}catch{path='\u0000';}
+        if(target.origin===origin&&['GET','HEAD'].includes(request.method())&&
+          !/[\u0000-\u0020\u007f%\\]/.test(path)&&!path.split('/').some(part=>part==='.'||part==='..')&&
+          !/^\/+api(?:\/|$)/i.test(path))return route.continue();
+        unexpected.push(request.method()+' '+target.origin+target.pathname);return route.abort();
+      });
+      await page.route(endpoint+'/**',async route=>{
+        const req=route.request(),url=new URL(req.url());
+        if(url.origin!==endpoint||url.search||url.hash)return route.fallback();
+        const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+        if(req.method()==='OPTIONS'&&['/api/tags','/api/chat'].includes(url.pathname))return route.fulfill({headers,status:204});
+        if(req.method()==='GET'&&url.pathname==='/api/tags'){tags++;return route.fulfill({headers,json:{models:[{name:model}]}});}
+        if(req.method()!=='POST'||url.pathname!=='/api/chat')return route.fallback();
+        const body=req.postDataJSON();expect(body.model).toBe(model);posts.push(body);
+        const call=posts.length;
+        if((scenario==='revoke-before-proposal'&&call===1)||(scenario==='revoke-during-report'&&call===2))await gate;
+        let reply:string;
+        if(call===1){
+          const raw=scenario==='wrong-path'?JSON.stringify({...input,path:'neighbor.txt'})
+            :scenario==='wrong-literal'?JSON.stringify({...input,literal:'invoice'})
+            :scenario==='duplicate-proposal'?'{"path":"notes.txt","literal":"other","literal":"Invoice"}':JSON.stringify(input);
+          reply='Action: '+tool+'\nAction Input: '+raw;
+        }else if(scenario==='repair'&&call===2)reply='Action: Workspace.readText\nAction Input: {"path":"neighbor.txt"}';
+        else if(scenario==='wrong-twice')reply=call===2?'9':'8';
+        else if(scenario==='abstain')reply='null';
+        else reply=String(expected.count);
+        try{await route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},
+          body:JSON.stringify({done:false,message:{content:reply}})+'\n'+JSON.stringify({done:true})+'\n'});}
+        catch(error){if(!scenario.startsWith('revoke-'))throw error;}
+      });
+      await page.addInitScript(({endpoint,model,nonlocal})=>{
+        localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
+          onboarding_complete:true,shownTips:[],fallbackProviderIds:nonlocal?['ollama']:[],
+          modelConfig:nonlocal?{provider:'anthropic',model:'fixture',maxTokens:512,temperature:0}
+            :{provider:'ollama',model,baseUrl:endpoint,maxTokens:512,temperature:0},
+          providerAccessPoints:{ollama:endpoint},
+        }}));
+        const original=File.prototype.arrayBuffer,reads:string[]=[];
+        Object.defineProperty(window,'__countReads',{value:reads});
+        Object.defineProperty(File.prototype,'arrayBuffer',{configurable:true,writable:true,value:function(this:File){
+          reads.push(this.name);return Reflect.apply(original,this,[]);
+        }});
+      },{endpoint,model,nonlocal:scenario==='nonlocal'});
+      await page.goto(app);
+      await pickWorkspaceFolder(page,folder);
+      await expect(page.getByText(/exact-count-folder · 2 eligible text files/)).toBeVisible();
+      const editor=page.getByPlaceholder('Describe your next objective...');
+      // Explicit /panel proves that private exact-count tasks do not send a
+      // separate reviewer or synthesis request when the normal team is enabled.
+      await editor.fill('/panel '+objective);await editor.press('Enter');
+      const reads=()=>page.evaluate(()=>((window as unknown as {__countReads:string[]}).__countReads).slice());
+      const dialog=page.getByRole('dialog',{name:'Permission Required'});
+      const revoke=async()=>page.evaluate(async()=>{
+        const agentPath='/src/store/useAgentStore.ts',workspacePath='/src/tools/workspace/index.ts';
+        const {useAgentStore}=await import(agentPath),{revokeWorkspace}=await import(workspacePath);
+        const session=useAgentStore.getState().currentSessionId;
+        if(!session)throw Error('Missing exact synthetic session');revokeWorkspace(session);
+      });
+      const preflight=['malformed','missing-arguments','malformed-prefix','wrong-case','nonlocal'].includes(scenario);
+      const beforeApproval=preflight||['wrong-path','wrong-literal','duplicate-proposal','revoke-before-proposal'].includes(scenario);
+      try {
+        if(scenario==='revoke-before-proposal'){
+          await expect.poll(()=>posts.length).toBe(1);await revoke();release();
+        }
+        if(!beforeApproval){
+          await expect(dialog).toBeVisible();
+          expect(JSON.parse(await dialog.getByLabel('Exact workspace literal search').inputValue())).toEqual({...input,recipient});
+          await expect(dialog.getByRole('button',{name:/Allow always|Allow this session/})).toHaveCount(0);
+          expect(posts).toHaveLength(1);expect(await reads()).toEqual([]);
+          if(scenario==='deny')await dialog.getByRole('button',{name:/^Deny/}).click();
+          else if(scenario==='stop')await dialog.getByRole('button',{name:'Stop task'}).click();
+          else {
+            if(scenario==='revoke-at-consent')await revoke();
+            await dialog.getByRole('button',{name:/^Allow once/}).click();
+            if(scenario==='revoke-during-report'){
+              await expect.poll(()=>posts.length).toBe(2);await revoke();release();
+            }
+          }
+        }
+        const succeeded=['nonzero','zero','repair'].includes(scenario);
+        const terminal=succeeded?'completed':scenario==='stop'?'cancelled':'failed';
+        await expect.poll(()=>page.evaluate(()=>{
+          const queue=JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks||[];
+          return queue.find((t:{payload?:string})=>t.payload?.includes('exact matching-line count'))?.status;
+        })).toBe(terminal);
+        await expect(dialog).toHaveCount(0);
+        const expectedCalls=preflight?0
+          :beforeApproval||scenario==='deny'||scenario==='stop'||scenario==='overflow'||scenario==='revoke-at-consent'?1
+          :scenario==='repair'||scenario==='wrong-twice'?3:2;
+        expect(posts).toHaveLength(expectedCalls);
+        expect(await reads()).toEqual(beforeApproval||scenario==='deny'||scenario==='stop'||scenario==='revoke-at-consent'?[]:['notes.txt']);
+        if(expectedCalls>0){
+          expect(posts[0].format).toBeUndefined();
+          expect(posts[0].messages.filter(m=>m.role==='user')).toEqual([{role:'user',content:objective}]);
+        }else expect(tags).toBe(0);
+        for(const report of posts.slice(1)){
+          expect(report.format).toEqual({anyOf:[{type:'integer'},{type:'null'}]});
+          expect(report.messages).toHaveLength(2);
+          expect(report.messages[1]).toEqual({role:'user',content:'Approved workspace search observation: '+JSON.stringify(expected)});
+          expect(report.messages[0].role).toBe('system');
+        }
+        const receipt=await page.evaluate(()=>{
+          const state=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+          const index=JSON.parse(localStorage.getItem('manus-workspace-index')||'{}').state;
+          const rows=Object.values(state?.messagesBySession||{}).flat() as Array<{role:string;content:string;privateFileTask?:boolean;source?:string}>;
+          const events=Object.values(state?.eventsBySession||{}).flat() as Array<{type:string;label:string;success?:boolean;detail:string}>;
+          const raw=JSON.stringify({events:state?.eventsBySession,summaries:state?.summariesBySession,index:index?.documents});
+          return {answers:rows.filter(r=>r.role==='assistant').map(r=>({content:r.content,source:r.source,privateFile:r.privateFileTask===true})),
+            toolCalls:events.filter(e=>e.type==='tool_call').length,
+            finals:events.filter(e=>e.type==='final_answer').length,
+            privateDerivedRecorded:/Before meadow|Invoice garden|invoice orchard|Invoice Invoice river|After sky|Invoice overflow meadow|distant mountain|matchingLines/.test(raw),
+            extraReview:events.some(e=>/sub_agent_spawned|synthesis_started/.test(e.label)),
+            truthfulDenial:rows.some(r=>r.role==='system'&&r.source==='diagnostic'&&r.content.includes('Permission not granted for Workspace.findLiteralLines'))};
+        });
+        expect(receipt).toEqual({answers:succeeded?[{content:String(expected.count),source:'agent',privateFile:true}]:[],
+          toolCalls:beforeApproval?0:1,finals:succeeded?1:0,privateDerivedRecorded:false,extraReview:false,truthfulDenial:scenario==='deny'});
+        if(succeeded)await expect(page.locator('[data-message-id] .prose').filter({hasText:new RegExp('^'+expected.count+'$')})).toBeVisible();
+        // In the wrong-path and repair synthetic replies the model names a
+        // neighbor; those replies never become another request or File read.
+        expect(JSON.stringify(posts)).not.toMatch(content);
+        expect(unexpected).toEqual([]);expect(errors).toEqual([]);
+      }finally{release();}
+    });
+});
