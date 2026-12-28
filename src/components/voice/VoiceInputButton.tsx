@@ -139,6 +139,8 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
   useLayoutEffect(()=>{
     // A new status/result must not be hidden under expanded installation help.
     // Only the internal panel scrolls, never the workspace or task composer.
+    // Disable its automatic scroll anchoring below: a relayout can otherwise
+    // shift the new status after this explicit reset, clipping its first line.
     if(open&&instructionBody.current)instructionBody.current.scrollTop=0;
     if(open&&state==='freeapi-consent')consentMessage.current?.focus({preventScroll:true});
   },[open,state,error]);
@@ -394,7 +396,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     {open && placement && createPortal(<section id={panelId} ref={panel} tabIndex={-1} aria-label={state==='freeapi-consent'||state==='freeapi-transcribing'?'FreeAPI cloud voice dictation':'Local voice dictation'} style={placement}
       className="fixed z-50 flex flex-col overflow-hidden rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-primary shadow-xl">
       <div className="flex shrink-0 items-center justify-between gap-2"><strong>Voice dictation · local first</strong><button type="button" aria-label="Close and discard recording" onClick={() => {close(); trigger.current?.focus();}}><X size={16}/></button></div>
-      <div ref={instructionBody} tabIndex={0} role="group" aria-label="Voice instructions and status" className="my-2 min-h-0 overflow-y-auto overscroll-contain pr-1 text-xs text-text-secondary focus:outline-accent-purple/40">
+      <div ref={instructionBody} tabIndex={0} role="group" aria-label="Voice instructions and status" style={{overflowAnchor:'none'}} className="my-2 min-h-0 overflow-y-auto overscroll-contain pr-1 text-xs text-text-secondary focus:outline-accent-purple/40">
         <div role="status">
           {state === 'setup' && <>Voice dictation uses a separate speech service, not your Ollama/Qwen chat model. No API key is needed. Manus does not install or download it. {error?'No current ready result; check again after resolving the issue.':<>The service at <code>{VOICE_ORIGIN}</code> has not been checked.</>} Local Whisper is the default. You may also record up to {MAX_SECONDS} seconds privately for an optional FreeAPI cloud transcription, with a separate confirmation after recording.</>}
           {state === 'checking' && <>Checking the fixed local speech service at <code>{VOICE_ORIGIN}</code>. This does not open your microphone, download a model, or run transcription.</>}

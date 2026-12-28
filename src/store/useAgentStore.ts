@@ -2,7 +2,7 @@
 
 
 import { create } from 'zustand';
-import { composerDrafts, uniqueDraftOwner } from '../lib/composerDrafts';
+import { composerDrafts, uniqueDraftOwner, type ComposerDraftScope } from '../lib/composerDrafts';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { revokeSessionAttachments } from '../tools/attachments';
 import { revokeWorkspace } from '../tools/workspace';
@@ -25,6 +25,9 @@ export interface AgentSession {
 
 interface AgentState {
   view: 'workspace' | 'settings' | 'plugins' | 'workflows' | 'history' | 'onboarding';
+  // Explicit, ephemeral entry from the current composer; never restored from disk.
+  settingsEntry: Readonly<{category:'models';scope:ComposerDraftScope}>|null;
+  openModelSettings: (scope:ComposerDraftScope)=>void;
   sessions: AgentSession[];
   sessionFolders: SessionFolder[];
   currentSessionId: string | null;
@@ -49,11 +52,19 @@ export const useAgentStore = create<AgentState>()(
   persist(
     (set, get) => ({
       view: 'workspace',
+      settingsEntry:null,
       sessions: [],
       sessionFolders: [],
       currentSessionId: null,
       status: 'idle',
-      setView: (view) => set({ view }),
+      setView: (view) => set({ view,settingsEntry:null }),
+      openModelSettings: scope=>{
+        const state=get();
+        if(state.view!=='workspace'||!composerDrafts.isCurrent(scope)||
+          scope.owner!==uniqueDraftOwner(state.currentSessionId,state.sessions)||
+          get()!==state||!composerDrafts.isCurrent(scope))return;
+        set({view:'settings',settingsEntry:Object.freeze({category:'models',scope})});
+      },
       addSession: (session) => set(state => {
         const sessions=[session,...state.sessions];
         return {sessions,sessionFolders:sanitizeSessionFolders(state.sessionFolders,sessions)};

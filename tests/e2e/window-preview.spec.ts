@@ -2622,3 +2622,151 @@ test('local Freefall model proposal sends only confirmed labels, then requires a
   await expect(overlay).toHaveCount(0);
   expect(unexpected).toEqual([]);
 });
+
+// This case uses the actual bundled Tesseract worker on a locally drawn card.
+// Only a synthetic local Ollama response is intercepted after separate user
+// confirmation, to prove the existing guide renderer receives the reviewed
+// point. No actual screen, OS input, remote vision or model is contacted.
+test('Freefall uses one explicitly reviewed current OCR line as a manually named local guide point',async({page})=>{
+  test.setTimeout(80_000);
+  const endpoint='http://127.0.0.1:11982',model='qwen2.5:1.5b',text='MANUS TEST 4271';
+  const calls:{method:string;body:string|null}[]=[],unexpected:string[]=[];
+  let permitted=false;
+  const d=await open(page,{surface:'window',ocrText:text},true,async p=>{
+    await p.evaluate(async({endpoint,model})=>{
+      const path='/src/store/useSettingsStore.ts';
+      const {useSettingsStore}=await import(path);
+      const store=useSettingsStore.getState();
+      store.setModelConfig({provider:'ollama',model,maxTokens:2048,baseUrl:endpoint});
+      store.setProviderAccessPoint('ollama',endpoint);
+    },{endpoint,model});
+  },async(p,origin)=>{
+    const staticRequest=(url:string,method:string)=>{
+      const u=new URL(url);
+      return u.origin===origin&&['GET','HEAD'].includes(method)&&u.pathname!=='/api'&&!u.pathname.startsWith('/api/');
+    };
+    // Fail closed for context/worker traffic and all unsolicited page requests.
+    await p.context().route('**/*',r=>{
+      if(staticRequest(r.request().url(),r.request().method()))return r.continue();
+      unexpected.push('unexpected context request');return r.abort();
+    });
+    await p.route('**/*',async r=>{
+      const req=r.request(),method=req.method(),url=req.url();
+      if(staticRequest(url,method))return r.continue();
+      if(!permitted||![endpoint+'/api/tags',endpoint+'/api/chat'].includes(url)){
+        unexpected.push('unexpected page request');return r.abort();
+      }
+      const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET,POST,OPTIONS','access-control-allow-headers':'content-type, accept'};
+      if(method==='OPTIONS')return r.fulfill({status:204,headers});
+      calls.push({method,body:req.postData()});
+      if(method==='GET'&&url===endpoint+'/api/tags')return r.fulfill({status:200,headers,json:{models:[{name:model,model}]}});
+      if(method==='POST'&&url===endpoint+'/api/chat'){
+        permitted=false;
+        return r.fulfill({status:200,headers,json:{model,done:true,done_reason:'stop',message:{role:'assistant',content:'{"guide":"click #1"}'}}});
+      }
+      unexpected.push('unexpected fixture method');return r.abort();
+    });
+  });
+  const choose=d.getByRole('button',{name:'Choose a window'}),frame=d.getByRole('img',{name:'Local snapshot of the chosen window'});
+  const option=d.getByRole('checkbox',{name:'Highlight recognized lines during the next local read'});
+  const read=d.getByRole('button',{name:'Read English text locally'}),recognized=d.getByLabel('Recognized window text');
+  const boxes=d.getByTestId('window-ocr-line-regions'),overlay=d.getByTestId('freefall-guide-overlay');
+  const review=d.getByRole('button',{name:'Review picked OCR line for named point'});
+  const region=d.getByRole('group',{name:'Approximate OCR line review'});
+  const add=region.getByRole('button',{name:'Add reviewed OCR line point'});
+  const label=d.getByRole('textbox',{name:'Guide target label'});
+  const named='Reviewed local line';
+  const startGuide=async()=>{
+    await d.getByRole('button',{name:'Open Freefall guide'}).click();
+    await d.getByRole('button',{name:'Open local AI guide suggestion'}).click();
+    await label.fill(named);
+  };
+  await choose.click();
+  await expect(frame).toBeVisible();
+  await frame.click({position:{x:40,y:85}}); // ordinary pick before ANY OCR
+  await startGuide();
+  await option.check();await read.click();
+  await expect(recognized).toHaveValue(text,{timeout:20_000});
+  await expect(boxes).toBeVisible();
+  await expect(review).toHaveCount(0); // cannot retroactively bind a pre-read pick
+  const rects=await boxes.locator('rect').evaluateAll(nodes=>nodes.map(n=>
+    ['x','y','width','height'].map(k=>Number(n.getAttribute(k)))));
+  const target=rects.find(([x,y,w,h],i)=>w>4&&h>4&&!rects.some(([a,b,c,e],j)=>
+    i!==j&&x<a+c&&a<x+w&&y<b+e&&b<y+h));
+  expect(target).toBeTruthy();
+  const [x,y,w,h]=target!;
+  const center={x:Math.floor((2*x+w-1)/2),y:Math.floor((2*y+h-1)/2)};
+  const position=await frame.evaluate((el,p)=>{
+    const c=el as HTMLCanvasElement,r=c.getBoundingClientRect();
+    return {x:(p.x+.5)*r.width/c.width,y:(p.y+.5)*r.height/c.height};
+  },center);
+  await frame.evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:40,clientY:85})));
+  await expect(review).toHaveCount(0);
+  await frame.click({position:{x:1,y:1}});
+  await expect(review).toHaveCount(0);
+  await frame.click({position});
+  await expect(review).toBeEnabled();
+  await review.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(region).toHaveCount(0);
+  await review.click();
+  await expect(region).toContainText('local center '+center.x+', '+center.y);
+  await expect(region).toContainText('Manual label: '+named);
+  await region.getByRole('button',{name:'Cancel OCR line review'}).click();
+  await expect(region).toHaveCount(0);
+  await review.click();
+  await frame.click({position}); // even an equal pixel is a fresh selection
+  await expect(region).toHaveCount(0);
+  await review.click();
+  await region.getByText(/^Manual label:/).evaluate(el=>{el.textContent='Substituted visible label';});
+  await add.click();
+  await expect(region).toHaveCount(0);
+  await expect(d.getByText('#1 '+named+' at '+center.x+', '+center.y,{exact:true})).toHaveCount(0);
+  await review.click();
+  await add.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(region).toBeVisible();
+  await expect(d.getByText('#1 '+named+' at '+center.x+', '+center.y,{exact:true})).toHaveCount(0);
+  await add.click();
+  await expect(d.getByText('#1 '+named+' at '+center.x+', '+center.y,{exact:true})).toBeVisible();
+  await expect(overlay).toHaveCount(0);
+  expect(calls).toEqual([]);expect(unexpected).toEqual([]);
+  // An independent manual model review and an intercepted result may use
+  // ONLY the manually entered nonprivate label, never OCR text or geometry.
+  await d.getByRole('textbox',{name:'Guide objective'}).fill('Mark the reviewed line');
+  await d.getByRole('button',{name:'Review AI guide request'}).click();
+  const body=await d.getByLabel('Exact AI guide request').textContent();
+  expect(JSON.parse(JSON.parse(body!).messages[1].content)).toEqual({
+    objective:'Mark the reviewed line',targets:[{id:'#1',label:named}],
+  });
+  expect(body).not.toContain(text);expect(calls).toEqual([]);
+  permitted=true;
+  await d.getByRole('button',{name:'Send reviewed guide once'}).click();
+  await expect(d.getByLabel('Reviewed AI guide proposal')).toHaveText('click #1');
+  await d.getByRole('button',{name:'Use reviewed steps in draft'}).click();
+  await expect(d.getByRole('textbox',{name:'Guide steps'})).toHaveValue('click '+center.x+' '+center.y);
+  await expect(overlay).toHaveCount(0);
+  await d.getByRole('button',{name:'Preview guide'}).click();
+  await expect(overlay.locator('circle').first()).toHaveAttribute('cx',String(center.x+.5));
+  await expect(overlay.locator('circle').first()).toHaveAttribute('cy',String(center.y+.5));
+  expect(calls.map(c=>c.method)).toEqual(['GET','POST']);
+  // OCR-dependent guides retire on a new recognition even with equal
+  // dimensions/pixels. No auto-pick or reuse of the old named point.
+  await read.click();
+  await expect(overlay).toHaveCount(0);
+  await expect(d.getByRole('button',{name:'Open Freefall guide'})).toBeVisible();
+  await expect(recognized).toHaveValue(text,{timeout:20_000});
+  await expect(boxes).toBeVisible();
+  await startGuide();
+  await expect(review).toHaveCount(0);
+  await frame.click({position});await review.click();
+  await expect(region).toBeVisible();
+  await option.uncheck();
+  await expect(region).toHaveCount(0);await expect(review).toHaveCount(0);
+  await choose.click(); // equal-sized new capture, no local OCR or guide state
+  await expect(d.getByRole('button',{name:'Open Freefall guide'})).toBeVisible();
+  await expect(boxes).toHaveCount(0);await expect(region).toHaveCount(0);
+  await startGuide();await expect(review).toHaveCount(0);
+  await transitionPreviewOwner(page,'session');
+  await reopenEmptyPreview(page);
+  expect(await pickerCounts(page)).toEqual([2,2]);
+  expect(calls.map(c=>c.method)).toEqual(['GET','POST']);expect(unexpected).toEqual([]);
+});

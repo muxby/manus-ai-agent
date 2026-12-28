@@ -43,7 +43,7 @@ import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies } from '.
 
 type WorkflowRun = ReturnType<typeof startTextWorkflow>;
 type WorkflowOutcome = Awaited<WorkflowRun['outcome']>;
-type CompletedWorkflowRun = Readonly<{diagram:string;submittedText:string;outcome:WorkflowOutcome;reuseOwner:WorkflowResultReuseOwner|null}>;
+type CompletedWorkflowRun = Readonly<{diagram:string;submittedText:string;outcome:WorkflowOutcome;reuseOwner:WorkflowResultReuseOwner|null;navigationOwner:WorkflowResultReuseOwner|null}>;
 type ComposerHandoff=Readonly<{source:WorkflowComposerSource;review:WorkflowComposerReview;controller:AbortController}>;
 type ResultReuseReview = Readonly<{record:CompletedWorkflowRun;diagram:string;input:string;output:string;inputPreview:string;outputPreview:string;owner:WorkflowResultReuseOwner;handoff?:ComposerHandoff}>;
 function discardResultHandoff(review:ResultReuseReview|null){
@@ -276,6 +276,7 @@ const Editor = () => {
   const [pasteBlocked, setPasteBlocked] = useState(false);
   const pasteBlockedRef = useRef(false);
   const workflowInput = useRef<HTMLTextAreaElement>(null);
+  const resultDockRef=useRef<HTMLElement>(null),resultJumpButton=useRef<HTMLButtonElement>(null);
   const setPasteGuard = (blocked: boolean) => {
     pasteBlockedRef.current = blocked;
     setPasteBlocked(blocked);
@@ -352,7 +353,7 @@ const Editor = () => {
     setLastRun(previous => previous && previous.diagram !== serialized ? null : previous);
   }, [serialized]);
   useLayoutEffect(()=>{
-    if(!activeRun.current&&reuseOwnerRef.current&&lastRun?.reuseOwner!==reuseOwnerRef.current){
+    if(!activeRun.current&&reuseOwnerRef.current&&lastRun?.navigationOwner!==reuseOwnerRef.current){
       reuseOwnerRef.current.dispose();reuseOwnerRef.current=null;
     }
   },[lastRun]);
@@ -370,6 +371,9 @@ const Editor = () => {
   const planInput=configuredIteration?textInput:undefined;
   const operationPlan = useMemo(() => previewTextWorkflow(present,planInput), [present,planInput]);
   const result = lastRun?.diagram === serialized && lastRun.submittedText === textInput ? lastRun.outcome : null;
+  const canJumpToResult=!running&&!modalOpen&&!pasteBlocked&&
+    (result?.status==='done'||result?.status==='text'||result?.status==='branches')&&
+    lastRun?.navigationOwner===reuseOwnerRef.current&&lastRun?.navigationOwner?.current()===true;
   const reuseProblem=result?.status==='text'
     ? !lastRun?.reuseOwner?.current()?'This completed result no longer belongs to the current editor session.'
       : pasteBlocked?'Resolve the refused paste before reusing a result.'
@@ -573,9 +577,31 @@ const Editor = () => {
     setStopping(false);
     setProgress(null);
     const finalOutcome:WorkflowOutcome=stopped && !(outcome.status==='failed'&&outcome.stopUnconfirmed) ? { status: 'cancelled' } : outcome;
-    const reuseOwner=finalOutcome.status==='text'&&resultOwner.current()?resultOwner:null;
-    if(!reuseOwner){resultOwner.dispose();if(reuseOwnerRef.current===resultOwner)reuseOwnerRef.current=null;}
-    setLastRun({diagram:serialized,submittedText:textInput,outcome:finalOutcome,reuseOwner});
+    // Successful non-text results retain the same existing owner lifetime
+    // only for keyboard navigation, not text reuse or composer handoff.
+    const navigationOwner=(finalOutcome.status==='text'||finalOutcome.status==='done'||finalOutcome.status==='branches')&&
+      resultOwner.current()?resultOwner:null;
+    const reuseOwner=finalOutcome.status==='text'?navigationOwner:null;
+    if(!navigationOwner){resultOwner.dispose();if(reuseOwnerRef.current===resultOwner)reuseOwnerRef.current=null;}
+    setLastRun({diagram:serialized,submittedText:textInput,outcome:finalOutcome,reuseOwner,navigationOwner});
+  };
+
+  // Only this explicit keyboard/pointer action moves focus from the graph's
+  // input controls to their current actual result in the normal-flow dock.
+  // It neither runs a step nor reads the result nor grants any handoff.
+  const jumpToResult=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    const button=event.currentTarget,dock=resultDockRef.current,field=workflowInput.current;
+    const state=useAgentStore.getState(),owner=lastRun?.navigationOwner;
+    if(!event.nativeEvent.isTrusted||!canJumpToResult||!lastRun||!result||!dock||!field||!owner||
+      state.view!=='workflows'||resultJumpButton.current!==button)return;
+    const exact=()=>useAgentStore.getState()===state&&resultDockRef.current===dock&&workflowInput.current===field&&
+      resultJumpButton.current===button&&reuseOwnerRef.current===owner&&!activeRun.current&&!modalBusy()&&!pasteBlockedRef.current&&!document.hidden;
+    try{
+      if(!exact()||!owner.current()||!button.isConnected||!dock.isConnected||!field.isConnected||
+        lastRun.diagram!==serialized||lastRun.outcome!==result||lastRun.submittedText!==textInput||
+        field.value!==lastRun.submittedText||!dock.querySelector('#workflow-run-status'))return;
+      if(owner.current()&&exact())dock.focus({preventScroll:true});
+    }catch{/* A retired or unreadable editor needs no focus action. */}
   };
 
   const reviewFinalText=(event:React.MouseEvent<HTMLButtonElement>)=>{
@@ -757,7 +783,7 @@ const Editor = () => {
   }, []);
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-bg-primary h-screen w-full">
+    <div className="flex-1 flex flex-col h-full min-h-0 min-w-0 bg-bg-primary w-full overflow-hidden">
        <div className="h-14 border-b border-border-subtle flex justify-between items-center px-4 bg-bg-secondary shrink-0">
           <div className="flex items-center gap-4">
              <Workflow size={20} className="text-accent-teal" />
@@ -806,9 +832,57 @@ const Editor = () => {
              disabled={running || modalOpen} onClick={clearRejected}>Clear unreadable draft</button>
          </div>
        )}
-       <div className="flex-1 flex overflow-hidden">
+       {/* Run output is actual completed editor state, not a graph overlay.
+           Keep its single read-only field and handoff buttons in normal flow
+           so the graph's viewport and absolute panel cannot clip the result. */}
+       {(running||stopping||result)&&(
+         <section ref={resultDockRef} aria-label="Workflow run result" tabIndex={0} className="shrink-0 min-w-0 max-h-[45%] overflow-y-auto space-y-2 border-b border-border-subtle bg-bg-secondary/60 px-4 py-2 text-xs text-text-secondary focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent-purple">
+           <p id="workflow-run-status" role="status" className="break-words text-[10px]">
+             {stopping ? 'Stopping workflow…' : running ? (progress ? `${progress.expanded ? (progress.conditional ? 'Planned operation' : 'Operation') : progress.conditional ? 'Graph step' : 'Step'} ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.${progress.conditional ? ' Unselected branch steps are skipped.' : ''}` : 'Preparing workflow…') :
+               result?.status === 'done' ? `Word count: ${result.words}` :
+               result?.status === 'cancelled' ? 'Workflow cancelled. No final result was returned.' :
+               result?.status === 'failed' ? result.message :
+               result?.status === 'branches' ? `Workflow completed with ${result.outputs.length} branch outputs.` :
+               result?.status === 'text' ? 'Workflow completed.' : ''}
+           </p>
+           {result && 'condition' in result && result.condition && (
+             <p role="status" className="text-[10px] text-text-secondary" aria-label="Condition path">
+               Condition chose {result.condition.selected === 'match' ? 'Match' : 'Otherwise'}; skipped {result.condition.skippedSteps} {subflowNodes.length ? 'expanded' : 'graph'} step{result.condition.skippedSteps === 1 ? '' : 's'}.
+             </p>
+           )}
+           {result?.status === 'text' && <div className="grid min-w-0 gap-2 lg:grid-cols-[minmax(0,1fr)_minmax(12rem,16rem)]">
+             <WorkflowFinalTextResult label="Final text" content={result.output} />
+             <div className="flex min-w-0 flex-col gap-1">
+               <button ref={reuseButton} type="button" disabled={running||modalOpen||reuseProblem!==null}
+                 className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
+                 onClick={reviewFinalText}>Use final text as next run input</button>
+               {reuseProblem&&<p className="text-[10px] text-text-tertiary">{reuseProblem}</p>}
+               <button ref={composerDraftButton} type="button" disabled={running||modalOpen||composerDraftProblem!==null}
+                 className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
+                 onClick={reviewFinalDraft}>Add final text to composer draft</button>
+               {composerDraftProblem&&<p className="text-[10px] text-text-tertiary">{composerDraftProblem}</p>}
+               {draftNotice&&<p role="status" className="text-[10px] text-text-secondary">{draftNotice}</p>}
+             </div>
+           </div>}
+           {result?.status === 'branches' && (
+             <div role="region" aria-label="Final branch results" className="nowheel max-h-44 overflow-y-auto space-y-2">
+               {result.outputs.map(output => (
+                 <section key={output.step} className="rounded border border-border-subtle bg-bg-primary p-2">
+                   <p className="text-[10px] font-bold">{repeatNodes.length ? 'Graph step' : 'Step'} {output.step}: {output.label}</p>
+                   {output.status === 'done' ? (
+                     <p className="mt-1">Word count: {output.words}</p>
+                   ) : (
+                     <WorkflowFinalTextResult label={`Final branch text for step ${output.step}`} content={output.output} />
+                   )}
+                 </section>
+               ))}
+             </div>
+           )}
+         </section>
+       )}
+       <div className="min-h-0 min-w-0 flex-1 flex overflow-hidden">
           <Sidebar disabled={running || modalOpen} full={present.nodes.length >= MAX_DRAFT_NODES} onAdd={addStep} />
-          <div className="flex-1 h-full" style={{ background: '#0a0a0a' }}>
+          <div className="flex-1 h-full min-h-0 min-w-0" style={{ background: '#0a0a0a' }}>
              <ReactFlow
                nodes={present.nodes}
                edges={present.edges}
@@ -846,7 +920,7 @@ const Editor = () => {
                  maskColor="rgba(0,0,0,0.5)"
                />
 
-               <Panel position="top-right" className="bg-bg-secondary border border-border-subtle p-2 rounded-lg shadow-xl shadow-black/50 text-xs font-mono text-text-secondary flex flex-col gap-1 w-64 max-h-[calc(100%_-_1rem)] overflow-y-auto nowheel">
+               <Panel position="top-right" className="bg-bg-secondary border border-border-subtle p-2 rounded-lg shadow-xl shadow-black/50 text-xs font-mono text-text-secondary flex flex-col gap-1 w-64 max-h-[calc(100%_-_2rem)] overflow-y-auto nowheel [&>*]:shrink-0">
                    <div className="font-bold border-b border-border-subtle/50 pb-1 mb-1 flex items-center gap-2">
                      <Settings2 size={14}/> Manual workflow
                    </div>
@@ -963,6 +1037,10 @@ const Editor = () => {
                      }}
                      disabled={running || modalOpen}
                    />
+                   {canJumpToResult&&<button ref={resultJumpButton} type="button" onClick={jumpToResult}
+                     className="nodrag nowheel rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary">
+                     Jump to workflow result
+                   </button>}
                    {pasteBlocked && <div className="space-y-1 rounded border border-border-subtle p-2 text-[10px]">
                      <p id="workflow-paste-notice" role="status" className="text-amber-300">Paste exceeds {MAX_WORKFLOW_INPUT.toLocaleString('en-US')} characters. Nothing was inserted. Edit the input or keep the existing text before running.</p>
                      <button type="button" disabled={running || modalOpen}
@@ -973,45 +1051,6 @@ const Editor = () => {
                          workflowInput.current?.focus({ preventScroll: true });
                        }}>Keep existing text</button>
                    </div>}
-                   <p role="status" className="break-words text-[10px]">
-                     {stopping ? 'Stopping workflow…' : running ? (progress ? `${progress.expanded ? (progress.conditional ? 'Planned operation' : 'Operation') : progress.conditional ? 'Graph step' : 'Step'} ${progress.step} of ${progress.total}: ${progress.label}. Waiting for approval or a result.${progress.conditional ? ' Unselected branch steps are skipped.' : ''}` : 'Preparing workflow…') :
-                       result?.status === 'done' ? `Word count: ${result.words}` :
-                       result?.status === 'cancelled' ? 'Workflow cancelled. No final result was returned.' :
-                       result?.status === 'failed' ? result.message :
-                       result?.status === 'branches' ? `Workflow completed with ${result.outputs.length} branch outputs.` :
-                       result?.status === 'text' ? 'Workflow completed.' : ''}
-                   </p>
-                   {result && 'condition' in result && result.condition && (
-                     <p role="status" className="text-[10px] text-text-secondary" aria-label="Condition path">
-                       Condition chose {result.condition.selected === 'match' ? 'Match' : 'Otherwise'}; skipped {result.condition.skippedSteps} {subflowNodes.length ? 'expanded' : 'graph'} step{result.condition.skippedSteps === 1 ? '' : 's'}.
-                     </p>
-                   )}
-                   {result?.status === 'text' && <>
-                     <WorkflowFinalTextResult label="Final text" content={result.output} />
-                     <button ref={reuseButton} type="button" disabled={running||modalOpen||reuseProblem!==null}
-                       className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
-                       onClick={reviewFinalText}>Use final text as next run input</button>
-                     {reuseProblem&&<p className="text-[10px] text-text-tertiary">{reuseProblem}</p>}
-                     <button ref={composerDraftButton} type="button" disabled={running||modalOpen||composerDraftProblem!==null}
-                       className="rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary disabled:opacity-50"
-                       onClick={reviewFinalDraft}>Add final text to composer draft</button>
-                     {composerDraftProblem&&<p className="text-[10px] text-text-tertiary">{composerDraftProblem}</p>}
-                     {draftNotice&&<p role="status" className="text-[10px] text-text-secondary">{draftNotice}</p>}
-                   </>}
-                   {result?.status === 'branches' && (
-                     <div role="region" aria-label="Final branch results" className="nowheel max-h-44 overflow-y-auto space-y-2">
-                       {result.outputs.map(output => (
-                         <section key={output.step} className="rounded border border-border-subtle bg-bg-primary p-2">
-                           <p className="text-[10px] font-bold">{repeatNodes.length ? 'Graph step' : 'Step'} {output.step}: {output.label}</p>
-                           {output.status === 'done' ? (
-                             <p className="mt-1">Word count: {output.words}</p>
-                           ) : (
-                             <WorkflowFinalTextResult label={`Final branch text for step ${output.step}`} content={output.output} />
-                           )}
-                         </section>
-                       ))}
-                     </div>
-                   )}
                    <p className="text-[10px] text-text-tertiary" aria-label="Diagram size">{present.nodes.length}/{MAX_DRAFT_NODES} nodes · {present.edges.length}/{MAX_DRAFT_EDGES} connections</p>
                    <p className="text-[10px] text-text-tertiary">Run input and results aren’t saved with the diagram. Explicit reviewed draft handoffs are saved with their session. Scheduling and webhooks aren’t available.</p>
                </Panel>
