@@ -33,6 +33,28 @@ function statusScope(review: symbol | null) {
   const state = useAgentStore.getState();
   return { review, sessionId: state.currentSessionId, workspace: state.view === 'workspace' };
 }
+function ownerAt(state: ReturnType<typeof useAgentStore.getState>, owner: string | null) {
+  try {
+    return state.view === 'workspace' && state.currentSessionId === owner &&
+      uniqueDraftOwner(state.currentSessionId, state.sessions) === owner;
+  } catch { return false; }
+}
+function ownerCurrent(owner: string | null) {
+  try {
+    const state = useAgentStore.getState();
+    return ownerAt(state, owner) && useAgentStore.getState() === state;
+  } catch { return false; }
+}
+function openModal(root: HTMLDialogElement) {
+  try {
+    if (!root.isConnected || !root.open) return false;
+    // An open non-modal dialog is not the user-approved modal. On older
+    // hosts without this selector, keep the existing showModal/open check.
+    const supportsModal = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' &&
+      CSS.supports('selector(:modal)');
+    return (!supportsModal || root.matches(':modal')) && root.isConnected && root.open;
+  } catch { return false; }
+}
 export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | null }) {
   const [opened, setOpened] = useState<symbol | null>(null);
   // The ref covers opening as well as the committed dialog. An ABA store
@@ -76,6 +98,9 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const liveGuidePick = useRef<GuidePick | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const launchButton = useRef<HTMLButtonElement>(null);
+  const browserPickerButton = useRef<HTMLButtonElement>(null);
+  const nativePickerButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const readButton = useRef<HTMLButtonElement>(null);
   const cancelReadButton = useRef<HTMLButtonElement>(null);
@@ -149,7 +174,11 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     // notification, not a later render or document visibility event, owns
     // local preview lifetime. Retire only this already-open/opening review.
     const off = useAgentStore.subscribe((next, previous) => {
-      if (previewActive.current && (next.view !== previous.view || next.currentSessionId !== previous.currentSessionId)) close();
+      // Compare this notification's snapshot as well as live ownership:
+      // an earlier listener can restore the same ID during notification.
+      const review = previewActive.current;
+      if (review && (!ownerAt(previous, ownerSessionId) || !ownerAt(next, ownerSessionId) || !ownerCurrent(ownerSessionId)) &&
+          previewActive.current === review) close();
     });
     const offDraft = composerDrafts.subscribe(() => {
       if (frame.current && !composerDrafts.isCurrent(frame.current.guideScope)) {
@@ -159,8 +188,9 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         setGuideRevoked(true); clearGuidePick(); retireGuideAssist.current?.();
       }
       if (localReadReceipt.current && !composerDrafts.isCurrent(localReadReceipt.current.scope)) {
-        // A same-ID invalid/ambiguous owner generation also retires *only*
-        // the draft bridge, even if the ordinary local OCR text stays visible.
+        // A composer-only generation change retires the draft bridge,
+        // even if ordinary local OCR stays visible. An invalid underlying
+        // session is separately retired by the store observer above.
         // Same-scope draft edits and successful append notifications are not
         // owner transitions: the reviewed append's snapshot check handles edits.
         retireLocalRead(); setDraftReview(null);
@@ -171,7 +201,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       off(); offDraft(); previewActive.current = null; nativeStatusAttempt.current = null;
       restoreNativeStatusFocus.current = null; clear();
     };
-  }, [close, clear, retireLocalRead, clearGuidePick]);
+  }, [close, clear, retireLocalRead, clearGuidePick, ownerSessionId]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) close(); };
     document.addEventListener('visibilitychange', hidden);
@@ -181,16 +211,36 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       window.removeEventListener('pagehide', close);
     };
   }, [close]);
-  useEffect(() => { if (opened && previewActive.current === opened) dialog.current?.showModal(); }, [opened]);
+  useEffect(() => {
+    if (!opened || previewActive.current !== opened) return;
+    const root = dialog.current;
+    const exact = () => !!root && previewActive.current === opened && dialog.current === root &&
+      root.isConnected && !document.hidden &&
+      !Array.from(document.querySelectorAll('dialog[open]')).some(other => other !== root) &&
+      previewActive.current === opened && dialog.current === root;
+    try {
+      if (!root || !exact() || !ownerCurrent(ownerSessionId) || !exact()) {
+        if (previewActive.current === opened) close(); return;
+      }
+      if (!root.open) root.showModal();
+      if ((!exact() || !openModal(root) || !ownerCurrent(ownerSessionId) || !exact() || !openModal(root)) &&
+          previewActive.current === opened) close();
+    } catch { if (previewActive.current === opened) close(); }
+  }, [opened, ownerSessionId, close]);
   // Only the existing read-only latch query. A manual recheck never opens
   // either picker, and it cannot clear a restart-required/unavailable latch.
   const checkNativeStatus = useCallback(async (review: symbol, sessionId: string | null, retry: boolean) => {
-    if (liveNativeState.current !== (retry ? 'active' : 'checking')) return;
+    const root = dialog.current;
+    const exact = () => !!root && previewActive.current === review && dialog.current === root &&
+      openModal(root) && !document.hidden && previewActive.current === review && dialog.current === root;
+    const ownsStatus = () => exact() && ownerCurrent(sessionId) && exact();
+    if (!ownsStatus() || liveNativeState.current !== (retry ? 'active' : 'checking')) return;
     const lease = claimNativePreviewStatus(nativeStatusAttempt, review, sessionId, retry, statusScope(previewActive.current));
     if (!lease) return;
     if (retry) setRetryingNativeStatus(true);
     const state = await readNativeWindowPreviewState();
     if (!finishNativePreviewStatus(nativeStatusAttempt, lease, statusScope(previewActive.current))) return;
+    if (!ownsStatus()) { if (previewActive.current === review) close(); return; }
     const button = retryNativeStatusButton.current;
     const currentDialog = dialog.current;
     restoreNativeStatusFocus.current = retry && state !== 'active' && currentDialog?.open && button &&
@@ -201,7 +251,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     liveNativeState.current = state;
     setNativeState(state);
     setRetryingNativeStatus(false);
-  }, []);
+  }, [close]);
   useEffect(() => {
     if (opened && nativeWindows) void checkNativeStatus(opened, ownerSessionId, false);
   }, [opened, nativeWindows, ownerSessionId, checkNativeStatus]);
@@ -221,38 +271,94 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     if (target && pending.dialog.contains(target)) target.focus({ preventScroll: true });
   }, [nativeState, retryingNativeStatus]);
 
-  function openPreview() {
-    const current = useAgentStore.getState();
-    if (current.view !== 'workspace' || current.currentSessionId !== ownerSessionId || previewActive.current) return;
+  function openPreview(event: MouseEvent<HTMLButtonElement>) {
+    const control = event.currentTarget;
+    const exact = () => control === launchButton.current && control.isConnected && !control.disabled &&
+      !previewActive.current && !document.hidden && !document.querySelector('dialog[open]') &&
+      control === launchButton.current && !previewActive.current;
+    try {
+      if (!event.nativeEvent.isTrusted || !exact() || !ownerCurrent(ownerSessionId) || !exact()) return;
+    } catch { return; }
     const review = Symbol();
     previewActive.current = review;
     liveNativeState.current = 'checking';
     setNativeState('checking'); setRetryingNativeStatus(false); setOpened(review);
   }
 
-  async function capture(native = false) {
-    if (!opened || previewActive.current !== opened || busy || request.current || blocked || (native ? !nativeWindows : !supported)) return;
-    clear(); setGuideRevoked(false); clearGuidePick(); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null); setDraftReview(null); setDraftNotice(''); setPoint(null); setBusy(true); setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
+  async function capture(event: MouseEvent<HTMLButtonElement>, native = false) {
+    const review = opened, root = dialog.current, target = host.current, control = event.currentTarget;
+    if (!event.nativeEvent.isTrusted || !review || !root || !target) return;
+    const reviewRefs = () => previewActive.current === review && dialog.current === root && host.current === target;
+    const controlRef = () => control === (native ? nativePickerButton.current : browserPickerButton.current);
+    const exactReview = () => reviewRefs() && openModal(root) && target.isConnected &&
+      root.contains(target) && !document.hidden && reviewRefs();
+    const exactChoice = () => controlRef() && control.isConnected && root.contains(control) &&
+      ('__TAURI_INTERNALS__' in window) === nativeShell && isWindowsNativePreviewHost() === nativeWindows &&
+      (native ? nativeWindows : supported && globalThis.isSecureContext &&
+        typeof navigator.mediaDevices?.getDisplayMedia === 'function') && controlRef();
+    const ownsReview = () => {
+      try { return exactReview() && ownerCurrent(ownerSessionId) && exactReview(); }
+      catch { return false; }
+    };
+    let revoked = false;
+    const ownsChoice = () => {
+      if (revoked) return false;
+      try {
+        if (ownsReview() && exactChoice() && ownerCurrent(ownerSessionId) &&
+            exactReview() && exactChoice() && reviewRefs() && controlRef()) return true;
+      } catch { /* malformed local state or host is a refusal */ }
+      // An observed retirement is permanent for this one gesture, even if
+      // the equal-looking owner/host is restored before cleanup finishes.
+      revoked = true;
+      return false;
+    };
+    const nativeReady = () => !nativeWindows || !blocked && liveNativeState.current === 'ready';
+    const canPick = () => ownsChoice() && nativeReady() && reviewRefs() && controlRef();
+    if (!canPick() || control.disabled || busy || request.current) return;
+    // Retiring previous local data can notify other owners synchronously.
+    // Recheck the exact review/button before using the original gesture.
+    try { clear(); }
+    catch {
+      if (ownsReview()) setStatus('Could not retire the previous local review. Close and reopen the preview before trying again.');
+      return;
+    }
+    if (!canPick() || control.disabled || busy || request.current) return;
     const controller = new AbortController();
     request.current = controller;
+    const ownsAttempt = () => isCurrentWindowWork(request, controller) && canPick() &&
+      isCurrentWindowWork(request, controller);
     // Bind the guide to the owner at the actual picker request, not a later
     // same-ID generation that might exist when the picker returns.
     const guideScope = composerDrafts.getScope();
+    let result: Awaited<ReturnType<typeof takeWindowPreview>> | undefined;
+    let published = false;
     try {
-      const result = await (native ? takeNativeWindowPreview : takeWindowPreview)(controller.signal);
-      if (!isCurrentWindowWork(request, controller) || !dialog.current?.open || !host.current) {
-        result.canvas.width = 0; result.canvas.height = 0; return;
-      }
-      frame.current = { canvas: result.canvas, width: result.width, height: result.height,
-        guideSerial: ++guideSerial.current, guideScope,
-        source: native ? 'windows-native' : 'browser-webview' };
+      setGuideRevoked(false); clearGuidePick(); setReading(false); setWindowText(null);
+      setWindowRegions(null); setLineRegionFrame(null); setDraftReview(null); setDraftNotice('');
+      setPoint(null);
+      if (!ownsAttempt() || control.disabled) return;
+      setBusy(true); // the exact accepted button may now be disabled by our busy state
+      setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
+      // Stay in the trusted event's synchronous stack until handing off to
+      // the existing adapter. The native OS picker still asks for its own
+      // selection and confirmation; this local gesture is not that consent.
+      if (!ownsAttempt()) return;
+      result = await (native ? takeNativeWindowPreview : takeWindowPreview)(controller.signal);
+      if (!ownsAttempt()) return;
       result.canvas.className = 'block max-h-[46vh] max-w-full';
       result.canvas.setAttribute('role', 'img');
       result.canvas.setAttribute('aria-label', 'Local snapshot of the chosen window');
-      host.current.replaceChildren(result.canvas);
+      if (!ownsAttempt()) return;
+      target.replaceChildren(result.canvas);
+      if (!target.contains(result.canvas)) throw new PreviewError('No preview: the local review changed before the still could be displayed.');
+      if (!ownsAttempt()) return;
+      frame.current = { canvas: result.canvas, width: result.width, height: result.height,
+        guideSerial: ++guideSerial.current, guideScope,
+        source: native ? 'windows-native' : 'browser-webview' };
+      published = true;
       setStatus('Snapshot ready. Sharing stopped. Click the image to inspect a frame coordinate.');
     } catch (err) {
-      if (isCurrentWindowWork(request, controller)) {
+      if (ownsAttempt()) {
         if (native && err instanceof PreviewError && err.message === CAPTURE_RESTART_MESSAGE) {
           liveNativeState.current = 'restart-required';
           setNativeState('restart-required');
@@ -263,7 +369,25 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
           : 'No preview: the host could not share a single window.');
       }
     } finally {
-      if (isCurrentWindowWork(request, controller)) { setBusy(false); request.current = null; }
+      try {
+        // Remove and zero only this unpublished result, never a newer frame.
+        if (result && !published) {
+          result.canvas.width = 0; result.canvas.height = 0; result.canvas.remove();
+        }
+      } finally {
+        if (request.current === controller) {
+          // A deliberate native restart-required error leaves its existing
+          // blocked notice visible; choice identity is separate from ready.
+          const current = ownsChoice();
+          if (request.current === controller) {
+            if (!current && previewActive.current === review) close();
+            else {
+              request.current = null;
+              if (current) setBusy(false);
+            }
+          }
+        }
+      }
     }
   }
 
@@ -523,26 +647,31 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   }
   const button = 'inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
   return <>
-    <button type="button" className={button} onClick={openPreview}><AppWindow size={14} />Window preview</button>
+    <button type="button" ref={launchButton} className={button} onClick={openPreview}><AppWindow size={14} />Window preview</button>
     {opened && <dialog ref={dialog} aria-labelledby="window-preview-heading" onCancel={event => { event.preventDefault(); close(); }}
       className="m-auto w-[min(92vw,42rem)] max-h-[90vh] overflow-y-auto rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/50">
       <div className="mb-3 flex items-center justify-between gap-3"><h2 className="text-base font-semibold" id="window-preview-heading">Window preview</h2>
         <button type="button" ref={closeButton} className={button} onClick={close}>Close preview</button></div>
       <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays local by default, is never sent to the agent, and cannot control your mouse. The optional FreeAPI analysis sends a still only after a separate review and confirmation. Discarding the snapshot or closing this preview clears local data.</p>
       <div className="flex flex-wrap gap-2">
-        {nativeWindows && <button type="button" className={button} onClick={() => void capture(true)} disabled={busy || blocked}
+        {nativeWindows && <button type="button" ref={nativePickerButton} className={button} onClick={event => void capture(event, true)} disabled={busy || blocked}
           aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>
           Choose a Windows window (11 24H2+)
         </button>}
-        {supported && <button type="button" className={button} onClick={() => void capture()} disabled={busy || blocked}
+        {supported && <button type="button" ref={browserPickerButton} className={button} onClick={event => void capture(event)} disabled={busy || blocked}
           aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>{browserOffer.label}</button>}
       </div>
       {browserOffer.notice && <p id="window-preview-picker-note" className="mt-2 text-sm text-text-secondary">{browserOffer.notice}</p>}
       <p role="status" id="window-preview-status" className="my-2 text-sm text-text-secondary">{blocked ? nativePreviewNotice(retryingNativeStatus ? 'checking' : nativeState) : status}</p>
       {nativeWindows && nativeState === 'active' && <button type="button" ref={retryNativeStatusButton}
         className={button + ' aria-disabled:opacity-50'} aria-disabled={retryingNativeStatus || undefined}
-        aria-describedby="window-preview-status" onClick={() => {
-          if (opened && dialog.current?.open) void checkNativeStatus(opened, ownerSessionId, true);
+        aria-describedby="window-preview-status" onClick={event => {
+          const root = dialog.current, control = event.currentTarget;
+          const exact = () => control === retryNativeStatusButton.current && control.isConnected &&
+            !!root && dialog.current === root && openModal(root) && root.contains(control) &&
+            !document.hidden && !!opened && previewActive.current === opened && control === retryNativeStatusButton.current;
+          if (event.nativeEvent.isTrusted && exact() && ownerCurrent(ownerSessionId) && exact() && opened)
+            void checkNativeStatus(opened, ownerSessionId, true);
         }}>{retryingNativeStatus ? 'Checking capture status…' : 'Check capture status again'}</button>}
       <div className="relative w-fit max-w-full overflow-hidden" ref={regionHost}>
         <div className="w-fit max-w-full" ref={host} onClick={event => {
