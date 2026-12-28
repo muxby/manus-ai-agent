@@ -33,7 +33,12 @@ For explicitly requested `Utility.wordCount` or `Utility.slugify`, begin with
 local Ollama model, without selecting an attachment or memory note. The
 first helper suggests only the named utility's arguments before the primary
 step. It sees the current objective and one schema, not earlier messages,
-file contents or tool results. The primary produces its own proposal; the
+file contents or tool results. The local request asks for a generic closed
+JSON object containing one text string, not a schema constrained to the exact
+input value. This can help output formatting but does not guarantee model
+agreement or bypass input validation. If the endpoint cannot use that format,
+the task stops without a second provider or unstructured retry. The primary
+produces its own proposal; the
 application compares the validated arguments before showing the ordinary
 one-time input approval. Agreement is not permission or proof the input is
 correct: inspect it before allowing the tool. A missing or differently cased

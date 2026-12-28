@@ -6,22 +6,23 @@ import {requireUtilityInputReviewTool} from '../../src/agent-core/utilityInputRe
 import {ToolRegistry} from '../../src/tools/registry';
 import {WordCountTool} from '../../src/tools/utilities';
 import type {AgentEvent,Message} from '../../src/agent-core/types';
+import type {ChatOptions} from '../../src/agent-core/os';
 
 const value='black cat\nwhite fox.';
 const json=JSON.stringify({text:value});
 const objective='Use Utility.wordCount with '+json;
 const action=(input=json)=>'Action: Utility.wordCount\nAction Input: '+input;
 function fixture(replies:string[],onEvent?:(event:AgentEvent,registry:ToolRegistry)=>void){
-  const messages:Message[][]=[],events:AgentEvent[]=[];
+  const messages:Message[][]=[],events:AgentEvent[]=[],options:(ChatOptions|undefined)[]=[];
   const registry=new ToolRegistry();
   const execute=vi.spyOn(registry,'execute').mockResolvedValue({success:true,output:4,duration_ms:0});
-  const agent=new Agent({async *chat(m:Message[]){
-    messages.push(m);yield {type:'text',text:replies.shift()||''};
+  const agent=new Agent({async *chat(m:Message[],o?:ChatOptions){
+    messages.push(m);options.push(o);yield {type:'text',text:replies.shift()||''};
   }},registry,null,event=>{events.push(event);onEvent?.(event,registry);});
   const start=(signal?:AbortSignal,request=objective)=>agent.run('UI fixture',{signal},[
     {role:'assistant',content:'HISTORY-FIXTURE'},
   ],request,WordCountTool);
-  return {messages,events,execute,start,registry};
+  return {messages,events,execute,start,registry,options};
 }
 describe('opt-in utility input agreement',()=>{
   it('only routes explicit team directives with a supported named utility',()=>{
@@ -37,6 +38,9 @@ describe('opt-in utility input agreement',()=>{
     const f=fixture([json,action(),'4']);
     expect(await f.start()).toBe('4');
     expect(f.messages).toHaveLength(3);
+    expect(f.options.map(o=>o?.utilityInputReview)).toEqual([true,undefined,undefined]);
+    expect(Object.keys(f.options[0]!).sort()).toEqual(['signal','utilityInputReview']);
+    expect(f.options[2]?.scalar).toBe('integer');
     expect(JSON.parse(f.messages[0][1].content)).toMatchObject({objective,tool:'Utility.wordCount'});
     expect(f.messages[0]).toHaveLength(2);
     expect(JSON.stringify(f.messages[0])).not.toContain('HISTORY-FIXTURE');
@@ -52,6 +56,7 @@ describe('opt-in utility input agreement',()=>{
       const f=fixture([reply,action(),'4']);
       await expect(f.start()).rejects.toThrow(/No usable utility input review/);
       expect(f.messages).toHaveLength(1);expect(f.execute).not.toHaveBeenCalled();
+      expect(f.options.map(o=>o?.utilityInputReview)).toEqual([true]);
       expect(f.events.some(event=>event.type==='tool_call'||event.type==='final_answer')).toBe(false);
   });
   it('compares natural-language proposals too and never forwards the helper data to the primary',async()=>{

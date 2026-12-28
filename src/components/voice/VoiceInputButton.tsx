@@ -1,18 +1,23 @@
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type MouseEvent } from 'react';
 import { Mic, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { voicePanelPlacement, type VoicePanelPlacement } from './voicePanelPlacement';
 import { MAX_SECONDS, VOICE_ORIGIN, VoiceRecorder, checkSpeechService, transcribeLocally, voiceCaptureAvailability, SpeechServiceError, voiceRecordingProblem } from '../../agent-core/voice/stt';
 
 import { useAgentStore } from '../../store/useAgentStore';
+import { composerDrafts, uniqueDraftOwner, type ComposerDraftScope } from '../../lib/composerDrafts';
+import { prepareSelectedVoiceWav, selectedVoiceWavMetadata, selectedVoiceWavProblem } from '../../agent-core/voice/canonicalVoiceWav';
 import { VoiceRequestOwner } from '../../agent-core/voice/requestOwner';
 import { FREEAPI_TRANSCRIPTION_URL, FREEAPI_TIMEOUT_MS, FreeApiReviewConsent, FreeApiTranscriptionError, transcribeWithFreeApi } from '../../agent-core/voice/freeApiTranscription';
 import { VoicePlayback, type VoicePlaybackStatus } from '../../agent-core/voice/playback';
 import { isVoiceDictationShortcut, VOICE_DICTATION_SHORTCUT_LABEL } from '../../lib/appShortcuts';
 
 type State = 'setup' | 'checking' | 'ready' | 'starting' | 'recording' | 'review' | 'transcribing' |
-  'freeapi-consent' | 'freeapi-transcribing';
-type RequestKind = 'check' | 'transcribe' | 'freeapi';
+  'choosing-wav' | 'reading-wav' | 'wav-checking' | 'freeapi-consent' | 'freeapi-transcribing';
+type RequestKind = 'check' | 'wav-check' | 'transcribe' | 'freeapi';
+type VoiceOwner=Readonly<{sessionId:string|null;view:string;scope:ComposerDraftScope}>;
+type WavPicker=Readonly<{owner:VoiceOwner;generation:number;input:HTMLInputElement;dispose:()=>void}>;
+type WavRead=Readonly<{owner:VoiceOwner;generation:number;file:File;host:HTMLElement;controller:AbortController}>;
 // The owning composer may retire its own dictation on explicit consumption.
 // This handle cannot start a microphone, check a service or send speech.
 export interface VoiceInputHandle { readonly discard: () => void }
@@ -22,7 +27,15 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
   const [availability,setAvailability] = useState(voiceCaptureAvailability);
   const [playbackStatus,setPlaybackStatus] = useState<VoicePlaybackStatus>('idle'), [playbackIssue,setPlaybackIssue] = useState('');
   const playback = useRef(new VoicePlayback());
-  const owner = useRef<{sessionId:string|null;view:string} | null>(null);
+  const owner = useRef<VoiceOwner | null>(null);
+  const wavChooseButton=useRef<HTMLButtonElement>(null);
+  const wavPicker=useRef<WavPicker|null>(null),consumingWavPicker=useRef<WavPicker|null>(null);
+  // Keep one unsettled native File read occupied even after cancellation.
+  // A retired read can never publish, and repeated new selections cannot
+  // stack local media buffers while the old read is still settling.
+  const wavRead=useRef<WavRead|null>(null),importedClip=useRef<Blob|null>(null);
+  const [wavReadBusy,setWavReadBusy]=useState(false);
+  const mounted=useRef(false);
   const requests = useRef(new VoiceRequestOwner());
   const freeApiConsent = useRef(new FreeApiReviewConsent());
   const localReady = useRef(false);
@@ -31,12 +44,24 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
   const panel=useRef<HTMLElement>(null), instructionBody=useRef<HTMLDivElement>(null), panelId=useId(), freeApiConsentId=useId();
   const focusedPanel=useRef(false), consentMessage=useRef<HTMLParagraphElement>(null);
   const [placement,setPlacement]=useState<VoicePanelPlacement|null>(null);
+  const retireWav=useCallback(()=>{
+    const pending=wavPicker.current,consuming=consumingWavPicker.current,reading=wavRead.current;
+    wavPicker.current=null;consumingWavPicker.current=null;importedClip.current=null;
+    // Revoke first: disposing a live chooser is not a grant for an older
+    // event or still-unsettled File read to publish.
+    try{reading?.controller.abort();}
+    finally{try{pending?.dispose();}finally{if(consuming!==pending)consuming?.dispose();}}
+  },[]);
   const discard = useCallback(() => {
+    owner.current=null;
     freeApiConsent.current.clear(); localReady.current=false;
-    requests.current.invalidate(); owner.current=null;
-    playback.current.stop();
-    recorder.current?.cancel(); recorder.current = null; audio.current = null;
-  }, []);
+    requests.current.invalidate();
+    try{retireWav();}
+    finally{
+      playback.current.stop();
+      recorder.current?.cancel(); recorder.current=null;audio.current=null;
+    }
+  }, [retireWav]);
   const stopPlayback=useCallback(()=>{
     playback.current.stop();
     setPlaybackStatus('idle');setPlaybackIssue('');
@@ -46,15 +71,23 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
   useImperativeHandle(ref,()=>Object.freeze({discard:close}),[close]);
   const stillCurrent = useCallback((seq:number=requests.current.generation)=>{
     const selected=owner.current, current=useAgentStore.getState();
-    return seq===requests.current.generation && !!selected &&
-      selected.sessionId===current.currentSessionId && selected.view===current.view && current.view==='workspace';
+    try{
+      if(seq!==requests.current.generation||!selected||document.hidden||
+        selected.sessionId!==current.currentSessionId||selected.view!==current.view||current.view!=='workspace'||
+        uniqueDraftOwner(current.currentSessionId,current.sessions)!==selected.sessionId||!composerDrafts.isCurrent(selected.scope))return false;
+      return owner.current===selected&&requests.current.generation===seq&&useAgentStore.getState()===current&&
+        !document.hidden&&composerDrafts.isCurrent(selected.scope);
+    }catch{return false;}
   },[]);
   const openPanel = useCallback(()=>{
     const current=useAgentStore.getState();
     if (current.view!=='workspace') return;
     if (!stillCurrent()) {
       discard();
-      owner.current={sessionId:current.currentSessionId,view:current.view};
+      const scope=composerDrafts.getScope();
+      if(document.hidden||uniqueDraftOwner(current.currentSessionId,current.sessions)!==current.currentSessionId||
+        scope.owner!==current.currentSessionId||!composerDrafts.isCurrent(scope)||useAgentStore.getState()!==current)return;
+      owner.current=Object.freeze({sessionId:current.currentSessionId,view:current.view,scope});
       setAvailability(voiceCaptureAvailability());
       set('setup');setError('');setPlaybackStatus('idle');setPlaybackIssue('');
     }
@@ -64,18 +97,21 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     const active = recorder.current;
     if (!active || !stillCurrent()) return;
     recorder.current = null;
-    try { audio.current = active.stop(); set('review'); }
+    try { importedClip.current=null;audio.current = active.stop(); set('review'); }
     catch (e) { set(localReady.current?'ready':'setup'); setError(voiceRecordingProblem(e)); }
   }, [stillCurrent]);
 
   useLayoutEffect(() => {
+    mounted.current=true;
     // Cancel synchronously on the store transition, before React commits a
     // different session view. A late service or permission response cannot
     // enter the new composer even if the old DOM is still mounted.
     const off=useAgentStore.subscribe((next,previous)=>{
-      if (next.currentSessionId!==previous.currentSessionId || next.view!==previous.view) close();
+      if (next.currentSessionId!==previous.currentSessionId || next.view!==previous.view||
+          uniqueDraftOwner(next.currentSessionId,next.sessions)!==uniqueDraftOwner(previous.currentSessionId,previous.sessions)) close();
     });
-    return ()=>{off();discard();};
+    const drafts=composerDrafts.subscribe(()=>{if(owner.current&&!composerDrafts.isCurrent(owner.current.scope))close();});
+    return ()=>{mounted.current=false;off();drafts();discard();};
   },[close,discard]);
   useLayoutEffect(()=>{
     if(!open)return;
@@ -136,13 +172,15 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
 
   async function run(kind: RequestKind, receipt?:number|null) {
     const clip=audio.current;
-    if (!stillCurrent() || requests.current.pending || recorder.current ||
+    if (!stillCurrent() || requests.current.pending || recorder.current || wavPicker.current || (wavRead.current&&!wavRead.current.controller.signal.aborted) ||
         (kind === 'check' ? !!clip : !clip)) return;
     if (kind==='check') {
       if(state!=='setup'&&state!=='ready')return;
       const supported=voiceCaptureAvailability();setAvailability(supported);
       if (!supported.available) return;
       localReady.current=false;
+    } else if(kind==='wav-check'){
+      if(state!=='review'||importedClip.current!==clip||localReady.current)return;
     } else if(kind==='transcribe') {
       if(state!=='review'||!localReady.current)return;
     } else {
@@ -158,25 +196,28 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     if (kind !== 'check') stopPlayback();
     const ownsRequest = () => stillCurrent(seq) && requests.current.owns(ticket);
     const ownsClip=()=>ownsRequest()&&audio.current===clip&&!document.hidden;
-    const timeout = window.setTimeout(() => ctrl.abort(), kind === 'check' ? 5000 : kind==='freeapi'?FREEAPI_TIMEOUT_MS:90000);
-    setError('');set(kind==='check'?'checking':kind==='freeapi'?'freeapi-transcribing':'transcribing');
+    const health=kind==='check'||kind==='wav-check';
+    const current=()=>kind==='check'?ownsRequest():ownsClip();
+    const timeout = window.setTimeout(() => ctrl.abort(), health ? 5000 : kind==='freeapi'?FREEAPI_TIMEOUT_MS:90000);
+    setError('');set(kind==='check'?'checking':kind==='wav-check'?'wav-checking':kind==='freeapi'?'freeapi-transcribing':'transcribing');
     try {
-      if (kind === 'check') {
+      if(!current())return;
+      if (health) {
         await checkSpeechService(ctrl.signal);
         ctrl.signal.throwIfAborted();
-        if (ownsRequest()) { localReady.current=true;set('ready'); }
+        if (current()) { localReady.current=true;set(kind==='check'?'ready':'review'); }
       } else {
         const text = kind==='freeapi'
           ? await transcribeWithFreeApi(clip!,ctrl.signal,ownsClip)
           : await transcribeLocally(clip!,ctrl.signal);
         ctrl.signal.throwIfAborted();
-        if (kind==='freeapi'?ownsClip():ownsRequest()) { onTranscription(text); close(); trigger.current?.focus(); }
+        if (current()) { onTranscription(text); close(); trigger.current?.focus(); }
       }
     } catch (e) {
-      if (kind==='freeapi'?ownsClip():ownsRequest()) {
+      if (current()) {
         const reason = (e instanceof SpeechServiceError || e instanceof FreeApiTranscriptionError) && !ctrl.signal.aborted
           ? e.message : 'Connection failed or timed out.';
-        setError(kind === 'check'
+        setError(health
           ? (e instanceof SpeechServiceError && e.code==='loading' ? reason : 'Local Whisper unavailable. ' + reason)
           : kind === 'freeapi'
             ? 'FreeAPI transcription did not finish. Your draft is unchanged. '+reason+' FreeAPI may have received the request. Any retry needs separate consent.'
@@ -188,7 +229,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
 
   function offerFreeApiConsent() {
     const clip=audio.current;
-    if(state!=='review'||!clip||!stillCurrent()||document.hidden||requests.current.pending||recorder.current)return;
+    if(state!=='review'||!clip||!stillCurrent()||document.hidden||requests.current.pending||recorder.current||wavPicker.current||(wavRead.current&&!wavRead.current.controller.signal.aborted))return;
     stopPlayback();setError('');
     setFreeApiReceipt(freeApiConsent.current.offer(clip,requests.current.generation));
     set('freeapi-consent');
@@ -201,10 +242,11 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
   }
 
   async function record(cloudReview=false) {
-    if (!stillCurrent() || requests.current.pending || recorder.current || audio.current ||
+    if (!stillCurrent() || requests.current.pending || recorder.current || audio.current || wavPicker.current || (wavRead.current&&!wavRead.current.controller.signal.aborted) ||
         (cloudReview?state!=='setup':state!=='ready'||!localReady.current)) return;
     const supported=voiceCaptureAvailability(); setAvailability(supported);
     if (!supported.available) return;
+    importedClip.current=null;
     const seq = requests.current.generation, rec = new VoiceRecorder(); recorder.current = rec;
     freeApiConsent.current.clear();setFreeApiReceipt(null);setError(''); set('starting');
     const failed = (e: unknown) => {
@@ -225,6 +267,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     requests.current.invalidate();
     set(kind === 'check' ? 'setup' : 'review');
     setError(kind === 'check' ? 'Model check cancelled. No microphone was accessed.' :
+      kind==='wav-check'?'Model check cancelled. No audio or microphone was accessed.':
       kind==='freeapi'
         ? 'FreeAPI transcription cancelled in Manus. The external service may finish a request it already received. Your draft is unchanged; a retry requires new consent.'
         : 'Transcription cancelled in Manus. The local service may finish a request it already received. Your draft is unchanged; retry or discard the recording.');
@@ -236,12 +279,94 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     requests.current.invalidate();
     const active = recorder.current;
     recorder.current = null;
-    audio.current = null;
+    audio.current = null;importedClip.current=null;
     active?.cancel();
     set(localReady.current?'ready':'setup');
     setError(state === 'starting' ?
       'Microphone request cancelled. Dismiss any open system prompt; a late granted track will be stopped.' :
       'Recording discarded. Your draft is unchanged.');
+  }
+  const cancelWavSelection=()=>{
+    if(!stillCurrent()||(state!=='choosing-wav'&&state!=='reading-wav')||audio.current)return;
+    retireWav();set(localReady.current?'ready':'setup');
+    setError('Local WAV selection cancelled. Your draft is unchanged.');
+  };
+  async function readWav(lease:WavRead){
+    const exact=()=>mounted.current&&wavRead.current===lease&&owner.current===lease.owner&&
+      !lease.controller.signal.aborted&&panel.current===lease.host&&!audio.current&&!recorder.current&&!requests.current.pending;
+    const current=()=>exact()&&lease.host.isConnected&&stillCurrent(lease.generation)&&exact();
+    try{
+      if(!current())return;
+      const clip=await prepareSelectedVoiceWav(lease.file,lease.controller.signal,current);
+      if(!current())return;
+      // The exact validated name-free clip, not the File, is now eligible
+      // for playback and separately reviewed transfer. Health was not checked.
+      audio.current=clip;importedClip.current=clip;localReady.current=false;set('review');
+    }catch(error){
+      if(current()){
+        set(localReady.current?'ready':'setup');
+        setError(error instanceof Error&&error.message===selectedVoiceWavProblem?error.message:'Could not read the selected local WAV. Your draft is unchanged.');
+      }
+    }finally{
+      if(wavRead.current===lease){wavRead.current=null;if(mounted.current)setWavReadBusy(false);}
+    }
+  }
+  function chooseWav(event:MouseEvent<HTMLButtonElement>){
+    const selected=owner.current,host=panel.current,button=event.currentTarget,generation=requests.current.generation;
+    if(!event.nativeEvent.isTrusted||!selected||!host||button!==wavChooseButton.current||!button.isConnected||!host.contains(button)||
+      !stillCurrent(generation)||wavPicker.current||consumingWavPicker.current||wavRead.current||requests.current.pending||recorder.current||audio.current||
+      (state!=='setup'&&state!=='ready'))return;
+    const input=document.createElement('input');input.type='file';input.accept='.wav,audio/wav,audio/x-wav';input.multiple=false;
+    input.hidden=true;input.setAttribute('aria-label','Select one canonical local WAV');
+    let picker:WavPicker;
+    const exact=()=>wavPicker.current===picker&&owner.current===selected&&host===panel.current;
+    const live=()=>exact()&&host.isConnected&&input.isConnected&&host.contains(input)&&stillCurrent(generation)&&exact();
+    const dispose=()=>{
+      input.removeEventListener('change',change);input.removeEventListener('cancel',cancel);
+      try{input.value='';}catch{/* retired */}
+      try{input.remove();}catch{/* retired */}
+    };
+    function cancel(cancelled:Event){
+      if(!cancelled.isTrusted||cancelled.target!==input||cancelled.currentTarget!==input||!live())return;
+      wavPicker.current=null;dispose();if(owner.current===selected&&stillCurrent(generation)){
+        set(localReady.current?'ready':'setup');setError('Local WAV selection cancelled. Your draft is unchanged.');
+      }
+    }
+    function change(changed:Event){
+      if(!changed.isTrusted||changed.target!==input||changed.currentTarget!==input||!live())return;
+      let file:File|undefined;
+      try{const files=input.files;if(files?.length===1)file=files.item(0)??undefined;}catch{/* invalid */}
+      if(!live())return;
+      // Consume the one trusted chooser before reading; old input events
+      // cannot target another review even if the session name returns.
+      wavPicker.current=null;consumingWavPicker.current=picker;
+      dispose();
+      const consumed=consumingWavPicker.current===picker;
+      if(consumed)consumingWavPicker.current=null;
+      const selectionCurrent=()=>owner.current===selected&&panel.current===host&&!wavPicker.current&&!consumingWavPicker.current&&!wavRead.current&&
+        !requests.current.pending&&!recorder.current&&!audio.current&&host.isConnected&&stillCurrent(generation)&&
+        owner.current===selected&&panel.current===host&&!wavPicker.current&&!consumingWavPicker.current&&!wavRead.current;
+      if(!consumed||!selectionCurrent())return;
+      if(!selectedVoiceWavMetadata(file)){
+        if(selectionCurrent()){set(localReady.current?'ready':'setup');setError(selectedVoiceWavProblem);}
+        return;
+      }
+      // A file metadata accessor can retire the chooser or open another
+      // review. It must not publish an old receipt into that review.
+      if(!selectionCurrent())return;
+      const lease=Object.freeze({owner:selected,generation,file,host,controller:new AbortController()});
+      wavRead.current=lease;setWavReadBusy(true);set('reading-wav');setError('');
+      void readWav(lease);
+    }
+    picker=Object.freeze({owner:selected,generation,input,dispose});
+    wavPicker.current=picker;input.addEventListener('change',change);input.addEventListener('cancel',cancel);
+    try{
+      host.appendChild(input);if(!live())throw Error();
+      set('choosing-wav');setError('');input.click();
+    }catch{
+      if(wavPicker.current===picker)wavPicker.current=null;dispose();
+      if(owner.current===selected&&stillCurrent(generation)){set(localReady.current?'ready':'setup');setError('Could not open the local WAV chooser. Your draft is unchanged.');}
+    }
   }
   function playRecording() {
     const clip=audio.current, seq=requests.current.generation;
@@ -253,6 +378,14 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
       if(current()){setPlaybackStatus(status);setPlaybackIssue(issue??'');}
     });
   }
+  const reviewClip=audio.current;
+  const imported=!!reviewClip&&reviewClip===importedClip.current;
+  const importedGesture=(event:MouseEvent<HTMLButtonElement>)=>{
+    const button=event.currentTarget,host=panel.current;
+    return !!reviewClip&&importedClip.current===reviewClip&&audio.current===reviewClip&&
+      event.nativeEvent.isTrusted&&!!host?.isConnected&&button.isConnected&&host.contains(button)&&
+      stillCurrent()&&panel.current===host&&importedClip.current===reviewClip&&audio.current===reviewClip;
+  };
   const secondary = 'rounded-lg border border-border-subtle px-3 py-1.5 text-sm font-medium text-text-secondary hover:bg-hover-overlay disabled:opacity-60';
   const button = 'rounded-lg bg-accent-purple/15 px-3 py-1.5 text-sm font-medium text-accent-purple disabled:opacity-60';
   return <div className="relative flex items-center" ref={group}>
@@ -268,9 +401,12 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
           {state === 'ready' && <>Last local speech service check reported the model ready. No transcription has been tested. This check does not verify your microphone or the service's model identity. Record up to {MAX_SECONDS} seconds using the default microphone. You choose whether to transcribe.</>}
           {state === 'starting' && 'Waiting for microphone access…'}
           {state === 'recording' && 'Recording. Stop when you finish, or close to discard.'}
-          {state === 'review' && <>{localReady.current
+          {state === 'choosing-wav' && 'Choose a single local canonical WAV. No microphone or service is being accessed.'}
+          {state === 'reading-wav' && 'Checking the exact bounded local WAV bytes. No microphone or service is being accessed.'}
+          {state === 'wav-checking' && <>Checking the fixed local speech service at <code>{VOICE_ORIGIN}</code> for this selected clip. No audio or microphone is accessed by this check.</>}
+          {state === 'review' && <>{imported&&<span className="block font-semibold">Selected local WAV · exact PCM, no filename or audio sent by selection.</span>}{localReady.current
             ? <>Mic off. Transcribe sends this recording only to {VOICE_ORIGIN} and adds the result to your draft. It will not send a task. Manus cannot verify how the separate service handles the recording.</>
-            : <>Mic off. Your clip remains in Manus memory. Local Whisper has not reported ready. You can choose to review the optional FreeAPI transfer or discard the clip and check local Whisper.</>} You can play it locally first without sending audio. {playbackStatus==='starting'?'Starting local playback…':playbackStatus==='playing'?'Playing local recording…':''}</>}
+            : <>Mic off. Your clip remains in Manus memory. Local Whisper has not reported ready. {imported?'Check the local speech model for this WAV, or separately review the optional FreeAPI transfer.':'You can choose to review the optional FreeAPI transfer or discard the clip and check local Whisper.'}</>} You can play it locally first without sending audio. {playbackStatus==='starting'?'Starting local playback…':playbackStatus==='playing'?'Playing local recording…':''}</>}
           {state === 'transcribing' && 'Mic off. Waiting for the local speech service…'}
           {state === 'freeapi-consent' && <p id={freeApiConsentId} ref={consentMessage} tabIndex={-1} className="space-y-1 text-text-primary">
             <strong className="block text-amber-400">External cloud transcription: your recording will leave this device.</strong>
@@ -281,7 +417,8 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
         {availability.available===false && <p role="alert" className="mb-2 text-xs text-amber-400">{availability.reason} This check does not access your microphone.</p>}
         {error && <p role="alert" className="mb-2 text-xs text-amber-400">{error}</p>}
         {state==='review'&&playbackIssue&&<p role="alert" className="mb-2 text-xs text-amber-400">{playbackIssue}</p>}
-        {(state === 'setup' || state === 'checking') && <details className="my-2 space-y-2">
+        {wavReadBusy&&(state==='setup'||state==='ready')&&<p className="mb-2 text-xs text-text-tertiary">A cancelled file read is still settling; wait before choosing another WAV.</p>}
+        {(state === 'setup' || state === 'checking'||imported&&(!localReady.current||state==='wav-checking')) && <details className="my-2 space-y-2">
           <summary className="cursor-pointer font-semibold text-accent-purple">How to start Local Whisper</summary>
           <ol className="list-decimal space-y-2 pl-4">
             <li>Install or build <strong>whisper.cpp</strong> including its whisper-server example yourself. Tested source version: v1.9.6.
@@ -305,21 +442,25 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
           <button type="button" className={button} disabled={!availability.available} onClick={()=>record()}>Record microphone</button>
           <button type="button" className={secondary} onClick={() => run('check')}>Check local model again</button>
         </>}
+        {(state==='setup'||state==='ready')&&<button ref={wavChooseButton} type="button" className={secondary} disabled={wavReadBusy} onClick={chooseWav}>Choose local PCM WAV</button>}
+        {(state==='choosing-wav'||state==='reading-wav')&&<button type="button" className={secondary} onClick={cancelWavSelection}>Cancel WAV selection</button>}
         {state === 'starting' && <button type="button" className={secondary} onClick={discardCapture}>Cancel microphone request</button>}
         {state === 'recording' && <>
           <button type="button" className={button} onClick={finish}>Stop recording</button>
           <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>
         </>}
-        {(state === 'review' || state === 'transcribing') && localReady.current && <button type="button" className={button} disabled={state === 'transcribing'} onClick={() => run('transcribe')}>Transcribe to draft</button>}
+        {imported&&state==='review'&&!localReady.current&&<button type="button" className={button} onClick={event=>{if(importedGesture(event))void run('wav-check');}}>Check local speech model for this WAV</button>}
+        {state==='wav-checking'&&<button type="button" className={secondary} onClick={()=>cancelRequest('wav-check')}>Cancel WAV model check</button>}
+        {(state === 'review' || state === 'transcribing') && localReady.current && <button type="button" className={button} disabled={state === 'transcribing'} onClick={event=>{if(!importedClip.current||importedGesture(event))void run('transcribe');}}>Transcribe to draft</button>}
         {state === 'review' && <>
-          <button type="button" className={secondary} onClick={offerFreeApiConsent}>Review FreeAPI cloud transfer</button>
-          {playbackStatus==='idle' ? <button type="button" className={secondary} onClick={playRecording}>Play recording</button>
+          <button type="button" className={secondary} onClick={event=>{if(!importedClip.current||importedGesture(event))offerFreeApiConsent();}}>Review FreeAPI cloud transfer</button>
+          {playbackStatus==='idle' ? <button type="button" className={secondary} onClick={event=>{if(!importedClip.current||importedGesture(event))playRecording();}}>Play recording</button>
             : <button type="button" className={secondary} onClick={stopPlayback}>Stop playback</button>}
           <button type="button" className={secondary} onClick={discardCapture}>Discard recording</button>
         </>}
         {state === 'transcribing' && <button type="button" className={secondary} onClick={() => cancelRequest('transcribe')}>Cancel transcription</button>}
         {state === 'freeapi-consent' && <>
-          <button type="button" aria-describedby={freeApiConsentId} className={button} onClick={event=>{if(event.nativeEvent.isTrusted)void run('freeapi',freeApiReceipt);}}>Send this recording to FreeAPI</button>
+          <button type="button" aria-describedby={freeApiConsentId} className={button} onClick={event=>{if(event.nativeEvent.isTrusted&&(!importedClip.current||importedGesture(event)))void run('freeapi',freeApiReceipt);}}>Send this recording to FreeAPI</button>
           <button type="button" className={secondary} onClick={()=>cancelFreeApiConsent(freeApiReceipt)}>Don't send</button>
         </>}
         {state === 'freeapi-transcribing' && <button type="button" className={secondary} onClick={()=>cancelRequest('freeapi')}>Cancel FreeAPI transcription</button>}

@@ -1,10 +1,9 @@
 // Optional manual dictation service. Nothing in the default agent tool loop
 // calls this module. Don't replace this fixed endpoint with a configurable
 // provider, an HTTP proxy, or a fallback from local Whisper.
+import { MIN_VOICE_WAV_BYTES as MIN_WAV_BYTES, MAX_VOICE_WAV_BYTES as MAX_WAV_BYTES, checkedVoiceWav as checkedWav } from './canonicalVoiceWav';
 export const FREEAPI_TRANSCRIPTION_URL = 'https://freeapi.pro/api/transcribe';
 export const FREEAPI_TIMEOUT_MS = 60_000;
-const MIN_WAV_BYTES = 44 + 16_000 / 4 * 2;
-const MAX_WAV_BYTES = 44 + 16_000 * 30 * 2;
 const MAX_RESPONSE_BYTES = 32_768;
 
 export class FreeApiTranscriptionError extends Error {
@@ -35,21 +34,6 @@ export class FreeApiReviewConsent {
     return offered.clip === clip && offered.generation === generation;
   }
   clear(): void { this.offered = undefined; }
-}
-
-function checkedWav(bytes: Uint8Array): boolean {
-  if (bytes.length < MIN_WAV_BYTES || bytes.length > MAX_WAV_BYTES || (bytes.length - 44) % 2 !== 0) return false;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const word = (at: number, value: string) =>
-    Array.from(value).every((ch,i)=>view.getUint8(at+i)===ch.charCodeAt(0));
-  // Accept only the exact format produced by VoiceRecorder, not arbitrary
-  // media/metadata chunks that might serialize additional data.
-  return word(0,'RIFF') && view.getUint32(4,true)===bytes.length-8 &&
-    word(8,'WAVE') && word(12,'fmt ') && view.getUint32(16,true)===16 &&
-    view.getUint16(20,true)===1 && view.getUint16(22,true)===1 &&
-    view.getUint32(24,true)===16_000 && view.getUint32(28,true)===32_000 &&
-    view.getUint16(32,true)===2 && view.getUint16(34,true)===16 &&
-    word(36,'data') && view.getUint32(40,true)===bytes.length-44;
 }
 
 function guard(signal: AbortSignal, owns: () => boolean): void {
