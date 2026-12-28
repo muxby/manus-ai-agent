@@ -371,3 +371,241 @@ test('the explicitly labelled all-session queue clear removes only exact termina
   expect(await persisted()).toEqual(expected);
   expect(prohibited).toEqual([]);
 });
+
+
+test.describe('exact genuine ordinary queue retry',()=>{
+  test.use({serviceWorkers:'block'});
+  test('an interrupted task stays failed until its current trusted retry gesture, with no stale owner, record or Auto-run receipt',async({page})=>{
+    const owner='queue-recovery-a',other='queue-recovery-b',id='retry-recovery-task';
+    const prohibited:string[]=[];
+    await page.setViewportSize({width:1720,height:980});
+    await page.route('**/*',route=>{
+      const request=route.request(),target=new URL(request.url());
+      if(target.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+      prohibited.push(request.method()+' '+target.origin+target.pathname);return route.abort();
+    });
+    await page.addInitScript(({owner,other,id})=>{
+      const now=Date.now(),save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+      save('ai-agent-settings',{onboarding_complete:true,shownTips:[]});
+      save('manus-agent-store',{currentSessionId:owner,sessions:[
+        {id:owner,title:'Recovery fixture A',status:'failed',timestamp:now},
+        {id:other,title:'Recovery fixture B',status:'failed',timestamp:now-1},
+      ]});
+      const interrupted={id,sessionId:owner,title:'Interrupted recovery fixture',payload:'Synthetic garden objective.',
+        status:'failed',createdAt:now-50,updatedAt:now-10,startedAt:now-40,completedAt:now-10,attempts:2,
+        error:'Task interrupted before this app session started. Rerun manually.'};
+      const closed={id:'recovery-closed',sessionId:owner,title:'Previously finished fixture',payload:'Synthetic finished objective.',
+        status:'completed',createdAt:now-100,updatedAt:now-60,completedAt:now-60,attempts:1};
+      const outside={id:'recovery-other',sessionId:other,title:'Other recovery fixture',payload:'Synthetic other objective.',
+        status:'failed',createdAt:now-120,updatedAt:now-110,completedAt:now-110,attempts:1};
+      save('manus-task-queue-store',{tasks:[interrupted,closed,outside],runnerEnabled:false});
+      localStorage.setItem('manus-composer-draft-v2:session:'+owner,'Keep this recovery draft.');
+      localStorage.setItem('manus-composer-draft-v2:session:'+other,'Keep the other draft.');
+    },{owner,other,id});
+    const saved=()=>page.evaluate(({owner,other})=>{
+      const read=(key:string)=>JSON.parse(localStorage.getItem(key)||'{}').state;
+      const queue=read('manus-task-queue-store');
+      return {tasks:queue.tasks,runnerEnabled:queue.runnerEnabled,
+        transcript:read('manus-transcript-store'),approvals:read('manus-approval-store')?.requests||[],
+        draft:localStorage.getItem('manus-composer-draft-v2:session:'+owner),
+        otherDraft:localStorage.getItem('manus-composer-draft-v2:session:'+other)};
+    },{owner,other});
+    await page.goto(url);
+    const queue=page.locator('[data-task-queue-panel="true"]');
+    const row=queue.locator('[data-task-queue-row][data-task-queue-id="'+id+'"]');
+    const control=row.getByTitle('Mark ready to rerun');
+    await expect(queue.getByText('This session',{exact:true})).toBeVisible();
+    await expect(queue.locator('[data-task-queue-retry-effect]')).toContainText('Retrying only queues the saved task');
+    await expect(row.getByText(/Interrupted · not resumed automatically/)).toBeVisible();
+    await expect(control).toHaveText('Queue rerun');
+    await expect(queue.getByText('Other recovery fixture',{exact:true})).toHaveCount(0);
+    const baseline=await saved();
+    expect(baseline.runnerEnabled).toBe(false);
+    expect(baseline.tasks[0]).toMatchObject({id,sessionId:owner,status:'failed',attempts:2});
+    const settled=()=>page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    const controlHit=()=>control.evaluate((button,{owner,id})=>{
+      const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+      const row=button.closest('[data-task-queue-row]'),panel=row?.closest('[data-task-queue-panel="true"]');
+      const stages=document.querySelectorAll('.workspace-stage');
+      if(!button.isConnected||!row?.isConnected||!panel?.isConnected||stages.length!==1||!stages[0].contains(panel)||
+        row.getAttribute('data-task-queue-id')!==id||panel.getAttribute('data-task-queue-owner')!==owner||
+        state?.currentSessionId!==owner||state.sessions.filter((s:{id:string})=>s.id===owner).length!==1||
+        document.hidden||document.visibilityState!=='visible'||!document.hasFocus()||
+        document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]'))return false;
+      const viewport=window.visualViewport;
+      const layoutWidth=innerWidth,layoutHeight=innerHeight;
+      if(![layoutWidth,layoutHeight].every(Number.isFinite)||layoutWidth<=0||layoutHeight<=0||
+        (viewport!=null&&(viewport.scale!==1||viewport.offsetLeft!==0||viewport.offsetTop!==0||
+          ![viewport.width,viewport.height].every(Number.isFinite)||viewport.width<=0||viewport.height<=0)))return false;
+      const width=Math.min(layoutWidth,viewport?.width??layoutWidth),height=Math.min(layoutHeight,viewport?.height??layoutHeight);
+      const rect=button.getBoundingClientRect();
+      let l=0,t=0,r=width,b=height;
+      if(rect.width<=0||rect.height<=0)return false;
+      for(let el:Element|null=button;el;el=el.parentElement){
+        const style=getComputedStyle(el),bounds=el.getBoundingClientRect();
+        if(el.hasAttribute('hidden')||el.hasAttribute('inert')||el.getAttribute('aria-hidden')==='true'||
+          style.display==='none'||style.visibility!=='visible'||Number(style.opacity)<=0)return false;
+        if(el===button)continue;
+        const x=bounds.left+el.clientLeft,y=bounds.top+el.clientTop;
+        if(/^(auto|scroll|overlay|hidden|clip)$/.test(style.overflowX)){l=Math.max(l,x);r=Math.min(r,x+el.clientWidth);}
+        if(/^(auto|scroll|overlay|hidden|clip)$/.test(style.overflowY)){t=Math.max(t,y);b=Math.min(b,y+el.clientHeight);}
+      }
+      if(![l,t,r,b,rect.left,rect.top,rect.right,rect.bottom].every(Number.isFinite)||
+        rect.left<l||rect.right>r||rect.top<t||rect.bottom>b)return false;
+      const dx=Math.min(6,rect.width/4),dy=Math.min(6,rect.height/4);
+      const hits=[[rect.left+dx,rect.top+dy],[rect.right-dx,rect.top+dy],[rect.left+dx,rect.bottom-dy],[rect.right-dx,rect.bottom-dy],
+        [(rect.left+rect.right)/2,(rect.top+rect.bottom)/2]].every(([x,y])=>{
+          const hit=document.elementFromPoint(x,y);return !!hit&&button.contains(hit);
+        });
+      const current=window.visualViewport,after=button.getBoundingClientRect();
+      return hits&&Object.is(current,viewport)&&innerWidth===layoutWidth&&innerHeight===layoutHeight&&
+        (current==null||(current.scale===1&&current.offsetLeft===0&&current.offsetTop===0&&
+          Math.min(layoutWidth,current.width)===width&&Math.min(layoutHeight,current.height)===height))&&
+        after.left===rect.left&&after.top===rect.top&&after.right===rect.right&&after.bottom===rect.bottom&&
+        button.isConnected&&!document.hidden&&document.visibilityState==='visible'&&document.hasFocus()&&
+        !document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]');
+    },{owner,id});
+    await expect.poll(controlHit).toBe(true);
+    await control.evaluate(button=>(button as HTMLButtonElement).click());
+    await settled();expect(await saved()).toEqual(baseline);
+    for(const mode of ['owner','owner-record','view','runner','record'] as const){
+      await expect.poll(controlHit).toBe(true);
+      const exact=await control.elementHandle();
+      if(!exact)throw Error('Expected current visible retry button');
+      await exact.evaluate(async(button,{owner,other,id,mode})=>{
+        const agentPath='/src/store/useAgentStore.ts',queuePath='/src/store/useTaskQueueStore.ts';
+        const {useAgentStore}=await import(agentPath),{useTaskQueueStore}=await import(queuePath);
+        const evidence={calls:0,trusted:false,transition:false,restored:false};
+        Object.defineProperty(button,'__fixtureRetryActivation',{value:evidence,configurable:true});
+        // The app root receives the genuine React capture first. This
+        // native target capture makes the actual state ABA before bubble.
+        button.addEventListener('click',event=>{
+          if(!event.isTrusted||!button.isConnected||event.currentTarget!==button||
+            !(event.target instanceof Node)||!button.contains(event.target)||
+            button.closest('[data-task-queue-row]')?.getAttribute('data-task-queue-id')!==id||
+            useAgentStore.getState().currentSessionId!==owner)return;
+          evidence.calls++;evidence.trusted=true;
+          if(mode==='owner'){
+            useAgentStore.setState({currentSessionId:other});
+            evidence.transition=useAgentStore.getState().currentSessionId===other;
+            useAgentStore.setState({currentSessionId:owner});
+            evidence.restored=useAgentStore.getState().currentSessionId===owner;
+          }else if(mode==='owner-record'){
+            const before=useAgentStore.getState().sessions;
+            const original=before.find((session:{id:string})=>session.id===owner);
+            if(!original)throw Error('Expected exact original fixture session');
+            const replacement={...original};
+            useAgentStore.setState({sessions:before.map((session:{id:string})=>session===original?replacement:session)});
+            evidence.transition=useAgentStore.getState().sessions.find((session:{id:string})=>session.id===owner)===replacement;
+            useAgentStore.setState({sessions:before});
+            evidence.restored=useAgentStore.getState().sessions===before;
+          }else if(mode==='view'){
+            useAgentStore.getState().setView('settings');
+            evidence.transition=useAgentStore.getState().view==='settings';
+            useAgentStore.getState().setView('workspace');
+            evidence.restored=useAgentStore.getState().view==='workspace';
+          }else if(mode==='runner'){
+            useTaskQueueStore.getState().setRunnerEnabled(true);
+            evidence.transition=useTaskQueueStore.getState().runnerEnabled===true;
+            useTaskQueueStore.getState().setRunnerEnabled(false);
+            evidence.restored=useTaskQueueStore.getState().runnerEnabled===false;
+          }else{
+            const before=useTaskQueueStore.getState().tasks;
+            const original=before.find((task:{id:string})=>task.id===id);
+            if(!original)throw Error('Expected exact original fixture row');
+            const replacement={...original};
+            useTaskQueueStore.setState({tasks:before.map((task:{id:string})=>task===original?replacement:task)});
+            evidence.transition=useTaskQueueStore.getState().tasks.find((task:{id:string})=>task.id===id)===replacement;
+            useTaskQueueStore.setState({tasks:before});
+            evidence.restored=useTaskQueueStore.getState().tasks===before;
+          }
+        },{capture:true,once:true});
+      },{owner,other,id,mode});
+      await expect.poll(controlHit).toBe(true);
+      await exact.click();
+      expect(await exact.evaluate(el=>(el as HTMLElement&{__fixtureRetryActivation?:unknown}).__fixtureRetryActivation))
+        .toEqual({calls:1,trusted:true,transition:true,restored:true});
+      await settled();expect(await saved()).toEqual(baseline);
+      await expect(row.getByText('failed',{exact:true})).toBeVisible();
+    }
+    // A mounted dialog or incompatible visual viewport must refuse even
+    // if the ordinary browser hit lands on the same button. Synthetic
+    // metadata exercises the viewport policy, not physical pinch zoom.
+    for(const mode of ['role-dialog','open-dialog','viewport-scale','viewport-offset','viewport-clip'] as const){
+      await expect.poll(controlHit).toBe(true);
+      const exact=await control.elementHandle();
+      if(!exact)throw Error('Expected visible retry button for refusal');
+      await exact.evaluate((button,mode)=>{
+        const evidence={calls:0,trusted:false,contradiction:false};
+        Object.defineProperty(button,'__fixtureRetryVisibility',{value:evidence,configurable:true});
+        const original=Object.getOwnPropertyDescriptor(window,'visualViewport');
+        let injected:HTMLElement|undefined;
+        let viewportChanged=false;
+        Object.defineProperty(button,'__fixtureRetryVisibilityCleanup',{configurable:true,value:()=>{
+          injected?.remove();
+          if(viewportChanged){
+            if(original)Object.defineProperty(window,'visualViewport',original);
+            else if(!Reflect.deleteProperty(window,'visualViewport'))throw Error('Viewport restore failed');
+          }
+          return evidence;
+        }});
+        // Genuinely hit the old accepted control. React capture sees the
+        // normal visible state; target-native capture introduces the
+        // contradiction before React bubble. It remains until after click.
+        button.addEventListener('click',event=>{
+          if(!event.isTrusted||event.currentTarget!==button||!button.isConnected)return;
+          evidence.calls++;evidence.trusted=true;
+          if(mode==='role-dialog'||mode==='open-dialog'){
+            injected=document.createElement(mode==='open-dialog'?'dialog':'div');
+            injected.hidden=true;
+            injected.setAttribute(mode==='open-dialog'?'open':'role',mode==='open-dialog'?'':'dialog');
+            document.body.append(injected);
+            evidence.contradiction=document.querySelector('[role="dialog"],dialog[open]')===injected;
+          }else{
+            const viewport=window.visualViewport,rect=button.getBoundingClientRect();
+            if(original&&!original.configurable)throw Error('Expected configurable synthetic viewport fixture');
+            const width=viewport?.width??innerWidth,height=viewport?.height??innerHeight;
+            const replacement={width:mode==='viewport-clip'?rect.right-1:width,height,
+              scale:mode==='viewport-scale'?2:1,offsetLeft:mode==='viewport-offset'?1:0,offsetTop:0};
+            if(replacement.width<=0)throw Error('Expected positive clipped fixture width');
+            Object.defineProperty(window,'visualViewport',{configurable:true,value:replacement});viewportChanged=true;
+            evidence.contradiction=Object.is(window.visualViewport,replacement);
+          }
+        },{capture:true,once:true});
+      },mode);
+      await expect.poll(controlHit).toBe(true);
+      try{
+        await exact.click();
+        expect(await exact.evaluate(el=>(el as HTMLElement&{__fixtureRetryVisibility?:unknown}).__fixtureRetryVisibility))
+          .toEqual({calls:1,trusted:true,contradiction:true});
+        expect(await controlHit()).toBe(false);
+        expect(await saved()).toEqual(baseline);
+      }finally{
+        await exact.evaluate(el=>{
+          const fixture=el as HTMLElement&{__fixtureRetryVisibilityCleanup?:()=>unknown};
+          if(typeof fixture.__fixtureRetryVisibilityCleanup!=='function')throw Error('Missing fixture restore');
+          fixture.__fixtureRetryVisibilityCleanup();
+        });
+      }
+      await settled();await expect.poll(controlHit).toBe(true);
+      expect(await saved()).toEqual(baseline);
+      await expect(row.getByText('failed',{exact:true})).toBeVisible();
+    }
+    // Fresh separate actual gesture. Still no runner or provider starts.
+    await expect.poll(controlHit).toBe(true);
+    await control.click();
+    await expect.poll(async()=>(await saved()).tasks.find((task:{id:string})=>task.id===id)?.status).toBe('queued');
+    const after=await saved();
+    const initial=baseline.tasks[0],retried=after.tasks[0];
+    expect(after.tasks.map((task:{id:string})=>task.id)).toEqual(baseline.tasks.map((task:{id:string})=>task.id));
+    expect(after.tasks.slice(1)).toEqual(baseline.tasks.slice(1));
+    expect(retried).toMatchObject({id,sessionId:owner,title:initial.title,payload:initial.payload,status:'queued',
+      attempts:initial.attempts,createdAt:initial.createdAt,startedAt:initial.startedAt});
+    expect(retried.error).toBeUndefined();expect(retried.completedAt).toBeUndefined();
+    expect(Number.isFinite(retried.updatedAt)).toBe(true);
+    expect(after.runnerEnabled).toBe(false);expect(after.transcript).toEqual(baseline.transcript);
+    expect(after.approvals).toEqual(baseline.approvals);expect(after.draft).toBe(baseline.draft);
+    expect(after.otherDraft).toBe(baseline.otherDraft);expect(prohibited).toEqual([]);
+    await expect(control).toHaveCount(0);
+  });
+});

@@ -44,6 +44,7 @@ import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } fr
 import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
 import {ComposerModelStatus} from './ComposerModelStatus';
 import {MemoryNoteFinder} from './MemoryNoteFinder';
+import {PlainAttachmentInspection} from './PlainAttachmentInspection';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, attachmentSelectionNotice, isHtmlAttachment, summarizeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
@@ -298,8 +299,14 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   },[draftScope,currentSessionId]);
   const [activeMode, setActiveMode] = useState<(typeof COMMAND_MODES)[number]['id']>('auto');
   const [enabledContext, setEnabledContext] = useState<string[]>(['workspace', 'code', 'visual']);
-  const [attachmentDraft, setAttachmentDraft] = useState<{ owner: string | null; files: File[]; notice: string }>({
-    owner: currentSessionId, files: [], notice: '',
+  // A file selection mutation retires the local inspection synchronously,
+  // before React can commit a replacement or an A→B→A selection. The
+  // published revision travels with the actual committed selected File list.
+  const attachmentInspectionEpoch=useRef(0);
+  const retireAttachmentInspection=useCallback(()=>++attachmentInspectionEpoch.current,[]);
+  const currentAttachmentInspectionEpoch=useCallback(()=>attachmentInspectionEpoch.current,[]);
+  const [attachmentDraft, setAttachmentDraft] = useState<{ owner: string | null; files: File[]; notice: string; inspectionEpoch:number }>({
+    owner: currentSessionId, files: [], notice: '', inspectionEpoch:0,
   });
   const [, refreshAttachmentAccess] = useState(0);
   const [noteDraft, setNoteDraft] = useState<MemoryNoteDraft>();
@@ -326,17 +333,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     // A DOM event or a queued state update may outlive its rendered session.
     // Reject before revoking a selected file or retaining its name/content.
     if (!selection.length || useAgentStore.getState().currentSessionId !== currentSessionId) return;
+    const inspectionEpoch=retireAttachmentInspection();
     if (currentSessionId) revokeMatchingAttachments(currentSessionId, selection);
     setAttachmentDraft(previous => {
       if (useAgentStore.getState().currentSessionId !== currentSessionId) return previous;
       const current = previous.owner === currentSessionId ? previous.files : [];
       const summary=summarizeAttachmentSelection(current,selection);
-      return {owner:currentSessionId,files:summary.files,notice:attachmentSelectionNotice(summary)};
+      return {owner:currentSessionId,files:summary.files,notice:attachmentSelectionNotice(summary),inspectionEpoch};
     });
-  }, [currentSessionId]);
+  }, [currentSessionId,retireAttachmentInspection]);
   useEffect(() => {
     setAttachmentDraft(previous => previous.owner === currentSessionId
-      ? previous : { owner: currentSessionId, files: [], notice: '' });
+      ? previous : { owner: currentSessionId, files: [], notice: '', inspectionEpoch:attachmentInspectionEpoch.current });
     if (noteDraftRef.current && noteDraftRef.current.owner !== currentSessionId) clearNoteDraft();
     setNoteNotice('');
   }, [currentSessionId, clearNoteDraft]);
@@ -899,6 +907,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        setAttachmentDraft(prev=>prev.owner===currentSessionId&&useAgentStore.getState().currentSessionId===currentSessionId?{...prev,notice:attachmentUnavailable}:prev);
        return;
      }
+     const consumedInspectionEpoch=retireAttachmentInspection();
      addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId,
        privateNoteTask: noteForRun ? true : undefined, privateFileTask: attachmentCount ? true : undefined });
      if (!noteForRun && !attachmentCount) rememberObjective(objective);
@@ -908,7 +917,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      // Retire its pending dictation only after staging succeeds.
      voiceRef.current?.discard();
      setInputValue('');
-     setAttachmentDraft({owner:sessionId,files:[],notice:''});
+     setAttachmentDraft({owner:sessionId,files:[],notice:'',inspectionEpoch:consumedInspectionEpoch});
      clearNoteDraft();
      setNoteNotice('');
      setShowBriefPreview(false);
@@ -1089,7 +1098,7 @@ ${objective}` +
     if(!setInputValue(''))return;
     // Explicit Clear consumes the existing draft even in the same session.
     voiceRef.current?.discard();
-    setAttachmentDraft({ owner: currentSessionId, files: [], notice: '' });
+    setAttachmentDraft({ owner: currentSessionId, files: [], notice: '', inspectionEpoch:retireAttachmentInspection() });
     clearNoteDraft();
     setNoteNotice('');
     setShowBriefPreview(false);
@@ -1577,11 +1586,14 @@ ${objective}` +
                 {attachedFiles.map((file, index) => (
                   <button
                     key={`${file.name}-${index}`}
-                    onClick={() => setAttachmentDraft(prev =>
-                      prev.owner===currentSessionId&&useAgentStore.getState().currentSessionId===currentSessionId
-                        ? {...prev,files:prev.files.filter(selected=>selected!==file)}
-                        : prev
-                    )}
+                    onClick={() => {
+                      if(useAgentStore.getState().currentSessionId!==currentSessionId)return;
+                      const inspectionEpoch=retireAttachmentInspection();
+                      setAttachmentDraft(prev =>
+                        prev.owner===currentSessionId&&useAgentStore.getState().currentSessionId===currentSessionId
+                          ? {...prev,files:prev.files.filter(selected=>selected!==file),inspectionEpoch}
+                          : prev);
+                    }}
                     className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-bg-primary/70 px-2.5 py-1 text-[11px] text-text-tertiary transition-colors hover:text-red-300"
                     title="Remove attachment"
                     type="button"
@@ -1590,6 +1602,8 @@ ${objective}` +
                     {file.name}
                   </button>
                 ))}
+                <PlainAttachmentInspection scope={draftScope} selection={attachedFiles}
+                  epoch={attachmentDraft.inspectionEpoch} currentEpoch={currentAttachmentInspectionEpoch}/>
               </div>
             )}
             {taskAttachments.length > 0 && (
