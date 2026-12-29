@@ -707,3 +707,189 @@ test.describe('temporary workspace message pins, no provider access', () => {
     f.verifyNetwork();
   });
 });
+
+test('one accepted Use only this message choice survives a cancelled queue retry and reload, not another draft or ordinary Send',async({page})=>{
+  test.setTimeout(60000);
+  await page.setViewportSize({width:1720,height:1100});
+  const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(app).origin;
+  const provider='http://127.0.0.1:11983',model='isolated-history-fixture',A='history-choice-a',B='history-choice-b';
+  const prior='Synthetic apricot sentinel from earlier A chat.',priorAnswer='Remembered apricot sentinel.';
+  const unrelated='Synthetic unrelated B sentinel.',isolated='/panel /text Compare two synthetic garden options.',
+    ordinary='/text Give a short ordinary continuation.',phrase='copper hummingbird sings',
+    tool='Use Utility.wordCount to count words in this text: '+phrase;
+  const calls:Array<{role:string;content:string}[]>=[];
+  const unexpected:string[]=[];
+  let tagRequests=0;
+  await page.addInitScript(({provider,model,A,B,prior,priorAnswer,unrelated})=>{
+    if(sessionStorage.getItem('isolated-history-fixture'))return;
+    sessionStorage.setItem('isolated-history-fixture','1');
+    const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({state,version:0}));
+    save('ai-agent-settings',{onboarding_complete:true,shownTips:['tip1','tip2','tip3'],fallbackProviderIds:[],
+      modelConfig:{provider:'ollama',model,baseUrl:provider,maxTokens:256,temperature:0},providerAccessPoints:{ollama:provider}});
+    save('manus-agent-store',{currentSessionId:A,sessions:[
+      {id:A,title:'History choice A',status:'idle',timestamp:2},
+      {id:B,title:'History choice B',status:'idle',timestamp:1},
+    ]});
+    const scope=JSON.stringify(['manus-recipient-v2','ollama',model,provider,'']);
+    const pair=(owner:string,user:string,answer:string)=>[
+      {id:owner+'-user',role:'user',source:'composer',content:user,taskId:owner+'-prior',timestamp:1},
+      {id:owner+'-assistant',role:'assistant',source:'agent',content:answer,taskId:owner+'-prior',conversationScope:scope,timestamp:2},
+    ];
+    save('manus-transcript-store',{messagesBySession:{[A]:pair(A,prior,priorAnswer),[B]:pair(B,unrelated,unrelated)},eventsBySession:{},summariesBySession:{}});
+    save('manus-task-queue-store',{runnerEnabled:false,tasks:[]});
+  },{provider,model,A,B,prior,priorAnswer,unrelated});
+  await page.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(u.origin===origin&&['GET','HEAD'].includes(req.method())&&u.pathname!=='/api'&&!u.pathname.startsWith('/api/'))return route.continue();
+    if(u.origin!==provider||!['/api/tags','/api/chat'].includes(u.pathname)){
+      unexpected.push(req.method()+' '+u.origin+u.pathname);return route.abort();
+    }
+    const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+    if(req.method()==='GET'&&u.pathname==='/api/tags'){
+      ++tagRequests;return route.fulfill({headers,json:{models:[{name:model}]}});
+    }
+    if(req.method()!=='POST'||u.pathname!=='/api/chat'||calls.length>=7){unexpected.push('Unexpected model request');return route.abort();}
+    const body=req.postDataJSON() as {model:string;messages:Array<{role:string;content:string}>};
+    expect(body.model).toBe(model);
+    const messages=body.messages,system=messages[0].content,last=messages.at(-1)?.content||'';
+    let response:string;
+    switch(calls.length){
+      case 0:
+        expect(system).toContain('Answer the user directly in plain text.');
+        expect(last).toBe('Compare two synthetic garden options.');response='Two garden options.';break;
+      case 1:
+        expect(system).toContain('You are a text-only reviewer. Check the draft');
+        response='First fixture review.';break;
+      case 2:
+        expect(system).toContain('You are a text-only reviewer. Consider another approach');
+        response='Second fixture review.';break;
+      case 3:
+        expect(system).toContain('Give only the final answer to the user objective');
+        response='Garden comparison verified.';break;
+      case 4:
+        expect(last).toBe('Give a short ordinary continuation.');
+        response='Ordinary continuation verified.';break;
+      case 5:
+        expect(last).toContain(tool);
+        response='Action: Utility.wordCount\nAction Input: '+JSON.stringify({text:phrase});break;
+      default:
+        expect(last).toMatch(/\nObservation: 3$/);response='3';
+    }
+    calls.push(messages);
+    return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+      JSON.stringify({done:false,message:{content:response}})+'\n'+JSON.stringify({done:true})+'\n'});
+  });
+  await page.goto(app);
+  const composer=page.getByPlaceholder('Describe your next objective...');
+  const choice=page.getByRole('button',{name:'Use only this message',exact:true});
+  const queue=page.getByRole('region',{name:'Run details'}).locator('section').filter({has:page.getByRole('heading',{name:'Task Queue',exact:true})});
+  const saved=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state as {runnerEnabled:boolean;tasks:Array<{id:string;sessionId:string;status:string;historyIsolated?:true;attempts:number;payload:string}>});
+  const owner=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state.currentSessionId);
+  const row=(id:string)=>queue.locator('[data-task-queue-id="'+id+'"]');
+  const select=async(id:string)=>{
+    await page.locator('[data-session-id="'+id+'"]').click();await expect.poll(owner).toBe(id);
+  };
+  const submit=async(text:string)=>{await composer.fill(text);await composer.press('Enter');};
+  await expect(choice).toHaveAttribute('aria-pressed','false');
+  await expect(queue.getByRole('button',{name:'Auto-run Off',exact:true})).toBeVisible();
+  // The mode is an actual user gesture, scoped to one open draft and view.
+  await choice.evaluate(el=>(el as HTMLButtonElement).click());
+  await expect(choice).toHaveAttribute('aria-pressed','false');
+  await choice.click();
+  await expect(choice).toHaveAttribute('aria-pressed','true');
+  await select(B);await expect(choice).toHaveAttribute('aria-pressed','false');
+  await select(A);await expect(choice).toHaveAttribute('aria-pressed','false');
+  await choice.click();
+  await expect(choice).toHaveAttribute('aria-pressed','true');
+  // Actual same-id view ABA must also retire an unsent choice.
+  await page.evaluate(async()=>{
+    const path='/src/store/useAgentStore.ts',{useAgentStore}=await import(path);
+    const original=useAgentStore.getState().view;
+    useAgentStore.setState({view:'settings'});useAgentStore.setState({view:original});
+  });
+  await expect(choice).toHaveAttribute('aria-pressed','false');
+  await choice.click();await expect(choice).toHaveAttribute('aria-pressed','true');
+  await expect(page.getByText(/Earlier chat will not be sent with this task or its retries/)).toBeVisible();
+  // A raw presentation mismatch must not turn the request into an
+  // ordinary history-replaying task. Refusal preserves the actual draft.
+  await composer.fill(isolated);
+  await choice.evaluate(el=>el.setAttribute('aria-pressed','false'));
+  await composer.press('Enter');
+  await expect(composer).toHaveValue(isolated);expect((await saved()).tasks).toEqual([]);
+  expect(calls).toHaveLength(0);expect(tagRequests).toBe(0);
+  await choice.evaluate(el=>el.setAttribute('aria-pressed','true'));
+  await submit(isolated);await expect(composer).toHaveValue('');
+  await expect(choice).toHaveAttribute('aria-pressed','false');
+  const isolatedId=(await saved()).tasks[0].id;
+  expect((await saved()).tasks[0]).toMatchObject({sessionId:A,status:'queued',historyIsolated:true,attempts:0});
+  await expect(row(isolatedId).getByText('Earlier chat off for this task and its retries',{exact:true})).toBeVisible();
+  await submit(ordinary);await expect(composer).toHaveValue('');
+  const ordinaryId=(await saved()).tasks[0].id;
+  expect(ordinaryId).not.toBe(isolatedId);
+  expect((await saved()).tasks[0].historyIsolated).toBeUndefined();
+  expect(calls).toHaveLength(0);expect(tagRequests).toBe(0);
+  await row(isolatedId).getByTitle('Cancel task').click();
+  await expect.poll(async()=>(await saved()).tasks.find(t=>t.id===isolatedId)?.status).toBe('cancelled');
+  await page.reload();
+  await expect(choice).toHaveAttribute('aria-pressed','false');
+  const cancelled=(await saved()).tasks.find(t=>t.id===isolatedId)!;
+  expect(cancelled).toMatchObject({status:'cancelled',historyIsolated:true,attempts:0});
+  await row(isolatedId).getByRole('button',{name:'Queue rerun',exact:true}).click();
+  await expect.poll(async()=>(await saved()).tasks.find(t=>t.id===isolatedId)?.status).toBe('queued');
+  expect((await saved()).tasks.find(t=>t.id===isolatedId)!.historyIsolated).toBe(true);
+  expect(calls).toHaveLength(0);expect(tagRequests).toBe(0);
+  await queue.getByRole('button',{name:'Auto-run Off',exact:true}).click();
+  await expect.poll(async()=>(await saved()).tasks.map(t=>[t.id,t.status,t.attempts])).toEqual([
+    [ordinaryId,'completed',1],[isolatedId,'completed',1],
+  ]);
+  expect(calls).toHaveLength(5);
+  for(const request of calls.slice(0,4)){
+    expect(JSON.stringify(request)).not.toContain(prior);
+    expect(JSON.stringify(request)).not.toContain(priorAnswer);
+    expect(JSON.stringify(request)).not.toContain(unrelated);
+  }
+  expect(calls[0].map(m=>m.role)).toEqual(['system','user']);
+  expect(calls[4]).toContainEqual({role:'user',content:prior});
+  expect(calls[4]).toContainEqual({role:'assistant',content:priorAnswer});
+  expect(calls[4]).toContainEqual({role:'assistant',content:'Garden comparison verified.'});
+  expect(JSON.stringify(calls[4])).not.toContain(unrelated);
+  const notices=()=>page.evaluate(id=>JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state.eventsBySession[id]
+    .filter((e:{label:string})=>e.label==='History context').map((e:{detail:string})=>e.detail),A);
+  expect(await notices()).toEqual(['Earlier chat was excluded for this task and its retries. Later ordinary tasks may still use eligible conversation history.']);
+
+  // The other normal agent path uses its genuine one-time approval, but
+  // neither the proposal nor the approved observation can see prior chat.
+  await choice.click();await expect(choice).toHaveAttribute('aria-pressed','true');
+  await submit(tool);await expect(choice).toHaveAttribute('aria-pressed','false');
+  const dialog=page.getByRole('dialog',{name:'Permission Required'});
+  await expect(dialog).toBeVisible();
+  expect(calls).toHaveLength(6);
+  expect(JSON.parse((await dialog.getByLabel('Exact utility input').textContent())!)).toEqual({text:phrase});
+  await dialog.getByRole('button',{name:/^Allow once/}).click();
+  await expect.poll(async()=>(await saved()).tasks[0].status).toBe('completed');
+  expect(calls).toHaveLength(7);
+  for(const request of calls.slice(5)){
+    for(const marker of [prior,priorAnswer,unrelated,'Garden comparison verified.','Ordinary continuation verified.'])
+      expect(JSON.stringify(request)).not.toContain(marker);
+  }
+  expect((await saved()).tasks[0]).toMatchObject({sessionId:A,status:'completed',historyIsolated:true,attempts:1});
+
+  // A recovered queue may contain an ambiguous saved owner. Use a bounded
+  // synthetic record and duplicated owner to exercise real dispatch refusal;
+  // this is not another user Send, provider request or tool action.
+  const tagsBeforeDuplicate=tagRequests;
+  await page.evaluate(async owner=>{
+    const agentPath='/src/store/useAgentStore.ts',queuePath='/src/store/useTaskQueueStore.ts';
+    const {useAgentStore}=await import(agentPath),{useTaskQueueStore}=await import(queuePath);
+    const state=useAgentStore.getState(),session=state.sessions.find((s:{id:string})=>s.id===owner);
+    if(!session)throw Error('Missing synthetic owner');
+    useAgentStore.setState({sessions:[...state.sessions,{...session}]});
+    useTaskQueueStore.getState().enqueueTask({id:'history-duplicate-owner',sessionId:owner,
+      title:'Synthetic ambiguous queue owner',payload:'Synthetic ambiguous objective',historyIsolated:true});
+  },A);
+  await expect.poll(async()=>(await saved()).tasks.find(t=>t.id==='history-duplicate-owner')?.status).toBe('failed');
+  expect((await saved()).tasks.find(t=>t.id==='history-duplicate-owner')).toMatchObject({historyIsolated:true,attempts:0});
+  expect(calls).toHaveLength(7);expect(tagRequests).toBe(tagsBeforeDuplicate);
+  expect(unexpected).toEqual([]);
+});

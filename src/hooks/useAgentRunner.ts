@@ -4,6 +4,7 @@ import { getApiKey } from '../store/useSettingsStore';
 import { useTaskQueueStore } from '../store/useTaskQueueStore';
 import { useTranscriptStore } from '../store/useTranscriptStore';
 import { collectSessionContext, conversationScope, decodeQueuedRun } from '../agent-core/sessionHistory';
+import { matchingRunningTask } from '../agent-core/queueDispatch';
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
@@ -214,12 +215,15 @@ export function useAgentRunner() {
         // being registered. Recheck the owned bridge scope before any I/O.
         if (!isCurrent() || !await agentIPC.isRunning(runId) || !isCurrent()) return;
         const queued = decodeQueuedRun(payload);
-        const queueItem=queued ? useTaskQueueStore.getState().tasks.find(task=>
-          task.id === queued.taskId && task.sessionId === sessionId && task.status === 'running'
-          && task.payload === queued.text) : undefined;
-        if (queued && !queueItem) {
-          throw Error('The queued task no longer matches this session. Please submit it again.');
-        }
+        const queuedIdentity=queued?Object.freeze({id:queued.taskId,sessionId,payload:queued.text,
+          historyIsolated:queued.historyIsolated}):undefined;
+        const queueItem=queuedIdentity?matchingRunningTask(useTaskQueueStore.getState().tasks,queuedIdentity):undefined;
+        const attempt=queueItem?.attempts;
+        const assertQueuedChoice=()=>{
+          if(queuedIdentity&&(!queueItem||matchingRunningTask(useTaskQueueStore.getState().tasks,queuedIdentity)!==queueItem||
+            queueItem.attempts!==attempt))throw Error('The queued task or its history choice no longer matches this session. Please submit it again.');
+        };
+        assertQueuedChoice();
         noteScopedRun = queueItem?.requiresLocalNote === true;
         const text = queued?.text ?? payload;
         const textOnly = decodeTextOnly(text);
@@ -293,9 +297,11 @@ export function useAgentRunner() {
         if (primaryConfig.provider === 'ollama') {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
           if (!local) throw Error('The Ollama provider is not configured.');
+          assertQueuedChoice();
           assertCountSelection();
           const availability = await checkOllamaAvailability(local.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, local.model, ac.signal);
           if (!isCurrent()) return;
+          assertQueuedChoice();
           assertCountSelection();
           if (availability.kind !== 'available') {
             // Do not disclose this task to a remote fallback just because
@@ -338,6 +344,7 @@ export function useAgentRunner() {
           create: () => ProviderFactory.create(config),
           prepare: config.provider === 'ollama' && primaryConfig.provider !== 'ollama'
             ? async () => {
+                assertQueuedChoice();
                 const availability = await checkOllamaAvailability(config.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, config.model, ac.signal);
                 if (availability.kind !== 'available') throw Error(availability.message);
               }
@@ -372,6 +379,7 @@ export function useAgentRunner() {
         // stale callbacks cannot pick up the Agent for a newer task.
         let runAgent: Agent | undefined;
         const assertPrivateCurrent=()=>{
+          assertQueuedChoice();
           assertCountSelection();
           assertAttachmentCurrent();
           runAgent?.assertWorkspaceObservationCurrent();
@@ -427,10 +435,18 @@ export function useAgentRunner() {
           await emitIfCurrent({type:'token_usage',prompt:usage.prompt,completion:usage.completion,
             total:usage.total,usageSource:usage.source,usageAttempt:index+1,usageSequence:++usageSequence},assertPrivateCurrent);
         });
+        assertQueuedChoice();
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
-        const historyContext = queued && !attachmentTaskId && !noteTaskId && !countRequest ? collectSessionContext(
-          useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
-        ) : {messages:[],notice:undefined};
+        // Only this accepted task's inbound automatic history is disabled.
+        // Do not even inspect earlier transcript messages for that choice.
+        // Its own ordinary final turn may inform later ordinary tasks.
+        // The accepted queue badge is the private-note confirmation; do not
+        // add a generic status whose message would be redacted by that path.
+        const historyContext = queuedIdentity?.historyIsolated===true
+          ? {messages:[],notice:noteTaskId?undefined:'Earlier chat was excluded for this task and its retries. Later ordinary tasks may still use eligible conversation history.'}
+          : queued && !attachmentTaskId && !noteTaskId && !countRequest ? collectSessionContext(
+            useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
+          ) : {messages:[],notice:undefined};
         const history = historyContext.messages;
         if (historyContext.notice) {
           // App-owned, visible run status only. Do not inject this notice

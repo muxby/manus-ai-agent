@@ -88,7 +88,7 @@ import { composerTextOnly } from '../../agent-core/textOnly';
 import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
 import { showHtmlVerbatimPlainText } from '../../agent-core/htmlVerbatimReport';
 import { useAgentStream } from '../../hooks/useAgentStream';
-import { matchingQueuedTask, nextReadyQueuedTask, queueHasSubmissionRoom, queueCapacityMessage, QueueSubmissionRefusal } from '../../agent-core/queueDispatch';
+import { matchingQueuedTask, validQueueHistoryChoice, nextReadyQueuedTask, queueHasSubmissionRoom, queueCapacityMessage, QueueSubmissionRefusal } from '../../agent-core/queueDispatch';
 import { useSession } from '../../hooks/useDatabase';
 import { visibleSessionTitle } from '../../lib/sessionPresentation';
 import { VoiceInputButton, type VoiceInputHandle } from '../voice/VoiceInputButton';
@@ -297,6 +297,42 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     if(draftScope.owner!==currentSessionId||useAgentStore.getState().currentSessionId!==currentSessionId)return false;
     return composerDrafts.update(draftScope,change);
   },[draftScope,currentSessionId]);
+  // One unsent, non-persisted choice owned by this exact draft generation.
+  // Do not carry it through a view/owner transition or another Send.
+  const [historyIsolationScope,setHistoryIsolationScope]=useState<ComposerDraftScope|null>(null);
+  const historyIsolationRef=useRef<ComposerDraftScope|null>(null);
+  const historyIsolationButton=useRef<HTMLButtonElement>(null);
+  const isolateHistory=historyIsolationScope===draftScope;
+  const retireHistoryIsolation=useCallback(()=>{
+    historyIsolationRef.current=null;
+    setHistoryIsolationScope(null);
+  },[]);
+  useLayoutEffect(()=>{
+    const offOwner=useAgentStore.subscribe((next,previous)=>{
+      if(next.view!==previous.view||next.currentSessionId!==previous.currentSessionId||
+        uniqueDraftOwner(next.currentSessionId,next.sessions)!==uniqueDraftOwner(previous.currentSessionId,previous.sessions))
+        retireHistoryIsolation();
+    });
+    const offDraft=composerDrafts.subscribe(()=>{
+      if(historyIsolationRef.current&&!composerDrafts.isCurrent(historyIsolationRef.current))retireHistoryIsolation();
+    });
+    return ()=>{offOwner();offDraft();historyIsolationRef.current=null;};
+  },[retireHistoryIsolation]);
+  const historyChoiceCurrent=()=>{
+    const live=useAgentStore.getState(),button=historyIsolationButton.current;
+    return live.view==='workspace'&&live.currentSessionId===currentSessionId&&
+      uniqueDraftOwner(live.currentSessionId,live.sessions)===draftScope.owner&&composerDrafts.isCurrent(draftScope)&&
+      (historyIsolationRef.current===null||historyIsolationRef.current===draftScope)&&
+      isolateHistory===(historyIsolationRef.current===draftScope)&&!!button?.isConnected&&!button.disabled&&
+      button.type==='button'&&button.textContent==='Use only this message'&&button.getAttribute('aria-pressed')===String(isolateHistory)&&historyIsolationButton.current===button;
+  };
+  const toggleHistoryIsolation=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    if(!event.nativeEvent.isTrusted||document.hidden||!document.hasFocus()||event.currentTarget!==historyIsolationButton.current||
+      !(event.target instanceof Node)||!event.currentTarget.contains(event.target)||!historyChoiceCurrent())return;
+    const next=isolateHistory?null:draftScope;
+    historyIsolationRef.current=next;
+    setHistoryIsolationScope(next);
+  };
   const [activeMode, setActiveMode] = useState<(typeof COMMAND_MODES)[number]['id']>('auto');
   const [enabledContext, setEnabledContext] = useState<string[]>(['workspace', 'code', 'visual']);
   // A file selection mutation retires the local inspection synchronously,
@@ -773,17 +809,21 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
   };
 
-  const runQueuedTask = useCallback((requested: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload'>) => {
+  const runQueuedTask = useCallback((requested: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload' | 'historyIsolated'>) => {
      if (isRunning || activeTaskId || activeTaskPayloadRef.current || !canStart() || !useAgentRuntimeStore.getState().ready) return;
      const liveQueue = useTaskQueueStore.getState();
      const task = liveQueue.runnerEnabled ? matchingQueuedTask(liveQueue.tasks, requested) : undefined;
      if (!task) return;
-     if (!useAgentStore.getState().sessions.some(session => session.id === task.sessionId)) {
-       failTask(task.id, 'The task’s original session no longer exists.');
+     if(!validQueueHistoryChoice(task.historyIsolated)){
+       failTask(task.id,'Invalid task history choice. Submit the objective again.');
+       return;
+     }
+     if (typeof task.sessionId!=='string'||uniqueDraftOwner(task.sessionId,useAgentStore.getState().sessions)!==task.sessionId) {
+       failTask(task.id, 'The task’s original session no longer exists or is ambiguous.');
        return;
      }
 
-     void executeTask(encodeQueuedRun(task.id, task.payload), task.sessionId, () => {
+     void executeTask(encodeQueuedRun(task.id, task.payload,task.historyIsolated), task.sessionId, () => {
        activeTaskPayloadRef.current = task.payload;
        setCurrentSession(task.sessionId);
        updateSession(task.sessionId, { status: 'running', timestamp: Date.now() });
@@ -876,6 +916,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      // Reserve an accepted queue record before session, draft, transcript,
      // voice or selected-file/note effects. A refusal leaves them all intact.
      let taskId: string;
+     if(!historyChoiceCurrent()||composerDrafts.snapshot(draftScope).text!==inputValue||!historyChoiceCurrent()){
+       if(composerDrafts.isCurrent(draftScope))setQueueRefusal({scope:draftScope,message:'Your history choice or draft changed. Review the composer and send again.'});
+       return;
+     }
+     const historyIsolated=isolateHistory?true as const:undefined;
      try {
        taskId = enqueueTask({
          sessionId,
@@ -884,6 +929,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
          profileId: activeProfile?.id,
          attachmentCount,
          requiresLocalNote: !!noteForRun,
+         historyIsolated,
        });
      } catch (error) {
        if (!(error instanceof QueueSubmissionRefusal)) throw error;
@@ -932,6 +978,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      // Retire its pending dictation only after staging succeeds.
      voiceRef.current?.discard();
      setInputValue('');
+     if(historyIsolationRef.current===draftScope)retireHistoryIsolation();
      setAttachmentDraft({owner:sessionId,files:[],notice:'',inspectionEpoch:consumedInspectionEpoch});
      clearNoteDraft();
      setNoteNotice('');
@@ -944,6 +991,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
          sessionId,
          title: taskTitle,
          payload: taskPayload,
+         historyIsolated,
        });
      } else {
        addEvent(sessionId, {
@@ -1111,6 +1159,7 @@ ${objective}` +
 
   const clearComposer = () => {
     if(!setInputValue(''))return;
+    if(historyIsolationRef.current===draftScope)retireHistoryIsolation();
     // Explicit Clear consumes the existing draft even in the same session.
     voiceRef.current?.discard();
     setAttachmentDraft({ owner: currentSessionId, files: [], notice: '', inspectionEpoch:retireAttachmentInspection() });
@@ -1441,9 +1490,23 @@ ${objective}` +
                 );
               })}
             </div>
-            <p id="composer-context-hint" className="text-[10px] text-text-tertiary">
-              Context guides the brief without granting tools. Keep at least one selected.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+              <p id="composer-context-hint" className="text-[10px] text-text-tertiary">
+                Context guides the brief without granting tools. Keep at least one selected.
+              </p>
+              <button type="button" key={draftScope.generation} ref={historyIsolationButton} aria-pressed={isolateHistory}
+                aria-describedby={isolateHistory?'composer-history-choice':undefined}
+                disabled={!composerDrafts.isCurrent(draftScope)}
+                title="Exclude earlier chat from the next task and its retries only"
+                className={'rounded border px-1.5 py-0.5 text-[10px] font-medium '+(isolateHistory
+                  ?'border-accent-teal/40 bg-accent-teal/10 text-text-secondary'
+                  :'border-border-subtle text-text-tertiary hover:text-text-secondary')+' disabled:opacity-40'}
+                onClick={toggleHistoryIsolation}>Use only this message</button>
+              {isolateHistory&&<p id="composer-history-choice" role="status" className="basis-full text-[10px] text-text-tertiary">
+                Earlier chat will not be sent with this task or its retries. Later ordinary tasks may still use this conversation.
+                Current text, selected inputs and normal tool approvals are unchanged.
+              </p>}
+            </div>
 
             <AnimatePresence initial={false}>
               {showComposerOptions && (
@@ -1732,6 +1795,7 @@ ${objective}` +
                 <div>
                   <div className="text-sm font-semibold text-text-primary">Command Brief Preview</div>
                   <div className="text-xs text-text-tertiary">This is the exact structured payload that will be sent to the agent.</div>
+                  {isolateHistory&&<div role="status" className="text-xs text-accent-teal">Earlier chat will not be sent with this task or its retries. Later ordinary tasks may still use this conversation.</div>}
                   {directiveProblem && <div role="status" className="text-xs text-amber-300">{directiveProblem}</div>}
                   {attachmentProblem && <div role="status" className="text-xs text-amber-300">{attachmentProblem}</div>}
                   {queueNotice && <div role="status" className="text-xs text-amber-300">{queueNotice}</div>}

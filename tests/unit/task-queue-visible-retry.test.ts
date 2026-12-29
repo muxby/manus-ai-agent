@@ -154,3 +154,23 @@ describe('current ordinary task retry receipt and local store CAS',()=>{
     expect(queueRetryEffect(false)).toContain('Retrying only queues');
   });
 });
+
+it('the ordinary visible retry keeps the accepted inbound-history choice and refuses a changed or malformed one',async()=>{
+  const isolated=row('cancelled',{historyIsolated:true}),first=seed(isolated);
+  expect(first.before.retryFromUi(first.receipt,()=>true)).toBe(true);
+  expect(current().tasks[0]).toMatchObject({id:isolated.id,payload:isolated.payload,historyIsolated:true,status:'queued'});
+  const persisted=fixture.data.get(key)!;
+  useTaskQueueStore.setState({tasks:[]});
+  fixture.data.set(key,persisted);
+  await useTaskQueueStore.persist.rehydrate();
+  expect(current().tasks[0]).toMatchObject({id:isolated.id,historyIsolated:true,status:'queued'});
+  const changed=row('failed',{historyIsolated:true}),receipt=seed(changed).receipt;
+  delete changed.historyIsolated;
+  const before=current(),writes=fixture.counts.writes;
+  expect(before.retryFromUi(receipt,()=>true)).toBe(false);
+  expect(current()).toBe(before);expect(fixture.counts.writes).toBe(writes);
+  for(const marker of [false,null,'true',1]){
+    const bad=row('failed',{historyIsolated:marker as unknown as true});
+    expect(captureQueueRetry({tasks:[bad],runnerEnabled:false},bad)).toBeUndefined();
+  }
+});
