@@ -51,7 +51,72 @@ fn creation_time_of_handle(handle: HANDLE) -> Option<u64> {
     Some(t)
 }
 
-pub(crate) fn creation_time(pid: u32) -> Option<u64> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WindowProcessOwner {
+    process_id: u32,
+    thread_id: u32,
+}
+
+impl WindowProcessOwner {
+    pub(crate) fn new(process_id: u32, thread_id: u32) -> Option<Self> {
+        (process_id != 0 && thread_id != 0).then_some(Self { process_id, thread_id })
+    }
+
+    pub(crate) fn process_id(self) -> u32 {
+        self.process_id
+    }
+
+    pub(crate) fn thread_id(self) -> u32 {
+        self.thread_id
+    }
+}
+
+// One observed metadata receipt has a bracketed owner and live birth. The
+// birth callback is bound to the same held process object by the caller
+// below. No later equal-looking observation repairs an observed mismatch.
+fn observe_bound<T>(
+    expected: WindowProcessOwner,
+    mut birth: impl FnMut() -> Option<u64>,
+    mut owner: impl FnMut() -> Option<WindowProcessOwner>,
+    metadata: impl FnOnce(u64) -> Option<T>,
+) -> Option<T> {
+    // Construction rejects zero identifiers; also fail closed for
+    // malformed internal/test input before querying anything.
+    if WindowProcessOwner::new(expected.process_id, expected.thread_id) != Some(expected) {
+        return None;
+    }
+    let initial = birth()?;
+    if initial == 0 || owner() != Some(expected) {
+        return None;
+    }
+    let result = metadata(initial)?;
+    if owner() != Some(expected) || birth() != Some(initial) || owner() != Some(expected) {
+        return None;
+    }
+    Some(result)
+}
+
+// The exact already identified PID's query/synchronize-only handle stays
+// alive throughout this one synchronous identity observation. It is not a
+// selection lease across picker/capture threads, and cannot prove that a
+// window is immutable or that an unobserved replacement never occurred.
+pub(crate) fn with_live_process_birth<T>(
+    expected: WindowProcessOwner,
+    owner: impl FnMut() -> Option<WindowProcessOwner>,
+    metadata: impl FnOnce(u64) -> Option<T>,
+) -> Option<T> {
+    WindowProcessOwner::new(expected.process_id, expected.thread_id)?;
+    let process = open(expected.process_id)?;
+    observe_bound(
+        expected,
+        || creation_time_of_handle(process.0),
+        owner,
+        metadata,
+    )
+}
+
+#[cfg(test)]
+fn creation_time(pid: u32) -> Option<u64> {
     let p = open(pid)?;
     creation_time_of_handle(p.0)
 }
@@ -61,6 +126,7 @@ mod tests {
     use super::*;
     use windows::Win32::Foundation::WAIT_OBJECT_0;
     use std::{
+        cell::RefCell,
         ffi::OsStr,
         os::windows::{io::AsRawHandle, process::CommandExt},
         process::{Child, Command, Stdio},
@@ -79,6 +145,82 @@ mod tests {
         }
     }
 
+    // Deterministic sequence only: no HWND, process, capture or input.
+    fn observe_fixture(
+        expected: WindowProcessOwner,
+        births: [Option<u64>; 2],
+        owners: [Option<WindowProcessOwner>; 3],
+        metadata: Option<u32>,
+    ) -> (Option<(u64, u32)>, Vec<&'static str>) {
+        let trace = RefCell::new(Vec::new());
+        let mut births = births.into_iter();
+        let mut owners = owners.into_iter();
+        let result = observe_bound(
+            expected,
+            || { trace.borrow_mut().push("birth"); births.next().flatten() },
+            || { trace.borrow_mut().push("owner"); owners.next().flatten() },
+            |birth| { trace.borrow_mut().push("metadata"); metadata.map(|value| (birth, value)) },
+        );
+        (result, trace.into_inner())
+    }
+
+    #[test]
+    fn owner_pair_refuses_zero_process_or_thread() {
+        assert_eq!(WindowProcessOwner::new(0, 1), None);
+        assert_eq!(WindowProcessOwner::new(1, 0), None);
+        assert_eq!(WindowProcessOwner::new(0, 0), None);
+        let owner = WindowProcessOwner::new(1, 2).unwrap();
+        assert_eq!((owner.process_id(), owner.thread_id()), (1, 2));
+        for malformed in [WindowProcessOwner { process_id: 0, thread_id: 2 },
+                          WindowProcessOwner { process_id: 1, thread_id: 0 }] {
+            assert_eq!(observe_fixture(malformed, [Some(99); 2], [Some(malformed); 3], Some(7)),
+                (None, vec![]));
+        }
+    }
+
+    #[test]
+    fn one_observation_brackets_metadata_with_exact_owner_and_live_birth() {
+        let expected = WindowProcessOwner::new(11, 12).unwrap();
+        assert_eq!(observe_fixture(expected, [Some(99), Some(99)], [Some(expected); 3], Some(7)),
+            (Some((99, 7)), vec!["birth", "owner", "metadata", "owner", "birth", "owner"]));
+    }
+
+    #[test]
+    fn incomplete_or_changed_window_owner_never_returns_mixed_metadata() {
+        let expected = WindowProcessOwner::new(11, 12).unwrap();
+        let changed_pid = WindowProcessOwner::new(13, 12).unwrap();
+        let changed_tid = WindowProcessOwner::new(11, 13).unwrap();
+        for wrong in [None, Some(changed_pid), Some(changed_tid)] {
+            for stage in 0..3 {
+                let mut owners = [Some(expected); 3];
+                owners[stage] = wrong;
+                let (value, trace) = observe_fixture(expected, [Some(99); 2], owners, Some(7));
+                assert_eq!(value, None, "stage {stage}, owner {wrong:?}");
+                let wanted = match stage {
+                    0 => vec!["birth", "owner"],
+                    1 => vec!["birth", "owner", "metadata", "owner"],
+                    _ => vec!["birth", "owner", "metadata", "owner", "birth", "owner"],
+                };
+                assert_eq!(trace, wanted); // even if a later owner would equal the original
+            }
+        }
+    }
+
+    #[test]
+    fn unavailable_or_changed_process_birth_and_failed_metadata_refuse() {
+        let expected = WindowProcessOwner::new(11, 12).unwrap();
+        for bad in [None, Some(0)] {
+            assert_eq!(observe_fixture(expected, [bad, Some(99)], [Some(expected); 3], Some(7)),
+                (None, vec!["birth"]));
+        }
+        for bad in [None, Some(0), Some(100)] {
+            assert_eq!(observe_fixture(expected, [Some(99), bad], [Some(expected); 3], Some(7)),
+                (None, vec!["birth", "owner", "metadata", "owner", "birth"]));
+        }
+        assert_eq!(observe_fixture(expected, [Some(99); 2], [Some(expected); 3], None),
+            (None, vec!["birth", "owner", "metadata"]));
+    }
+
     #[test]
     fn own_process_is_live_and_invalid_id_refused() {
         let pid = std::process::id();
@@ -86,6 +228,10 @@ mod tests {
         assert_ne!(birth, 0);
         assert_eq!(creation_time(pid), Some(birth));
         assert_eq!(creation_time(0), None);
+        // Synthetic owner pair; only our actual process object's held
+        // query/synchronize handle is used here, not a window observation.
+        let owner = WindowProcessOwner::new(pid, 1).unwrap();
+        assert_eq!(with_live_process_birth(owner, || Some(owner), Some), Some(birth));
     }
 
     // This guard only owns a process it spawned itself. Never terminates
@@ -144,6 +290,12 @@ mod tests {
         assert_ne!((u64::from(birth.dwHighDateTime) << 32) | u64::from(birth.dwLowDateTime), 0);
         assert_eq!(unsafe { WaitForSingleObject(handle, 0) }, WAIT_OBJECT_0);
         assert_eq!(creation_time_of_handle(handle), None);
+        let owner = WindowProcessOwner::new(pid, 1).unwrap();
+        // Reuse the original borrowed child handle. A dead object cannot
+        // even begin the owner/metadata observation.
+        assert_eq!(observe_bound::<u64>(owner, || creation_time_of_handle(handle),
+            || panic!("exited process must not observe an owner"),
+            |_| panic!("exited process must not observe metadata")), None);
         assert_eq!(creation_time(pid), None);
     }
 }

@@ -35,7 +35,7 @@ use windows_capture::{
 mod freefall_mapping;
 mod freefall_sample;
 mod selected_process;
-use selected_process::creation_time;
+use selected_process::{with_live_process_birth, WindowProcessOwner};
 
 const MAX_SOURCE_PIXELS: usize = 16_000_000;
 const MAX_SOURCE_SIDE: u32 = 8192;
@@ -72,7 +72,7 @@ struct WindowIdentity {
     bounds: [i32; 4],
 }
 
-fn identity(window: Window) -> Option<WindowIdentity> {
+fn eligible_window(window: Window) -> Option<()> {
     let hwnd = HWND(window.as_raw_hwnd());
     if !unsafe { IsWindow(Some(hwnd)).as_bool() }
         || unsafe { IsIconic(hwnd).as_bool() }
@@ -95,12 +95,42 @@ fn identity(window: Window) -> Option<WindowIdentity> {
     if cloaked != 0 {
         return None;
     }
+    Some(())
+}
 
+fn window_owner(hwnd: HWND) -> Option<WindowProcessOwner> {
     let mut process_id = 0;
     let thread_id = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process_id)) };
-    if thread_id == 0 || process_id == 0 || process_id == std::process::id() {
+    if process_id == std::process::id() {
         return None;
     }
+    WindowProcessOwner::new(process_id, thread_id)
+}
+
+fn identity(window: Window) -> Option<WindowIdentity> {
+    eligible_window(window)?;
+    let hwnd = HWND(window.as_raw_hwnd());
+    let expected = window_owner(hwnd)?;
+    // Retain the already identified process object's restricted handle
+    // while collecting this one metadata receipt. Recheck the exact
+    // currently eligible HWND's owner before/after metadata and the final
+    // same-handle live birth; do not assemble an internally mixed identity.
+    with_live_process_birth(
+        expected,
+        || {
+            eligible_window(window)?;
+            window_owner(hwnd)
+        },
+        |process_started| observed_metadata(window, hwnd, expected, process_started),
+    )
+}
+
+fn observed_metadata(
+    window: Window,
+    hwnd: HWND,
+    owner: WindowProcessOwner,
+    process_started: u64,
+) -> Option<WindowIdentity> {
     let mut class_chars = [0; 128];
     let class_len = unsafe { GetClassNameW(hwnd, &mut class_chars) };
     if !(1..127).contains(&class_len) {
@@ -128,9 +158,9 @@ fn identity(window: Window) -> Option<WindowIdentity> {
     }
     Some(WindowIdentity {
         hwnd: hwnd.0 as isize,
-        process_id,
-        thread_id,
-        process_started: creation_time(process_id)?,
+        process_id: owner.process_id(),
+        thread_id: owner.thread_id(),
+        process_started,
         title,
         class,
         bounds: [rect.left, rect.top, rect.right, rect.bottom],
