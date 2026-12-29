@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request } from '@playwright/test';
 
 const PREVIEW_A = 'fixture-preview-owner-a', PREVIEW_B = 'fixture-preview-owner-b';
 const PREVIEW_DIALOG = 'dialog[aria-labelledby="window-preview-heading"]';
@@ -339,10 +339,264 @@ test('a bounded synthetic OCR reply discloses truncation without changing the un
   expect(await page.evaluate(()=>(window as any).__windowTest.calls)).toBe(1);
   expect(uploads).toEqual([]);
 });
+
+// Diagnostic only: observe the already requested three exact local assets,
+// the selected fixture canvas and the existing actual Worker subclass. No
+// fetch, cache, asset mock, retry, OCR reply, product action or timeout change.
+// Each report is a closed bounded projection, never pixels/text/URL/error bytes.
+type OcrStartupTrace='__ocrTest'|'__ownerOcrTest';
+type OcrAssetLane='worker'|'core'|'english';
+type OcrRequestReceipt={ordinal:number;read:number;lane:OcrAssetLane;method:'get'|'other';
+  startedMs:number;status:number|null;responseMs:number|null;finishedMs:number|null;failedMs:number|null};
+// Never print an arbitrary object returned by the page-global fixture
+// marker. Reconstruct only the known diagnostic shape and bounded values in
+// the test process. A malformed/unavailable observation is not evidence.
+function projectOcrStartupObservation(input:unknown):Record<string,unknown>{
+  const shapeUnavailable={observation:'shape-unavailable'};
+  const fail=():never=>{throw Error('Invalid OCR startup diagnostic shape');};
+  const record=(value:unknown,keys:readonly string[]):Record<string,unknown>=>{
+    if(!value||typeof value!=='object'||Object.getPrototypeOf(value)!==Object.prototype)return fail();
+    const actual=Reflect.ownKeys(value);
+    if(actual.length!==keys.length||!keys.every(key=>actual.includes(key)))return fail();
+    const out:Record<string,unknown>={};
+    for(const key of keys){
+      const descriptor=Object.getOwnPropertyDescriptor(value,key);
+      if(!descriptor?.enumerable||!Object.hasOwn(descriptor,'value'))return fail();
+      out[key]=descriptor.value;
+    }
+    return out;
+  };
+  const enumeration=(value:unknown,values:readonly string[]):string=>{
+    const match=values.find(item=>item===value);
+    if(match===undefined)return fail();return match;
+  };
+  const bool=(value:unknown):boolean=>typeof value==='boolean'?value:fail();
+  const nullableBool=(value:unknown):boolean|null=>value===null?null:bool(value);
+  const integer=(value:unknown,max:number):number=>
+    typeof value==='number'&&Number.isInteger(value)&&value>=0&&value<=max?value:fail();
+  const nullableInt=(value:unknown,max:number):number|null=>value===null?null:integer(value,max);
+  const list=(value:unknown,max:number):unknown[]=>{
+    if(!Array.isArray(value)||Object.getPrototypeOf(value)!==Array.prototype||value.length>max||
+      Reflect.ownKeys(value).length!==value.length+1)return fail();
+    const out:unknown[]=[];
+    for(let i=0;i<value.length;i++){
+      const descriptor=Object.getOwnPropertyDescriptor(value,String(i));
+      if(!descriptor?.enumerable||!Object.hasOwn(descriptor,'value'))return fail();
+      out.push(descriptor.value);
+    }
+    return out;
+  };
+  try{
+    const name=input!==null&&typeof input==='object'?Object.getOwnPropertyDescriptor(input,'observation'):undefined;
+    if(!name||!Object.hasOwn(name,'value')||name.value!=='current-document'){
+      const value=record(input,['observation']);
+      return {observation:enumeration(value.observation,['document-marker-absent','document-context-unavailable','report-observation-deadline'])};
+    }
+    const value=record(input,['observation','ownerEvidence','originalOwner','currentOwner','samePersistedOwner',
+      'dialogCurrent','modal','frameCurrent','dimensions','expected320x180','visibleDocument','status','statusPresent',
+      'cancelCount','cancelPresent','readDisabled','recognizedCount','toBlob','worker']);
+    const owners=['storage-absent','no-session','unique-session','unverified'];
+    const originalOwner=enumeration(value.originalOwner,owners),currentOwner=enumeration(value.currentOwner,owners);
+    const samePersistedOwner=nullableBool(value.samePersistedOwner);
+    const known=(owner:string)=>owner==='no-session'||owner==='unique-session';
+    if((known(originalOwner)&&known(currentOwner))!==(samePersistedOwner!==null)||
+       (samePersistedOwner===true&&originalOwner!==currentOwner))return fail();
+    const dimensions=list(value.dimensions,2);if(dimensions.length!==2)return fail();
+    const width=nullableInt(dimensions[0],960),height=nullableInt(dimensions[1],640);
+    const expected320x180=bool(value.expected320x180);
+    if(expected320x180!==(width===320&&height===180))return fail();
+    const toBlob=record(value.toBlob,['wrapped','overflow','rows']);
+    const rows=list(toBlob.rows,4).map((source,index)=>{
+      const row=record(source,['ordinal','enteredMs','returned','threw','callbackCount','callbackMs','blob']);
+      const ordinal=integer(row.ordinal,4),enteredMs=integer(row.enteredMs,120_000),returned=bool(row.returned),threw=bool(row.threw);
+      const callbackCount=integer(row.callbackCount,4),callbackMs=nullableInt(row.callbackMs,120_000);
+      const blob=enumeration(row.blob,['not-called','null','bounded','other']);
+      if(ordinal!==index+1||(returned&&threw)||
+         (callbackCount===0)!==(callbackMs===null)||(callbackCount===0)!==(blob==='not-called'))return fail();
+      return {ordinal,enteredMs,returned,threw,callbackCount,callbackMs,blob};
+    });
+    const worker=value.worker===null?null:record(value.worker,['attempts','returned','terminated','submissionReady','urlsCreated','urlsRevoked','allRevoked']);
+    return {observation:'current-document',ownerEvidence:enumeration(value.ownerEvidence,['persisted-owner-only']),
+      originalOwner,currentOwner,samePersistedOwner,dialogCurrent:bool(value.dialogCurrent),modal:bool(value.modal),
+      frameCurrent:bool(value.frameCurrent),dimensions:[width,height],expected320x180,visibleDocument:bool(value.visibleDocument),
+      status:enumeration(value.status,['reading','success','empty','snapshot-unavailable','asset-unverified','worker-start-refused',
+        'engine-init-refused','recognition-refused','extraction-refused','submission-refused','product-deadline','cancelling','cancelled','other','absent']),
+      statusPresent:bool(value.statusPresent),cancelCount:nullableInt(value.cancelCount,24),cancelPresent:bool(value.cancelPresent),
+      readDisabled:nullableBool(value.readDisabled),recognizedCount:nullableInt(value.recognizedCount,24),
+      toBlob:{wrapped:bool(toBlob.wrapped),overflow:bool(toBlob.overflow),rows},
+      worker:worker?{attempts:nullableInt(worker.attempts,24),returned:nullableInt(worker.returned,24),
+        terminated:nullableInt(worker.terminated,24),submissionReady:bool(worker.submissionReady),
+        urlsCreated:nullableInt(worker.urlsCreated,24),urlsRevoked:nullableInt(worker.urlsRevoked,24),allRevoked:nullableBool(worker.allRevoked)}:null};
+  }catch{return shapeUnavailable;}
+}
+
+async function observeOcrStartup(page:Page,fixture:'discard'|'natural',traceName:OcrStartupTrace){
+  const origin=new URL(page.url()).origin,epoch=performance.now();
+  const tick=()=>Math.min(120_000,Math.max(0,Math.floor(performance.now()-epoch)));
+  const paths=new Map<string,OcrAssetLane>([
+    ['/__manus-local-ocr/worker.min.js','worker'],
+    ['/__manus-local-ocr/tesseract-core-lstm.wasm.js','core'],
+    ['/__manus-local-ocr/eng.traineddata.gz','english'],
+  ]);
+  const rows:OcrRequestReceipt[]=[],byRequest=new Map<Request,OcrRequestReceipt>();
+  let read=0,overflow=false,navigations=0;
+  page.on('framenavigated',frame=>{if(frame===page.mainFrame())navigations=Math.min(16,navigations+1);});
+  page.on('request',request=>{
+    try{
+      const url=new URL(request.url()),lane=paths.get(url.pathname);
+      if(url.origin!==origin||url.search||url.hash||!lane)return;
+      if(rows.length>=12){overflow=true;return;}
+      const row:OcrRequestReceipt={ordinal:rows.length+1,read,lane,method:request.method()==='GET'?'get':'other',
+        startedMs:tick(),status:null,responseMs:null,finishedMs:null,failedMs:null};
+      rows.push(row);byRequest.set(request,row);
+    }catch{/* unsupported observation does not change the fixture */}
+  });
+  page.on('response',response=>{
+    const row=byRequest.get(response.request());if(!row)return;
+    const status=response.status();row.status=Number.isInteger(status)&&status>=100&&status<=599?status:null;row.responseMs=tick();
+  });
+  page.on('requestfinished',request=>{const row=byRequest.get(request);if(row)row.finishedMs=tick();});
+  page.on('requestfailed',request=>{const row=byRequest.get(request);if(row)row.failedMs=tick();});
+
+  // The only method instrumentation is on the exact already captured
+  // synthetic canvas. Forward the genuine native call and callback; no
+  // inspection, change, copy or logging of the Blob contents.
+  let bound=false;
+  try{
+    bound=await page.evaluate(()=>{
+      const roots=document.querySelectorAll<HTMLDialogElement>('dialog[aria-labelledby="window-preview-heading"]');
+      if(roots.length!==1)return false;
+      const root=roots[0],frames=root.querySelectorAll<HTMLCanvasElement>('canvas[aria-label="Local snapshot of the chosen window"]');
+      if(!root.open||frames.length!==1||!frames[0].isConnected)return false;
+      const canvas=frames[0],epoch=performance.now();
+      const tick=()=>Math.min(120_000,Math.max(0,Math.floor(performance.now()-epoch)));
+      const toBlobRows:Array<{ordinal:number;enteredMs:number;returned:boolean;threw:boolean;
+        callbackCount:number;callbackMs:number|null;blob:'not-called'|'null'|'bounded'|'other'}>=[];
+      const persistedOwner=()=>{
+        try{
+          const raw=localStorage.getItem('manus-agent-store');
+          if(raw===null)return {kind:'storage-absent',id:null};
+          const state=JSON.parse(raw)?.state,id=state?.currentSessionId;
+          if(id===null)return {kind:'no-session',id:null};
+          if(typeof id==='string'&&id&&Array.isArray(state.sessions)&&
+            state.sessions.filter((session:{id?:unknown})=>session?.id===id).length===1)return {kind:'unique-session',id};
+        }catch{/* unavailable storage is not live-owner evidence */}
+        return {kind:'unverified',id:null};
+      };
+      const originalOwner=persistedOwner();
+      const statusNames=new Map<string,string>([
+        ['Reading visible English text locally…','reading'],
+        ['Text read locally. Nothing was sent to your chat or model.','success'],
+        ['No readable English text was found in this snapshot.','empty'],
+        ['No snapshot is available to read.','snapshot-unavailable'],
+        ['Local OCR could not verify its bundled assets.','asset-unverified'],
+        ['Local OCR isolated worker could not start.','worker-start-refused'],
+        ['Local OCR could not initialize its packaged engine.','engine-init-refused'],
+        ['Local OCR could not recognize text in this host.','recognition-refused'],
+        ['Local text extraction could not run in this host.','extraction-refused'],
+        ['The current snapshot could not be read locally.','submission-refused'],
+        ['Local text extraction took too long. Try a clearly readable window.','product-deadline'],
+        ['Cancelling local text reading…','cancelling'],
+        ['Text reading cancelled. Snapshot kept. No new window was requested.','cancelled'],
+      ]);
+      const present=(el:Element|null)=>!!el&&el.isConnected&&el.getClientRects().length>0&&getComputedStyle(el).visibility==='visible';
+      const count=(n:unknown)=>typeof n==='number'&&Number.isInteger(n)&&n>=0&&n<=24?n:null;
+      let wrapped=false,overflow=false;
+      const native=canvas.toBlob;
+      if(typeof native==='function'&&!Object.hasOwn(canvas,'toBlob')){
+        try{
+          Object.defineProperty(canvas,'toBlob',{configurable:true,writable:true,value:function(this:HTMLCanvasElement,...args:Parameters<HTMLCanvasElement['toBlob']>){
+            if(this!==canvas||typeof args[0]!=='function')return Reflect.apply(native,this,args);
+            if(toBlobRows.length>=4){overflow=true;return Reflect.apply(native,this,args);}
+            const row:typeof toBlobRows[number]={ordinal:toBlobRows.length+1,enteredMs:tick(),returned:false,threw:false,
+              callbackCount:0,callbackMs:null,blob:'not-called'};
+            toBlobRows.push(row);
+            const callback=args[0];
+            const relay=function(this:unknown,blob:Blob|null){
+              try{
+                row.callbackCount=Math.min(4,row.callbackCount+1);row.callbackMs=tick();
+                row.blob=blob===null?'null':blob instanceof Blob&&blob.size>0&&blob.size<=3_000_000?'bounded':'other';
+              }catch{/* an unavailable observation cannot suppress the genuine callback */}
+              return Reflect.apply(callback,this,[blob]);
+            };
+            try{const result=Reflect.apply(native,this,[relay,...args.slice(1)]);row.returned=true;return result;}
+            catch(error){row.threw=true;throw error;}
+          }});
+          wrapped=true;
+        }catch{/* retain baseline native behavior if instrumentation unavailable */}
+      }
+      const snapshot=(traceName:OcrStartupTrace)=>{
+        const currentOwner=persistedOwner(),known=(kind:string)=>kind==='no-session'||kind==='unique-session';
+        const status=root.querySelector('#window-preview-status');
+        const controls=[...root.querySelectorAll('button')];
+        const cancel=controls.filter(el=>['Cancel reading (keep snapshot)','Cancelling reading…'].includes(el.textContent?.trim()??''));
+        const readControls=controls.filter(el=>['Read English text locally','Reading text…'].includes(el.textContent?.trim()??''));
+        const trace=(window as any)[traceName],created=trace?.created,revoked=trace?.revoked;
+        const exactRoot=document.querySelectorAll('dialog[aria-labelledby="window-preview-heading"]');
+        const exactFrames=root.querySelectorAll('canvas[aria-label="Local snapshot of the chosen window"]');
+        let modal=false;try{modal=root.matches(':modal');}catch{/* unavailable */}
+        return {observation:'current-document',ownerEvidence:'persisted-owner-only',
+          originalOwner:originalOwner.kind,currentOwner:currentOwner.kind,
+          samePersistedOwner:known(originalOwner.kind)&&known(currentOwner.kind)?originalOwner.kind===currentOwner.kind&&originalOwner.id===currentOwner.id:null,
+          dialogCurrent:exactRoot.length===1&&exactRoot[0]===root&&root.isConnected,modal:root.open&&modal,
+          frameCurrent:exactFrames.length===1&&exactFrames[0]===canvas&&canvas.isConnected,
+          dimensions:[Number.isInteger(canvas.width)&&canvas.width>=0&&canvas.width<=960?canvas.width:null,
+            Number.isInteger(canvas.height)&&canvas.height>=0&&canvas.height<=640?canvas.height:null],
+          // These are fixed synthetic dimensions, not image bytes.
+          expected320x180:canvas.width===320&&canvas.height===180,visibleDocument:!document.hidden&&document.visibilityState==='visible',
+          status:status?statusNames.get(status.textContent??'')??'other':'absent',statusPresent:present(status),
+          cancelCount:count(cancel.length),cancelPresent:cancel.some(present),readDisabled:readControls.length===1?readControls[0].disabled:null,
+          recognizedCount:count(root.querySelectorAll('textarea[aria-label="Recognized window text"]').length),
+          toBlob:{wrapped,overflow,rows:toBlobRows.map(row=>({...row}))},
+          worker:trace?{attempts:count(trace.constructorAttempts),returned:count(trace.started),terminated:count(trace.terminated),
+            submissionReady:typeof(traceName==='__ocrTest'?trace.deliverLate:trace.deliver)==='function',
+            urlsCreated:Array.isArray(created)?count(created.length):null,urlsRevoked:Array.isArray(revoked)?count(revoked.length):null,
+            allRevoked:Array.isArray(created)&&Array.isArray(revoked)?created.every(url=>revoked.includes(url)):null}:null};
+      };
+      // Disposable test page only; no app state/persistence or subsequent use.
+      (window as any).__ocrStartupDiagnostic={snapshot};return true;
+    });
+  }catch{/* diagnostic installation failure cannot replace an original assertion */}
+
+  return {
+    begin(index:number){read=index;},
+    async report(){
+      // Freeze the test-process evidence immediately at the original failed
+      // assertion. A subsequent page snapshot is a separate post-cutoff
+      // observation, not proof of page state at this earlier instant.
+      const cutoff=Object.freeze({failedRead:read,elapsedMs:tick(),bound,overflow,navigations,
+        requests:Object.freeze(rows.map(row=>Object.freeze({...row})))});
+      try{
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        let raw:unknown;
+        try{
+          const pending=page.evaluate(name=>{
+            const state=(window as any).__ocrStartupDiagnostic;
+            return state?.snapshot?state.snapshot(name):{observation:'document-marker-absent'};
+          },traceName).catch(()=>({observation:'document-context-unavailable'}));
+          const deadline=new Promise<unknown>(resolve=>{
+            timer=setTimeout(()=>resolve({observation:'report-observation-deadline'}),500);
+          });
+          raw=await Promise.race([pending,deadline]);
+        }finally{if(timer!==undefined)clearTimeout(timer);}
+        const receiptReceivedMs=tick(),observation=projectOcrStartupObservation(raw);
+        const published=JSON.stringify({schema:'ocr-preworker-failure-v2',fixture,cutoff,
+          postCutoffPageReceipt:{receiptReceivedMs,observation}});
+        if(published.length>8192)throw Error('OCR startup diagnostic bound');
+        console.log('OCR_PREWORKER_DIAGNOSTIC '+published);
+      }catch{
+        // Neither raw exception nor synthetic text leaves this report.
+        console.log('OCR_PREWORKER_DIAGNOSTIC '+JSON.stringify({schema:'ocr-preworker-failure-v2',fixture,cutoff,
+          postCutoffPageReceipt:{receiptReceivedMs:tick(),observation:{observation:'report-unavailable'}}}));
+      }
+    },
+  };
+}
+
 for (const clearMode of ['close','discard'] as const) test(`${clearMode} during OCR terminates the worker and clears the snapshot`, async ({ page }) => {
-  await page.addInitScript(() => {
+  await page.addInitScript(diagnostic => {
     const NativeWorker = window.Worker;
-    const trace = { started: 0, terminated: 0, created: [] as string[], revoked: [] as string[], deliverLate: undefined as (() => void) | undefined };
+    const trace = { constructorAttempts: 0, started: 0, terminated: 0, created: [] as string[], revoked: [] as string[], deliverLate: undefined as (() => void) | undefined };
     (window as any).__ocrTest = trace;
     const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
     URL.createObjectURL = (object: Blob | MediaSource) => {
@@ -359,6 +613,7 @@ for (const clearMode of ['close','discard'] as const) test(`${clearMode} during 
     window.Worker = class extends NativeWorker {
       private isOcr = false;
       constructor(url: string | URL, options?: WorkerOptions) {
+        if(diagnostic&&String(url).includes('windowOcrWorker'))trace.constructorAttempts++;
         super(url, options);
         this.isOcr = String(url).includes('windowOcrWorker');
         if (this.isOcr) trace.started++;
@@ -374,12 +629,16 @@ for (const clearMode of ['close','discard'] as const) test(`${clearMode} during 
         super.terminate();
       }
     };
-  });
+  },clearMode==='discard');
   const preview = await open(page, { surface: 'window', ocrText: 'CANCEL TEST' });
   await preview.getByRole('button', { name: 'Choose a window' }).click();
   await expect(preview.getByRole('img')).toBeVisible();
+  const diagnostic=clearMode==='discard'?await observeOcrStartup(page,'discard','__ocrTest'):undefined;
+  diagnostic?.begin(1);
   await preview.getByRole('button', { name: 'Read English text locally' }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).__ocrTest.started)).toBe(1);
+  try{
+    await expect.poll(() => page.evaluate(() => (window as any).__ocrTest.started)).toBe(1);
+  }catch(error){try{if(diagnostic)await diagnostic.report();}finally{throw error;}}
   const oldCanvas = await preview.getByRole('img').elementHandle();
   await preview.getByRole('button', { name: clearMode === 'close' ? 'Close preview' : 'Discard snapshot' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__ocrTest.terminated)).toBe(1);
@@ -539,10 +798,10 @@ test('closing and reopening the panel does not open a second pending system pick
 
 // Scope fixtures only simulate app-store transitions and local OCR replies;
 // the existing synthetic stream still goes through the real still pipeline.
-async function holdPreviewOcr(page: Page) {
-  await page.addInitScript(() => {
+async function holdPreviewOcr(page: Page,diagnostic=false) {
+  await page.addInitScript(diagnostic => {
     const NativeWorker = window.Worker;
-    const trace = { started: 0, terminated: 0, created: [] as string[], revoked: [] as string[],
+    const trace = { constructorAttempts: 0, started: 0, terminated: 0, created: [] as string[], revoked: [] as string[],
       deliver: undefined as ((text: string) => void) | undefined };
     (window as any).__ownerOcrTest = trace;
     const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
@@ -558,6 +817,7 @@ async function holdPreviewOcr(page: Page) {
     window.Worker = class extends NativeWorker {
       private isOcr = false;
       constructor(url: string | URL, options?: WorkerOptions) {
+        if(diagnostic&&String(url).includes('windowOcrWorker'))trace.constructorAttempts++;
         super(url, options);
         this.isOcr = String(url).includes('windowOcrWorker');
         if (this.isOcr) trace.started++;
@@ -575,7 +835,7 @@ async function holdPreviewOcr(page: Page) {
         super.terminate();
       }
     };
-  });
+  },diagnostic);
 }
 const ownerOcrCounts = (page: Page) => page.evaluate(() => {
   const t = (window as any).__ownerOcrTest;
@@ -605,7 +865,7 @@ async function previewNetworkProbe(page: Page) {
 }
 
 test('natural OCR settlement restores only focus owned by the disappearing Cancel reading control', async ({ page }) => {
-  await holdPreviewOcr(page);
+  await holdPreviewOcr(page,true);
   const preview = await open(page, { surface: 'window' });
   const attempted = await previewNetworkProbe(page);
   await preview.getByRole('button', { name: 'Choose a window' }).click();
@@ -620,11 +880,15 @@ test('natural OCR settlement restores only focus owned by the disappearing Cance
   const discard = preview.getByRole('button', { name: 'Discard snapshot' });
   const recognized = preview.getByLabel('Recognized window text');
   const deliver = (text: string) => page.evaluate(value => (window as any).__ownerOcrTest.deliver(value), text);
+  const diagnostic=await observeOcrStartup(page,'natural','__ownerOcrTest');
   const startRead = async (index: number) => {
+    diagnostic.begin(index);
     await read.press('Enter');
     await expect(cancel).toBeVisible();
     await expect(recognized).toHaveCount(0);
-    await expect.poll(() => ownerOcrCounts(page)).toEqual([index, index - 1, true, index * 3, (index - 1) * 3, false]);
+    try{
+      await expect.poll(() => ownerOcrCounts(page)).toEqual([index, index - 1, true, index * 3, (index - 1) * 3, false]);
+    }catch(error){try{await diagnostic.report();}finally{throw error;}}
   };
   const focusCancelByKeyboard = async () => {
     await discard.focus();
