@@ -43,7 +43,7 @@ import { SelectedPngReview } from '../screen/SelectedPngReview';
 import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } from '../../tools/workspace';
 import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
 import {ComposerModelStatus} from './ComposerModelStatus';
-import {MemoryNoteFinder} from './MemoryNoteFinder';
+import {MemoryNoteFinder,type ReviewedMemoryPickerOffer} from './MemoryNoteFinder';
 import {PlainAttachmentInspection} from './PlainAttachmentInspection';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
@@ -70,7 +70,7 @@ import { AgentProfile, useAgentProfileStore } from '../../store/useAgentProfileS
 import { estimateTokens, useCostStore } from '../../store/useCostStore';
 import { recordedProviderAt, recordedProviderUsageAt } from '../../lib/recordedUsage';
 import { useApprovalStore } from '../../store/useApprovalStore';
-import { useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
+import { useWorkspaceIndexStore,type WorkspaceIndexDocument } from '../../store/useWorkspaceIndexStore';
 import { conflictingPrivateSelection, eligibleMemoryNote, isCurrentMemoryNote, memoryNoteDraftMatchesSelection, memoryNoteUnavailable,
   revokeTaskMemoryNote, stageMemoryNote, taskMemoryNote, type MemoryNoteDraft } from '../../tools/memoryNotes';
 import { useSettingsStore } from '../../store/useSettingsStore';
@@ -359,6 +359,61 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     const note = useWorkspaceIndexStore.getState().documents.find(item => item.id === control.value && eligibleMemoryNote(item));
     setMemoryNoteDraft(note ? {owner:currentSessionId,note} : undefined);
     setNoteNotice('');
+  };
+  // The Finder may select an already reviewed current note into this same
+  // unsent picker. It does not set a raw DOM value/dispatch an event, replace
+  // an existing selection, stage a task note or touch the editable draft.
+  const finderPickerReady=typeof currentSessionId==='string'&&draftScope.owner===currentSessionId&&
+    modelConfig.provider==='ollama'&&!selectedNote&&attachedFiles.length===0;
+  const offerFinderNote=(note:WorkspaceIndexDocument):ReviewedMemoryPickerOffer|undefined=>{
+    if(!finderPickerReady||!composerDrafts.isCurrent(draftScope)||typeof currentSessionId!=='string')return;
+    try{
+      const ownerId=currentSessionId,scope=draftScope,noteEpoch=noteDraftEpoch,attachmentEpoch=attachmentDraft.inspectionEpoch;
+      const ownerAt=(state:ReturnType<typeof useAgentStore.getState>)=>{
+        if(state.view!=='workspace'||uniqueDraftOwner(state.currentSessionId,state.sessions)!==ownerId)return;
+        const matches=state.sessions.filter(record=>record?.id===ownerId);return matches.length===1?matches[0]:undefined;
+      };
+      const owner=ownerAt(useAgentStore.getState()),settings=useSettingsStore.getState(),model=settings.modelConfig,access=settings.providerAccessPoints;
+      const select=noteSelectRef.current,stage=select?.closest('.workspace-stage');
+      if(!owner||model.provider!=='ollama'||!select||!stage)return;
+      const id=note.id,title=note.title,options=Array.from(select.options);
+      const matching=options.filter(option=>option.value===id),blank=options.filter(option=>option.value==='');
+      if(matching.length!==1||blank.length!==1||options.filter(option=>option.label===title).length!==1)return;
+      const target=matching[0],empty=blank[0];
+      const controlsIdentity=(candidate:WorkspaceIndexDocument)=>candidate===note&&scope===draftScope&&
+        composerDrafts.isCurrent(scope)&&noteDraftGeneration.current===noteEpoch&&attachmentInspectionEpoch.current===attachmentEpoch&&
+        noteDraftRef.current===undefined&&attachedFiles.length===0&&noteSelectRef.current===select;
+      const controlsCurrent=(candidate:WorkspaceIndexDocument)=>{
+        const refs=()=>controlsIdentity(candidate);
+        if(!refs()||!select.isConnected||select.disabled||select.multiple||select.hidden||!stage.isConnected||!stage.contains(select)||
+          document.querySelectorAll('.workspace-stage').length!==1||document.querySelector('.workspace-stage')!==stage||
+          select.getAttribute('aria-label')!=='Attach a memory note'||select.value!==''||select.selectedOptions.length!==1||
+          select.selectedOptions[0]!==empty||!empty.selected||empty.disabled||empty.parentElement!==select||
+          !target.isConnected||target.parentElement!==select||target.disabled||target.hidden||target.selected||
+          target.value!==id||target.label!==title||target.textContent!==title||document.hidden||document.visibilityState!=='visible')return false;
+        // No control or choice can be silently substituted after review.
+        const actual=Array.from(select.options);
+        return actual.filter(o=>o.value===id).length===1&&actual.find(o=>o.value===id)===target&&
+          actual.filter(o=>o.value==='').length===1&&actual.find(o=>o.value==='')===empty&&
+          actual.filter(o=>o.label===title).length===1&&select.value===''&&select.selectedOptions[0]===empty&&
+          target.textContent===title&&target.value===id&&refs();
+      };
+      const current=(candidate:WorkspaceIndexDocument)=>{
+        const exactOwner=()=>ownerAt(useAgentStore.getState())===owner&&composerDrafts.isCurrent(scope);
+        const currentModel=()=>{const live=useSettingsStore.getState();return live.modelConfig===model&&live.providerAccessPoints===access&&live.modelConfig.provider==='ollama';};
+        try{return controlsCurrent(candidate)&&exactOwner()&&currentModel()&&isCurrentMemoryNote(note)&&
+          note.id===id&&note.title===title&&exactOwner()&&currentModel()&&controlsCurrent(candidate);}
+        catch{return false;}
+      };
+      const accept=(candidate:WorkspaceIndexDocument,stillCurrent:()=>boolean,presentationCurrent:()=>boolean)=>{
+        // No potentially reentrant store getter after the last raw control
+        // and exact review checks. One existing local note setter only.
+        if(!current(candidate)||!stillCurrent()||!controlsCurrent(candidate)||!presentationCurrent()||!controlsIdentity(candidate))return false;
+        setMemoryNoteDraft({owner:ownerId,note});setNoteNotice('');
+        return true;
+      };
+      return current(note)?Object.freeze({current,controlsCurrent,accept}):undefined;
+    }catch{return;}
   };
   const [previewScope,setPreviewScope]=useState<ComposerDraftScope|null>(null);
   const showBriefPreview=previewScope===draftScope;
@@ -1566,7 +1621,8 @@ ${objective}` +
                 </select>
               </label>
               {selectedNote && <button type="button" className="underline" onClick={() => {clearNoteDraft();setNoteNotice('');}}>Remove selected note</button>}
-              <MemoryNoteFinder scope={draftScope} />
+              <MemoryNoteFinder scope={draftScope} picker={{ready:finderPickerReady,
+                revision:`${noteDraftEpoch}/${notePickerRevision}/${attachmentDraft.inspectionEpoch}`,offer:offerFinderNote}} />
               <span>{textOnlyTask ? 'Text-only mode does not read notes.' : modelConfig.provider !== 'ollama'
                 ? 'Configured loopback Ollama is required.'
                 : requestedLocalNoteDigitsField(objective)
