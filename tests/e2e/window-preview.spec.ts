@@ -2869,6 +2869,256 @@ test('Freefall dry-run accepts a manual plan on a chosen still, shows pixel cent
   expect(posts).toEqual([]);
 });
 
+
+// Hold only the actual visual rehearsal callback after the fixture captured
+// its still; all other browser animation frames run ordinarily. Deliberate
+// late delivery checks product retirement, not electron/OS input.
+async function holdFreefallVisualFrames(page:Page){
+  await page.evaluate(()=>{
+    const state={entries:[] as Array<{id:number;callback:FrameRequestCallback;cancelled:boolean;delivered:boolean}>,
+      request:window.requestAnimationFrame.bind(window),cancel:window.cancelAnimationFrame.bind(window)};
+    (window as any).__freefallVisualFrames=state;
+    let next=1_400_000_000;
+    window.requestAnimationFrame=(callback:FrameRequestCallback)=>{
+      if(callback.name==='advanceFreefallVisualFrame'){
+        const id=next++;state.entries.push({id,callback,cancelled:false,delivered:false});return id;
+      }
+      return state.request(callback);
+    };
+    window.cancelAnimationFrame=id=>{
+      const row=state.entries.find(entry=>entry.id===id);
+      if(row)row.cancelled=true;else state.cancel(id);
+    };
+  });
+  const pending=()=>page.evaluate(()=>{
+    const entries=(window as any).__freefallVisualFrames.entries as Array<{id:number;cancelled:boolean;delivered:boolean}>;
+    return entries.filter(row=>!row.cancelled&&!row.delivered).map(row=>row.id);
+  });
+  const step=async(timestamp:number)=>{
+    const ids=await pending();expect(ids).toHaveLength(1);
+    await page.evaluate(({id,timestamp})=>{
+      const row=(window as any).__freefallVisualFrames.entries.find((x:{id:number})=>x.id===id);
+      if(!row||row.cancelled||row.delivered)throw Error('No exact pending rehearsal frame.');
+      row.delivered=true;row.callback(timestamp);
+    },{id:ids[0],timestamp});
+  };
+  const late=async(id:number,timestamp:number)=>page.evaluate(({id,timestamp})=>{
+    const row=(window as any).__freefallVisualFrames.entries.find((x:{id:number})=>x.id===id);
+    if(!row||!row.cancelled||row.delivered)throw Error('No cancelled pending rehearsal frame.');
+    row.delivered=true;row.callback(timestamp);return row.cancelled;
+  },{id,timestamp});
+  const restore=()=>page.evaluate(()=>{
+    const state=(window as any).__freefallVisualFrames;
+    if(state){window.requestAnimationFrame=state.request;window.cancelAnimationFrame=state.cancel;
+      delete (window as any).__freefallVisualFrames;}
+  });
+  return {pending,step,late,restore};
+}
+
+test('Freefall numbered still rehearsal draws exactly one reviewed step with deterministic progress and retirement',async({page})=>{
+  await page.setViewportSize({width:1600,height:1200});
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const d=await open(page,{surface:'window'},true);
+  const posts:string[]=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))posts.push(r.url());});
+  await d.getByRole('button',{name:'Choose a window'}).click();
+  const frame=d.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await expect(frame).toBeVisible();
+  const pixelData=await frame.evaluate(el=>(el as HTMLCanvasElement).toDataURL());
+  await d.getByRole('button',{name:'Open Freefall guide'}).click();
+  const input=d.getByRole('textbox',{name:'Guide steps'}),overlay=d.getByTestId('freefall-guide-overlay');
+  const badge=overlay.getByTestId('freefall-guide-step-badge');
+  await input.fill('move 40 45\nclick 70 85');
+  await expect(overlay).toHaveCount(0);
+  const held=await holdFreefallVisualFrames(page);
+  const phase=async(state:string,progress:string)=>{
+    await expect(overlay).toHaveAttribute('data-guide-draw-state',state);
+    await expect(overlay).toHaveAttribute('data-guide-draw-progress',progress);
+  };
+  try{
+    await d.getByRole('button',{name:'Preview guide'}).click();
+    await phase('drawing','0');await expect(badge.locator('text')).toHaveText('1');
+    await expect(badge.locator('circle')).toHaveAttribute('cx','40.5');
+    await expect(badge.locator('circle')).toHaveAttribute('cy','45.5');
+    await expect(badge.locator('circle')).toHaveAttribute('r','13');
+    await expect(overlay.locator('path')).toHaveCount(0);
+    await held.step(1000);await phase('drawing','0');
+    await held.step(1225);await phase('drawing','0.875');
+    await expect(badge.locator('circle')).toHaveAttribute('stroke-dashoffset','0.125');
+    await held.step(1450);await phase('complete','1');
+    expect(await held.pending()).toEqual([]);
+    await expect(d.getByText('Step 1 of 2: move at 40, 45 (preview only).')).toBeVisible();
+
+    await d.getByRole('button',{name:'Next guide step'}).click();
+    await phase('drawing','0');await expect(badge.locator('text')).toHaveText('2');
+    await expect(badge.locator('circle')).toHaveAttribute('cx','70.5');
+    await expect(badge.locator('circle')).toHaveAttribute('cy','85.5');
+    await expect(overlay.locator('path').first()).toHaveAttribute('stroke-dashoffset','1');
+    await held.step(2000);await held.step(2225);await phase('drawing','0.875');
+    await expect(overlay.locator('path').first()).toHaveAttribute('stroke-dashoffset','0.125');
+    const old=(await held.pending())[0];expect(old).toBeDefined();
+    await d.getByRole('button',{name:'Previous guide step'}).click();
+    await phase('static','1');await expect(badge.locator('text')).toHaveText('1');
+    const replay=d.getByRole('button',{name:'Replay current guide animation'});
+    await replay.evaluate(el=>(el as HTMLButtonElement).click());await phase('static','1');
+    expect(await held.pending()).toEqual([]);
+    await replay.click();await phase('drawing','0');
+    const fresh=(await held.pending())[0];expect(fresh).toBeDefined();expect(fresh).not.toBe(old);
+    expect(await held.late(old,2450)).toBe(true);await phase('drawing','0');
+    expect(await held.pending()).toEqual([fresh]);
+    await input.fill('click 2 2');
+    await expect(overlay).toHaveCount(0);expect(await held.pending()).toEqual([]);
+    expect(await held.late(fresh,3000)).toBe(true);await expect(overlay).toHaveCount(0);
+    expect(await frame.evaluate(el=>(el as HTMLCanvasElement).toDataURL())).toBe(pixelData);
+    expect(await page.evaluate(()=>[(window as any).__windowTest.calls,(window as any).__windowTest.stopped])).toEqual([1,1]);
+    expect(posts).toEqual([]);
+  }finally{await held.restore();}
+});
+
+test('Freefall reduced motion snaps an exact one-step numbered preview and never schedules playback',async({page})=>{
+  await page.setViewportSize({width:1600,height:1200});
+  await page.emulateMedia({reducedMotion:'reduce'});
+  const d=await open(page,{surface:'window'},true);
+  await d.getByRole('button',{name:'Choose a window'}).click();
+  await expect(d.getByRole('img',{name:'Local snapshot of the chosen window'})).toBeVisible();
+  await d.getByRole('button',{name:'Open Freefall guide'}).click();
+  await d.getByRole('textbox',{name:'Guide steps'}).fill('click 4 3');
+  const held=await holdFreefallVisualFrames(page);
+  try{
+    await d.getByRole('button',{name:'Preview guide'}).click();
+    const overlay=d.getByTestId('freefall-guide-overlay'),badge=overlay.getByTestId('freefall-guide-step-badge');
+    await expect(overlay).toHaveAttribute('data-guide-draw-state','complete');
+    await expect(overlay).toHaveAttribute('data-guide-draw-progress','1');
+    await expect(badge.locator('circle')).toHaveAttribute('cx','4.5');
+    await expect(badge.locator('circle')).toHaveAttribute('cy','3.5');
+    await expect(badge.locator('text')).toHaveText('1');
+    await expect(d.getByRole('button',{name:'Next guide step'})).toBeDisabled();
+    await expect(d.getByRole('button',{name:'Previous guide step'})).toBeDisabled();
+    await d.getByRole('button',{name:'Replay current guide animation'}).click();
+    await expect(overlay).toHaveAttribute('data-guide-draw-state','complete');
+    expect(await held.pending()).toEqual([]);
+    expect(await page.evaluate(()=>(window as any).__freefallVisualFrames.entries.length)).toBe(0);
+    expect(await overlay.evaluate(el=>getComputedStyle(el).pointerEvents)).toBe('none');
+  }finally{await held.restore();}
+});
+
+for(const reason of ['replace','close','hidden','owner'] as const){
+  test('Freefall animation lease retires and rejects late visual frames after '+reason,async({page})=>{
+    await page.setViewportSize({width:1600,height:1200});
+  await page.emulateMedia({reducedMotion:'no-preference'});
+    const d=await open(page,{surface:'window'},true);
+    const choose=d.getByRole('button',{name:'Choose a window'});
+    await choose.click();await expect(d.getByRole('img',{name:'Local snapshot of the chosen window'})).toBeVisible();
+    await d.getByRole('button',{name:'Open Freefall guide'}).click();
+    await d.getByRole('textbox',{name:'Guide steps'}).fill('click 4 3');
+    const held=await holdFreefallVisualFrames(page);
+    try{
+      await d.getByRole('button',{name:'Preview guide'}).click();
+      const overlay=page.getByTestId('freefall-guide-overlay');
+      await expect(overlay).toHaveAttribute('data-guide-draw-state','drawing');
+      const [id]=await held.pending();expect(id).toBeDefined();
+      if(reason==='replace'){
+        await choose.click();await expect(d.getByRole('button',{name:'Open Freefall guide'})).toBeVisible();
+      }else if(reason==='close')await d.getByRole('button',{name:'Close Freefall guide'}).click();
+      else if(reason==='hidden')await page.evaluate(()=>{
+        Object.defineProperty(document,'hidden',{configurable:true,value:true});
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      else await page.evaluate(async a=>{
+        const path='/src/lib/composerDrafts.ts';const {composerDrafts}=await import(path);
+        composerDrafts.selectOwner(undefined);composerDrafts.selectOwner(a);
+      },PREVIEW_A);
+      await expect(overlay).toHaveCount(0);expect(await held.pending()).toEqual([]);
+      expect(await held.late(id,4000)).toBe(true);await expect(overlay).toHaveCount(0);
+      expect(await held.pending()).toEqual([]);
+    }finally{
+      if(reason==='hidden')await page.evaluate(()=>{Reflect.deleteProperty(document,'hidden');});
+      await held.restore();
+    }
+  });
+}
+
+
+test('Freefall visual drawing refuses a stale local layout without moving or recapturing its point',async({page})=>{
+  await page.setViewportSize({width:1600,height:1200});
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const d=await open(page,{surface:'window'},true);
+  await d.getByRole('button',{name:'Choose a window'}).click();
+  const frame=d.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await expect(frame).toBeVisible();
+  await d.getByRole('button',{name:'Open Freefall guide'}).click();
+  await d.getByRole('textbox',{name:'Guide steps'}).fill('click 40 45');
+  const held=await holdFreefallVisualFrames(page);
+  try{
+    await d.getByRole('button',{name:'Preview guide'}).click();
+    const overlay=d.getByTestId('freefall-guide-overlay');
+    await expect(overlay).toHaveAttribute('data-guide-draw-state','drawing');
+    const [id]=await held.pending();expect(id).toBeDefined();
+    // The visual wrapper is scaled without changing captured pixel
+    // dimensions. It no longer satisfies the existing alignment proof.
+    expect(await frame.evaluate(el=>{
+      const wrapper=el.parentElement?.parentElement;
+      if(!wrapper||!wrapper.querySelector('[data-testid="freefall-guide-overlay"]'))throw Error('Expected exact local wrapper.');
+      wrapper.style.transform='scale(.5)';
+      const size=wrapper.getBoundingClientRect();
+      return {misaligned:Math.abs(size.width-wrapper.clientWidth)>1,
+        local:[(el as HTMLCanvasElement).width,(el as HTMLCanvasElement).height]};
+    })).toEqual({misaligned:true,local:[320,180]});
+    // Deliver precisely this frame even if a layout observer retired it
+    // first; no second asynchronous pending-ID lookup can race that retire.
+    await page.evaluate(id=>{
+      const row=(window as any).__freefallVisualFrames.entries.find((x:{id:number})=>x.id===id);
+      if(!row||row.delivered)throw Error('Expected original pending/cancelled layout frame.');
+      row.delivered=true;row.callback(1000);
+    },id);
+    await expect(overlay).toHaveCount(0);
+    expect(await held.pending()).toEqual([]);
+    // Restoring only a visual transform need not notify ResizeObserver.
+    // It must not revive playback by itself; an actual Replay reuses the
+    // current observer measurement and the unchanged reviewed local point.
+    expect(await frame.evaluate(el=>{
+      const wrapper=el.parentElement?.parentElement;
+      if(!wrapper)throw Error('Expected exact local wrapper.');
+      wrapper.style.transform='';
+      const rect=wrapper.getBoundingClientRect();
+      return Math.abs(rect.width-wrapper.clientWidth)<=1;
+    })).toBe(true);
+    await expect(overlay).toHaveCount(0);
+    expect(await held.pending()).toEqual([]);
+    await d.getByRole('button',{name:'Replay current guide animation'}).click();
+    await expect(overlay).toHaveAttribute('data-guide-draw-state','drawing');
+    await expect(overlay.getByTestId('freefall-guide-step-badge').locator('circle')).toHaveAttribute('cx','40.5');
+    await expect(overlay.getByTestId('freefall-guide-step-badge').locator('circle')).toHaveAttribute('cy','45.5');
+    const [fresh]=await held.pending();expect(fresh).toBeDefined();expect(fresh).not.toBe(id);
+    await held.step(2000);await held.step(2450);
+    await expect(overlay).toHaveAttribute('data-guide-draw-state','complete');
+    expect(await held.pending()).toEqual([]);
+    expect(await page.evaluate(()=>[(window as any).__windowTest.calls,(window as any).__windowTest.stopped])).toEqual([1,1]);
+  }finally{await held.restore();}
+});
+
+
+test('Freefall draws one real browser rehearsal without an intercepted animation clock',async({page})=>{
+  await page.setViewportSize({width:1600,height:1200});
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const d=await open(page,{surface:'window'},true);
+  const posts:string[]=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))posts.push(r.url());});
+  await d.getByRole('button',{name:'Choose a window'}).click();
+  const frame=d.getByRole('img',{name:'Local snapshot of the chosen window'});
+  await expect(frame).toBeVisible();
+  const pixels=await frame.evaluate(el=>(el as HTMLCanvasElement).toDataURL());
+  await d.getByRole('button',{name:'Open Freefall guide'}).click();
+  await d.getByRole('textbox',{name:'Guide steps'}).fill('click 40 45');
+  await d.getByRole('button',{name:'Preview guide'}).click();
+  const overlay=d.getByTestId('freefall-guide-overlay');
+  await expect(overlay).toHaveAttribute('data-guide-draw-state','complete');
+  await expect(overlay).toHaveAttribute('data-guide-draw-progress','1');
+  await expect(overlay.getByTestId('freefall-guide-step-badge').locator('text')).toHaveText('1');
+  await expect(d.getByText('Step 1 of 1: click at 40, 45 (preview only).')).toBeVisible();
+  expect(await frame.evaluate(el=>(el as HTMLCanvasElement).toDataURL())).toBe(pixels);
+  expect(await page.evaluate(()=>[(window as any).__windowTest.calls,(window as any).__windowTest.stopped])).toEqual([1,1]);
+  expect(posts).toEqual([]);
+});
+
 test('Freefall guide rejects stale same-session ownership and never reuses a plan after ABA',async({page})=>{
   const d=await open(page,{surface:'window'},true);
   await d.getByRole('button',{name:'Choose a window'}).click();

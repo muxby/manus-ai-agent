@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { center, guideArrow, parseGuide, parseGuidePoint } from '../../src/components/screen/freefallGuideGeometry';
+import { center, guideArrow, guideDrawProgress, guideStepBadge, GUIDE_BADGE_SIZE, GUIDE_DRAW_MS, parseGuide, parseGuidePoint } from '../../src/components/screen/freefallGuideGeometry';
 
 describe('Freefall still-local guide', () => {
   it('accepts only a bounded whole route entirely inside the reviewed bitmap', () => {
@@ -33,5 +33,26 @@ describe('Freefall still-local guide', () => {
     expect(guideArrow(b,a)?.body).toBe('M 60.5 30.5 Q 35.5 20.5 10.5 30.5');
     expect(guideArrow(a,b)?.head).toContain(' L 60.5 30.5 L ');
     expect(guideArrow(a,a)).toBeNull();
+  });
+
+  it('directly places the numbered step badge on the original pixel center, never shifting an edge badge',()=>{
+    expect(GUIDE_BADGE_SIZE).toBe(26);
+    const first=guideStepBadge({x:0,y:0}),last=guideStepBadge({x:959,y:639});
+    expect(first).toEqual({x:-12.5,y:-12.5,width:26,height:26,anchor:{x:.5,y:.5}});
+    expect(last).toEqual({x:946.5,y:626.5,width:26,height:26,anchor:{x:959.5,y:639.5}});
+    expect(Object.isFrozen(first)).toBe(true);expect(Object.isFrozen(first.anchor)).toBe(true);
+    for(const point of [{x:0,y:0},{x:44,y:21},{x:959,y:639}]){
+      const badge=guideStepBadge(point);
+      expect({x:badge.x+badge.width/2,y:badge.y+badge.height/2}).toEqual(center(point));
+    }
+  });
+  it('adapts Freefall shape draw progress with its fixed 0.45-second cubic ease-out and reduced-motion snap',()=>{
+    expect(GUIDE_DRAW_MS).toBe(450);
+    const times=[-1,0,112.5,225,337.5,450,900];
+    expect(times.map(t=>guideDrawProgress(t,false))).toEqual([0,0,.578125,.875,.984375,1,1]);
+    expect(times.map(t=>guideDrawProgress(t,true))).toEqual(times.map(()=>1));
+    expect(guideDrawProgress(NaN,false)).toBe(1);
+    expect(guideDrawProgress(Infinity,false)).toBe(1);
+    expect(guideDrawProgress(-Infinity,false)).toBe(1);
   });
 });

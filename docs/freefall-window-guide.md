@@ -41,3 +41,31 @@ On a window still, first check **Highlight recognized lines during the next loca
 
 
 Without a picture click, choose **Choose approximate OCR line from this local read** in the same local AI guide. The optional keyboard select appears only for complete, current, non-overlapping line choices: it lists original line numbers and local centers, not OCR text. Choose a line, enter your own label, use **Review selected OCR line for named point**, and then the same **Add reviewed OCR line point**. The select, source/label fields and review controls must be visible in the active modal for review and confirmation. Choose **Pick from the picture** to return to the ordinary picture source, or use the existing typed-pixel option. A line choice does not set the ordinary inspected point, add a manual route step, read again or trigger any capture, network, model or desktop action. Changing the line/source, rereading or retiring the exact still or OCR receipt invalidates the unconfirmed review; the existing dependent-guide retirement applies after confirmation. This is Manus local keyboard UI reusing the same bounded line geometry and Freefall pixel-center guide, not Freefall's live capture or input client.
+
+## Numbered visual rehearsal and draw-on motion
+
+The selected current step now uses a numbered badge centered on the exact
+same local pixel, following Freefall’s [DrawGeometry.swift point-step placement
+(lines 70–73)](https://github.com/walidboulanouar/freefall/blob/9c899c04a16f013cac4e5ec325580dcf4c4253e4/app/Sources/FreefallCore/DrawGeometry.swift#L70-L73)
+(26 × 26 local units, anchor unchanged; a badge may be clipped at the still edge).
+The passive outline and existing arrow draw in using the directly adapted
+[DrawItem default duration (line 278) and shape progress (lines 298–302)](https://github.com/walidboulanouar/freefall/blob/9c899c04a16f013cac4e5ec325580dcf4c4253e4/app/Sources/FreefallCore/DrawGeometry.swift#L278-L302):
+0.45 seconds and cubic ease-out, snapping to the complete marker for Reduce
+Motion or an unavailable animation clock. Both excerpts are from the pinned
+MIT Freefall file blob `ee66edd095d45acc6ec8c0d6b58cd96f2e15b6b3`; the existing
+complete MIT notice in `licenses/freefall-mit.txt` remains unchanged.
+
+Only an explicit **Preview guide**, **Next guide step**, or **Replay current
+guide animation** draws the already-reviewed current step. Previous shows
+the selected step statically. One step completes without advancing to any
+other. The frame/owner/plan/step lease and actual local layout are checked
+throughout the short animation; a layout change cancels the animation, and
+invalid alignment hides the marker. If restoring the layout does not produce
+a size observation, a fresh explicit Replay rechecks it through the existing
+alignment observer before drawing; restoration alone never restarts playback.
+Editing, replacement, closing, hiding or owner retirement cancels its
+scheduled frame; late callbacks cannot revive a
+retired guide. Nothing paints onto the underlying bitmap, moves the system
+pointer, invokes a click, captures a new frame, sends a request, or changes
+permissions. This is a local visual demonstration, not Freefall’s OS overlay
+or desktop-driving client.
