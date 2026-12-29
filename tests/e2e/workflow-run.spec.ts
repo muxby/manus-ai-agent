@@ -2256,3 +2256,294 @@ test.describe('review one distinct completed workflow branch for the local compo
     expect(await drafts()).toEqual([expected,other]);expect(blocked).toEqual([]);
   });
 });
+
+import { mkdir as workflowFileMkdir, writeFile as workflowFileWrite, readFile as workflowFileRead, rm as workflowFileRemove } from 'node:fs/promises';
+import { dirname as workflowFileDirname, isAbsolute as workflowFileIsAbsolute } from 'node:path';
+
+test.describe('reviewed ordinary local file into the empty Manual workflow input',()=>{
+  type ChooserEvent=Readonly<{type:string;trusted:boolean;target:boolean;currentTarget:boolean;connected:boolean}>;
+  let fixtureOrdinal=0;
+  // Playwright 1.59.1 buffered FileChooser.setFiles dispatches untrusted
+  // DataTransfer events. Use an actual, isolated synthetic path for every
+  // genuine selection, including a response to a retired exact input.
+  async function syntheticWorkflowFile(name:string,text:string){
+    expect(name).toMatch(/^workflow-fixture-[a-z0-9-]+\.[a-z]+$/);
+    const bytes=Buffer.from(text,'utf8'),path=test.info().outputPath('workflow-file-input',String(++fixtureOrdinal),name);
+    expect(workflowFileIsAbsolute(path)).toBe(true);
+    await workflowFileMkdir(workflowFileDirname(path),{recursive:true});
+    await workflowFileWrite(path,bytes);expect(await workflowFileRead(path)).toEqual(bytes);
+    return path;
+  }
+  // Keep synthetic bytes on disk while the browser performs deferred
+  // File.arrayBuffer reads. Remove only this test's own fixture directory.
+  test.afterEach(async({},testInfo)=>{
+    await workflowFileRemove(testInfo.outputPath('workflow-file-input'),{recursive:true,force:true});
+  });
+  const chooserEvents=(chooser:import('@playwright/test').FileChooser)=>chooser.element().evaluate(el=>
+    (el as HTMLInputElement&{__workflowFileChooserEvents:ChooserEvent[]}).__workflowFileChooserEvents);
+  const actualEvents=(connected:boolean)=>['input','change'].map(type=>({type,trusted:true,target:true,currentTarget:true,connected}));
+
+  const A='workflow-file-reader-a',B='workflow-file-reader-b';
+  async function openFileFixture(page:import('@playwright/test').Page){
+    const origin=new URL(url).origin,blocked:string[]=[];
+    await page.setViewportSize({width:1920,height:1300});
+    await page.route('**/*',route=>{
+      const request=route.request(),u=new URL(request.url());
+      if(u.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(u.pathname))return route.continue();
+      blocked.push(request.method()+' '+u.origin+u.pathname);return route.abort();
+    });
+    await page.addInitScript(({A,B})=>{
+      const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+      save('ai-agent-settings',{onboarding_complete:true,shownTips:['tip1','tip2','tip3'],fallbackProviderIds:[]});
+      save('manus-agent-store',{currentSessionId:A,sessions:[
+        {id:A,title:'Workflow file A',status:'idle',timestamp:2},{id:B,title:'Workflow file B',status:'idle',timestamp:1},
+      ]});
+      const fixture={reads:[] as string[],hold:null as string|null,release:null as null|(()=>void)};
+      Object.defineProperty(window,'__workflowLocalFileFixture',{value:fixture});
+      const original=File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer=async function(){
+        if(this.name.startsWith('workflow-fixture-')){
+          fixture.reads.push(this.name);
+          if(fixture.hold===this.name)await new Promise<void>(resolve=>{fixture.release=resolve;});
+        }
+        return original.call(this);
+      };
+    },{A,B});
+    await page.goto(url);await page.getByRole('button',{name:'Workflows',exact:true}).click();
+    const input=page.getByLabel('Input text',{exact:true}),run=page.getByRole('button',{name:'Run Now',exact:true}),
+      panel=page.getByRole('region',{name:'Workflow input file',exact:true}),
+      choose=panel.getByRole('button',{name:'Choose workflow input file',exact:true}),
+      review=panel.getByRole('button',{name:'Review selected workflow file locally',exact:true}),
+      preview=panel.getByLabel('Exact reviewed workflow file text (escaped)',{exact:true}),
+      apply=panel.getByRole('button',{name:'Use reviewed file text as input',exact:true}),
+      cancel=panel.getByRole('button',{name:'Cancel workflow input file',exact:true}),
+      prompt=page.getByRole('dialog',{name:'Permission Required',exact:true});
+    const openChooser=async()=>{
+      const [chooser]=await Promise.all([page.waitForEvent('filechooser'),choose.click()]);
+      const root=await panel.elementHandle();
+      if(!root)throw Error('Expected exact live workflow input-file panel');
+      try{
+        expect(chooser.isMultiple()).toBe(false);
+        await chooser.element().evaluate((el,host)=>{
+          const input=el as HTMLInputElement&{__workflowFileChooserEvents?:ChooserEvent[]};
+          if(!(el instanceof HTMLInputElement)||input.type!=='file'||input.multiple||!input.isConnected||
+            input.getAttribute('aria-label')!=='Select one workflow text file'||!host.isConnected||!host.contains(input))throw Error('Expected actual owned chooser input');
+          const events:ChooserEvent[]=[];Object.defineProperty(input,'__workflowFileChooserEvents',{value:events});
+          // Observe actual input/change identity only. Do not dispatch an
+          // event, set files, or modify the product's authority checks.
+          for(const type of ['input','change'])input.addEventListener(type,event=>events.push({type:event.type,trusted:event.isTrusted,
+            target:event.target===input,currentTarget:event.currentTarget===input,connected:input.isConnected}),{capture:true});
+        },root);
+      }finally{await root.dispose();}
+      return chooser;
+    };
+    const select=async(chooser:import('@playwright/test').FileChooser,name:string,text:string)=>{
+      await chooser.setFiles(await syntheticWorkflowFile(name,text));
+      expect(await chooserEvents(chooser)).toEqual(actualEvents(true));
+    };
+    const pick=async(name:string,text:string)=>select(await openChooser(),name,text);
+    const reads=()=>page.evaluate(()=>[...Object.getOwnPropertyDescriptor(window,'__workflowLocalFileFixture')!.value.reads] as string[]);
+    const snapshot=()=>page.evaluate(({A,B})=>{
+      const keys=['manus-task-queue-store','manus-transcript-store','manus-approval-store','manus-workflow-draft',
+        'manus-composer-draft-v2:session:'+A,'manus-composer-draft-v2:session:'+B];
+      return keys.map(key=>[key,localStorage.getItem(key)]);
+    },{A,B});
+    await expect(input).toHaveValue('');await expect(run).toBeDisabled();await expect(choose).toBeEnabled();
+    return {input,run,panel,choose,review,preview,apply,cancel,prompt,openChooser,select,pick,reads,snapshot,blocked};
+  }
+  test('trusted local Review and Apply import exact text once, then ordinary independent Deny and Allow govern the actual workflow',async({page})=>{
+    const f=await openFileFixture(page),text='  These five\nwords sound\tright  ',name='workflow-fixture-words.txt',baseline=await f.snapshot();
+    await f.pick(name,text);
+    await expect(f.panel.getByText(/Selected file: workflow-fixture-words.txt/)).toBeVisible();
+    expect(await f.reads()).toEqual([]);await expect(f.preview).toHaveCount(0);await expect(f.apply).toHaveCount(0);
+    await expect(f.input).toHaveValue('');await expect(f.run).toBeDisabled();expect(await f.snapshot()).toEqual(baseline);
+    await f.review.click();
+    await expect(f.preview).toHaveValue(JSON.stringify(text));expect(await f.reads()).toEqual([name]);
+    await expect(f.input).toHaveValue('');await expect(f.prompt).toHaveCount(0);expect(await f.snapshot()).toEqual(baseline);
+    // A synthetic DOM click is not the reviewed input action.
+    await f.apply.evaluate(el=>(el as HTMLButtonElement).click());
+    await expect(f.input).toHaveValue('');await expect(f.preview).toHaveValue(JSON.stringify(text));
+    await f.apply.click();
+    await expect(f.input).toHaveValue(text);await expect(f.preview).toHaveCount(0);await expect(f.apply).toHaveCount(0);
+    await expect(f.prompt).toHaveCount(0);await expect(f.run).toBeEnabled();await expect(f.choose).toBeDisabled();
+    expect(await f.reads()).toEqual([name]);expect(await f.snapshot()).toEqual(baseline);expect(f.blocked).toEqual([]);
+    await f.run.click();
+    await expect(f.prompt.getByText(/count words in this workflow’s text locally/i)).toBeVisible();
+    await expect(page.getByText('Word count: 5')).toHaveCount(0);
+    await f.prompt.getByRole('button',{name:/^Deny/}).click();
+    await expect(f.prompt).toBeHidden();await expect(page.getByText('Permission denied. Nothing was run.')).toBeVisible();
+    await expect(f.input).toHaveValue(text);await expect(page.getByText('Word count: 5')).toHaveCount(0);
+    // A fresh explicit workflow run still requires its own one-time consent.
+    await f.run.click();await expect(f.prompt).toBeVisible();
+    await expect(f.prompt.getByRole('button',{name:/Allow always|Allow this session/})).toHaveCount(0);
+    await f.prompt.getByRole('button',{name:/^Allow once/}).click();
+    await expect(page.getByText('Word count: 5')).toBeVisible();expect(f.blocked).toEqual([]);
+  });
+  test('rejects unissued picks, unsupported bytes and retired exact file reviews without overwriting input or running anything',async({page})=>{
+    test.setTimeout(60_000);
+    const f=await openFileFixture(page),baseline=await f.snapshot();
+    // The hidden file input cannot grant anything without the real picker
+    // activation, even if the browser has been given a synthetic File.
+    await f.panel.getByLabel('Select one workflow text file',{exact:true}).setInputFiles({
+      name:'workflow-fixture-unissued.txt',mimeType:'text/plain',buffer:Buffer.from('not chosen')});
+    await expect(f.review).toHaveCount(0);expect(await f.reads()).toEqual([]);
+    const pendingChooser=await f.openChooser(),oldInput=pendingChooser.element();
+    const trusted=await f.panel.getByLabel('Select one workflow text file',{exact:true}).evaluate(el=>{
+      if(!(el instanceof HTMLInputElement))throw Error('Missing actual issued picker');
+      const transfer=new DataTransfer();transfer.items.add(new File(['synthetic change'],'workflow-fixture-synthetic.txt',{type:'text/plain'}));
+      el.files=transfer.files;
+      const event=new Event('change',{bubbles:true});el.dispatchEvent(event);return event.isTrusted;
+    });
+    expect(trusted).toBe(false);await expect(f.review).toHaveCount(0);expect(await f.reads()).toEqual([]);
+    expect(await chooserEvents(pendingChooser)).toEqual([{type:'change',trusted:false,target:true,currentTarget:true,connected:true}]);
+    // A fresh genuine Choose creates a different exact input before the
+    // retired native result is attempted. Chromium may reject the detached
+    // old node or emit events on it; it must never change the fresh owner.
+    const fresh=await f.openChooser(),freshInput=fresh.element();
+    expect(await oldInput.evaluate(el=>el.isConnected)).toBe(false);
+    expect(await freshInput.evaluate((el,old)=>el!==old&&el.isConnected,oldInput)).toBe(true);
+    const retiredPath=await syntheticWorkflowFile('workflow-fixture-retired.txt','retired chooser');
+    let oldOutcome='native path returned';
+    try{await pendingChooser.setFiles(retiredPath,{timeout:2000});}
+    catch(error){
+      const message=String(error);
+      expect(message).toMatch(/detached|not attached|not connected|Timeout 2000ms exceeded/i);
+      oldOutcome=/Timeout 2000ms exceeded/i.test(message)?'detached input: operation timed out':'detached input: operation refused';
+    }
+    const lateEvents=(await chooserEvents(pendingChooser)).slice(1);
+    if(lateEvents.length)expect(lateEvents).toEqual(actualEvents(false));
+    test.info().annotations.push({type:'retired-chooser-response',description:oldOutcome+'; trusted disconnected events '+lateEvents.length});
+    expect(await oldInput.evaluate(el=>el.isConnected)).toBe(false);
+    expect(await freshInput.evaluate(el=>el.isConnected)).toBe(true);
+    expect(await chooserEvents(fresh)).toEqual([]);
+    await expect(f.panel.getByRole('status')).toContainText('Choose a file or cancel');
+    await expect(f.review).toHaveCount(0);await expect(f.preview).toHaveCount(0);expect(await f.reads()).toEqual([]);
+    await expect(f.input).toHaveValue('');await expect(f.run).toBeDisabled();expect(await f.snapshot()).toEqual(baseline);
+    const freshName='workflow-fixture-fresh.txt';
+    await f.select(fresh,freshName,'fresh issued file');await f.review.click();
+    await expect(f.preview).toHaveValue('"fresh issued file"');expect(await f.reads()).toEqual([freshName]);
+    await f.cancel.click();await expect(f.preview).toHaveCount(0);await expect(f.input).toHaveValue('');
+    await f.pick('workflow-fixture-forbidden.pdf','not PDF');
+    await expect(f.panel.getByRole('status')).toContainText('PDF, Word, HTML and binary');
+    expect(await f.reads()).toEqual([freshName]);await expect(f.input).toHaveValue('');
+    await f.pick('workflow-fixture-crlf.txt','one\r\ntwo');
+    await f.review.click();await expect(f.panel.getByRole('status')).toContainText('CR or CRLF');
+    await expect(f.preview).toHaveCount(0);await expect(f.input).toHaveValue('');
+    const held='workflow-fixture-held.txt';
+    await page.evaluate(name=>{Object.getOwnPropertyDescriptor(window,'__workflowLocalFileFixture')!.value.hold=name;},held);
+    await f.pick(held,'late reviewed text');await f.review.click();
+    await expect.poll(f.reads).toEqual([freshName,'workflow-fixture-crlf.txt',held]);
+    await expect(f.panel.getByRole('status')).toContainText('Reading');
+    await f.cancel.click();await expect(f.preview).toHaveCount(0);
+    await page.evaluate(()=>{
+      const fixture=Object.getOwnPropertyDescriptor(window,'__workflowLocalFileFixture')!.value;
+      if(typeof fixture.release!=='function')throw Error('Missing held synthetic read');
+      fixture.release();fixture.release=null;fixture.hold=null;
+    });
+    await expect(f.apply).toHaveCount(0);await expect(f.input).toHaveValue('');
+    await f.pick('workflow-fixture-review.txt','first reviewed text');await f.review.click();
+    await expect(f.preview).toHaveValue('"first reviewed text"');
+    const old=await f.apply.elementHandle();if(!old)throw Error('Expected exact prior Apply control');
+    await f.input.fill('Keep existing input');
+    await expect(f.preview).toHaveCount(0);await expect(f.choose).toBeDisabled();
+    await old.evaluate(el=>(el as HTMLButtonElement).click());await old.dispose();
+    await expect(f.input).toHaveValue('Keep existing input');await f.input.fill('');
+    await f.pick('workflow-fixture-aba.txt','retire through same-owner view ABA');await f.review.click();
+    await expect(f.preview).toHaveValue('"retire through same-owner view ABA"');
+    await page.evaluate(async()=>{
+      const path='/src/store/useAgentStore.ts',{useAgentStore}=await import(path);
+      const original=useAgentStore.getState().view;
+      useAgentStore.setState({view:'settings'});useAgentStore.setState({view:original});
+    });
+    await expect(f.preview).toHaveCount(0);await expect(f.input).toHaveValue('');
+    await f.pick('workflow-fixture-owner.txt','retire through session ABA');await f.review.click();
+    await expect(f.preview).toHaveValue('"retire through session ABA"');
+    await page.evaluate(async({A,B})=>{
+      const path='/src/store/useAgentStore.ts',{useAgentStore}=await import(path);
+      useAgentStore.setState({currentSessionId:B});useAgentStore.setState({currentSessionId:A});
+    },{A,B});
+    await expect(f.preview).toHaveCount(0);await expect(f.input).toHaveValue('');
+    await f.pick('workflow-fixture-same-record.txt','retire through same-ID record replacement');await f.review.click();
+    await expect(f.preview).toHaveValue('"retire through same-ID record replacement"');
+    await page.evaluate(async owner=>{
+      const path='/src/store/useAgentStore.ts',{useAgentStore}=await import(path);
+      const original=useAgentStore.getState().sessions;
+      useAgentStore.setState({sessions:original.map((row:{id:string})=>row.id===owner?{...row,title:'Same-ID replacement'}:row)});
+      useAgentStore.setState({sessions:original});
+    },A);
+    await expect(f.preview).toHaveCount(0);await expect(f.input).toHaveValue('');
+    // A genuine Apply must not use the stale empty value returned by a
+    // reentrant last field read. Mount the instrumentation during the
+    // native target capture, after React's capture minted its receipt.
+    await f.pick('workflow-fixture-reentrant.txt','must never be inserted');await f.review.click();
+    await expect(f.preview).toHaveValue('"must never be inserted"');
+    const applying=await f.apply.elementHandle(),field=await f.input.elementHandle();
+    if(!applying||!field)throw Error('Missing exact current Apply/input controls');
+    try{
+      await applying.evaluate(async(button,{field,A})=>{
+        if(!(button instanceof HTMLButtonElement)||!(field instanceof HTMLTextAreaElement))throw Error('Missing precise fixture controls');
+        const path='/src/store/useAgentStore.ts',{useAgentStore}=await import(path);
+        const own=Object.getOwnPropertyDescriptor(field,'value'),native=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value');
+        const get=own?.get??native?.get,set=own?.set??native?.set;
+        if(!get||!set||own&&own.configurable!==true)throw Error('Expected inspectable actual controlled textarea');
+        const marker={trusted:false,reads:0,injected:false,empty:false,ownerRestored:false};
+        Object.defineProperty(button,'__workflowFileApplyMarker',{value:marker,configurable:true});
+        const restore=()=>{if(own)Object.defineProperty(field,'value',own);else Reflect.deleteProperty(field,'value');};
+        Object.defineProperty(field,'__workflowFileRestoreValue',{value:restore,configurable:true});
+        button.addEventListener('click',event=>{
+          if(!event.isTrusted)return;marker.trusted=true;
+          Object.defineProperty(field,'value',{configurable:true,enumerable:own?.enumerable??false,
+            get(){
+              const value=get.call(this);marker.reads++;
+              // Bubble review reads the field twice, then parent current,
+              // re-review twice, parent current, re-review twice, and the
+              // final raw controls check. Inject on that ninth raw read.
+              if(marker.reads===9){
+                marker.empty=value==='';
+                const original=useAgentStore.getState().sessions;
+                useAgentStore.setState({sessions:original.map((row:{id:string})=>row.id===A?{...row,title:'Reentrant same owner'}:row)});
+                useAgentStore.setState({sessions:original});
+                marker.ownerRestored=useAgentStore.getState().sessions===original;marker.injected=true;
+              }
+              return value;
+            },
+            set(value){set.call(this,value);}});
+        },{capture:true,once:true});
+      },{field,A});
+      await applying.click();
+      const marker=await applying.evaluate(button=>Object.getOwnPropertyDescriptor(button,'__workflowFileApplyMarker')?.value);
+      expect(marker).toMatchObject({trusted:true,injected:true,empty:true,ownerRestored:true});
+      expect(marker.reads).toBeGreaterThanOrEqual(9);
+    }finally{
+      await field.evaluate(el=>{
+        const restore:unknown=Object.getOwnPropertyDescriptor(el,'__workflowFileRestoreValue')?.value;
+        if(typeof restore==='function')restore();
+        Reflect.deleteProperty(el,'__workflowFileRestoreValue');
+      });
+      await applying.dispose();await field.dispose();
+    }
+    await expect(f.preview).toHaveCount(0);await expect(f.input).toHaveValue('');
+    // Do not let an imported-file review acknowledge an existing refused
+    // paste. The ordinary Keep existing text action must still resolve it.
+    await f.pick('workflow-fixture-paste.txt','retire through paste refusal');await f.review.click();
+    await expect(f.preview).toHaveValue('"retire through paste refusal"');
+    const refused=await f.input.evaluate(el=>{
+      const data=new DataTransfer();data.setData('text/plain','x'.repeat(8193));
+      const event=new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data});
+      return !el.dispatchEvent(event)&&event.defaultPrevented;
+    });
+    expect(refused).toBe(true);
+    await expect(f.preview).toHaveCount(0);await expect(f.choose).toBeDisabled();await expect(f.run).toBeDisabled();
+    await page.getByRole('button',{name:'Keep existing text',exact:true}).click();await expect(f.choose).toBeEnabled();
+    await expect(f.input).toHaveValue('');
+    await f.pick('workflow-fixture-old.txt','old file');await f.review.click();
+    await expect(f.preview).toHaveValue('"old file"');
+    await f.pick('workflow-fixture-new.txt','new file');
+    await expect(f.preview).toHaveCount(0);await expect(f.apply).toHaveCount(0);
+    await f.review.click();await expect(f.preview).toHaveValue('"new file"');
+    await page.getByRole('button',{name:'Add Normalize whitespace',exact:true}).click();
+    await expect(f.preview).toHaveCount(0);await expect(f.input).toHaveValue('');
+    await expect(f.prompt).toHaveCount(0);await expect(f.run).toBeDisabled();
+    expect(await f.snapshot()).toEqual(baseline);expect(f.blocked).toEqual([]);
+  });
+});

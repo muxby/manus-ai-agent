@@ -22,6 +22,8 @@ import { createLineIterationLifetime } from './lineIterationOwner';
 import { hasLineIteration,planLineIterationInput,LINE_ITERATION_INPUT_PROBLEM } from './workflowLineIteration';
 import { parallelWorkerAvailabilityProblem } from './parallelTextWorkers';
 import { WorkflowFinalTextResult } from './WorkflowFinalTextResult';
+import { WorkflowFileInput } from './WorkflowFileInput';
+import { workflowFileInputProblem,type WorkflowFileInputLease } from './workflowFileInputText';
 import { createWorkflowResultReuseOwner,workflowResultReuseProblem,type WorkflowResultReuseOwner } from './workflowResultReuse';
 import {captureWorkflowBranchText,branchDraftActionLabel,branchDraftReviewLabel,branchDraftControlExposed,workflowBranchOwnerRecord,type WorkflowBranchTextReceipt} from './workflowBranchComposerDraft';
 import { prepareWorkflowComposerDraft,commitWorkflowComposerDraft,discardWorkflowComposerDraft,workflowResultDraftProblem,staleWorkflowDraft,type WorkflowComposerReview,type WorkflowComposerSource } from './workflowResultComposerDraft';
@@ -446,6 +448,42 @@ const Editor = () => {
   const canRun = !running && !modalOpen && !graphProblem && !pasteBlocked && !parallelInputProblem && !parallelRuntimeProblem && !lineInputProblem && Boolean(textInput.trim());
   const dirty = serialized !== (saved ?? serializeDraft(sampleGraph));
   const status = clearStalePointerError(editorError, serialized).message || (dirty ? 'Unsaved changes' : saved !== null ? 'Saved on this device' : 'Sample diagram · Not saved');
+
+  // A file review only owns the temporary, currently empty editor input.
+  // Existing graph/view/input epochs and the ordinary setter remain the
+  // complete boundary; no workspace file grant or execution is created.
+  const fileInputAvailable=!running&&!modalOpen&&!pasteBlocked&&!graphProblem&&textInput==='';
+  const acquireFileInput=():WorkflowFileInputLease|undefined=>{
+    try{
+      const field=workflowInput.current,root=editorRootRef.current,source=branchLive.current,generation=branchGeneration.current;
+      const owner=workflowBranchOwnerRecord(useAgentStore.getState());
+      if(!fileInputAvailable||!field||!root||!source||!owner||source.input!=='')return;
+      const controls=()=>workflowInput.current===field&&editorRootRef.current===root&&root.isConnected&&root.contains(field)&&
+        field.isConnected&&!field.disabled&&field.id==='workflow-run-text'&&field.value===''&&
+        document.querySelectorAll('#workflow-run-text').length===1;
+      // No raw DOM reads in this final generation/owner check. A getter
+      // read by controls() may itself reenter the editor or change owners.
+      const identity=()=>{
+        const state=useAgentStore.getState();
+        return workflowBranchOwnerRecord(state)===owner&&useAgentStore.getState()===state&&
+          !activeRun.current&&!modalBusy()&&!pasteBlockedRef.current&&
+          branchGeneration.current===generation&&branchLive.current===source&&source.diagram===serialized&&source.input===''&&
+          workflowInput.current===field&&editorRootRef.current===root;
+      };
+      const current=()=>identity()&&!document.hidden&&
+        !document.querySelector('[role="dialog"],[role="alertdialog"],dialog[open]')&&controls()&&identity();
+      const problem=(text:string)=>workflowFileInputProblem(text,configuredParallel)||
+        (configuredIteration&&!planLineIterationInput(text)?LINE_ITERATION_INPUT_PROBLEM:null);
+      const apply=(text:string,ownsReview:()=>boolean,exactReview:()=>boolean)=>{
+        if(!current()||problem(text)||!ownsReview()||!current()||!ownsReview()||!controls()||!identity()||!exactReview())return false;
+        // Last checks are only live owner/ref/epoch checks, not another
+        // field value or preview DOM read. Apply remains one local setter.
+        setTextInput(text);setLastRun(null);
+        return true;
+      };
+      return current()?Object.freeze({parallel:configuredParallel,identity,current,problem,apply}):undefined;
+    }catch{return;}
+  };
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
@@ -1283,6 +1321,7 @@ const Editor = () => {
                      }}
                      disabled={running || modalOpen}
                    />
+                   <WorkflowFileInput key={branchGeneration.current} available={fileInputAvailable} acquire={acquireFileInput}/>
                    {canJumpToResult&&<button ref={resultJumpButton} type="button" onClick={jumpToResult}
                      className="nodrag nowheel rounded border border-border-subtle bg-bg-tertiary px-2 py-1 text-xs font-semibold text-text-primary hover:bg-bg-primary">
                      Jump to workflow result
