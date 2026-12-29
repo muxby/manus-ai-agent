@@ -17,6 +17,8 @@ export interface LocalMemorySearch {
   readonly current:(documents:unknown)=>boolean;
   /** No note body is in a presentation row. Review requires a fresh check. */
   readonly review:(index:number,documents:unknown)=>ReviewedMemoryNote|undefined;
+  /** Resolve only the most recent exact local preview, never a title/ID lookup. */
+  readonly selection:(review:ReviewedMemoryNote,documents:unknown)=>WorkspaceIndexDocument|undefined;
 }
 type Outcome=Readonly<{kind:'ok';receipt:LocalMemorySearch}|{kind:'invalid-query'|'unavailable'}>;
 type RecordKey=Readonly<{record:WorkspaceIndexDocument;source:WorkspaceIndexDocument['source'];id:string}>;
@@ -96,6 +98,7 @@ export function findLocalMemoryNotes(documents:unknown,query:unknown):Outcome {
     const next=snapshot(live);
     return !!next&&sameSnapshot(original,next);
   };
+  let reviewed:Readonly<{preview:ReviewedMemoryNote;note:NoteSnapshot}>|undefined;
   const receipt:LocalMemorySearch=Object.freeze({
     rows:Object.freeze(rows),
     eligibleCount:original.notes.length,
@@ -103,8 +106,15 @@ export function findLocalMemoryNotes(documents:unknown,query:unknown):Outcome {
     current,
     review(index:number,live:unknown){
       if(!Number.isSafeInteger(index)||index<0||index>=matched.length||!current(live))return;
-      const note=matched[index];
-      return Object.freeze({title:note.title,text:note.text});
+      const note=matched[index],preview=Object.freeze({title:note.title,text:note.text});
+      reviewed=Object.freeze({preview,note});
+      return preview;
+    },
+    selection(preview:ReviewedMemoryNote,live:unknown){
+      const exact=reviewed;
+      if(!exact||exact.preview!==preview||!current(live)||reviewed!==exact||
+        original.notes.filter(note=>note.title===exact.note.title).length!==1)return;
+      return exact.note.record;
     },
   });
   return Object.freeze({kind:'ok',receipt});
