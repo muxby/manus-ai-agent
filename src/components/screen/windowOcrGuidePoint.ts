@@ -6,14 +6,18 @@ import type { Pixel } from './freefallGuideGeometry';
 export type OcrGuidePoint = Readonly<{ index: number; rect: WindowOcrLineRect; point: Pixel }>;
 export type OcrGuideOffer = Readonly<{ proposal: OcrGuidePoint; current: () => boolean; bind: () => boolean }>;
 
-export function pickOcrGuidePoint(
-  regions: WindowOcrRegions, picked: Pixel, width: number, height: number,
-): OcrGuidePoint | null {
-  if (!regions || !picked || !Number.isSafeInteger(width) || width < 1 || width > 960 ||
+export type OcrGuideCatalogue = Readonly<{
+  entries: readonly OcrGuidePoint[];
+  current: () => boolean;
+  // Ref-only tail after live owner/layout and raw selection observations.
+  receiptCurrent: () => boolean;
+  offer: (entry: OcrGuidePoint) => OcrGuideOffer | null;
+}>;
+
+function validatedBoxes(regions: WindowOcrRegions, width: number, height: number): WindowOcrLineRect[] | null {
+  if (!regions || !Number.isSafeInteger(width) || width < 1 || width > 960 ||
       !Number.isSafeInteger(height) || height < 1 || height > 640 ||
       regions.status !== 'available' || regions.width !== width || regions.height !== height ||
-      !Number.isSafeInteger(picked.x) || !Number.isSafeInteger(picked.y) ||
-      picked.x < 0 || picked.x >= width || picked.y < 0 || picked.y >= height ||
       !Array.isArray(regions.rectangles) || regions.rectangles.length < 1 ||
       regions.rectangles.length > WINDOW_OCR_REGION_LIMIT) return null;
   // Require a dense array of plain data-only boxes. Array callbacks and
@@ -37,14 +41,42 @@ export function pickOcrGuidePoint(
       boxes.push({x0,y0,x1,y1});
     }
   } catch { return null; }
-  const inside = (r: WindowOcrLineRect) => picked.x >= r.x0 && picked.x < r.x1 && picked.y >= r.y0 && picked.y < r.y1;
-  const index = boxes.findIndex(inside);
-  if (index < 0) return null;
+  return boxes;
+}
+function proposalAt(boxes: WindowOcrLineRect[], index: number): OcrGuidePoint | null {
+  if (!Number.isSafeInteger(index)||index<0||index>=boxes.length) return null;
   const r = boxes[index];
-  if (boxes.some((b,i) => i !== index && r.x0 < b.x1 && b.x0 < r.x1 && r.y0 < b.y1 && b.y0 < r.y1)) return null;
+  if (!r || boxes.some((b,i) => i !== index && r.x0 < b.x1 && b.x0 < r.x1 && r.y0 < b.y1 && b.y0 < r.y1)) return null;
   // Lower central pixel for an even span; Freefall renders that pixel's
   // center (+0.5). No window/desktop transform or OCR text is used.
   return Object.freeze({index, rect:Object.freeze({...r}), point:Object.freeze({
     x:Math.floor((r.x0+r.x1-1)/2), y:Math.floor((r.y0+r.y1-1)/2),
   })});
+}
+
+export function pickOcrGuidePoint(
+  regions: WindowOcrRegions, picked: Pixel, width: number, height: number,
+): OcrGuidePoint | null {
+  if (!picked || !Number.isSafeInteger(picked.x) || !Number.isSafeInteger(picked.y) ||
+      picked.x < 0 || picked.x >= width || picked.y < 0 || picked.y >= height) return null;
+  const boxes = validatedBoxes(regions,width,height);
+  if (!boxes) return null;
+  const inside = (r: WindowOcrLineRect) => picked.x >= r.x0 && picked.x < r.x1 && picked.y >= r.y0 && picked.y < r.y1;
+  return proposalAt(boxes,boxes.findIndex(inside));
+}
+
+// One bounded local choice per unambiguous line. Keep original line IDs;
+// omitted overlapping lines do not renumber a later valid line. The chooser
+// never receives recognized text, a window handle or desktop coordinates.
+export function availableOcrGuidePoints(
+  regions: WindowOcrRegions, width: number, height: number,
+): readonly OcrGuidePoint[] | null {
+  const boxes = validatedBoxes(regions,width,height);
+  if (!boxes) return null;
+  const choices: OcrGuidePoint[] = [];
+  for (let i=0;i<boxes.length;i++) {
+    const proposal=proposalAt(boxes,i);
+    if (proposal) choices.push(proposal);
+  }
+  return Object.freeze(choices);
 }

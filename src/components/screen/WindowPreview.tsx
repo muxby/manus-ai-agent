@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type SyntheticEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type SyntheticEvent } from 'react';
 import { AppWindow } from 'lucide-react';
 import { FreefallGuide } from './FreefallGuide';
 import { FreeApiVisionPanel } from './FreeApiVisionPanel';
@@ -10,7 +10,7 @@ import { prepareLocalOcrDraft, commitLocalOcrDraft, discardLocalOcrDraft,
   type LocalOcrDraftSource, type LocalOcrDraftSelection, type LocalOcrDraftReview } from './localOcrDraft';
 import { composerDrafts, uniqueDraftOwner, type ComposerDraftScope } from '../../lib/composerDrafts';
 import { localRegionOverlayBounds, type LocalRegionOverlayBounds, type WindowOcrRegions } from './windowOcrRegions';
-import { pickOcrGuidePoint, type OcrGuideOffer } from './windowOcrGuidePoint';
+import { availableOcrGuidePoints, pickOcrGuidePoint, type OcrGuideCatalogue, type OcrGuideOffer, type OcrGuidePoint } from './windowOcrGuidePoint';
 import { describeWindowSnapshot, type WindowSnapshotSource } from './windowSnapshotDetails';
 import { claimNativePreviewStatus, finishNativePreviewStatus, type NativePreviewStatusLease } from './nativePreviewStatusLease';
 import { useAgentStore } from '../../store/useAgentStore';
@@ -645,6 +645,52 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       }});
     }
   }
+  // The optional keyboard line chooser is scoped to this exact completed,
+  // visible local OCR read. Its entries are not picture picks, and it cannot
+  // initiate another read, capture, suggestion or desktop action.
+  const ocrChoices = useMemo<OcrGuideCatalogue | undefined>(() => {
+    const wrapper=regionHost.current, root=dialog.current, receipt=windowRegions;
+    if (!snapshot||!opened||!wrapper||!root||!receipt||!localRegions||!regionBounds||
+        receipt.result!==localRegions||receipt.frame!==snapshot) return undefined;
+    const pointer=guidePick;
+    const entries=availableOcrGuidePoints(localRegions,snapshot.canvas.width,snapshot.canvas.height);
+    if (!entries?.length) return undefined;
+    const modal=()=>root.open&&root.isConnected&&typeof CSS!=='undefined'&&typeof CSS.supports==='function'&&
+      CSS.supports('selector(:modal)')===true&&root.matches(':modal')&&root.open&&root.isConnected;
+    let retired=false;
+    // No store, layout or DOM getter in this final receipt-only observation.
+    // A parent retirement must remain observable after the child's last
+    // raw option/visible review check, without reentering current owner reads.
+    const receiptCurrent=()=>!retired&&previewActive.current===opened&&dialog.current===root&&frame.current===snapshot&&
+      liveRegions.current===receipt&&lineRegionChoice.current===snapshot&&liveGuidePick.current===pointer&&
+      !extraction.current&&regionHost.current===wrapper&&guideEpoch.current===guideVersion;
+    const identities=()=>receiptCurrent()&&wrapper.isConnected&&root.contains(wrapper)&&
+      snapshot.canvas.isConnected&&wrapper.contains(snapshot.canvas)&&snapshot.canvas.closest('dialog')===root&&
+      receipt.result.width===snapshot.canvas.width&&receipt.result.height===snapshot.canvas.height&&!document.hidden&&receiptCurrent();
+    const exact=()=>identities()&&modal()&&ownerCurrent(ownerSessionId)&&guideIsCurrent()&&identities()&&
+      modal()&&ownerCurrent(ownerSessionId)&&identities();
+    const current=()=>{
+      if (retired) return false;
+      try {
+        if (exact()) {
+          const bounds=localRegionOverlayBounds(wrapper.getBoundingClientRect(),snapshot.canvas.getBoundingClientRect(),
+            wrapper.clientWidth,wrapper.clientHeight);
+          if (bounds&&bounds.left===regionBounds.left&&bounds.top===regionBounds.top&&
+              bounds.width===regionBounds.width&&bounds.height===regionBounds.height&&exact()) return true;
+        }
+      } catch { /* a malformed or retired local surface is not a line choice */ }
+      retired=true;return false;
+    };
+    const offer=(entry:OcrGuidePoint):OcrGuideOffer|null=>{
+      if (!entries.includes(entry)||!current()) return null;
+      return Object.freeze({proposal:entry,current,bind:()=>{
+        if (!current()||(guideRegionBinding.current&&guideRegionBinding.current!==receipt)) return false;
+        guideRegionBinding.current=receipt;
+        return current();
+      }});
+    };
+    return current()?Object.freeze({entries,current,receiptCurrent,offer}):undefined;
+  },[snapshot,opened,windowRegions,localRegions,regionBounds,guidePick,guideIsCurrent,guideVersion,ownerSessionId]);
   const button = 'inline-flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
   return <>
     <button type="button" ref={launchButton} className={button} onClick={openPreview}><AppWindow size={14} />Window preview</button>
@@ -724,7 +770,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       </div>
       {snapshot && regionHost.current && guideIsCurrent() && <FreefallGuide key={snapshot.guideSerial + ':' + guideVersion}
         canvas={snapshot.canvas} host={regionHost.current} current={guideIsCurrent} retireRef={retireGuideAssist}
-        picked={guidePick?.frame === snapshot ? guidePick : null} ocrOffer={ocrGuideOffer} />}
+        picked={guidePick?.frame === snapshot ? guidePick : null} ocrOffer={ocrGuideOffer} ocrChoices={ocrChoices} />}
       {snapshotDetails && <p className="mt-2 text-sm text-text-secondary">{snapshotDetails}</p>}
       {snapshot && <label className="mt-2 flex items-start gap-2 text-sm text-text-secondary">
         <input type="checkbox" checked={lineRegionFrame === snapshot} disabled={reading}

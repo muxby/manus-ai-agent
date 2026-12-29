@@ -6,14 +6,14 @@ import {discardFreefallSuggestion,executeFreefallSuggestion,mcpSuggestionPrimary
   prepareFreefallSuggestionReview,sameMcpSuggestionPrimary,takeFreefallSuggestion,
   type FreefallSuggestionReview,type FreefallSuggestionResult} from '../../agent-core/mcp/manualMcpModelSuggestion';
 import {FREEFALL_TARGET_LIMIT,prepareGuideTargets,validGuideLabel,validGuideObjective,type GuideTarget} from '../../agent-core/mcp/freefallTargetGuide';
-import type { OcrGuideOffer } from './windowOcrGuidePoint';
+import type { OcrGuideCatalogue, OcrGuideOffer, OcrGuidePoint } from './windowOcrGuidePoint';
 import {parseGuidePoint,type Pixel} from './freefallGuideGeometry';
 
 const button='rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
 const settingsKey='ai-agent-settings';
 
 // The keyboard can activate a focused control even while it is clipped or
-// covered. For a typed-point confirmation, require the actual current fields
+// covered. For a typed-point or keyboard OCR confirmation, require current fields
 // and Save button to be fully within the modal's visible clipping bounds and
 // exposed at five local hit samples. This is DOM observation only, not a
 // promise to certify every visible pixel or any OS/window/input authority.
@@ -74,6 +74,39 @@ function exposedGuideControl(element:HTMLElement,root:HTMLDialogElement){
   return finiteRect(after)&&box.left===after.left&&box.top===after.top&&box.right===after.right&&box.bottom===after.bottom&&
     element.isConnected&&root.contains(element)&&element.closest('dialog')===root;
 }
+function confirmedGuideModal(root:HTMLDialogElement){
+  try{
+    return root.open&&root.isConnected&&typeof CSS!=='undefined'&&typeof CSS.supports==='function'&&
+      CSS.supports('selector(:modal)')===true&&root.matches(':modal')&&root.open&&root.isConnected;
+  }catch{return false;}
+}
+const lineChoiceBlank='Pick from the picture';
+const lineChoiceValue=(entry:OcrGuidePoint)=>String(entry.index+1);
+const lineChoiceLabel=(entry:OcrGuidePoint)=>'Line '+(entry.index+1)+' · local center '+entry.point.x+', '+entry.point.y;
+function exactLineOption(control:HTMLSelectElement,catalogue:OcrGuideCatalogue):HTMLOptionElement|null{
+  // Every option is our own deterministic local geometry label. Do not let
+  // a substituted option, ID, duplicate or hidden choice stand in for it.
+  if(control.multiple||control.options.length!==catalogue.entries.length+1||
+      control.childElementCount!==control.options.length||control.selectedOptions.length!==1)return null;
+  for(let i=0;i<control.options.length;i++){
+    const option=control.options.item(i),entry=i===0?undefined:catalogue.entries[i-1];
+    if(!option||option.parentElement!==control||option.disabled||option.hidden||
+        option.value!==(entry?lineChoiceValue(entry):'')||
+        option.textContent!==(entry?lineChoiceLabel(entry):lineChoiceBlank)||
+        option.label!==(entry?lineChoiceLabel(entry):lineChoiceBlank))return null;
+  }
+  const index=control.selectedIndex,option=control.options.item(index);
+  if(!option||index<0||control.selectedOptions[0]!==option||!option.selected||control.value!==option.value)return null;
+  const entry=index===0?undefined:catalogue.entries[index-1];
+  if(index!==0&&!entry)return null;
+  const expectedValue=entry?lineChoiceValue(entry):'',expectedLabel=entry?lineChoiceLabel(entry):lineChoiceBlank;
+  const style=getComputedStyle(option);
+  return style.display!=='none'&&style.visibility==='visible'&&Number(style.opacity)===1&&
+    option.getAttribute('aria-hidden')?.trim().toLowerCase()!=='true'&&control.selectedIndex===index&&
+    control.isConnected&&option.isConnected&&control.selectedOptions.length===1&&control.selectedOptions[0]===option&&option.parentElement===control&&
+    option.selected&&!option.disabled&&!option.hidden&&control.value===expectedValue&&option.value===expectedValue&&
+    option.textContent===expectedLabel&&option.label===expectedLabel?option:null;
+}
 function savedPrimary(){
   const raw=localStorage.getItem(settingsKey);
   if(raw===null||raw.length>65_536||new TextEncoder().encode(raw).length>65_536)throw Error();
@@ -86,21 +119,27 @@ function savedPrimary(){
 type Owned=Readonly<{review:FreefallSuggestionReview; width:number;height:number;targets:readonly GuideTarget[];objective:string}>;
 type Attempt=Readonly<{owner:Owned; controller:AbortController}>;
 type Proposed=Readonly<{owner:Owned;result:FreefallSuggestionResult}>;
-type RegionReview=Readonly<{offer:OcrGuideOffer; label:string; input:HTMLInputElement; host:HTMLDivElement; baseTargets:readonly GuideTarget[]}>;
+type LineSelection=Readonly<{catalogue:OcrGuideCatalogue;proposal:OcrGuidePoint;control:HTMLSelectElement;
+  option:HTMLOptionElement;host:HTMLDivElement;root:HTMLDialogElement;typedControl:HTMLInputElement}>;
+type RegionReview=Readonly<{offer:OcrGuideOffer; label:string; input:HTMLInputElement; host:HTMLDivElement;
+  baseTargets:readonly GuideTarget[];lineSelection?:LineSelection}>;
 const regionDescription=(review:RegionReview)=>'Approximate line '+(review.offer.proposal.index+1)+
   ', local center '+review.offer.proposal.point.x+', '+review.offer.proposal.point.y+'.';
 const regionLabelText=(review:RegionReview)=>'Manual label: '+review.label+
   '. No recognized text, image or desktop position will be used. This is a guide point only.';
 type Props={canvas:HTMLCanvasElement;picked:Pixel|null;current:()=>boolean;onUse:(draft:string)=>void;onClose:()=>void;
-  ocrOffer?:OcrGuideOffer; retireRef?:{current:(()=>void)|null}};
+  ocrOffer?:OcrGuideOffer; ocrChoices?:OcrGuideCatalogue; retireRef?:{current:(()=>void)|null}};
 
-export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireRef,ocrOffer}:Props){
+export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireRef,ocrOffer,ocrChoices}:Props){
   const [label,setLabel]=useState('');
   const labelRef=useRef('');
   const [typedSource,setTypedSource]=useState(false),typedSourceRef=useRef(false);
   const [typedText,setTypedText]=useState(''),typedTextRef=useRef('');
   const typedChoice=useRef<HTMLInputElement>(null),typedInput=useRef<HTMLInputElement>(null);
   const savePointButton=useRef<HTMLButtonElement>(null);
+  const lineSelect=useRef<HTMLSelectElement>(null);
+  const [lineChoice,setLineChoice]=useState<LineSelection>();
+  const lineChoiceRef=useRef<LineSelection|undefined>(undefined);
   const localWidth=canvas.width,localHeight=canvas.height;
   const typedPoint=typedSource?parseGuidePoint(typedText,localWidth,localHeight):null;
   const [regionReview,setRegionReview]=useState<RegionReview>();
@@ -110,11 +149,16 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
   const regionPanel=useRef<HTMLDivElement>(null), regionDescriptionRef=useRef<HTMLParagraphElement>(null);
   const regionLabelRef=useRef<HTMLParagraphElement>(null);
   const clearRegionReview=()=>{regionReviewRef.current=undefined;setRegionReview(undefined);};
+  const clearLineChoice=()=>{lineChoiceRef.current=undefined;setLineChoice(undefined);};
   const changeLabel=(value:string)=>{clearRegionReview();labelRef.current=value;setLabel(value);};
   const changeTypedText=(value:string)=>{typedTextRef.current=value;setTypedText(value);};
   useLayoutEffect(()=>{
+    const selected=lineChoiceRef.current;
+    if(selected&&(selected.catalogue!==ocrChoices||!selected.catalogue.current())){
+      clearRegionReview();clearLineChoice();
+    }
     if(regionReviewRef.current&&!regionReviewRef.current.offer.current())clearRegionReview();
-  },[ocrOffer]);
+  },[ocrOffer,ocrChoices]);
   const [objective,setObjective]=useState('');
   const [targets,setTargets]=useState<readonly GuideTarget[]>([]);
   const targetsRef=useRef(targets), objectiveRef=useRef('');
@@ -154,7 +198,7 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
     });
     const storage=(e:StorageEvent)=>{if(e.key===settingsKey||e.key===null)invalidated();};
     const hidden=()=>{if(document.hidden)invalidated();};
-    const stop=()=>{regionReviewRef.current=undefined;retire(false);};
+    const stop=()=>{regionReviewRef.current=undefined;lineChoiceRef.current=undefined;retire(false);};
     if(retireRef)retireRef.current=stop;
     window.addEventListener('storage',storage);window.addEventListener('pagehide',invalidated);
     document.addEventListener('visibilitychange',hidden);
@@ -163,13 +207,77 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
       if(retireRef?.current===stop)retireRef.current=null;retire(false);};
   },[canvas,current,retireRef]);
   const editTargets=(value:readonly GuideTarget[])=>{retire();targetsRef.current=value;setTargets(value);};
+  const pointerSource=()=>{
+    try{return !lineChoiceRef.current&&!lineChoice&&(!lineSelect.current||lineSelect.current.value==='');}
+    catch{return false;}
+  };
+  function lineControlIdentity(catalogue:OcrGuideCatalogue,control:HTMLSelectElement,host:HTMLDivElement,
+    typedControl:HTMLInputElement){
+    return ocrChoices===catalogue&&lineSelect.current===control&&groupRef.current===host&&
+      typedChoice.current===typedControl&&!typedSourceRef.current&&!typedSource&&!pending.current&&catalogue.receiptCurrent();
+  }
+  function lineControlFields(catalogue:OcrGuideCatalogue,control:HTMLSelectElement,host:HTMLDivElement,
+    root:HTMLDialogElement,typedControl:HTMLInputElement){
+    const identity=()=>lineControlIdentity(catalogue,control,host,typedControl);
+    const fields=()=>identity()&&!typedControl.checked&&!typedControl.disabled&&!control.disabled&&control.isConnected&&host.isConnected&&
+      typedControl.isConnected&&host.contains(control)&&host.contains(typedControl)&&root.open&&root.isConnected&&
+      root.contains(host)&&host.closest('dialog')===root&&root.contains(canvas)&&canvas.isConnected&&
+      canvas.closest('dialog')===root&&!document.hidden&&identity();
+    return fields()&&confirmedGuideModal(root)&&fields()&&identity();
+  }
+  function currentLineControl(catalogue:OcrGuideCatalogue,control:HTMLSelectElement,host:HTMLDivElement,
+    root:HTMLDialogElement,typedControl:HTMLInputElement){
+    const fields=()=>lineControlFields(catalogue,control,host,root,typedControl);
+    try{return fields()&&catalogue.current()&&current()&&fields()&&catalogue.current()&&fields();}
+    catch{return false;}
+  }
+  // Finish with raw current selected option fields, then exact ref/receipt
+  // identity only. Do not call a potentially reentrant owner accessor after
+  // the final option observation and before accepting the local point.
+  function lineSelectionTail(selected:LineSelection){
+    const identity=()=>lineChoiceRef.current===selected&&lineChoice===selected&&
+      lineControlIdentity(selected.catalogue,selected.control,selected.host,selected.typedControl);
+    const index=selected.catalogue.entries.indexOf(selected.proposal)+1;
+    return index>0&&identity()&&lineControlFields(selected.catalogue,selected.control,selected.host,selected.root,selected.typedControl)&&
+      selected.control.selectedIndex===index&&exactLineOption(selected.control,selected.catalogue)===selected.option&&identity();
+  }
+  function currentLineSelection(selected:LineSelection){
+    const fields=()=>lineSelectionTail(selected);
+    const owner=()=>currentLineControl(selected.catalogue,selected.control,selected.host,selected.root,selected.typedControl);
+    try{return fields()&&owner()&&fields()&&owner()&&fields();}
+    catch{return false;}
+  }
+  function chooseLine(event:ChangeEvent<HTMLSelectElement>){
+    const control=event.currentTarget,catalogue=ocrChoices,host=groupRef.current,typedControl=typedChoice.current;
+    const root=host?.closest('dialog');
+    if(!event.nativeEvent.isTrusted||control!==lineSelect.current||!control.isConnected||!host?.contains(control))return;
+    // A real change of this current control retires its previous review
+    // before any further DOM/geometry observation, even on refusal. An
+    // invalid choice followed by an equal-looking value cannot revive it.
+    clearRegionReview();clearLineChoice();
+    if(!catalogue||!typedControl||!(root instanceof HTMLDialogElement))return;
+    try{
+      if(!currentLineControl(catalogue,control,host,root,typedControl))return;
+      const option=exactLineOption(control,catalogue);
+      if(!option)return;
+      const index=control.selectedIndex,proposal=index===0?undefined:catalogue.entries[index-1];
+      const fields=()=>control.selectedIndex===index&&(index===0?proposal===undefined:catalogue.entries[index-1]===proposal)&&
+        exactLineOption(control,catalogue)===option;
+      const unchanged=()=>currentLineControl(catalogue,control,host,root,typedControl)&&fields()&&
+        currentLineControl(catalogue,control,host,root,typedControl)&&fields()&&lineControlIdentity(catalogue,control,host,typedControl);
+      if((index!==0&&!proposal)||!unchanged()||!exposedGuideControl(control,root)||!unchanged())return;
+      // This trusted change only selects a local receipt.
+      const next=proposal?Object.freeze({catalogue,proposal,control,option,host,root,typedControl}):undefined;
+      lineChoiceRef.current=next;setLineChoice(next);
+    }catch{/* no local choice on a malformed or retired selection */}
+  }
   function changePointSource(event:ChangeEvent<HTMLInputElement>){
     const control=event.currentTarget,host=groupRef.current;
     if(!event.nativeEvent.isTrusted||control!==typedChoice.current||!control.isConnected||
         !host?.contains(control)||pending.current||!current()||document.hidden)return;
-    // Switching sources grants no point. A line review belongs only to a
-    // trusted picture pick, and cannot survive a switch to typed coordinates.
-    clearRegionReview();changeTypedText('');
+    // Switching sources grants no point. A line review belongs to one
+    // trusted picture or local line choice, not a typed coordinate.
+    clearRegionReview();clearLineChoice();changeTypedText('');
     typedSourceRef.current=control.checked;setTypedSource(control.checked);
   }
   function saveTyped(e:MouseEvent<HTMLButtonElement>){
@@ -177,15 +285,9 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
       choice=typedChoice.current,labelField=labelInput.current,baseTargets=targetsRef.current;
     const root=host?.closest('dialog');
     if(!host||!input||!choice||!labelField||!(root instanceof HTMLDialogElement)||!typedPoint)return;
-    const modal=()=>{
-      try{
-        // The visibility check intentionally stops geometry clipping at a
-        // genuine top-layer modal. A host that cannot certify that state
-        // cannot use typed Save; an open non-modal dialog is not equivalent.
-        return root.open&&typeof CSS!=='undefined'&&typeof CSS.supports==='function'&&
-          CSS.supports('selector(:modal)')===true&&root.matches(':modal');
-      }catch{return false;}
-    };
+    // Visibility clipping stops at a genuine top-layer modal, never an
+    // open non-modal dialog or a host unable to certify modal state.
+    const modal=()=>confirmedGuideModal(root);
     const exact=()=>savePointButton.current===control&&groupRef.current===host&&typedInput.current===input&&
       typedChoice.current===choice&&labelInput.current===labelField&&targetsRef.current===baseTargets&&
       typedSourceRef.current===true&&typedSource&&typedTextRef.current===typedText&&labelRef.current===label&&
@@ -224,7 +326,7 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
   function add(e:MouseEvent<HTMLButtonElement>){
     // Never fall back to the picked point when the typed source is invalid
     // or its render no longer matches the exact source choice.
-    if(typedSourceRef.current!==typedSource||typedChoice.current?.checked!==typedSource)return;
+    if(typedSourceRef.current!==typedSource||typedChoice.current?.checked!==typedSource||!pointerSource())return;
     if(typedSource){saveTyped(e);return;}
     if(!canAct(e)||pending.current||regionReviewRef.current||!picked||!validGuideLabel(label))return;
     const checked=prepareGuideTargets([...targetsRef.current,{label,point:picked}],canvas.width,canvas.height);
@@ -233,49 +335,69 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
   }
   function reviewRegion(e:MouseEvent<HTMLButtonElement>){
     const button=e.currentTarget, input=labelInput.current, host=groupRef.current, baseTargets=targetsRef.current;
-    if(!input||!host||!ocrOffer||typedSourceRef.current||typedSource||typedChoice.current?.checked!==false)return;
-    const currentLabel=()=>canAct(e)&&!typedSourceRef.current&&!typedSource&&typedChoice.current?.checked===false&&
-      !pending.current&&!regionReviewRef.current&&
-      reviewButton.current===button&&!button.disabled&&groupRef.current===host&&host.isConnected&&
-      host.contains(button)&&labelInput.current===input&&input.isConnected&&host.contains(input)&&
-      validGuideLabel(labelRef.current)&&labelRef.current===label&&input.value===label&&targetsRef.current===baseTargets;
-    if(!currentLabel()||!ocrOffer.current()||!currentLabel())return;
-    if(!prepareGuideTargets([...baseTargets,{label,point:ocrOffer.proposal.point}],canvas.width,canvas.height)){
+    const selection=lineChoice;
+    if(!e.nativeEvent.isTrusted||!input||!host||typedSourceRef.current||typedSource||typedChoice.current?.checked!==false||
+        lineChoiceRef.current!==selection)return;
+    const sourceCurrent=()=>selection?currentLineSelection(selection):pointerSource();
+    if(!sourceCurrent())return;
+    const offer=selection?selection.catalogue.offer(selection.proposal):ocrOffer;
+    if(!offer)return;
+    const identity=()=>!typedSourceRef.current&&!typedSource&&!pending.current&&!regionReviewRef.current&&
+      reviewButton.current===button&&groupRef.current===host&&labelInput.current===input&&labelRef.current===label&&targetsRef.current===baseTargets;
+    const rawRefs=()=>identity()&&typedChoice.current?.checked===false&&!button.disabled&&host.isConnected&&
+      host.contains(button)&&input.isConnected&&host.contains(input)&&validGuideLabel(labelRef.current)&&input.value===label&&identity();
+    const visible=()=>!selection||!input.disabled&&[selection.typedControl,selection.control,input,button]
+      .every(element=>exposedGuideControl(element,selection.root))&&!input.disabled;
+    const common=()=>canAct(e)&&rawRefs();
+    const tail=()=>!selection||rawRefs()&&visible()&&rawRefs()&&lineSelectionTail(selection)&&identity();
+    const currentLabel=()=>{
+      try{return common()&&sourceCurrent()&&visible()&&common()&&sourceCurrent()&&tail();}
+      catch{return false;}
+    };
+    if(!currentLabel()||!offer.current()||!currentLabel())return;
+    if(!prepareGuideTargets([...baseTargets,{label,point:offer.proposal.point}],canvas.width,canvas.height)){
       setNotice('Choose a distinct label and point within the six-target limit.');return;
     }
     retire();
-    if(!currentLabel()||!ocrOffer.current()||!currentLabel())return;
-    const review=Object.freeze({offer:ocrOffer,label,input,host,baseTargets});
+    if(!currentLabel()||!offer.current()||!currentLabel())return;
+    const review=Object.freeze({offer,label,input,host,baseTargets,lineSelection:selection});
     regionReviewRef.current=review;setRegionReview(review);
   }
   function confirmRegion(e:MouseEvent<HTMLButtonElement>,review:RegionReview){
     const button=e.currentTarget,panel=regionPanel.current,detail=regionDescriptionRef.current,labelField=regionLabelRef.current;
     if(!e.nativeEvent.isTrusted||regionReviewRef.current!==review||!panel||!detail||!labelField)return;
-    const refs=()=>canAct(e)&&!typedSourceRef.current&&!typedSource&&typedChoice.current?.checked===false&&
-      !pending.current&&regionReviewRef.current===review&&regionReview===review&&
-      labelRef.current===review.label&&targetsRef.current===review.baseTargets&&groupRef.current===review.host&&review.host.isConnected&&
-      labelInput.current===review.input&&review.input.isConnected&&review.host.contains(review.input)&&
-      review.input.value===review.label&&confirmButton.current===button&&!button.disabled&&
-      regionPanel.current===panel&&panel.isConnected&&review.host.contains(panel)&&panel.contains(button)&&
-      regionDescriptionRef.current===detail&&detail.isConnected&&panel.contains(detail)&&
-      regionLabelRef.current===labelField&&labelField.isConnected&&panel.contains(labelField);
+    const sourceCurrent=()=>review.lineSelection?currentLineSelection(review.lineSelection):pointerSource();
+    const identity=()=>!typedSourceRef.current&&!typedSource&&!pending.current&&regionReviewRef.current===review&&regionReview===review&&
+      labelRef.current===review.label&&targetsRef.current===review.baseTargets&&groupRef.current===review.host&&
+      labelInput.current===review.input&&confirmButton.current===button&&regionPanel.current===panel&&
+      regionDescriptionRef.current===detail&&regionLabelRef.current===labelField;
+    const rawRefs=()=>identity()&&typedChoice.current?.checked===false&&review.host.isConnected&&
+      review.input.isConnected&&review.host.contains(review.input)&&review.input.value===review.label&&!button.disabled&&
+      panel.isConnected&&review.host.contains(panel)&&panel.contains(button)&&detail.isConnected&&panel.contains(detail)&&
+      labelField.isConnected&&panel.contains(labelField)&&identity();
+    const refs=()=>canAct(e)&&sourceCurrent()&&rawRefs();
     const visible=(element:HTMLElement)=>{
       const style=getComputedStyle(element);
       return !element.hidden&&element.getClientRects().length>0&&style.display!=='none'&&
         style.visibility==='visible'&&Number(style.opacity)>0;
     };
-    const fields=()=>refs()&&detail.textContent===regionDescription(review)&&labelField.textContent===regionLabelText(review)&&
-      [review.host,panel,detail,labelField,button].every(visible)&&refs()&&
-      detail.textContent===regionDescription(review)&&labelField.textContent===regionLabelText(review);
+    const selected=review.lineSelection;
+    const visibleFields=()=>selected
+      ? !review.input.disabled&&[selected.typedControl,selected.control,review.input,detail,labelField,button]
+          .every(element=>exposedGuideControl(element,selected.root))&&!review.input.disabled
+      : [review.host,panel,detail,labelField,button].every(visible);
+    const reviewText=()=>detail.textContent===regionDescription(review)&&labelField.textContent===regionLabelText(review);
+    const fields=()=>refs()&&reviewText()&&visibleFields()&&refs()&&reviewText();
+    const tail=()=>!selected||rawRefs()&&reviewText()&&visibleFields()&&rawRefs()&&reviewText()&&lineSelectionTail(selected)&&identity();
 
-    const owns=()=>{try{return refs()&&review.offer.current()&&fields()&&review.offer.current()&&fields();}catch{return false;}};
+    const owns=()=>{try{return refs()&&review.offer.current()&&fields()&&review.offer.current()&&fields()&&tail();}catch{return false;}};
     const checked=prepareGuideTargets([...review.baseTargets,{label:review.label,point:review.offer.proposal.point}],canvas.width,canvas.height);
     if(!checked||!owns()||!review.offer.bind()||!owns()){
       if(regionReviewRef.current===review)clearRegionReview();return;
     }
     // A named point is only local guide data. Existing later model review,
     // proposal approval and Preview guide remain separate user actions.
-    clearRegionReview();editTargets(checked);changeLabel('');
+    clearRegionReview();if(review.lineSelection)clearLineChoice();editTargets(checked);changeLabel('');
   }
   function prepare(e:MouseEvent<HTMLButtonElement>){
     if(!canAct(e)||pending.current||regionReviewRef.current)return;
@@ -326,13 +448,22 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
         onChange={e=>changeTypedText(e.target.value)}/>
       <span className="text-sm">Whole pixels separated by one space, from 0 0 to {localWidth-1} {localHeight-1}. Local image only. Keep these controls in view together when saving.</span>
     </label>}
+    {!typedSource&&ocrChoices&&ocrChoices.current()&&<label className="block">Choose approximate OCR line from this local read
+      <select ref={lineSelect} className="block w-full rounded border border-border-subtle bg-bg-secondary p-1"
+        value={lineChoice?.catalogue===ocrChoices?lineChoiceValue(lineChoice.proposal):''} disabled={!!attempt} onChange={chooseLine}>
+        <option value="">{lineChoiceBlank}</option>
+        {ocrChoices.entries.map(entry=><option key={entry.index} value={lineChoiceValue(entry)}>{lineChoiceLabel(entry)}</option>)}
+      </select>
+      <span className="text-sm">Local line numbers and centers only. Enter your own label, then review and confirm; no desktop click.</span>
+    </label>}
     <label className="block">Guide target label<input ref={labelInput} className="block w-full rounded border border-border-subtle bg-bg-secondary p-1"
       value={label} maxLength={64} disabled={!!attempt} onChange={e=>changeLabel(e.target.value)}/></label>
     <button ref={savePointButton} type="button" className={button}
-      disabled={!(typedSource?typedPoint:picked)||!validGuideLabel(label)||!!attempt||!!regionReview||targets.length===FREEFALL_TARGET_LIMIT}
+      disabled={!!lineChoice||!(typedSource?typedPoint:picked)||!validGuideLabel(label)||!!attempt||!!regionReview||targets.length===FREEFALL_TARGET_LIMIT}
       onClick={add}>Save named point</button>
-    {!typedSource&&ocrOffer&&<button ref={reviewButton} type="button" className={button} disabled={!validGuideLabel(label)||!!attempt||!!regionReview||targets.length===FREEFALL_TARGET_LIMIT}
-      onClick={reviewRegion}>Review picked OCR line for named point</button>}
+    {!typedSource&&(lineChoice||ocrOffer)&&<button ref={reviewButton} type="button" className={button}
+      disabled={Boolean(lineChoice&&lineChoice.catalogue!==ocrChoices)||!validGuideLabel(label)||!!attempt||!!regionReview||targets.length===FREEFALL_TARGET_LIMIT}
+      onClick={reviewRegion}>{lineChoice?'Review selected OCR line for named point':'Review picked OCR line for named point'}</button>}
     {!typedSource&&regionReview&&regionReview.offer.current()&&<div ref={regionPanel} role="group" aria-label="Approximate OCR line review" className="space-y-2 rounded border border-border-subtle p-2">
       <p ref={regionDescriptionRef}>{regionDescription(regionReview)}</p>
       <p ref={regionLabelRef} className="whitespace-pre-wrap break-all">{regionLabelText(regionReview)}</p>
@@ -361,6 +492,6 @@ export function FreefallGuideAssist({canvas,picked,current,onUse,onClose,retireR
       <button type="button" className={button} onClick={e=>{if(canAct(e)&&resultRef.current===proposed)retire();}}>Discard suggested steps</button>
     </div>}
     {notice&&<p role="note">{notice}</p>}
-    <button type="button" className={button} onClick={e=>{if(canAct(e)){clearRegionReview();retire();onClose();}}}>Close AI guide suggestion</button>
+    <button type="button" className={button} onClick={e=>{if(canAct(e)){clearRegionReview();clearLineChoice();retire();onClose();}}}>Close AI guide suggestion</button>
   </div>;
 }

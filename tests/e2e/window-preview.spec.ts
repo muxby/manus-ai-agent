@@ -3327,3 +3327,256 @@ test('Freefall uses one explicitly reviewed current OCR line as a manually named
   expect(await pickerCounts(page)).toEqual([2,2]);
   expect(calls.map(c=>c.method)).toEqual(['GET','POST']);expect(unexpected).toEqual([]);
 });
+
+test.describe('Keyboard local OCR guide choice',()=>{
+  test.use({serviceWorkers:'block'});
+test('keyboard selects a current local OCR line for the same reviewed named-point flow, never a picture click or model call',async({page})=>{
+  test.setTimeout(80_000);
+  const text='MANUS TEST 4271',unexpected:string[]=[];
+  const d=await open(page,{surface:'window',ocrText:text},true,undefined,async(p,origin)=>{
+    const allowed=(url:string,method:string)=>{
+      const u=new URL(url);
+      return u.origin===origin&&['GET','HEAD'].includes(method)&&u.pathname!=='/api'&&!u.pathname.startsWith('/api/');
+    };
+    await p.context().route('**/*',r=>{
+      if(allowed(r.request().url(),r.request().method()))return r.continue();
+      unexpected.push('unexpected context request');return r.abort();
+    });
+    await p.route('**/*',r=>{
+      if(allowed(r.request().url(),r.request().method()))return r.continue();
+      unexpected.push('unexpected page request');return r.abort();
+    });
+  });
+  const history=()=>page.evaluate(async()=>{
+    const t='/src/store/useTranscriptStore.ts',q='/src/store/useTaskQueueStore.ts';
+    const {useTranscriptStore}=await import(t),{useTaskQueueStore}=await import(q),h=useTranscriptStore.getState();
+    return JSON.stringify({messages:h.messagesBySession,events:h.eventsBySession,summaries:h.summariesBySession,
+      tasks:useTaskQueueStore.getState().tasks,drafts:Object.keys(localStorage).filter(k=>k.startsWith('manus-composer-draft-v2:'))
+        .sort().map(k=>[k,localStorage.getItem(k)])});
+  });
+  const before=await history();
+  const choose=d.getByRole('button',{name:'Choose a window'}),frame=d.getByRole('img',{name:'Local snapshot of the chosen window'});
+  const option=d.getByRole('checkbox',{name:'Highlight recognized lines during the next local read'});
+  const read=d.getByRole('button',{name:'Read English text locally'}),recognized=d.getByLabel('Recognized window text');
+  const boxes=d.getByTestId('window-ocr-line-regions'),overlay=d.getByTestId('freefall-guide-overlay');
+  const guide=d.getByRole('region',{name:'Freefall window guide'}),assist=guide.getByRole('group',{name:'Local AI guide suggestion'});
+  const line=assist.getByRole('combobox',{name:/Choose approximate OCR line from this local read/});
+  const review=assist.getByRole('button',{name:'Review selected OCR line for named point'});
+  const region=assist.getByRole('group',{name:'Approximate OCR line review'}),add=region.getByRole('button',{name:'Add reviewed OCR line point'});
+  const mode=assist.getByRole('checkbox',{name:'Enter local pixels instead of picking'});
+  const label=assist.getByRole('textbox',{name:'Guide target label'}),ordinary=assist.getByRole('button',{name:'Save named point'});
+  const named='Keyboard local line';
+  const startGuide=async()=>{
+    await d.getByRole('button',{name:'Open Freefall guide'}).click();
+    await guide.getByRole('button',{name:'Open local AI guide suggestion'}).click();
+  };
+  await choose.click();await expect(frame).toBeVisible();
+  // An independent picture point exists before the read. Selecting a line
+  // from the keyboard must not change this point or confer picture authority.
+  await frame.click({position:{x:40,y:45}});
+  const ordinaryPosition=d.getByText(/^Frame position:/);
+  const positionText=await ordinaryPosition.textContent();
+  if(positionText===null)throw Error('Expected original independent picture point');
+  expect(positionText).toContain('40, 45');
+  await startGuide();await expect(line).toHaveCount(0);
+  await option.check();await read.click();
+  await expect(recognized).toHaveValue(text,{timeout:20_000});await expect(boxes).toBeVisible();
+  await expect(line).toBeVisible();await expect(line).toHaveValue('');
+  await expect(assist.getByRole('button',{name:'Review picked OCR line for named point'})).toHaveCount(0);
+  const rects=await boxes.locator('rect').evaluateAll(nodes=>nodes.map(n=>
+    ['x','y','width','height'].map(k=>Number(n.getAttribute(k)))));
+  const expected=rects.flatMap(([x,y,w,h],i)=>w>0&&h>0&&!rects.some(([a,b,c,e],j)=>
+    i!==j&&x<a+c&&a<x+w&&y<b+e&&b<y+h)?[{id:String(i+1),x:Math.floor((2*x+w-1)/2),y:Math.floor((2*y+h-1)/2)}]:[]);
+  expect(expected.length).toBeGreaterThan(0);
+  const first=expected[0];
+  expect(await line.locator('option').evaluateAll(nodes=>nodes.map(n=>{
+    if(!(n instanceof HTMLOptionElement))throw Error('Expected local line option');
+    return {value:n.value,label:n.textContent};
+  }))).toEqual([{value:'',label:'Pick from the picture'},...expected.map(e=>({value:e.id,label:'Line '+e.id+' · local center '+e.x+', '+e.y}))]);
+  await label.fill(named);
+  // A synthetic change must not create a choice receipt. Restore the blank
+  // DOM value before the ordinary keyboard selection; this is not success.
+  await line.evaluate((el,id)=>{
+    if(!(el instanceof HTMLSelectElement))throw Error('Expected exact local line select');
+    el.value=id;el.dispatchEvent(new Event('change',{bubbles:true}));el.value='';
+  },first.id);
+  await expect(review).toHaveCount(0);await expect(region).toHaveCount(0);
+  const selectFirst=async()=>{
+    await line.scrollIntoViewIfNeeded();await line.focus();
+    await line.evaluate(el=>{
+      if(!(el instanceof HTMLSelectElement)||document.activeElement!==el||el.value!=='')throw Error('Expected blank focused local line choice');
+      Reflect.deleteProperty(window,'__ocrKeyboardSelection');
+      el.addEventListener('change',event=>Object.defineProperty(window,'__ocrKeyboardSelection',{configurable:true,
+        value:Object.freeze({trusted:event.isTrusted&&event.currentTarget===el,value:el.value})}),{capture:true,once:true});
+    });
+    // Chromium's actual collapsed select keyboard navigation, never selectOption
+    // or a fabricated event as a positive selection.
+    await page.keyboard.press('ArrowDown');
+    expect(await page.evaluate(()=>{
+      const descriptor=Object.getOwnPropertyDescriptor(window,'__ocrKeyboardSelection');
+      const value:unknown=descriptor&&'value' in descriptor?descriptor.value:undefined;
+      if(!value||typeof value!=='object'||!('trusted' in value)||!('value' in value)||
+          typeof value.trusted!=='boolean'||typeof value.value!=='string')throw Error('Expected actual keyboard choice receipt');
+      Reflect.deleteProperty(window,'__ocrKeyboardSelection');
+      return {trusted:value.trusted,value:value.value};
+    })).toEqual({trusted:true,value:first.id});
+    await expect(line).toHaveValue(first.id);await expect(review).toBeEnabled();await expect(ordinary).toBeDisabled();
+  };
+  const openReview=async()=>{
+    await mode.scrollIntoViewIfNeeded();await review.scrollIntoViewIfNeeded();await review.press('Enter');
+    await expect(region).toContainText('Approximate line '+first.id+', local center '+first.x+', '+first.y+'.');
+    await expect(region).toContainText('Manual label: '+named);
+  };
+  await selectFirst();
+  await review.evaluate(el=>{if(el instanceof HTMLButtonElement)el.click();});
+  await expect(region).toHaveCount(0);
+  await openReview();
+  await add.evaluate(el=>{if(el instanceof HTMLButtonElement)el.click();});
+  await expect(region).toBeVisible();await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  // A real keyboard confirmation while the exact source select is covered
+  // must refuse; the fixture proves cover and genuine focused activation.
+  await mode.scrollIntoViewIfNeeded();await add.scrollIntoViewIfNeeded();await add.focus();
+  const control=await line.elementHandle();if(!control)throw Error('Expected current line select');
+  const evidence=await add.evaluate((button,select)=>{
+    if(!(button instanceof HTMLButtonElement)||!(select instanceof HTMLSelectElement)||
+        button.closest('dialog')!==select.closest('dialog')||document.activeElement!==button)
+      throw Error('Expected exact focused confirmation and local select');
+    const root=button.closest('dialog'),r=select.getBoundingClientRect();
+    if(!(root instanceof HTMLDialogElement)||!root.matches(':modal')||r.width<=0||r.height<=0||
+        !select.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))
+      throw Error('Expected exposed select before covering');
+    const cover=document.createElement('div');
+    Object.assign(cover.style,{position:'fixed',left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px',
+      zIndex:'2147483647',background:'#313131',pointerEvents:'auto'});
+    root.append(cover);
+    const covered=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===cover;
+    if(!covered||document.activeElement!==button)throw Error('Expected covered select and focused confirmation');
+    Object.defineProperty(window,'__ocrKeyboardCoverRestore',{configurable:true,value:()=>cover.remove()});
+    button.addEventListener('click',event=>Object.defineProperty(window,'__ocrKeyboardConfirm',{configurable:true,
+      value:event.isTrusted&&event.currentTarget===button}),{capture:true,once:true});
+    return covered;
+  },control);
+  expect(evidence).toBe(true);
+  await page.keyboard.press('Enter');
+  expect(await page.evaluate(()=>{
+    const d=Object.getOwnPropertyDescriptor(window,'__ocrKeyboardConfirm'),restore=Object.getOwnPropertyDescriptor(window,'__ocrKeyboardCoverRestore');
+    const value:unknown=d&&'value' in d?d.value:undefined,cleanup:unknown=restore&&'value' in restore?restore.value:undefined;
+    if(typeof value!=='boolean'||typeof cleanup!=='function')throw Error('Expected exact covered keyboard receipt');
+    cleanup();Reflect.deleteProperty(window,'__ocrKeyboardConfirm');Reflect.deleteProperty(window,'__ocrKeyboardCoverRestore');return value;
+  })).toBe(true);
+  await expect(region).toHaveCount(0);await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  await openReview();
+  // Mutate the exact selected option only during a genuine confirmation,
+  // while leaving its value and the reviewed displayed center unchanged.
+  await add.evaluate((button,select)=>{
+    if(!(button instanceof HTMLButtonElement)||!(select instanceof HTMLSelectElement)||
+        button.closest('dialog')!==select.closest('dialog')||select.selectedOptions.length!==1)
+      throw Error('Expected exact reviewed line selection');
+    const selected=select.selectedOptions[0],original=selected.textContent,value=selected.value;
+    button.addEventListener('click',event=>{
+      if(!event.isTrusted||select.selectedOptions[0]!==selected||selected.parentElement!==select)return;
+      selected.textContent='Substituted local line label';
+      Object.defineProperty(window,'__ocrKeyboardOptionMutation',{configurable:true,
+        value:Object.freeze({trusted:event.isTrusted,changed:selected.textContent,value:select.value===value})});
+      Object.defineProperty(window,'__ocrKeyboardOptionRestore',{configurable:true,value:()=>{selected.textContent=original;}});
+    },{capture:true,once:true});
+  },control);
+  await add.press('Enter');
+  expect(await page.evaluate(()=>{
+    const d=Object.getOwnPropertyDescriptor(window,'__ocrKeyboardOptionMutation'),r=Object.getOwnPropertyDescriptor(window,'__ocrKeyboardOptionRestore');
+    const v:unknown=d&&'value' in d?d.value:undefined,restore:unknown=r&&'value' in r?r.value:undefined;
+    if(!v||typeof v!=='object'||!('trusted' in v)||!('changed' in v)||!('value' in v)||
+        typeof restore!=='function')throw Error('Expected actual option-substitution refusal receipt');
+    restore();Reflect.deleteProperty(window,'__ocrKeyboardOptionMutation');Reflect.deleteProperty(window,'__ocrKeyboardOptionRestore');
+    return {trusted:v.trusted,changed:v.changed,value:v.value};
+  })).toEqual({trusted:true,changed:'Substituted local line label',value:true});
+  await expect(region).toHaveCount(0);await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  await openReview();
+  // A later, real owner observation can change a raw option without changing
+  // the same owner/receipt. Arm only on the genuine Confirm click. Four
+  // exposed Confirm style passes and two subsequent raw selected-option
+  // reads place this mutation inside a late current-owner check (not the
+  // capture event itself). Preserve and return the original unique result.
+  await add.evaluate(async(button,select)=>{
+    if(!(button instanceof HTMLButtonElement)||!(select instanceof HTMLSelectElement)||
+        button.closest('dialog')!==select.closest('dialog')||select.selectedOptions.length!==1)
+      throw Error('Expected exact late-current local line selection');
+    const path='/src/store/useAgentStore.ts';
+    const {useAgentStore}=await import(path);
+    const before=useAgentStore.getState(),sessions=before.sessions,owner=before.currentSessionId;
+    if(before.view!=='workspace'||typeof owner!=='string'||sessions.filter((s:{id:string})=>s.id===owner).length!==1)
+      throw Error('Expected one current synthetic owner');
+    const selected=select.selectedOptions[0],originalText=selected.textContent,originalValue=selected.value;
+    const filter=sessions.filter,filterDescriptor=Object.getOwnPropertyDescriptor(sessions,'filter');
+    const style=window.getComputedStyle,styleDescriptor=Object.getOwnPropertyDescriptor(window,'getComputedStyle');
+    if(filterDescriptor&&!filterDescriptor.configurable||styleDescriptor&&!styleDescriptor.configurable)
+      throw Error('Expected restorable local fixture observations');
+    let armed=false,mutated=false,passes=0,optionReads=0;
+    Object.defineProperty(window,'getComputedStyle',{configurable:true,writable:true,value:function(element:Element,pseudo?:string|null){
+      const result=style.call(window,element,pseudo);
+      if(armed&&!mutated){
+        if(element===button)passes++;
+        if(passes===4&&element===selected)optionReads++;
+      }
+      return result;
+    }});
+    Object.defineProperty(sessions,'filter',{configurable:true,value:function(this:typeof sessions,...args:Parameters<typeof filter>){
+      const result=Reflect.apply(filter,this,args);
+      if(armed&&!mutated&&passes===4&&optionReads===2&&this===sessions){
+        const state=useAgentStore.getState(),unique:unknown=Array.isArray(result)&&result.length===1?result[0]:undefined;
+        if(state.sessions!==sessions||state.currentSessionId!==owner||state.view!=='workspace'||
+            !unique||typeof unique!=='object'||!('id' in unique)||unique.id!==owner||
+            select.selectedOptions[0]!==selected||selected.parentElement!==select||selected.textContent!==originalText)
+          throw Error('Expected exact same-owner late local selection observation');
+        mutated=true;selected.textContent='Late substituted local line label';
+        Object.defineProperty(window,'__ocrKeyboardLateMutation',{configurable:true,value:Object.freeze({
+          trusted:armed,passes,optionReads,ownerUnchanged:state.currentSessionId===owner&&state.sessions===sessions,
+          valueUnchanged:select.value===originalValue,changed:selected.textContent
+        })});
+      }
+      return result;
+    }});
+    Object.defineProperty(window,'__ocrKeyboardLateRestore',{configurable:true,value:()=>{
+      selected.textContent=originalText;
+      if(filterDescriptor)Object.defineProperty(sessions,'filter',filterDescriptor);else Reflect.deleteProperty(sessions,'filter');
+      if(styleDescriptor)Object.defineProperty(window,'getComputedStyle',styleDescriptor);else Reflect.deleteProperty(window,'getComputedStyle');
+    }});
+    button.addEventListener('click',event=>{armed=event.isTrusted&&event.currentTarget===button;},{capture:true,once:true});
+  },control);
+  await mode.scrollIntoViewIfNeeded();await add.scrollIntoViewIfNeeded();await add.press('Enter');
+  expect(await page.evaluate(()=>{
+    const d=Object.getOwnPropertyDescriptor(window,'__ocrKeyboardLateMutation'),r=Object.getOwnPropertyDescriptor(window,'__ocrKeyboardLateRestore');
+    const value:unknown=d&&'value' in d?d.value:undefined,restore:unknown=r&&'value' in r?r.value:undefined;
+    if(typeof restore!=='function')throw Error('Expected exact late-current cleanup');
+    restore();Reflect.deleteProperty(window,'__ocrKeyboardLateMutation');Reflect.deleteProperty(window,'__ocrKeyboardLateRestore');
+    if(!value||typeof value!=='object'||!('trusted' in value)||!('passes' in value)||!('optionReads' in value)||
+        !('ownerUnchanged' in value)||!('valueUnchanged' in value)||!('changed' in value))throw Error('Expected genuine late-current mutation receipt');
+    return {trusted:value.trusted,passes:value.passes,optionReads:value.optionReads,ownerUnchanged:value.ownerUnchanged,
+      valueUnchanged:value.valueUnchanged,changed:value.changed};
+  })).toEqual({trusted:true,passes:4,optionReads:2,ownerUnchanged:true,valueUnchanged:true,changed:'Late substituted local line label'});
+  await expect(region).toHaveCount(0);await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  await openReview();
+  // A trusted selection change retires the review (including a later
+  // equal-looking re-selection from the blank option).
+  await line.scrollIntoViewIfNeeded();await line.focus();await page.keyboard.press('Home');
+  await expect(line).toHaveValue('');await expect(region).toHaveCount(0);
+  await selectFirst();await openReview();
+  await mode.check();await expect(region).toHaveCount(0);await expect(line).toHaveCount(0);
+  await mode.uncheck();await expect(line).toHaveValue('');await expect(review).toHaveCount(0);
+  await selectFirst();await openReview();
+  await mode.scrollIntoViewIfNeeded();await add.scrollIntoViewIfNeeded();await add.press('Enter');
+  await expect(assist.getByText('#1 '+named+' at '+first.x+', '+first.y,{exact:true})).toBeVisible();
+  await expect(line).toHaveValue('');await expect(ordinaryPosition).toHaveText(positionText);
+  await expect(overlay).toHaveCount(0);await expect(assist.getByLabel('Exact AI guide request')).toHaveCount(0);
+  expect(await history()).toBe(before);expect(unexpected).toEqual([]);
+  // A confirmed line still belongs to the exact read, not merely its dimensions.
+  await read.click();await expect(d.getByRole('button',{name:'Open Freefall guide'})).toBeVisible();
+  await expect(recognized).toHaveValue(text,{timeout:20_000});await expect(boxes).toBeVisible();
+  await startGuide();await expect(line).toHaveValue('');await expect(assist.getByText(/^#1 /)).toHaveCount(0);
+  await label.fill(named);await selectFirst();await openReview();
+  await option.uncheck();await expect(line).toHaveCount(0);await expect(region).toHaveCount(0);
+  await choose.click();await expect(d.getByRole('button',{name:'Open Freefall guide'})).toBeVisible();
+  await startGuide();await expect(line).toHaveCount(0);await expect(review).toHaveCount(0);
+  expect(await pickerCounts(page)).toEqual([2,2]);expect(await history()).toBe(before);expect(unexpected).toEqual([]);
+});
+});

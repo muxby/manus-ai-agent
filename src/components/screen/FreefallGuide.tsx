@@ -2,14 +2,14 @@ import { useLayoutEffect, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {FreefallGuideAssist} from './FreefallGuideAssist';
 import { center, guideArrow, GUIDE_LIMIT, GUIDE_TEXT_LIMIT, parseGuide, type GuideStep, type Pixel } from './freefallGuideGeometry';
-import type { OcrGuideOffer } from './windowOcrGuidePoint';
+import type { OcrGuideCatalogue, OcrGuideOffer } from './windowOcrGuidePoint';
 import { localRegionOverlayBounds, type LocalRegionOverlayBounds } from './windowOcrRegions';
 
 type Props = { canvas: HTMLCanvasElement; host: HTMLDivElement; picked: Pixel | null; current: () => boolean;
-  surface?:'window'|'selected-image'; ocrOffer?:OcrGuideOffer; retireRef?:{current:(()=>void)|null} };
+  surface?:'window'|'selected-image'; ocrOffer?:OcrGuideOffer; ocrChoices?:OcrGuideCatalogue; retireRef?:{current:(()=>void)|null} };
 const btn = 'rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
 
-export function FreefallGuide({canvas, host, picked, current, surface='window', retireRef, ocrOffer}: Props) {
+export function FreefallGuide({canvas, host, picked, current, surface='window', retireRef, ocrOffer, ocrChoices}: Props) {
   const imageGuide=surface==='selected-image';
   const [expanded, setExpanded] = useState(false);
   const [assistantOpen,setAssistantOpen]=useState(false);
@@ -64,7 +64,7 @@ export function FreefallGuide({canvas, host, picked, current, surface='window', 
         : <p>Rehearse up to {GUIDE_LIMIT} moves or clicks on this still. Manual rehearsal sends nothing. It never clicks or types in the actual window. Optional AI uses a separate text-only review.</p>}
       {!assistantOpen&&<button type="button" className={btn} disabled={Boolean(text)||Boolean(steps.length)}
         onClick={e=>{if(canAct(e)&&!text&&!steps.length)setAssistantOpen(true);}}>Open local AI guide suggestion</button>}
-      {assistantOpen?<FreefallGuideAssist canvas={canvas} picked={picked} current={current} retireRef={retireRef} ocrOffer={ocrOffer}
+      {assistantOpen?<FreefallGuideAssist canvas={canvas} picked={picked} current={current} retireRef={retireRef} ocrOffer={ocrOffer} ocrChoices={imageGuide?undefined:ocrChoices}
         onClose={()=>setAssistantOpen(false)} onUse={draft=>{
           if(!current()||!parseGuide(draft,canvas.width,canvas.height))return;
           resetReview();setText(draft);setAssistantOpen(false);
