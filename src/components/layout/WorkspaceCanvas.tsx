@@ -46,7 +46,7 @@ import {ComposerModelStatus} from './ComposerModelStatus';
 import {MemoryNoteFinder} from './MemoryNoteFinder';
 import {PlainAttachmentInspection} from './PlainAttachmentInspection';
 import { isTauri } from '@tauri-apps/api/core';
-import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice } from '../../tools/workspace/output';
+import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice, subscribeOutputFolder } from '../../tools/workspace/output';
 import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, attachmentUnavailable, attachmentSelectionNotice, isHtmlAttachment, summarizeAttachmentSelection, revokeAttachmentFiles, revokeMatchingAttachments, stageAttachmentFiles } from '../../tools/attachments';
 import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
@@ -54,7 +54,7 @@ import { exactAttachmentDraftRequest, exactAttachmentSelectionProblem } from '..
 import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, uniqueDraftOwner, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
 import { WorkspaceFolderPickerScope, folderPickerOwnerCurrent, sameDisplayedFolderGrant, type FolderPickerLocation } from '../../lib/workspaceFolderPickerScope';
 import { encodeQueuedRun } from '../../agent-core/sessionHistory';
-import { useAgentStore } from '../../store/useAgentStore';
+import { useAgentStore, adoptOutputSession, outputSessionOwner, uniqueOutputOwnerRecord, type AgentSession } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import {
   buildSessionIndexContent,
@@ -470,46 +470,98 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       (!noteControl||(noteControl.isConnected&&noteControl.value===''))&&noteSelectRef.current===noteControl&&
       attachedFiles.length===0&&enabledContext.includes('workspace');
   };
-  const outputFolder = getOutputFolder(currentSessionId);
-  const desktopOutput = isTauri();
-  const [outputNotice, setOutputNotice] = useState('');
-  const [choosingOutput, setChoosingOutput] = useState(false);
-  const pickOutput = async () => {
-    const owner = currentSessionId;
-    const sessionId = owner || crypto.randomUUID();
-    const replacedSelection = Boolean(getOutputFolder(owner));
-    setChoosingOutput(true);
-    setOutputNotice('');
-    try {
-      const selected = await chooseOutputFolder(sessionId);
-      if (!selected) {
-        if (useAgentStore.getState().currentSessionId === owner) {
-          setOutputNotice(outputFolderCancelNotice(replacedSelection));
+  const outputFolder=useSyncExternalStore(subscribeOutputFolder,()=>getOutputFolder(currentSessionId));
+  const desktopOutput=isTauri();
+  const [outputNotice,setOutputNotice]=useState('');
+  const [choosingOutput,setChoosingOutput]=useState(false);
+  const outputPickerControl=useRef<HTMLButtonElement>(null);
+  const outputPick=useRef<{invalidate:()=>void}|null>(null);
+  useLayoutEffect(()=>()=>{outputPick.current?.invalidate();outputPick.current=null;},[]);
+  const pickOutput=async(event:React.MouseEvent<HTMLButtonElement>)=>{
+    const button=event.currentTarget,owner=currentSessionId,scope=draftScope,state=useAgentStore.getState();
+    const record=owner===null?undefined:uniqueOutputOwnerRecord(state.sessions,owner);
+    const settings=useSettingsStore.getState(),model=settings.modelConfig,accessPoints=settings.providerAccessPoints;
+    const provider=model.provider,modelName=model.model,baseUrl=model.baseUrl,accessPoint=accessPoints[provider];
+    const running=(tasks:readonly TaskQueueItem[])=>tasks.some(task=>task.status==='running');
+    if(outputPick.current||choosingOutput||isRunning||activeTaskId||running(useTaskQueueStore.getState().tasks)||
+      !event.nativeEvent.isTrusted||button!==outputPickerControl.current||!button.isConnected||button.disabled||button.type!=='button'||
+      button.textContent!==(outputFolder?'Change output folder':'Choose output folder')||getOutputFolder(owner)!==outputFolder||
+      !(event.target instanceof Node)||!button.contains(event.target)||document.hidden||!document.hasFocus()||
+      !folderPickerOwnerCurrent(scope,currentFolderPickerLocation())||owner!==null&&!record)return;
+    const sessionId=owner??crypto.randomUUID(),replacedSelection=Boolean(outputFolder);
+    if(owner===null&&state.sessions.some(item=>item.id===sessionId))return;
+    const originalDraft=composerDrafts.snapshot(scope);
+    let expired=false,minted:AgentSession|undefined,adoptedDraft:ReturnType<typeof composerDrafts.snapshot>|undefined;
+    const receipt={invalidate:()=>{expired=true;}};
+    outputPick.current=receipt;
+    const ownerAt=(next:ReturnType<typeof useAgentStore.getState>)=>owner===null?undefined:uniqueOutputOwnerRecord(next.sessions,owner);
+    const original=(next:ReturnType<typeof useAgentStore.getState>)=>next.view==='workspace'&&next.currentSessionId===owner&&ownerAt(next)===record;
+    const adopted=(next:ReturnType<typeof useAgentStore.getState>)=>owner===null&&!!minted&&next.view==='workspace'&&
+      next.currentSessionId===sessionId&&uniqueOutputOwnerRecord(next.sessions,sessionId)===minted;
+    const scopeCurrent=()=>{
+      const live=useAgentStore.getState(),draft=composerDrafts.getScope(),prefs=useSettingsStore.getState();
+      if(expired||outputPick.current!==receipt||prefs.modelConfig!==model||prefs.providerAccessPoints!==accessPoints||
+        model.provider!==provider||model.model!==modelName||model.baseUrl!==baseUrl||accessPoints[provider]!==accessPoint||
+        running(useTaskQueueStore.getState().tasks)||!composerDrafts.isCurrent(draft))return false;
+      let exact=original(live)&&draft===scope&&composerDrafts.snapshot(draft)===originalDraft;
+      if(!exact&&adopted(live)&&draft.owner===sessionId&&draft.generation===scope.generation+1){
+        const snapshot=composerDrafts.snapshot(draft);
+        if(!adoptedDraft&&snapshot.text===''&&!snapshot.issue)adoptedDraft=snapshot;
+        exact=snapshot===adoptedDraft;
+      }
+      return exact&&!expired&&outputPick.current===receipt&&useAgentStore.getState()===live&&
+        useSettingsStore.getState()===prefs&&composerDrafts.getScope()===draft;
+    };
+    const offOwner=useAgentStore.subscribe((next,previous)=>{
+      // Pending receipt requires the exact record (ordinary running-state
+      // replacement also retires it), view and location. The no-session
+      // sentinel may adopt exactly its own single atomic session insertion.
+      if(!(original(next)&&original(previous)||adopted(next)&&original(previous)||adopted(next)&&adopted(previous))||!scopeCurrent())receipt.invalidate();
+    });
+    const offScope=composerDrafts.subscribe(()=>{if(!scopeCurrent())receipt.invalidate();});
+    const offPrefs=useSettingsStore.subscribe((next,previous)=>{
+      if(next.modelConfig!==previous.modelConfig||next.providerAccessPoints!==previous.providerAccessPoints||!scopeCurrent())receipt.invalidate();
+    });
+    const offQueue=useTaskQueueStore.subscribe((next,previous)=>{
+      if(running(next.tasks)||running(previous.tasks)||!scopeCurrent())receipt.invalidate();
+    });
+    setChoosingOutput(true);setOutputNotice('');
+    try{
+      const selected=await chooseOutputFolder(sessionId,{current:scopeCurrent,adopt:()=>{
+        if(!scopeCurrent())return;
+        if(owner===null){
+          minted={id:sessionId,title:'Workspace output',status:'idle',timestamp:Date.now()};
+          if(!adoptOutputSession(minted,scope,scopeCurrent)||!scopeCurrent()||!adopted(useAgentStore.getState()))return;
         }
+        const epoch=outputSessionOwner(useAgentStore.getState().sessions,sessionId);
+        if(!epoch||!scopeCurrent())return;
+        return Object.freeze({epoch,current:()=>outputSessionOwner(useAgentStore.getState().sessions,sessionId)===epoch});
+      }});
+      if(!selected){
+        if(scopeCurrent())setOutputNotice(outputFolderCancelNotice(replacedSelection));
         return;
       }
-      if (useAgentStore.getState().currentSessionId !== owner) {
-        await disconnectOutputFolder(sessionId);
-        return;
-      }
-      if (!owner) {
-        addSession({ id: sessionId, title: 'Workspace output', status: 'idle', timestamp: Date.now() });
-        setCurrentSession(sessionId);
-      }
-      setEnabledContext(previous => previous.includes('workspace') ? previous : [...previous, 'workspace']);
-    } catch (err) {
-      setOutputNotice(typeof err === 'string' ? err : err instanceof Error ? err.message : 'The desktop output folder is unavailable.');
-    } finally {
-      refreshFolder(n => n + 1);
-      setChoosingOutput(false);
+      if(!scopeCurrent()||getOutputFolder(sessionId)!==selected){await disconnectOutputFolder(sessionId,selected);return;}
+      const acceptedScope=composerDrafts.getScope();
+      setEnabledContext(previous=>composerDrafts.isCurrent(acceptedScope)&&useAgentStore.getState().view==='workspace'&&
+        getOutputFolder(sessionId)===selected&&!previous.includes('workspace')?[...previous,'workspace']:previous);
+    }catch(error){
+      if(scopeCurrent())setOutputNotice(typeof error==='string'?error:error instanceof Error?error.message:'The desktop output folder is unavailable.');
+    }finally{
+      offOwner();offScope();offPrefs();offQueue();
+      if(outputPick.current===receipt){outputPick.current=null;setChoosingOutput(false);}
     }
   };
-  const forgetOutput = async () => {
-    if (!currentSessionId) return;
+  const forgetOutput=async(event:React.MouseEvent<HTMLButtonElement>)=>{
+    const button=event.currentTarget;
+    if(!event.nativeEvent.isTrusted||!currentSessionId||!outputFolder||!composerDrafts.isCurrent(draftScope)||
+      !button.isConnected||button.disabled||button.textContent!=='Disconnect output folder'||!(event.target instanceof Node)||
+      !button.contains(event.target)||document.hidden||useAgentStore.getState().view!=='workspace'||
+      useAgentStore.getState().currentSessionId!==currentSessionId||getOutputFolder(currentSessionId)!==outputFolder)return;
+    outputPick.current?.invalidate();
     setOutputNotice('');
-    try { await disconnectOutputFolder(currentSessionId); }
-    catch { setOutputNotice('Output access ended in this view. Reopen the app to clear the desktop selection.'); }
-    finally { refreshFolder(n => n + 1); }
+    try{await disconnectOutputFolder(currentSessionId,outputFolder);}
+    catch{if(composerDrafts.isCurrent(draftScope))setOutputNotice('Output access ended in this view. Reopen the app to clear the desktop selection.');}
   };
   const openFolderPicker = () => {
     const priorInput=folderInputRef.current, live=currentFolderPickerLocation();
@@ -1171,6 +1223,7 @@ ${objective}` +
   const handleAbort = () => {
     // Wait for the cancellation acknowledgement for this exact run before
     // marking the task cancelled or opening the next queue slot.
+    outputPick.current?.invalidate();
     if (activeTaskId) void abort();
   };
 
@@ -1604,14 +1657,14 @@ ${objective}` +
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               {desktopOutput ? <>
-                <button type="button" disabled={choosingOutput} onClick={() => void pickOutput()}
+                <button type="button" ref={outputPickerControl} disabled={choosingOutput||isRunning||!!activeTaskId} onClick={event=>void pickOutput(event)}
                   title={outputFolder ? 'Changing folders disconnects the previous output folder, even if you cancel.' : 'Choose a folder for new text files only.'}
                   className="flex items-center gap-1 rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50">
                   <FolderOpen size={14} />{outputFolder ? 'Change output folder' : 'Choose output folder'}
                 </button>
                 {outputFolder && <>
                   <span className="break-all">{outputFolder.target} · create new .txt only</span>
-                  <button type="button" className="underline" onClick={() => void forgetOutput()}>Disconnect output folder</button>
+                  <button type="button" className="underline" onClick={event=>void forgetOutput(event)}>Disconnect output folder</button>
                 </>}
               </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
               {outputNotice && <span role="status">{outputNotice}</span>}
