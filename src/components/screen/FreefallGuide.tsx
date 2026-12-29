@@ -1,48 +1,173 @@
-import { useLayoutEffect, useState, type MouseEvent } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {FreefallGuideAssist} from './FreefallGuideAssist';
-import { center, guideArrow, GUIDE_LIMIT, GUIDE_TEXT_LIMIT, parseGuide, type GuideStep, type Pixel } from './freefallGuideGeometry';
+import { center, guideArrow, guideDrawProgress, guideStepBadge, GUIDE_LIMIT, GUIDE_TEXT_LIMIT, parseGuide, type GuideStep, type Pixel } from './freefallGuideGeometry';
 import type { OcrGuideCatalogue, OcrGuideOffer } from './windowOcrGuidePoint';
 import { localRegionOverlayBounds, type LocalRegionOverlayBounds } from './windowOcrRegions';
 
 type Props = { canvas: HTMLCanvasElement; host: HTMLDivElement; picked: Pixel | null; current: () => boolean;
   surface?:'window'|'selected-image'; ocrOffer?:OcrGuideOffer; ocrChoices?:OcrGuideCatalogue; retireRef?:{current:(()=>void)|null} };
 const btn = 'rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-50';
+type DrawingReceipt = Readonly<{steps:readonly GuideStep[];at:number;canvas:HTMLCanvasElement;host:HTMLDivElement;
+  current:()=>boolean;width:number;height:number}>;
+type Drawing = Readonly<{receipt:DrawingReceipt;progress:number;phase:'drawing'|'complete'}>;
+// Defensive finite local repaint bound in addition to the upstream duration.
+const MAX_DRAW_FRAMES=240;
+const sameBounds=(a:LocalRegionOverlayBounds|null,b:LocalRegionOverlayBounds|null):boolean =>
+  a===b||!!a&&!!b&&a.left===b.left&&a.top===b.top&&a.width===b.width&&a.height===b.height;
 
 export function FreefallGuide({canvas, host, picked, current, surface='window', retireRef, ocrOffer, ocrChoices}: Props) {
   const imageGuide=surface==='selected-image';
   const [expanded, setExpanded] = useState(false);
   const [assistantOpen,setAssistantOpen]=useState(false);
   const [text, setText] = useState('');
-  const [steps, setSteps] = useState<GuideStep[]>([]);
+  const [steps, setSteps] = useState<readonly GuideStep[]>([]);
   const [at, setAt] = useState(0);
   const [problem, setProblem] = useState('');
   const [bounds, setBounds] = useState<LocalRegionOverlayBounds | null>(null);
+  const layoutReady=useRef(false);
+  const refreshLayout=useRef<(()=>void)|null>(null);
+  const drawingOwner=useRef<DrawingReceipt|null>(null);
+  const pendingFrame=useRef<Readonly<{receipt:DrawingReceipt;id:number}>|null>(null);
+  const drawingLayout=useRef<Readonly<{receipt:DrawingReceipt;bounds:LocalRegionOverlayBounds}>|null>(null);
+  const [drawing,setDrawing]=useState<Drawing|null>(null);
   const canAct = (e: MouseEvent<HTMLButtonElement>) => e.nativeEvent.isTrusted && e.currentTarget.isConnected && current() &&
     !document.hidden && host.isConnected && host.contains(canvas) && current();
 
+  const measureLayout=useCallback(():LocalRegionOverlayBounds|null => {
+    try{
+      return current() && host.isConnected && canvas.isConnected && host.contains(canvas)
+        ? localRegionOverlayBounds(host.getBoundingClientRect(),canvas.getBoundingClientRect(),host.clientWidth,host.clientHeight)
+        : null;
+    }catch{return null;}
+  },[canvas,host,current]);
+
+  // A gesture can replace only the local drawing lease. A retired callback
+  // may not update or resurrect a newer image, plan, step or visual state.
+  const retireDrawing=useCallback((paint=true,expected?:DrawingReceipt)=>{
+    if(expected&&drawingOwner.current!==expected)return;
+    drawingOwner.current=null;drawingLayout.current=null;
+    const pending=pendingFrame.current;pendingFrame.current=null;
+    if(pending)try{window.cancelAnimationFrame(pending.id);}catch{/* no later frame may own this lease */}
+    if(paint)setDrawing(null);
+  },[]);
+
   useLayoutEffect(() => {
-    setBounds(null);
+    layoutReady.current=false;refreshLayout.current=null;setBounds(null);
     if (!steps.length || !current() || !host.contains(canvas) || typeof ResizeObserver !== 'function') return;
     let active = true;
     function measure() {
       if (!active) return;
-      try {
-        const next = current() && host.isConnected && host.contains(canvas)
-          ? localRegionOverlayBounds(host.getBoundingClientRect(),canvas.getBoundingClientRect(),host.clientWidth,host.clientHeight)
-          : null;
-        setBounds(old => old?.width === next?.width && old?.height === next?.height &&
-          old?.left === next?.left && old?.top === next?.top ? old : next);
-      } catch { setBounds(null); }
+      const next=measureLayout();
+      const activeDrawing=drawingLayout.current;
+      if(activeDrawing&&!sameBounds(activeDrawing.bounds,next))retireDrawing(true,activeDrawing.receipt);
+      setBounds(old=>sameBounds(old,next)?old:next);
     }
     let observer: ResizeObserver | undefined;
     try {
-      observer = new ResizeObserver(measure); observer.observe(host); observer.observe(canvas); measure();
-    } catch { active = false; observer?.disconnect(); setBounds(null); }
-    return () => { active = false; observer?.disconnect(); };
-  }, [canvas, host, steps, current]);
+      observer = new ResizeObserver(measure); observer.observe(host); observer.observe(canvas);
+      layoutReady.current=true;refreshLayout.current=measure;measure();
+    } catch { active = false; layoutReady.current=false;refreshLayout.current=null;observer?.disconnect(); setBounds(null); }
+    return () => {
+      active = false; layoutReady.current=false;
+      if(refreshLayout.current===measure)refreshLayout.current=null;
+      observer?.disconnect();
+    };
+  }, [canvas, host, steps, current, measureLayout,retireDrawing]);
 
-  const resetReview = () => { setSteps([]); setAt(0); setProblem(''); };
+  function beginDrawing(plan:readonly GuideStep[],index:number){
+    retireDrawing();
+    if(!plan[index]||!current()||document.hidden||!host.isConnected||!canvas.isConnected||!host.contains(canvas))return;
+    const receipt=Object.freeze({steps:plan,at:index,canvas,host,current,width:canvas.width,height:canvas.height});
+    drawingOwner.current=receipt;
+    setDrawing(Object.freeze({receipt,progress:0,phase:'drawing'}));
+  }
+
+  const drawingReceipt=drawing?.receipt;
+  useLayoutEffect(()=>{
+    const receipt=drawingReceipt;
+    if(!receipt||drawingOwner.current!==receipt)return;
+    const owns=()=>{
+      try{
+        return drawingOwner.current===receipt&&layoutReady.current&&receipt.steps===steps&&receipt.at===at&&receipt.current===current&&
+          receipt.canvas===canvas&&receipt.host===host&&receipt.width===canvas.width&&receipt.height===canvas.height&&
+          !document.hidden&&document.visibilityState==='visible'&&host.isConnected&&canvas.isConnected&&host.contains(canvas)&&
+          current()&&drawingOwner.current===receipt;
+      }catch{return false;}
+    };
+    const initial=measureLayout();
+    const valid=()=>owns()&&!!initial&&sameBounds(initial,measureLayout())&&owns();
+    const reject=()=>{
+      if(drawingOwner.current!==receipt)return;
+      // Only the existing successful layout observer may publish a
+      // new aligned marker. An invalid animation never grants geometry.
+      setBounds(null);retireDrawing(true,receipt);
+    };
+    if(!initial||!valid()){reject();return;}
+    drawingLayout.current=Object.freeze({receipt,bounds:initial});
+    const finish=()=>{
+      if(!valid()){reject();return;}
+      drawingOwner.current=null;drawingLayout.current=null;
+      const pending=pendingFrame.current;pendingFrame.current=null;
+      if(pending?.receipt===receipt)try{window.cancelAnimationFrame(pending.id);}catch{/* retired */}
+      setDrawing(Object.freeze({receipt,progress:1,phase:'complete'}));
+    };
+    let media:MediaQueryList;
+    try{
+      media=window.matchMedia('(prefers-reduced-motion: reduce)');
+      // If this host cannot verify a reduced-motion preference or animation
+      // clock, leave a complete static marker rather than guessing.
+      if(media.matches||typeof window.requestAnimationFrame!=='function'||
+        typeof window.cancelAnimationFrame!=='function'){finish();return;}
+    }catch{finish();return;}
+    // The first actual animation frame is the draw-on epoch; timestamps
+    // are from this one browser clock, never a desktop/input clock.
+    let start:number|undefined,last:number|undefined,frames=0;
+    const schedule=()=>{
+      if(!valid()){reject();return;}
+      try{
+        const id=window.requestAnimationFrame(advanceFreefallVisualFrame);
+        if(!owns()){window.cancelAnimationFrame(id);reject();return;}
+        pendingFrame.current=Object.freeze({receipt,id});
+      }catch{finish();}
+    };
+    function advanceFreefallVisualFrame(now:number){
+      // Ignore callbacks from a cancelled/replaced generation even if
+      // the host delivers one after cancellation.
+      if(drawingOwner.current!==receipt)return;
+      if(pendingFrame.current?.receipt===receipt)pendingFrame.current=null;
+      if(!valid()){reject();return;}
+      let progress:number;
+      try{
+        if(++frames>MAX_DRAW_FRAMES||!Number.isFinite(now)||(last!==undefined&&now<=last)){finish();return;}
+        if(start===undefined)start=now;
+        last=now;
+        progress=guideDrawProgress(now-start,media.matches);
+      }catch{finish();return;}
+      if(progress===1){finish();return;}
+      if(!valid()){reject();return;}
+      setDrawing(Object.freeze({receipt,progress,phase:'drawing'}));
+      schedule();
+    }
+    schedule();
+    return ()=>retireDrawing(false,receipt);
+  },[drawingReceipt,steps,at,canvas,host,current,measureLayout,retireDrawing]);
+
+  useLayoutEffect(()=>{
+    const forget=()=>{
+      retireDrawing();setSteps([]);setAt(0);setText('');setProblem('');setExpanded(false);setAssistantOpen(false);
+    };
+    const hide=()=>{if(document.hidden)forget();};
+    document.addEventListener('visibilitychange',hide);
+    window.addEventListener('pagehide',forget);
+    return ()=>{
+      document.removeEventListener('visibilitychange',hide);
+      window.removeEventListener('pagehide',forget);
+      retireDrawing(false);
+    };
+  },[retireDrawing]);
+
+  const resetReview = () => { retireDrawing();setSteps([]); setAt(0); setProblem(''); };
   const clear = () => { setText(''); resetReview(); };
   const addPoint = (verb: 'move' | 'click', e: MouseEvent<HTMLButtonElement>) => {
     if (!canAct(e) || !picked) return;
@@ -53,8 +178,13 @@ export function FreefallGuide({canvas, host, picked, current, surface='window', 
     resetReview(); setText(next);
   };
   const step = steps[at];
-  const point = step && center(step);
+  const badge = step && guideStepBadge(step);
+  const point = badge && badge.anchor;
   const arrow = point && at > 0 ? guideArrow(center(steps[at-1]), point) : null;
+  const draw = drawing&&drawing.receipt.steps===steps&&drawing.receipt.at===at&&drawing.receipt.canvas===canvas&&
+    drawing.receipt.host===host&&drawing.receipt.current===current&&drawing.receipt.width===canvas.width&&
+    drawing.receipt.height===canvas.height&&(drawing.phase==='complete'||drawingOwner.current===drawing.receipt)?drawing:null;
+  const progress=draw?.progress??1;
   return <section data-freefall-guide="" className="mt-2 text-sm text-text-secondary" aria-label={imageGuide?"Selected image guide":"Freefall window guide"}>
     <button type="button" className={btn} aria-expanded={expanded} onClick={e => {
       if (!canAct(e)) return; clear(); setAssistantOpen(false); setExpanded(!expanded);
@@ -83,27 +213,48 @@ export function FreefallGuide({canvas, host, picked, current, surface='window', 
           const parsed = parseGuide(text, canvas.width, canvas.height);
           resetReview();
           if (!parsed) { setProblem('Use 1–6 lines of move X Y or click X Y with whole pixels inside this image.'); return; }
-          setSteps(parsed);
+          const plan=Object.freeze(parsed.map(s=>Object.freeze(s)));
+          setSteps(plan);beginDrawing(plan,0);
         }}>Preview guide</button>
         {text && <button type="button" className={btn} onClick={e => { if (canAct(e)) clear(); }}>Clear guide</button>}
       </div>
       {problem && <p role="note">{problem}</p>}
       </>}
       {step && <><p aria-live="polite">Step {at + 1} of {steps.length}: {step.verb} at {step.x}, {step.y} (preview only).</p>
-        <div className="flex gap-2">
-          <button type="button" className={btn} disabled={at === 0} onClick={e => { if (canAct(e)) setAt(Math.max(0,at-1)); }}>Previous guide step</button>
-          <button type="button" className={btn} disabled={at+1 >= steps.length} onClick={e => { if (canAct(e)) setAt(Math.min(steps.length-1,at+1)); }}>Next guide step</button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={btn} disabled={at === 0} onClick={e => {
+            if (canAct(e)&&at>0){retireDrawing();setAt(at-1);}
+          }}>Previous guide step</button>
+          <button type="button" className={btn} disabled={at+1 >= steps.length} onClick={e => {
+            if (canAct(e)&&at+1<steps.length){setAt(at+1);beginDrawing(steps,at+1);}
+          }}>Next guide step</button>
+          <button type="button" className={btn} onClick={e=>{
+            if(!canAct(e))return;
+            // A restored transform may not emit a ResizeObserver entry.
+            // Only this explicit Replay asks the still-live observer's
+            // existing measurement path to qualify the current layout.
+            refreshLayout.current?.();
+            if(canAct(e))beginDrawing(steps,at);
+          }}>Replay current guide animation</button>
         </div>
+        <p>Numbered visual rehearsal only. Preview, Next and Replay draw the current step on this still; no other step starts automatically.</p>
         {!bounds && <p>Image alignment unavailable. The visual marker is hidden.</p>}
       </>}
-      {point && bounds && current() && createPortal(<svg aria-hidden="true" focusable="false" data-testid="freefall-guide-overlay"
+      {point && badge && bounds && current() && createPortal(<svg aria-hidden="true" focusable="false" data-testid="freefall-guide-overlay"
+        data-guide-draw-state={draw?.phase??'static'} data-guide-draw-progress={progress}
         viewBox={'0 0 '+canvas.width+' '+canvas.height} preserveAspectRatio="none"
         className="pointer-events-none absolute overflow-hidden text-accent-teal" style={bounds}>
         {arrow && <g stroke="currentColor" fill="none" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-          <path d={arrow.body}/><path d={arrow.head}/></g>}
-        <circle cx={point.x} cy={point.y} r={step.verb === 'click' ? 8 : 5}
-          fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
-        <circle cx={point.x} cy={point.y} r="1.5" fill="currentColor"/>
+          <path d={arrow.body} pathLength="1" strokeDasharray="1 1" strokeDashoffset={1-progress}/>
+          <path d={arrow.head} opacity={progress===1?1:0}/></g>}
+        <g data-testid="freefall-guide-step-badge">
+          <circle cx={point.x} cy={point.y} r={badge.width/2}
+            fill="var(--color-bg-primary)" fillOpacity={.8*progress} stroke="currentColor"
+            strokeWidth={step.verb==='click'?2.5:1.75} vectorEffect="non-scaling-stroke"
+            pathLength="1" strokeDasharray="1 1" strokeDashoffset={1-progress}/>
+          <text x={point.x} y={point.y} textAnchor="middle" dominantBaseline="central" fontSize="12" fontWeight="700"
+            fill="var(--color-text-primary)" opacity={progress}>{at+1}</text>
+        </g>
       </svg>, host)}
     </>}
   </section>;

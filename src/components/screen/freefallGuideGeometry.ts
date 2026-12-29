@@ -51,3 +51,23 @@ export function guideArrow(a: Pixel, b: Pixel): {body: string; head: string} | n
   return {body:'M '+p(a.x,a.y)+' Q '+p(cx,cy)+' '+p(b.x,b.y),
     head:'M '+corner(angle-spread)+' L '+p(b.x,b.y)+' L '+corner(angle+spread)};
 }
+
+// Direct adaptation of Freefall DrawGeometry.swift:70–73 and
+// DrawItem.progress:298–302 (MIT, pinned source in freefall-window-guide.md).
+// A numbered step is centered on the existing local pixel; clipping the
+// 26-unit badge at an image edge never moves its actual target.
+export const GUIDE_BADGE_SIZE = 26;
+export const GUIDE_DRAW_MS = 450;
+export function guideStepBadge(p: Pixel): Readonly<{x:number;y:number;width:number;height:number;anchor:Pixel}> {
+  const anchor = Object.freeze(center(p));
+  const half = GUIDE_BADGE_SIZE / 2;
+  return Object.freeze({x:anchor.x-half,y:anchor.y-half,width:GUIDE_BADGE_SIZE,height:GUIDE_BADGE_SIZE,anchor});
+}
+
+// Freefall's shape draw-on progress (not ink), with its default 0.45s.
+// The caller only uses this for a reviewed still-local drawing.
+export function guideDrawProgress(elapsedMs: number, reduceMotion: boolean): number {
+  if (reduceMotion || !Number.isFinite(elapsedMs)) return 1;
+  const u = Math.min(1,Math.max(0,elapsedMs/GUIDE_DRAW_MS));
+  return 1-Math.pow(1-u,3);
+}
