@@ -1,0 +1,715 @@
+# Held diagnostic source only — root-controlled exact owner-open first-attempt gate; never merge.
+# One fixed pure B1 console, no window, WGC, desktop input, marker or Rust executable load.
+# Independent source review and current main checks required before enabling via owner-open PR.
+name: Held Owned WGC B1 pure wire receipt R1
+on:
+  pull_request:
+    types: [opened]
+    branches: ['main']
+permissions: {}
+concurrency:
+  group: manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1
+  cancel-in-progress: false
+jobs:
+  scope:
+    if: >-
+      github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.event_name == 'pull_request' && github.event.action == 'opened' && github.actor == 'muxby' && github.event.sender.login == 'muxby' && github.event.repository.id == 1245806311 && github.repository == 'muxby/manus-ai-agent' && github.event.repository.private == false && github.event.pull_request.draft == true && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.base.sha == '29ee415be3427d57f9bd9b1c5dfcc2130559e805' && github.event.pull_request.head.ref == 'manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1-20261229' && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.id == 1245806311
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 5
+    outputs:
+      verified_sha: ${{ steps.verify.outputs.verified_sha }}
+      verified_pr: ${{ steps.verify.outputs.verified_pr }}
+      verified_tree: ${{ steps.verify.outputs.verified_tree }}
+      verified_workflow: ${{ steps.verify.outputs.verified_workflow }}
+    steps:
+      - name: Verify exact opened B1 pure wire diagnostic
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIAG_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$DIAG_PR" =~ ^[1-9][0-9]*$ ]]
+          tmp="$(mktemp -d "$RUNNER_TEMP/wgc-stage-b1-pure-scope.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          get() {
+            gh api --method GET "repos/muxby/manus-ai-agent/$1" > "$tmp/$2" 2> "$tmp/error" || { echo 'FAIL: exact current ref or PR lookup.' >&2; exit 1; }
+            [[ -s "$tmp/$2" && "$(wc -c < "$tmp/$2")" -le 16777216 ]] || { echo 'FAIL: bounded scope receipt.' >&2; exit 1; }
+          }
+          get "pulls/$DIAG_PR" diag.json
+          get "pulls/$DIAG_PR/files?per_page=9" files.json
+          get "git/ref/heads/main" main.json
+          get "git/commits/29ee415be3427d57f9bd9b1c5dfcc2130559e805" main-commit.json
+          get "git/ref/heads/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1-20261229" head.json
+          get "git/commits/$HEAD_SHA" commit.json
+          jq -e --arg sha "$HEAD_SHA" --argjson number "$DIAG_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def owned: (.id==1245806311 and .full_name=="muxby/manus-ai-agent" and .private==false and .owner.login=="muxby");
+            def exact: (.number==$number and .draft==true and .user.login=="muxby" and .base.ref=="main" and .base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .head.ref=="manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1-20261229" and .head.sha==$sha and (.base.repo|owned) and (.head.repo|owned));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|owned) and (.pull_request|exact)) and .state=="open" and .changed_files==8 and .commits==1 and exact' "$tmp/diag.json" >/dev/null
+          jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/main.json" >/dev/null
+          jq -e '.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .tree.sha=="49ef6d9640bd7d071a18956b187580d23ffcd625"' "$tmp/main-commit.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.ref=="refs/heads/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1-20261229" and .object.type=="commit" and .object.sha==$sha' "$tmp/head.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.sha==$sha and (.parents|length==1) and .parents[0].sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/commit.json" >/dev/null
+          workflow_blob="$(jq -er '[.[]|select(.filename==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml" and .status=="added")]|select(length==1)|.[0].sha|select(test("^[0-9a-f]{40}$"))' "$tmp/files.json")"
+          jq -e --arg wf "$workflow_blob" 'type=="array" and length==8 and (map({filename,status,sha})|sort_by(.filename))==(([{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"3bc8da68c459e24b3a7f1bcfea5d7447120cb510"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"4b92f1070e63661b992ed63900b1d859f8b1d4f3"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_role_wire.cs","status":"added","sha":"4b8b9c9773eb03822f66dfeaf6f253731e6b4080"},{"filename":"tests/native-fixtures/owned_role_wire_pure_cases.cs","status":"added","sha":"15bc5f60da5b85d1661ba88a9c28468e1a197b3b"},{"filename":"tests/native-fixtures/owned_role_wire_pure_runner.cs","status":"added","sha":"e3122b6057c94acd4e27856334ed1e896cd00cb3"}] + [{filename:".github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml",status:"added",sha:$wf}])|sort_by(.filename))' "$tmp/files.json" >/dev/null
+          diagnostic_tree="$(jq -er '.tree.sha|select(test("^[0-9a-f]{40}$"))' "$tmp/commit.json")"
+          get "git/trees/49ef6d9640bd7d071a18956b187580d23ffcd625?recursive=1" base-tree.json
+          get "git/trees/$diagnostic_tree?recursive=1" diagnostic-tree.json
+          jq -en --arg dt "$diagnostic_tree" --arg wf "$workflow_blob" --slurpfile b "$tmp/base-tree.json" --slurpfile d "$tmp/diagnostic-tree.json" '
+            def files($v): ($v.tree | map(select(.type!="tree") | {path,mode,type,sha}) | sort_by(.path));
+            def inventory($v;$n): ($v.truncated==false and ($v.tree|type=="array") and (files($v)|length==$n) and (files($v)|all(.mode=="100644" and .type=="blob" and (.sha|test("^[0-9a-f]{40}$")))) and (files($v)|map(.path)|unique|length==$n));
+            def old: [{path:"src-tauri/windows-window-preview/src/lib.rs",mode:"100644",type:"blob",sha:"16052cf2d9b69b413797cb53ab3a7bc1c0a784e8"},{path:"src-tauri/windows-window-preview/src/picker.rs",mode:"100644",type:"blob",sha:"176479d8dfae3bc819f789dc322a06f2ae49cb7c"}];
+            def overlay: ([{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"3bc8da68c459e24b3a7f1bcfea5d7447120cb510"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"4b92f1070e63661b992ed63900b1d859f8b1d4f3"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_role_wire.cs","status":"added","sha":"4b8b9c9773eb03822f66dfeaf6f253731e6b4080"},{"filename":"tests/native-fixtures/owned_role_wire_pure_cases.cs","status":"added","sha":"15bc5f60da5b85d1661ba88a9c28468e1a197b3b"},{"filename":"tests/native-fixtures/owned_role_wire_pure_runner.cs","status":"added","sha":"e3122b6057c94acd4e27856334ed1e896cd00cb3"}]|map({path:.filename,mode:"100644",type:"blob",sha}));
+            ($b|length==1) and ($d|length==1) and ($b[0].sha=="49ef6d9640bd7d071a18956b187580d23ffcd625") and ($d[0].sha==$dt)
+            and inventory($b[0];817) and inventory($d[0];823)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/lib.rs" or .path=="src-tauri/windows-window-preview/src/picker.rs")))==old)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/picker_receipt.rs" or .path=="tests/native-fixtures/owned_marker_target_a.cs" or .path=="tests/native-fixtures/owned_role_wire.cs" or .path=="tests/native-fixtures/owned_role_wire_pure_cases.cs" or .path=="tests/native-fixtures/owned_role_wire_pure_runner.cs" or .path==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml")))==[])
+            and (files($d[0])==(((files($b[0])|map(select(.path!="src-tauri/windows-window-preview/src/lib.rs" and .path!="src-tauri/windows-window-preview/src/picker.rs"))) + overlay + [{path:".github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml",mode:"100644",type:"blob",sha:$wf}])|sort_by(.path)))' >/dev/null
+          echo 'PASS: exact owner-opened diagnostic scope, frozen main and seven-path B1 source overlay.'
+          printf 'verified_sha=%s\nverified_pr=%s\nverified_tree=%s\nverified_workflow=%s\n' "$HEAD_SHA" "$DIAG_PR" "$diagnostic_tree" "$workflow_blob" >> "$GITHUB_OUTPUT"
+  native:
+    needs: scope
+    if: github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.actor == 'muxby' && needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: windows-2022
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+      VERIFIED_TREE: ${{ needs.scope.outputs.verified_tree }}
+      VERIFIED_WORKFLOW: ${{ needs.scope.outputs.verified_workflow }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          persist-credentials: false
+      - name: Exact source and one fixed pure B1 console acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Windows ]]
+          [[ "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" =~ ^[0-9a-f]{40}$ && "$VERIFIED_TREE" =~ ^[0-9a-f]{40}$ && "$VERIFIED_WORKFLOW" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" && "$(git rev-parse 'HEAD^{tree}')" == "$VERIFIED_TREE" && "$(git rev-parse 'HEAD:.github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml')" == "$VERIFIED_WORKFLOW" ]]
+          git diff-index --quiet HEAD --
+          [[ "$(git rev-parse 'HEAD:.github/scripts/public-native-build-env.sh')" == '5f2503874acf402ff3cb28486be2d8feb765b2a3' ]]
+          python -I -B - <<'SANITIZER'
+          import hashlib,stat
+          from pathlib import Path
+          try:
+              p=Path.cwd()/'.github/scripts/public-native-build-env.sh'
+              for a in (p,*p.parents):
+                  st=a.lstat()
+                  if a.is_symlink() or getattr(st,'st_file_attributes',0)&0x400:
+                      raise ValueError()
+              if p.resolve(strict=True)!=p or not stat.S_ISREG(p.lstat().st_mode):
+                  raise ValueError()
+              raw=p.read_bytes()
+              def blob(b): return hashlib.sha1(('blob '+str(len(b))+'\0').encode('ascii')+b).hexdigest()
+              normalized=raw.replace(b'\r\n',b'\n')
+              expected='5f2503874acf402ff3cb28486be2d8feb765b2a3'
+              if not 0<len(raw)<=65536 or b'\0' in raw or (blob(raw)!=expected and (b'\r' in normalized or blob(normalized)!=expected)):
+                  raise ValueError()
+          except Exception:
+              raise SystemExit('FAIL: trusted sanitizer physical identity.') from None
+          SANITIZER
+          env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh <<'LOCAL_ONLY'
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" ]]
+          [[ ! -v MANUS_SELECTED_PROCESS_TEST_CHILD ]] || { echo 'FAIL: unexpected fixture mode.'; exit 1; }
+          proof="$(mktemp -d "$RUNNER_TEMP/wgc-stage-b1-pure.XXXXXX")"
+          trap 'rm -rf -- "$proof"' EXIT
+          cat > "$proof/check.py" <<'CHECK'
+          import hashlib,json,os,re,stat,subprocess,sys,time,threading
+          from pathlib import Path
+          stage='private proof path'
+          def need(v):
+              if not v: raise ValueError('refused')
+          def plain(p, file=False):
+              p=Path(p)
+              s=p.lstat()
+              need(not p.is_symlink() and not (getattr(s,'st_file_attributes',0) & 0x400))
+              need(stat.S_ISREG(s.st_mode) if file else stat.S_ISDIR(s.st_mode))
+              return p
+          def physical(value,file=False):
+              need(isinstance(value,str) and value and not any(x in ('.','..') for x in value.replace('\\','/').split('/')))
+              p=Path(value)
+              need(p.is_absolute())
+              plain(p,file)
+              for parent in p.parents:
+                  plain(parent)
+              need(str(p.resolve(strict=True))==str(p))
+              return p
+          def git(*args):
+              return subprocess.check_output(['git',*args],stderr=subprocess.DEVNULL)
+          def clean_path_set(raw):
+              return {x.decode('utf-8',errors='strict') for x in raw.split(b'\0') if x}
+          def blob(data):
+              return hashlib.sha1(('blob '+str(len(data))+'\0').encode('ascii')+data).hexdigest()
+          def canonical_blob(p,expected,rel,max_bytes=4*1024*1024):
+              path=physical(str(p),True)
+              need(path.stat().st_size<=max_bytes)
+              raw=path.read_bytes()
+              if blob(raw)!=expected:
+                  normalized=raw.replace(b'\r\n',b'\n')
+                  need(raw!=normalized and b'\r' not in normalized and b'\0' not in normalized and blob(normalized)==expected)
+                  if rel is not None:
+                      # Exact Git checkout normalization, never an arbitrary
+                      # transform or claim of raw byte equality.
+                      need(git('hash-object','--path='+rel,rel).decode().strip()==expected)
+          def absent(path):
+              try: path.lstat()
+              except FileNotFoundError: return
+              raise ValueError('unexpected path')
+          def file_receipt(path):
+              path=physical(str(path),True)
+              before=path.stat()
+              need(0<before.st_size<=512*1024*1024)
+              hasher=hashlib.sha256()
+              count=0
+              ident=lambda st:(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns)
+              with path.open('rb') as stream:
+                  need(ident(os.fstat(stream.fileno()))==ident(before))
+                  for block in iter(lambda:stream.read(1024*1024),b''):
+                      count+=len(block)
+                      need(count<=512*1024*1024)
+                      hasher.update(block)
+                  need(ident(os.fstat(stream.fileno()))==ident(before))
+              after=physical(str(path),True).stat()
+              need(count==before.st_size and ident(before)==ident(after))
+              return {'path':str(path),'identity':list(ident(after)),'sha256':hasher.hexdigest()}
+          source_sha=os.environ.get('MANUS_PUBLIC_OPEN_VERIFIED_SHA','')
+          pins={".github/scripts/public-native-build-env.sh":"5f2503874acf402ff3cb28486be2d8feb765b2a3","src-tauri/Cargo.toml":"7fcb0e106b56c6582195d913ab1f81991d0f4386","src-tauri/Cargo.lock":"617ecf545a0e3a9ffdf0eeefafeb50d0fcd2cb69","src-tauri/windows-window-preview/Cargo.toml":"f96b659a351a968550b6d8a44b80ef4318cccc58","src-tauri/windows-window-preview/src/lib.rs":"3bc8da68c459e24b3a7f1bcfea5d7447120cb510","src-tauri/windows-window-preview/src/picker.rs":"4b92f1070e63661b992ed63900b1d859f8b1d4f3","src-tauri/windows-window-preview/src/picker_receipt.rs":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732","tests/native-fixtures/owned_marker_target_a.cs":"2a1b5c451f9587f48623b8f60da36eda8eb5f113","src-tauri/windows-window-preview/src/selected_process.rs":"587cff6e604ff1b8614fab90fb19f63ba0abdffa","src-tauri/windows-window-preview/src/gate.rs":"91e7dac30b0318c34f532521f9904c8b5b58af91","src-tauri/windows-window-preview/src/picker_layout.rs":"e08b10bdf0bea6f61d1880efedbe4a65142ffcbd","src-tauri/windows-window-preview/src/freefall_mapping.rs":"a31544d8b5d189f8330f66ddf4cd58c27395ecf3","src-tauri/windows-window-preview/src/freefall_sample.rs":"e906f7abcc9b94aeb447a5719f6482a2364f85f7","src-tauri/src/native_window_preview.rs":"8a3839f25aada26b651aff28bf6aa0ab06a09743","src-tauri/src/main.rs":"4111b510275396c082894690ee6ec1ea93cd7dd0","src-tauri/build.rs":"0aa796146fe8e1d8786a307426e35358458afaf2","src-tauri/capabilities/default.json":"5c0f3b68303e478f4fc1afdffd7d94f88d8e0182","src-tauri/tauri.conf.json":"b4303cc741c4a063619fb785e361cb047bc51bb2","src-tauri/gen/schemas/acl-manifests.json":"43da9ef60645a86b7c8ba013862edba31d1acba7","src-tauri/gen/schemas/capabilities.json":"87ddae222f7234be4f0b7631e62150ae5229316a","src-tauri/gen/schemas/desktop-schema.json":"260dbe05a61b0eed0a422be8b04605d44989e142","src-tauri/gen/schemas/windows-schema.json":"260dbe05a61b0eed0a422be8b04605d44989e142","package.json":"a6a81d0242fa1768e7e0128691d0e47aab37d913","package-lock.json":"2a89ba7d18705711d0d015e06a2a7781526d72dd","public/licenses/freefall-mit.txt":"87ad63f884afba7ccea1ef3dade5e8a0885d172f","public/licenses/windows-capture-2.0.1-mit.txt":"fd167720fc509e563d560565a1a712111d4ccf75","tests/native-fixtures/owned_role_wire.cs":"4b8b9c9773eb03822f66dfeaf6f253731e6b4080","tests/native-fixtures/owned_role_wire_pure_cases.cs":"15bc5f60da5b85d1661ba88a9c28468e1a197b3b","tests/native-fixtures/owned_role_wire_pure_runner.cs":"e3122b6057c94acd4e27856334ed1e896cd00cb3"}
+          def source_inventory():
+              need(re.fullmatch(r'[0-9a-f]{40}',source_sha) and git('rev-parse','HEAD').decode().strip()==source_sha)
+              # Shallow checkout still contains the actual commit's parent record.
+              raw_commit=git('cat-file','-p','HEAD').split(b'\n\n',1)[0]
+              need([x for x in raw_commit.splitlines() if x.startswith(b'parent ')]==[b'parent 29ee415be3427d57f9bd9b1c5dfcc2130559e805'])
+              need(all(rec.startswith(b'H ') for rec in git('ls-files','-v','-z').split(b'\0') if rec))
+              need(not git('diff','--cached','--name-only','-z','HEAD','--'))
+              need(not git('diff','--name-only','--no-renames','-z','HEAD','--'))
+              expected={}
+              index={}
+              for raw in git('ls-tree','-r','-z','HEAD').split(b'\0'):
+                  if not raw: continue
+                  m=re.fullmatch(rb'100644 blob ([0-9a-f]{40})\t(.+)',raw)
+                  need(m is not None)
+                  rel=m[2].decode('utf-8','strict')
+                  need(rel not in expected and not any(part in ('','.','..') for part in rel.split('/')) and '\\' not in rel and ':' not in rel)
+                  expected[rel]=m[1].decode()
+              for raw in git('ls-files','--stage','-z').split(b'\0'):
+                  if not raw: continue
+                  m=re.fullmatch(rb'100644 ([0-9a-f]{40}) 0\t(.+)',raw)
+                  need(m is not None)
+                  rel=m[2].decode('utf-8','strict')
+                  need(rel not in index)
+                  index[rel]=m[1].decode()
+              need(len(expected)==823 and index==expected and len({p.casefold() for p in expected})==823)
+              need(all(expected.get(p)==b for p,b in pins.items()))
+              # Parent checkout already matched verified tree and workflow before sanitizer.
+              # The forwarded exact Git commit ID binds both identities on every recheck.
+              need(expected.get('.github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml')==git('rev-parse','HEAD:.github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml').decode().strip())
+              need(re.fullmatch(r'[0-9a-f]{40}',git('rev-parse','HEAD^{tree}').decode().strip()))
+              for rel,b in expected.items(): canonical_blob(repo.joinpath(*rel.split('/')),b,rel)
+              # Bounded physical traversal of tracked parent directories. No scan of
+              # the Git object database or any compiler output tree.
+              children={'':{}}
+              def add(rel,leaf):
+                  parts=rel.split('/')
+                  need(0<len(parts)<=32 and not any(p in ('','.','..') or '\\' in p or ':' in p for p in parts))
+                  for i,name in enumerate(parts):
+                      parent='/'.join(parts[:i])
+                      kind='directory' if i<len(parts)-1 else leaf
+                      entries=children.setdefault(parent,{})
+                      if name in entries: need(entries[name]==kind)
+                      else: entries[name]=kind
+                      if kind=='directory': children.setdefault('/'.join(parts[:i+1]),{})
+              for rel in expected: add(rel,'file')
+              add('.git','opaque')
+              need(1<=len(children)<=2048 and sum(len(v) for v in children.values())<=4096)
+              for rel,entries in children.items():
+                  directory=repo if rel=='' else repo.joinpath(*rel.split('/'))
+                  need(physical(str(directory)).is_relative_to(repo))
+                  need(len(entries)==len({n.casefold() for n in entries}))
+                  seen=set()
+                  with os.scandir(directory) as stream:
+                      for entry in stream:
+                          need(len(seen)<len(entries) and entry.name in entries and entry.name not in seen)
+                          need(physical(str(directory/entry.name),entries[entry.name]=='file').is_relative_to(repo))
+                          seen.add(entry.name)
+                  required={n for n,k in entries.items() if k!='optional-opaque'}
+                  need(required<=seen<=set(entries))
+              # Only one private output directory, never source/build roots.
+              for p in (repo/'node_modules',repo/'dist',repo/'src-tauri'/'target',repo/'src-tauri'/'windows-window-preview'/'target',repo/'src-tauri'/'windows-window-preview'/'Cargo.lock'):
+                  absent(p)
+
+          def pe(file):
+              # Fixed x64 managed console EXE, PE/CLI and metadata proof only.
+              import struct
+              path=physical(str(file),True)
+              size=path.stat().st_size
+              need(64<=size<=16*1024*1024)
+              with path.open('rb') as f:
+                  def read(off,n):
+                      need(type(off) is int and type(n) is int and 0<=off<=size and 0<=n<=4096 and off+n<=size)
+                      f.seek(off); data=f.read(n); need(len(data)==n); return data
+                  def u16(off): return struct.unpack('<H',read(off,2))[0]
+                  def u32(off): return struct.unpack('<I',read(off,4))[0]
+                  def u64(off): return struct.unpack('<Q',read(off,8))[0]
+                  need(read(0,2)==b'MZ')
+                  h=u32(0x3c)
+                  need(64<=h<=min(size-24,16*1024*1024) and read(h,4)==b'PE\0\0' and u16(h+4)==0x8664)
+                  n,optsize,chars=u16(h+6),u16(h+20),u16(h+22)
+                  opt=h+24
+                  need(1<=n<=96 and 112+15*8<=optsize<=1024 and u16(opt)==0x20b and not (chars&0x2000) and bool(chars&0x0002))
+                  need(u16(opt+68)==3 and u32(opt+108)>=15)
+                  section=opt+optsize
+                  need(section+n*40<=size)
+                  cli,clisize=u32(opt+112+14*8),u32(opt+116+14*8)
+                  need(cli!=0 and 72<=clisize<=4096)
+                  def rva_to_raw(rva,length):
+                      need(rva!=0 and 0<length<=size and rva+length<=0x100000000)
+                      matches=[]
+                      for i in range(n):
+                          pos=section+i*40
+                          va,rs,raw=u32(pos+12),u32(pos+16),u32(pos+20)
+                          if va<=rva and rva-va+length<=rs:
+                              off=raw+rva-va
+                              need(raw!=0 and off+length<=size); matches.append(off)
+                      need(len(matches)==1); return matches[0]
+                  ch=rva_to_raw(cli,72)
+                  need(72<=u32(ch)<=clisize)
+                  mrva,msize=u32(ch+8),u32(ch+12)
+                  flags,entry=u32(ch+16),u32(ch+20)
+                  # Exactly IL-only, no 32-bit-required/preferred or native entry.
+                  need(flags==1 and (entry&0xff000000)==0x06000000 and (entry&0xffffff)!=0)
+                  m=rva_to_raw(mrva,msize)
+                  need(msize>=24 and read(m,4)==b'BSJB')
+                  end=m+msize
+                  verlen=u32(m+12)
+                  need(0<verlen<=256 and m+16+((verlen+3)&~3)+4<=end)
+                  cursor=m+16+((verlen+3)&~3)
+                  need(u16(cursor)==0)
+                  streams=u16(cursor+2); cursor+=4
+                  need(1<=streams<=8)
+                  spans={}
+                  for _ in range(streams):
+                      need(cursor+9<=end)
+                      off,length=u32(cursor),u32(cursor+4)
+                      start=cursor+8
+                      name=b''
+                      for k in range(32):
+                          need(start+k<end)
+                          char=read(start+k,1)
+                          if char==b'\0': break
+                          name+=char
+                      else: need(False)
+                      need(name and name not in spans and name in (b'#~',b'#Strings',b'#US',b'#GUID',b'#Blob',b'#-'))
+                      need(0<length<=msize and off+length<=msize)
+                      spans[name]=(m+off,length)
+                      cursor=start+((len(name)+1+3)&~3)
+                      need(cursor<=end)
+                  bounds=sorted((a,a+b) for a,b in spans.values())
+                  need(all(a>=cursor and b<=end for a,b in bounds) and all(bounds[i][1]<=bounds[i+1][0] for i in range(len(bounds)-1)))
+                  need(b'#~' in spans and b'#-' not in spans)
+                  t,tsize=spans[b'#~']; need(tsize>=24)
+                  valid=u64(t+8)
+                  need(valid&(1<<6))
+                  tables=[i for i in range(64) if valid&(1<<i)]
+                  need(24+4*len(tables)<=tsize)
+                  methodRows=u32(t+24+4*tables.index(6))
+                  need(0<(entry&0xffffff)<=methodRows)
+              return entry
+          def compile_csharp():
+              global stage
+              stage='fixed Microsoft C# compiler and reference-pack physical provenance'
+              # Same fixed system compiler/reference paths and private actual source
+              # preflight as R1. No alternate compiler, download or trust relaxation.
+              system=os.environ.get('SystemRoot') or os.environ.get('SYSTEMROOT') or os.environ.get('WINDIR')
+              program=os.environ.get('ProgramFiles(x86)') or os.environ.get('PROGRAMFILES(X86)')
+              sysroot=physical(system)
+              x86=physical(program)
+              csc=physical(str(sysroot/'Microsoft.NET'/'Framework64'/'v4.0.30319'/'csc.exe'),True)
+              ps=physical(str(sysroot/'System32'/'WindowsPowerShell'/'v1.0'/'powershell.exe'),True)
+              refs=physical(str(x86/'Reference Assemblies'/'Microsoft'/'Framework'/'.NETFramework'/'v4.8'))
+              names=('mscorlib.dll','System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility.dll')
+              inputs=[physical(str(refs/name),True) for name in names]
+              before=[file_receipt(p) for p in [csc,ps,*inputs]]
+              source_paths=('tests/native-fixtures/owned_role_wire.cs','tests/native-fixtures/owned_role_wire_pure_cases.cs','tests/native-fixtures/owned_role_wire_pure_runner.cs')
+              srcs=[physical(str(repo.joinpath(*rel.split('/'))),True) for rel in source_paths]
+              for src,rel in zip(srcs,source_paths): canonical_blob(src,pins[rel],rel)
+              source_before=[file_receipt(src) for src in srcs]
+              work=proof/'csharp'
+              work.mkdir(mode=0o700)
+              physical(str(work))
+              script=physical(str(proof/'verify-csharp-trust.ps1'),True)
+              need(0<script.stat().st_size<=16384 and hashlib.sha256(script.read_bytes()).hexdigest()=='4d4eb8a912ce7a59db8110207d9f7eb92cb8e7bdd84b6868823dcf250bda1794')
+              script_before=file_receipt(script)
+              allowed={'parser.receipt','entry.receipt','scope.receipt','trust.receipt','refused.receipt','owned-role-wire-pure.exe'}
+              def inventory():
+                  names=set()
+                  with os.scandir(work) as stream:
+                      for entry in stream:
+                          need(len(names)<len(allowed) and entry.name in allowed and entry.name not in names)
+                          path=physical(str(work/entry.name),True)
+                          need(path.is_relative_to(work))
+                          names.add(entry.name)
+                  return names
+              def marker(name,value):
+                  if name not in inventory(): return False
+                  p=physical(str(work/name),True)
+                  expected=value.encode('ascii')+b'\n'
+                  return p.stat().st_size==len(expected) and p.read_bytes()==expected
+              def bounded_log(name,max_bytes):
+                  p=physical(str(proof/name),True)
+                  # Output is never a success token. Only the exact private receipt
+                  # and actual exit code can pass; do not decode or print raw logs.
+                  need(p.stat().st_size<=max_bytes)
+              def unchanged_inputs():
+                  need([file_receipt(p) for p in [csc,ps,*inputs]]==before)
+                  need(file_receipt(script)==script_before)
+                  for src,rel in zip(srcs,source_paths): canonical_blob(src,pins[rel],rel)
+                  need([file_receipt(src) for src in srcs]==source_before)
+
+              def compiler_failure_receipt(rc):
+                  # Diagnostics are informative only. The original nonzero stage still
+                  # fails. Never emit a log, a path, a message or an arbitrary number.
+                  receipt={'status':'nonzero','exit_code':rc if type(rc) is int and 1<=rc<=255 else None,
+                          'diagnostic_state':'unavailable','codes':[]}
+                  try:
+                      unchanged_inputs()
+                      path=physical(str(proof/'compiler.log'),True)
+                      before=path.stat()
+                      ident=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns)
+                      if not 0<before.st_size<=65536: return receipt
+                      with path.open('rb') as stream:
+                          if ident(os.fstat(stream.fileno()))!=ident(before): return receipt
+                          raw=stream.read(65537)
+                          if ident(os.fstat(stream.fileno()))!=ident(before): return receipt
+                      if (len(raw)!=before.st_size or physical(str(path),True)!=path
+                              or ident(path.stat())!=ident(before)): return receipt
+                      normalized=raw.replace(b'\r\n',b'\n')
+                      if b'\r' in normalized or b'\0' in normalized: return receipt
+                      lines=normalized.split(b'\n')
+                      if len(lines)>512 or any(len(line)>16384 for line in lines): return receipt
+                      # Accept only an anchored C# diagnostic header, optionally prefixed
+                      # by the exact known fixture path/name and bounded numeric location,
+                      # or the fixed compiler-level label. No substring scans of messages.
+                      labels=tuple(label.encode('ascii') for src in srcs for label in (str(src),str(src).replace('\\','/'),src.name))
+                      source_prefix=rb'(?:'+b'|'.join(re.escape(label) for label in labels)+rb')\([1-9][0-9]{0,3},[1-9][0-9]{0,3}\):[ \t]+'
+                      header=re.compile(rb'^(?:'+source_prefix+rb'|CSC[ \t]+:[ \t]+)?(?:error|warning)[ \t]+(CS[0-9]{4}):(?:[ \t]|$)',re.IGNORECASE)
+                      allowed=frozenset((
+                          b'CS0006',b'CS0012',b'CS0103',b'CS0108',b'CS0109',b'CS0114',b'CS0115',
+                          b'CS0117',b'CS0120',b'CS0122',b'CS0162',b'CS0168',b'CS0219',b'CS0246',
+                          b'CS0266',b'CS0414',b'CS0518',b'CS0618',b'CS0649',b'CS1001',b'CS1002',
+                          b'CS1003',b'CS1010',b'CS1026',b'CS1061',b'CS1501',b'CS1502',b'CS1503',
+                          b'CS1513',b'CS1514',b'CS1525',b'CS1617',b'CS1684',b'CS1685',b'CS1705',
+                          b'CS2001',b'CS2007',b'CS2008'))
+                      codes=set()
+                      rows=0
+                      unknown=False
+                      for line in lines:
+                          match=header.match(line)
+                          if match is None: continue
+                          rows+=1
+                          if rows>8:
+                              receipt['diagnostic_state']='overflow'
+                              return receipt
+                          code=match.group(1).upper()
+                          if code not in allowed:
+                              unknown=True
+                              continue
+                          codes.add(code)
+                      if codes:
+                          receipt['codes']=[code.decode('ascii') for code in sorted(codes)]
+                          receipt['diagnostic_state']='recognized-partial' if unknown else 'recognized-only'
+                      elif unknown:
+                          receipt['diagnostic_state']='unclassified'
+                      # Recognized-only describes only these matched headers, not an
+                      # exhaustive diagnosis. Unknown output remains unavailable.
+                  except Exception:
+                      return {'status':'nonzero','exit_code':receipt['exit_code'],
+                              'diagnostic_state':'unavailable','codes':[]}
+                  return receipt
+
+              need(not inventory())
+              stage='fixed Windows PowerShell parser process or bounded receipt'
+              parser_command="$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; function Need([bool]$Value) { if (-not $Value) { throw 'refused' } }; try { $work=(Get-Location).ProviderPath; Need ($env:MANUS_WGC_PARSE_RECEIPT -ceq (Join-Path $work 'parser.receipt')); Need ($env:MANUS_WGC_PARSE_SCRIPT -ceq (Join-Path (Split-Path -Parent $work) 'verify-csharp-trust.ps1')); $tokens=$null; $errors=$null; $null=[System.Management.Automation.Language.Parser]::ParseFile($env:MANUS_WGC_PARSE_SCRIPT,[ref]$tokens,[ref]$errors); $refused=($null -ne $errors -and $errors.Count -ne 0); $token='PARSER_OK'; if ($refused) { $token='PARSER_REFUSED' }; $bytes=[Text.Encoding]::ASCII.GetBytes($token+[char]10); $file=[IO.File]::Open($env:MANUS_WGC_PARSE_RECEIPT,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None); try { $file.Write($bytes,0,$bytes.Length); $file.Flush() } finally { $file.Dispose() }; if ($refused) { exit 2 }; exit 0 } catch { exit 5 }"
+              parser_env=dict(os.environ)
+              need('MANUS_WGC_PARSE_SCRIPT' not in parser_env and 'MANUS_WGC_PARSE_RECEIPT' not in parser_env)
+              parser_env['MANUS_WGC_PARSE_SCRIPT']=str(script)
+              parser_env['MANUS_WGC_PARSE_RECEIPT']=str(work/'parser.receipt')
+              with (proof/'parser.log').open('xb') as log:
+                  parsed=subprocess.run([str(ps),'-NoLogo','-NoProfile','-NonInteractive','-Command',parser_command],
+                                        cwd=work,stdout=log,stderr=subprocess.STDOUT,env=parser_env,timeout=60)
+              bounded_log('parser.log',16384)
+              # This native parser has only parsed the exact .ps1 as AST; its fixed
+              # command never evaluates, dot-sources or invokes that script.
+              if parsed.returncode==2 and inventory()=={'parser.receipt'} and marker('parser.receipt','PARSER_REFUSED'):
+                  stage='fixed signed-reference trust script rejected by native PowerShell parser'
+                  need(False)
+              need(parsed.returncode==0 and inventory()=={'parser.receipt'} and marker('parser.receipt','PARSER_OK'))
+              unchanged_inputs()
+              print('PASS: native PowerShell parser accepted exact fixed trust script; body not invoked by parser.')
+
+              stage='fixed trust script process or bounded pre-entry receipt'
+              with (proof/'trust.log').open('xb') as log:
+                  # Ordinary -File with no change to execution policy, no script
+                  # bypass, no Add-Type and no compiler invocation in this wrapper.
+                  trusted=subprocess.run([str(ps),'-NoLogo','-NoProfile','-NonInteractive','-File',str(script),
+                                          str(csc),str(refs),str(srcs[0]),str(srcs[1]),str(srcs[2]),str(work)],
+                                         cwd=work,stdout=log,stderr=subprocess.STDOUT,timeout=60)
+              bounded_log('trust.log',16384)
+              names=inventory()
+              need(marker('parser.receipt','PARSER_OK'))
+              if not marker('entry.receipt','TRUST_WRAPPER_ENTERED'):
+                  stage='fixed trust script pre-entry typed receipt absent or invalid; no compiler'
+                  need(False)
+              stage='fixed trust wrapper typed scope or provenance receipt'
+              if trusted.returncode==3 and names=={'parser.receipt','entry.receipt','refused.receipt'} and marker('refused.receipt','TRUST_SCOPE_REFUSED'):
+                  stage='fixed C# scope refused before compiler'
+                  need(False)
+              if trusted.returncode==4 and names=={'parser.receipt','entry.receipt','scope.receipt','refused.receipt'} and marker('scope.receipt','TRUST_SCOPE_OK') and marker('refused.receipt','TRUST_PROVENANCE_REFUSED'):
+                  stage='fixed C# compiler/reference Authenticode provenance refused before compiler'
+                  need(False)
+              need(trusted.returncode==0 and names=={'parser.receipt','entry.receipt','scope.receipt','trust.receipt'} and marker('scope.receipt','TRUST_SCOPE_OK') and marker('trust.receipt','TRUST_PROVENANCE_OK'))
+              unchanged_inputs()
+              print('PASS: exact fixed compiler and reference signatures verified; compiler not yet invoked.')
+
+              stage='direct fixed absolute C# compiler process'
+              output=work/'owned-role-wire-pure.exe'
+              need(not output.exists())
+              # Same signed compiler and exact six references, fixed three pure files only.
+              # Explicit managed console entry, no marker or native executable.
+              args=[str(csc),'/noconfig','/nostdlib+','/target:exe','/platform:x64','/main:Manus.OwnedMarkerDiagnostic.OwnedRoleWirePureRunner','/optimize+','/warnaserror+','/out:'+str(output)]
+              args+=['/reference:'+str(ref) for ref in inputs]
+              args.extend(str(src) for src in srcs)
+              with (proof/'compiler.log').open('xb') as log:
+                  result=subprocess.run(args,cwd=work,stdout=log,stderr=subprocess.STDOUT,timeout=120)
+              bounded_log('compiler.log',1024*1024)
+              if result.returncode!=0:
+                  stage='actual direct fixed C# compiler returned nonzero'
+                  print('C# compiler failure receipt: '+json.dumps(compiler_failure_receipt(result.returncode),sort_keys=True,separators=(',',':')),flush=True)
+                  need(False)
+              stage='direct fixed C# compiled console PE and managed entry proof'
+              need(inventory()=={'parser.receipt','entry.receipt','scope.receipt','trust.receipt','owned-role-wire-pure.exe'})
+              need(marker('parser.receipt','PARSER_OK') and marker('entry.receipt','TRUST_WRAPPER_ENTERED') and marker('scope.receipt','TRUST_SCOPE_OK') and marker('trust.receipt','TRUST_PROVENANCE_OK'))
+              unchanged_inputs()
+              physical(str(output),True)
+              entry=pe(output)
+              exact_output=file_receipt(output)
+              need(file_receipt(output)==exact_output)
+              unchanged_inputs()
+              return output,exact_output,entry,work,sysroot,unchanged_inputs,inventory
+          def run_fixed_pure(output,identity,entry,work,sysroot,unchanged_inputs,inventory):
+              global stage
+              stage='one fixed private pure console direct launch'
+              expected_names={'parser.receipt','entry.receipt','scope.receipt','trust.receipt','owned-role-wire-pure.exe'}
+              need(inventory()==expected_names and physical(str(output),True)==work/'owned-role-wire-pure.exe')
+              need(file_receipt(output)==identity and pe(output)==entry)
+              unchanged_inputs(); source_inventory()
+              # Absolute exact compiled executable. No command line arguments, shell,
+              # inherited generic handles, credentials, profile, or other role. Only
+              # private stdin null and two bounded output streams; no raw output printed.
+              launch_env={'SystemRoot':str(sysroot),'WINDIR':str(sysroot),'TMP':str(work),'TEMP':str(work)}
+              state={}
+              deadline=time.monotonic()+20
+              proc=subprocess.Popen([str(output)],executable=str(output),cwd=work,env=launch_env,
+                                     stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                     shell=False,close_fds=True,creationflags=subprocess.CREATE_NO_WINDOW)
+              readers=[]
+              def bounded_reader(stream,key,limit):
+                  try:
+                      raw=stream.read(limit+1)
+                      state[key]=(len(raw)<=limit,raw)
+                  except Exception:
+                      state[key]=(False,b'')
+                  finally:
+                      try: stream.close()
+                      except Exception: state[key]=(False,b'')
+              try:
+                  for stream,key,limit in ((proc.stdout,'out',64),(proc.stderr,'err',0)):
+                      need(stream is not None)
+                      thread=threading.Thread(target=bounded_reader,args=(stream,key,limit),daemon=True)
+                      readers.append(thread);thread.start()
+                  while proc.poll() is None:
+                      need(time.monotonic()<deadline and all(ok for ok,_ in list(state.values())))
+                      time.sleep(0.025)
+                  for thread in readers:
+                      thread.join(max(0,deadline-time.monotonic()))
+                  need(time.monotonic()<deadline and not any(thread.is_alive() for thread in readers))
+                  # Console.WriteLine is fixed ASCII Windows CRLF, exactly one record.
+                  need(proc.returncode==0 and state=={'out':(True,b'OWNED_WGC_B1_PURE PASS 6\r\n'),'err':(True,b'')})
+              finally:
+                  if proc.poll() is None:
+                      # Only the exact Popen object/owned process; no name, PID
+                      # search, retry or process-tree action.
+                      proc.kill()
+                      proc.wait(timeout=5)
+              need(proc.poll()==0 and inventory()==expected_names)
+              unchanged_inputs()
+              need(file_receipt(output)==identity and pe(output)==entry)
+              source_inventory()
+
+          try:
+              need(len(sys.argv)==2)
+              temp=physical(str(Path(os.environ['RUNNER_TEMP'])))
+              proof=physical(str(Path(sys.argv[1])))
+              need(proof.parent==temp and re.fullmatch(r'wgc-stage-b1-pure\.[A-Za-z0-9]+',proof.name))
+              repo=physical(str(Path.cwd()));need(not proof.is_relative_to(repo))
+              need(not any(k.upper() in ('BASH_ENV','ENV','MANUS_SELECTED_PROCESS_TEST_CHILD') for k in os.environ))
+              stage='sterile exact source and no product output roots'
+              source_inventory()
+              print('PASS: exact 823-file diagnostic source; no product build or output roots.')
+              output,identity,entry,work,sysroot,unchanged,inventory=compile_csharp()
+              print('PASS: actual exact signed-reference x64 IL-only pure console compiled; managed MethodDef entry verified.')
+              run_fixed_pure(output,identity,entry,work,sysroot,unchanged,inventory)
+              print('PASS: actual one fixed pure B1 console invocation; six synthetic groups, exact ASCII receipt, exit 0; source and executable unchanged.')
+              print('PASS: no target marker, Rust executable, UI, real window, WGC, process containment or input proof.')
+          except Exception:
+              raise SystemExit('FAIL: '+stage) from None
+          CHECK
+          cat > "$proof/verify-csharp-trust.ps1" <<'CSHARP'
+          param(
+              [Parameter(Mandatory=$true)][string]$Compiler,
+              [Parameter(Mandatory=$true)][string]$References,
+              [Parameter(Mandatory=$true)][string]$SourceWire,
+              [Parameter(Mandatory=$true)][string]$SourceCases,
+              [Parameter(Mandatory=$true)][string]$SourceRunner,
+              [Parameter(Mandatory=$true)][string]$Work
+          )
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          function Need([bool]$Value) {
+              if (-not $Value) { throw 'refused' }
+          }
+          function WriteReceipt([string]$Name,[string]$Value) {
+              # Only fixed private one-shot receipt slots; no user-provided paths or
+              # stdout-based authority. The work directory has already been verified.
+              Need (($Name -ceq 'entry.receipt' -and $Value -ceq 'TRUST_WRAPPER_ENTERED') -or ($Name -ceq 'scope.receipt' -and $Value -ceq 'TRUST_SCOPE_OK') -or ($Name -ceq 'trust.receipt' -and $Value -ceq 'TRUST_PROVENANCE_OK') -or ($Name -ceq 'refused.receipt' -and ($Value -ceq 'TRUST_SCOPE_REFUSED' -or $Value -ceq 'TRUST_PROVENANCE_REFUSED')))
+              $bytes = [Text.Encoding]::ASCII.GetBytes($Value + [char]10)
+              $file = [IO.File]::Open((Join-Path $Work $Name),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+              try { $file.Write($bytes,0,$bytes.Length); $file.Flush() } finally { $file.Dispose() }
+          }
+          function MicrosoftVerified([string]$File) {
+              $signature = Get-AuthenticodeSignature -LiteralPath $File
+              Need ($signature.Status -eq 'Valid' -and $null -ne $signature.SignerCertificate)
+              Need ($signature.SignerCertificate.Subject -match '(^|,\s*)O=Microsoft Corporation(,|$)')
+          }
+          $entrySafe = $false
+          $stage = 'SCOPE'
+          try {
+              Need ($Work -ceq (Join-Path $PSScriptRoot 'csharp'))
+              Need ((Get-Location).ProviderPath -ceq $Work)
+              $entrySafe = $true
+              WriteReceipt 'entry.receipt' 'TRUST_WRAPPER_ENTERED'
+              # Keep the original conjuncts exactly, as ordinary single-line checks
+              # rather than a multiline expression parsed by Windows PowerShell 5.1.
+              Need ($env:RUNNER_ENVIRONMENT -eq 'github-hosted')
+              Need ($env:RUNNER_OS -eq 'Windows')
+              Need ($env:GITHUB_EVENT_NAME -eq 'pull_request')
+              Need ($env:GITHUB_REPOSITORY -eq 'muxby/manus-ai-agent')
+              Need ($env:MANUS_PUBLIC_OPEN_VERIFIED_SHA -match '^[0-9a-f]{40}$')
+              $sys = [Environment]::GetEnvironmentVariable('SystemRoot')
+              $program = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+              Need (-not [String]::IsNullOrWhiteSpace($sys) -and -not [String]::IsNullOrWhiteSpace($program))
+              Need ($Compiler -ceq (Join-Path $sys 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'))
+              Need ($References -ceq (Join-Path $program 'Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8'))
+              Need ($SourceWire -ceq (Join-Path $env:GITHUB_WORKSPACE 'tests\native-fixtures\owned_role_wire.cs'))
+              Need ($SourceCases -ceq (Join-Path $env:GITHUB_WORKSPACE 'tests\native-fixtures\owned_role_wire_pure_cases.cs'))
+              Need ($SourceRunner -ceq (Join-Path $env:GITHUB_WORKSPACE 'tests\native-fixtures\owned_role_wire_pure_runner.cs'))
+              WriteReceipt 'scope.receipt' 'TRUST_SCOPE_OK'
+              # Same signed/cat trust requirement as R1. No compiler invocation in
+              # PowerShell and no managed output is loaded.
+              $stage = 'TRUST'
+              MicrosoftVerified $Compiler
+              $names = @('mscorlib.dll','System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','Accessibility.dll')
+              foreach ($name in $names) { MicrosoftVerified (Join-Path $References $name) }
+              WriteReceipt 'trust.receipt' 'TRUST_PROVENANCE_OK'
+              exit 0
+          } catch {
+              if ($entrySafe) {
+                  try {
+                      if ($stage -eq 'SCOPE') { WriteReceipt 'refused.receipt' 'TRUST_SCOPE_REFUSED'; exit 3 }
+                      if ($stage -eq 'TRUST') { WriteReceipt 'refused.receipt' 'TRUST_PROVENANCE_REFUSED'; exit 4 }
+                  } catch { exit 5 }
+              }
+              exit 5
+          }
+          CSHARP
+          python -I -B "$proof/check.py" "$proof"
+          rm -rf -- "$proof"
+          [[ ! -e "$proof" ]]
+          trap - EXIT
+          LOCAL_ONLY
+  final-current:
+    needs: [scope, native]
+    if: always() && github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.actor == 'muxby' && needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Revalidate exact current pure B1 source and zero artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIAG_PR: ${{ github.event.pull_request.number }}
+          VERIFIED_TREE: ${{ needs.scope.outputs.verified_tree }}
+          VERIFIED_WORKFLOW: ${{ needs.scope.outputs.verified_workflow }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: |
+          set -euo pipefail
+          [[ "$NATIVE_RESULT" == success ]] || { echo 'FAIL: actual pure B1 compile and six-group fixed acceptance.'; exit 1; }
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$DIAG_PR" =~ ^[1-9][0-9]*$ ]]
+          tmp="$(mktemp -d "$RUNNER_TEMP/wgc-stage-b1-pure-scope.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          get() {
+            gh api --method GET "repos/muxby/manus-ai-agent/$1" > "$tmp/$2" 2> "$tmp/error" || { echo 'FAIL: exact current ref or PR lookup.' >&2; exit 1; }
+            [[ -s "$tmp/$2" && "$(wc -c < "$tmp/$2")" -le 16777216 ]] || { echo 'FAIL: bounded scope receipt.' >&2; exit 1; }
+          }
+          get "pulls/$DIAG_PR" diag.json
+          get "pulls/$DIAG_PR/files?per_page=9" files.json
+          get "git/ref/heads/main" main.json
+          get "git/commits/29ee415be3427d57f9bd9b1c5dfcc2130559e805" main-commit.json
+          get "git/ref/heads/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1-20261229" head.json
+          get "git/commits/$HEAD_SHA" commit.json
+          jq -e --arg sha "$HEAD_SHA" --argjson number "$DIAG_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def owned: (.id==1245806311 and .full_name=="muxby/manus-ai-agent" and .private==false and .owner.login=="muxby");
+            def exact: (.number==$number and .draft==true and .user.login=="muxby" and .base.ref=="main" and .base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .head.ref=="manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1-20261229" and .head.sha==$sha and (.base.repo|owned) and (.head.repo|owned));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|owned) and (.pull_request|exact)) and .state=="open" and .changed_files==8 and .commits==1 and exact' "$tmp/diag.json" >/dev/null
+          jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/main.json" >/dev/null
+          jq -e '.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .tree.sha=="49ef6d9640bd7d071a18956b187580d23ffcd625"' "$tmp/main-commit.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.ref=="refs/heads/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1-20261229" and .object.type=="commit" and .object.sha==$sha' "$tmp/head.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.sha==$sha and (.parents|length==1) and .parents[0].sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/commit.json" >/dev/null
+          workflow_blob="$(jq -er '[.[]|select(.filename==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml" and .status=="added")]|select(length==1)|.[0].sha|select(test("^[0-9a-f]{40}$"))' "$tmp/files.json")"
+          jq -e --arg wf "$workflow_blob" 'type=="array" and length==8 and (map({filename,status,sha})|sort_by(.filename))==(([{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"3bc8da68c459e24b3a7f1bcfea5d7447120cb510"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"4b92f1070e63661b992ed63900b1d859f8b1d4f3"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_role_wire.cs","status":"added","sha":"4b8b9c9773eb03822f66dfeaf6f253731e6b4080"},{"filename":"tests/native-fixtures/owned_role_wire_pure_cases.cs","status":"added","sha":"15bc5f60da5b85d1661ba88a9c28468e1a197b3b"},{"filename":"tests/native-fixtures/owned_role_wire_pure_runner.cs","status":"added","sha":"e3122b6057c94acd4e27856334ed1e896cd00cb3"}] + [{filename:".github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml",status:"added",sha:$wf}])|sort_by(.filename))' "$tmp/files.json" >/dev/null
+          diagnostic_tree="$(jq -er '.tree.sha|select(test("^[0-9a-f]{40}$"))' "$tmp/commit.json")"
+          get "git/trees/49ef6d9640bd7d071a18956b187580d23ffcd625?recursive=1" base-tree.json
+          get "git/trees/$diagnostic_tree?recursive=1" diagnostic-tree.json
+          jq -en --arg dt "$diagnostic_tree" --arg wf "$workflow_blob" --slurpfile b "$tmp/base-tree.json" --slurpfile d "$tmp/diagnostic-tree.json" '
+            def files($v): ($v.tree | map(select(.type!="tree") | {path,mode,type,sha}) | sort_by(.path));
+            def inventory($v;$n): ($v.truncated==false and ($v.tree|type=="array") and (files($v)|length==$n) and (files($v)|all(.mode=="100644" and .type=="blob" and (.sha|test("^[0-9a-f]{40}$")))) and (files($v)|map(.path)|unique|length==$n));
+            def old: [{path:"src-tauri/windows-window-preview/src/lib.rs",mode:"100644",type:"blob",sha:"16052cf2d9b69b413797cb53ab3a7bc1c0a784e8"},{path:"src-tauri/windows-window-preview/src/picker.rs",mode:"100644",type:"blob",sha:"176479d8dfae3bc819f789dc322a06f2ae49cb7c"}];
+            def overlay: ([{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"3bc8da68c459e24b3a7f1bcfea5d7447120cb510"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"4b92f1070e63661b992ed63900b1d859f8b1d4f3"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_role_wire.cs","status":"added","sha":"4b8b9c9773eb03822f66dfeaf6f253731e6b4080"},{"filename":"tests/native-fixtures/owned_role_wire_pure_cases.cs","status":"added","sha":"15bc5f60da5b85d1661ba88a9c28468e1a197b3b"},{"filename":"tests/native-fixtures/owned_role_wire_pure_runner.cs","status":"added","sha":"e3122b6057c94acd4e27856334ed1e896cd00cb3"}]|map({path:.filename,mode:"100644",type:"blob",sha}));
+            ($b|length==1) and ($d|length==1) and ($b[0].sha=="49ef6d9640bd7d071a18956b187580d23ffcd625") and ($d[0].sha==$dt)
+            and inventory($b[0];817) and inventory($d[0];823)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/lib.rs" or .path=="src-tauri/windows-window-preview/src/picker.rs")))==old)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/picker_receipt.rs" or .path=="tests/native-fixtures/owned_marker_target_a.cs" or .path=="tests/native-fixtures/owned_role_wire.cs" or .path=="tests/native-fixtures/owned_role_wire_pure_cases.cs" or .path=="tests/native-fixtures/owned_role_wire_pure_runner.cs" or .path==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml")))==[])
+            and (files($d[0])==(((files($b[0])|map(select(.path!="src-tauri/windows-window-preview/src/lib.rs" and .path!="src-tauri/windows-window-preview/src/picker.rs"))) + overlay + [{path:".github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml",mode:"100644",type:"blob",sha:$wf}])|sort_by(.path)))' >/dev/null
+          echo 'PASS: exact owner-opened diagnostic scope, frozen main and seven-path B1 source overlay.'
+          [[ "$diagnostic_tree" == "$VERIFIED_TREE" && "$workflow_blob" == "$VERIFIED_WORKFLOW" && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          get "actions/runs/$GITHUB_RUN_ID" run.json
+          jq -e --arg sha "$HEAD_SHA" --argjson id "$GITHUB_RUN_ID" --argjson number "$DIAG_PR" '.id==$id and .head_sha==$sha and .head_branch=="manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1-20261229" and .event=="pull_request" and .run_attempt==1 and .actor.login=="muxby" and .triggering_actor.login=="muxby" and .path==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-pure-receipt-r1.yml" and (.pull_requests|length==1) and .pull_requests[0].number==$number and .pull_requests[0].head.sha==$sha and .pull_requests[0].base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .pull_requests[0].base.ref=="main"' "$tmp/run.json" >/dev/null
+          get "actions/runs/$GITHUB_RUN_ID/artifacts?per_page=1" artifacts.json
+          jq -e '.total_count==0 and .artifacts==[]' "$tmp/artifacts.json" >/dev/null
+          echo 'PASS: artifact-free current exact B1 pure console compile and six-group fixed acceptance; no native capture or containment.'
