@@ -1,0 +1,296 @@
+name: Artifact-free installed Linux native workspace output fixture
+
+# One explicit future draft opening, not a generic synchronize/manual lane.
+# The repo is public. No packages, receipt files, cache, screenshots or raw
+# subprocess logs leave the runner; only fixed typed proof metadata is printed.
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+
+permissions:
+  contents: none
+
+concurrency:
+  group: linux-workspace-output-native-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.repository.owner.login == 'muxby' && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.state == 'open' && github.event.pull_request.base.sha == 'c91a344ff403d08029b0d6f01ee369d2912e368c' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-native-linux-workspace-output-diag-c91a344f-20261226' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.head.repo.owner.login == 'muxby' && github.event.pull_request.base.repo.private == false && github.event.pull_request.base.repo.owner.login == 'muxby' && github.event.pull_request.head.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verified_sha: ${{ steps.current.outputs.verified_sha }}
+      verified_pr: ${{ steps.current.outputs.verified_pr }}
+    steps:
+      - name: Verify exact public draft opening and current owned head before checkout
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public base lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-native-linux-workspace-output-diag-c91a344f-20261226" > "$work/head.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public literal head lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-native-linux-workspace-output-diag-c91a344f-20261226" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public literal head refused.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "c91a344ff403d08029b0d6f01ee369d2912e368c"' "$work/base.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public main base refused.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "c91a344ff403d08029b0d6f01ee369d2912e368c" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-native-linux-workspace-output-diag-c91a344f-20261226" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          printf 'verified_sha=%s\nverified_pr=%s\n' "$EXPECTED_SHA" "$EXPECTED_PR" >> "$GITHUB_OUTPUT"
+          echo 'PASS: exact public opened draft and read-only current head check.'
+
+  package:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    name: Installed Linux output chooser deterministic fixture
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_BUILD_JOBS: '2'
+      TARGET_BUNDLE: deb
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact opened receipt and actual checkout
+        run: |
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="5d9f19b4d85b16ba804e1dfe8761a0221f853667"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="25bdcef1051cffbdf9eb4cd0d3f8da2f96a725efefea608b164c1b3c67bd7ed8" else None; sys.argv=["reviewed-workspace-output-guard","--verify","--pristine"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0, no cache requested
+        with:
+          node-version: '24'
+      - name: Verify pure workspace scope, receipt and fixture policies
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-guard-policy.log" 2>&1 <<'LOCAL_ONLY'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="5d9f19b4d85b16ba804e1dfe8761a0221f853667"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="25bdcef1051cffbdf9eb4cd0d3f8da2f96a725efefea608b164c1b3c67bd7ed8" else None; sys.argv=["reviewed-workspace-output-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -B .github/scripts/test_public_workspace_output_gate.py
+          python3 -B .github/scripts/test_workspace_native_fixture_oracles.py
+          python3 -B .github/scripts/test_public_native_build_env.py
+          LOCAL_ONLY
+          then echo 'PASS: guard-policy.'
+          else echo 'FAIL: guard-policy.' >&2; exit 1; fi
+      - name: Install signed Linux build dependencies locally
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-linux-dependencies.log" 2>&1 <<'LOCAL_ONLY'
+          set -euo pipefail
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
+          # Use the runner's existing signed Ubuntu package sources. A
+          # transient index failure must not silently leave stale indexes.
+          echo "Refreshing Linux build package indexes"
+          sudo apt-get "${apt_options[@]}" --error-on=any update
+          echo "Installing Linux build dependencies"
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" install -y --no-install-recommends build-essential pkg-config curl file libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxkbcommon-dev libdbus-1-dev libssl-dev patchelf
+          echo "Linux build dependencies installed"
+          LOCAL_ONLY
+          then echo 'PASS: linux-dependencies.'
+          else echo 'FAIL: linux-dependencies.' >&2; exit 1; fi
+      - name: Verify build environment locally
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-build-environment.log" 2>&1 <<'LOCAL_ONLY'
+          git rev-parse HEAD
+          rustc -vV
+          cargo --version
+          node --version
+          npm --version
+          LOCAL_ONLY
+          then echo 'PASS: build-environment.'
+          else echo 'FAIL: build-environment.' >&2; exit 1; fi
+      - name: Restore locked JavaScript dependencies locally
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-js-dependencies.log" 2>&1 <<'LOCAL_ONLY'
+          npm ci --ignore-scripts --no-audit --no-fund
+          LOCAL_ONLY
+          then echo 'PASS: js-dependencies.'
+          else echo 'FAIL: js-dependencies.' >&2; exit 1; fi
+      - name: Build unsigned exact package and Rust tests in one locked compilation phase
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          marker="$log_root/manus-workspace-output-package-compile-stage"
+          [[ ! -e "$marker" && ! -L "$marker" ]]
+          printf 'B\n' > "$marker"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-compile-package.log" 2>&1 <<'LOCAL_ONLY'
+          marker="$RUNNER_TEMP/manus-workspace-output-package-compile-stage"
+          printf 'A\n' > "$marker"
+          proof="$RUNNER_TEMP/manus-attachment-verbatim-package-proof"
+          printf 'P\n' > "$marker"
+          mkdir -m 700 -- "$proof"
+          printf 'C\n' > "$marker"
+          node -e 'const fs=require("node:fs"); fs.writeFileSync("ci-bundle.json", JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",linux:{deb:{depends:["libxdo3"]}},icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          printf 'G\n' > "$marker"
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="5d9f19b4d85b16ba804e1dfe8761a0221f853667"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="25bdcef1051cffbdf9eb4cd0d3f8da2f96a725efefea608b164c1b3c67bd7ed8" else None; sys.argv=["reviewed-workspace-output-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          printf 'T\n' > "$marker"
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles "$TARGET_BUNDLE" --config "$(pwd)/ci-bundle.json" -- --locked --message-format=json > "$proof/cargo-build.jsonl"
+          printf 'R\n' > "$marker"
+          cargo test --manifest-path src-tauri/Cargo.toml --release --locked --bin manus-tauri --message-format=json > "$proof/cargo-test.jsonl"
+          [[ "$RUNNER_OS" == Linux ]]
+          triple=x86_64-unknown-linux-gnu
+          printf 'M\n' > "$marker"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform "$triple" > "$proof/cargo-metadata.json"
+          printf 'S\n' > "$marker"
+          LOCAL_ONLY
+          then echo 'PASS: locked compile-package and Rust tests.'
+          else
+            echo 'FAIL: locked compile-package or Rust tests.' >&2
+            stage=B
+            if [[ -f "$marker" && ! -L "$marker" && "$(wc -c < "$marker")" -eq 2 ]]; then IFS= read -r -n 1 stage < "$marker" || stage=B; fi
+            case "$stage" in
+              A) echo 'FAIL: workspace output package stage canonical-proof-path.' >&2 ;;
+              P) echo 'FAIL: workspace output package stage proof-directory.' >&2 ;;
+              C) echo 'FAIL: workspace output package stage fixed-config.' >&2 ;;
+              G) echo 'FAIL: workspace output package stage sanitized-source-guard.' >&2 ;;
+              T) echo 'FAIL: workspace output package stage locked-tauri-build.' >&2 ;;
+              M) echo 'FAIL: workspace output package stage locked-cargo-metadata.' >&2 ;;
+              R) echo 'FAIL: workspace output package stage locked-rust-tests.' >&2 ;;
+              *) echo 'FAIL: workspace output package stage sterile-child-bootstrap.' >&2 ;;
+            esac
+            exit 1
+          fi
+      - name: Verify actual compiled ACL and restore only exact generated documents
+        run: |
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","normalize","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="5d9f19b4d85b16ba804e1dfe8761a0221f853667"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="25bdcef1051cffbdf9eb4cd0d3f8da2f96a725efefea608b164c1b3c67bd7ed8" else None; sys.argv=["reviewed-workspace-output-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+      - name: Verify and retain package only in disposable runner
+        id: package_verified
+        run: |
+          set -euo pipefail
+          log_root="$RUNNER_TEMP"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$log_root/native-artifact-free-package-check.log" 2>&1 <<'LOCAL_ONLY'
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="5d9f19b4d85b16ba804e1dfe8761a0221f853667"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="25bdcef1051cffbdf9eb4cd0d3f8da2f96a725efefea608b164c1b3c67bd7ed8" else None; sys.argv=["reviewed-workspace-output-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          mkdir -p native-artifacts
+          [[ "$TARGET_BUNDLE" == deb ]]
+          shopt -s nullglob
+          packs=(src-tauri/target/release/bundle/deb/*.deb)
+          [[ ${#packs[@]} -eq 1 && -s "${packs[0]}" ]]
+          dpkg-deb --info "${packs[0]}"
+          dpkg-deb --field "${packs[0]}" Depends | grep -Eq '(^|[ ,])libxdo3([ ,(]|$)'
+          test "$(dpkg-deb --field "${packs[0]}" Architecture)" = amd64
+          dpkg-deb --extract "${packs[0]}" "$RUNNER_TEMP/manus-deb"
+          bins=("$RUNNER_TEMP"/manus-deb/usr/bin/*)
+          [[ ${#bins[@]} -eq 1 && "${bins[0]}" == "$RUNNER_TEMP/manus-deb/usr/bin/manus-tauri" ]]
+          file "${bins[0]}" | grep -F "ELF 64-bit"
+          cp "${packs[0]}" native-artifacts/
+          git rev-parse HEAD > native-artifacts/source-commit.txt
+          LOCAL_ONLY
+          then echo 'PASS: package-check.'
+          else echo 'FAIL: package-check.' >&2; exit 1; fi
+      - name: Seal exact retained local package bytes
+        id: retained_verified
+        run: |
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","seal-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="5d9f19b4d85b16ba804e1dfe8761a0221f853667"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="25bdcef1051cffbdf9eb4cd0d3f8da2f96a725efefea608b164c1b3c67bd7ed8" else None; sys.argv=["reviewed-workspace-output-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+      - name: Actual installed Linux output chooser deterministic fixture (no AI inference)
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="5d9f19b4d85b16ba804e1dfe8761a0221f853667"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="25bdcef1051cffbdf9eb4cd0d3f8da2f96a725efefea608b164c1b3c67bd7ed8" else None; sys.argv=["reviewed-workspace-output-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          rc=0
+          env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LOGNAME="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_OS="$RUNNER_OS" RUNNER_TEMP="$RUNNER_TEMP" \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
+            MANUS_PUBLIC_OPEN_VERIFIED_SHA="$MANUS_PUBLIC_OPEN_VERIFIED_SHA" MANUS_PUBLIC_OPEN_VERIFIED_PR="$MANUS_PUBLIC_OPEN_VERIFIED_PR" \
+            bash .github/scripts/linux-workspace-output-fixture.sh > "$RUNNER_TEMP/native-artifact-free-workspace-output.log" 2>&1 || rc=$?
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="5d9f19b4d85b16ba804e1dfe8761a0221f853667"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="25bdcef1051cffbdf9eb4cd0d3f8da2f96a725efefea608b164c1b3c67bd7ed8" else None; sys.argv=["reviewed-workspace-output-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          projection_rc=0
+          env -i PATH="$PATH" HOME="$HOME" USER="$(id -un)" LANG=C.UTF-8 LC_ALL=C.UTF-8 RUNNER_TEMP="$RUNNER_TEMP" RUNNER_OS="$RUNNER_OS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" MANUS_PUBLIC_OPEN_VERIFIED_SHA="$MANUS_PUBLIC_OPEN_VERIFIED_SHA" MANUS_PUBLIC_OPEN_VERIFIED_PR="$MANUS_PUBLIC_OPEN_VERIFIED_PR" \
+            python3 -B .github/scripts/public_workspace_output_evidence.py "$rc" || projection_rc=$?
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="5d9f19b4d85b16ba804e1dfe8761a0221f853667"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable verifier identity.") if hashlib.sha256(src).hexdigest()!="25bdcef1051cffbdf9eb4cd0d3f8da2f96a725efefea608b164c1b3c67bd7ed8" else None; sys.argv=["reviewed-workspace-output-guard","--verify"]; exec(compile(src,"<immutable-reviewed-guard>","exec"),{"__name__":"__main__","EXPECTED_GUARD_BLOB":oid})'
+          python3 -I -B -c 'import hashlib,subprocess,sys; oid="6778972152418dc45ec21cd170c584fa798ff78a"; src=subprocess.check_output(["git","cat-file","blob",oid],stderr=subprocess.DEVNULL); sys.exit("FAIL: immutable normalizer caller identity.") if hashlib.sha256(src).hexdigest()!="141c2d367d4b3332072d6e2a81fe38a8b6c8efc76bd9867f037ca923c5a16c44" else None; sys.argv=["reviewed-attachment-normalization","verify-retained","package"]; exec(compile(src,"<immutable-normalizer-caller>","exec"),{"__name__":"__main__"})'
+          exit "$projection_rc"
+  final-current:
+    needs: [scope, package]
+    if: needs.scope.result == 'success' && needs.package.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Refuse moved base, replaced head or closed draft after all native checks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          work="$(mktemp -d "$RUNNER_TEMP/native-public-scope.XXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/pulls/$EXPECTED_PR" > "$work/current.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public draft current-head lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/main" > "$work/base.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public base lookup.' >&2; exit 1
+          fi
+          if ! gh api --method GET "repos/muxby/manus-ai-agent/git/ref/heads/manus-native-linux-workspace-output-diag-c91a344f-20261226" > "$work/head.json" 2> "$work/api.err"; then
+            echo 'FAIL: exact public literal head lookup.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/heads/manus-native-linux-workspace-output-diag-c91a344f-20261226" and .object.type == "commit" and .object.sha == $sha' "$work/head.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public literal head refused.' >&2; exit 1
+          fi
+          if ! jq -e '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == "c91a344ff403d08029b0d6f01ee369d2912e368c"' "$work/base.json" >/dev/null 2>"$work/verify.err"; then
+            echo 'FAIL: exact public main base refused.' >&2; exit 1
+          fi
+          if ! jq -e --arg sha "$EXPECTED_SHA" --argjson number "$EXPECTED_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def repo: (.id == 1245806311 and .full_name == "muxby/manus-ai-agent" and .private == false and .owner.login == "muxby");
+            def exact: (.state == "open" and .user.login == "muxby" and .base.sha == "c91a344ff403d08029b0d6f01ee369d2912e368c" and .number == $number and (.number | type == "number" and . > 0 and . == floor) and .draft == true and .base.ref == "main" and .head.ref == "manus-native-linux-workspace-output-diag-c91a344f-20261226" and .head.sha == $sha and (.head.repo | repo) and (.base.repo | repo));
+            ($event | length == 1) and ($sha | test("^[0-9a-f]{40}$")) and
+            ($event[0] | .action == "opened" and .sender.login == "muxby" and (.repository | repo) and (.pull_request | exact)) and
+            .state == "open" and exact
+          ' "$work/current.json" >/dev/null 2> "$work/verify.err"; then
+            echo 'FAIL: exact public opened-only same-repo draft/current head refused.' >&2; exit 1
+          fi
+          echo 'PASS: exact public opened draft and read-only current head check.'
