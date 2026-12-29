@@ -1303,3 +1303,483 @@ test('ordinary chat preserves earlier reader scroll while an actual task complet
   }finally{release();}
 });
 });
+
+
+// A paired observation of ordinary follow versus explicit earlier reading,
+// on the same genuine composer/tool/permission path with only synthetic
+// local-model wire responses. Diagnostic geometry is categorical, never a
+// reason to change the product policy or an authority to read hidden output.
+test.describe('ordinary feed follow and reader-away across a permission/viewport transition',()=>{
+  test.use({serviceWorkers:'block'});
+  for(const reader of ['follow','earlier'] as const){
+    test(`current ${reader} feed retains its own intent through a real compact Deny`,async({page},testInfo)=>{
+      test.setTimeout(60_000);
+      await page.setViewportSize({width:1720,height:980});
+      const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
+      const provider='http://127.0.0.1:11981',owner='paired-feed-synthetic-owner';
+      const direct='/text What is six times seven? Answer with only the number.';
+      const allowText='copper hummingbird flies over seven green hills.',denyText='silver fox crosses river.';
+      const suffix=' Use exactly one Action and JSON Action Input first. Wait for the actual tool observation before the Final Answer.';
+      const allowTask='Use Utility.wordCount on this text: '+allowText+suffix;
+      const denyTask='Use Utility.wordCount to count the words in: '+denyText+suffix;
+      const denial='Permission not granted for Utility.wordCount. The tool did not run, and the task was stopped.';
+      const posts:string[]=[],unexpected:string[]=[],pageErrors:string[]=[];
+      page.on('pageerror',()=>pageErrors.push('page-error'));
+      let release!:()=>void;
+      const denyGate=new Promise<void>(resolve=>{release=resolve;});
+      await page.addInitScript(({provider,owner})=>{
+        const stamp=Date.now(),save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+        save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+          modelConfig:{provider:'ollama',model:'fixture',baseUrl:provider,maxTokens:4096,temperature:0},providerAccessPoints:{ollama:provider}});
+        save('manus-agent-store',{sessions:[{id:owner,title:'Paired synthetic feed',status:'completed',timestamp:stamp}],currentSessionId:owner});
+        save('manus-transcript-store',{messagesBySession:{[owner]:Array.from({length:16},(_,i)=>({
+          id:'paired-history-'+i,role:'assistant',source:'agent',timestamp:stamp-1000+i,
+          content:('Synthetic history '+i+' — ordinary conversation and changing line measurements. ').repeat(i%2===0?10:4),
+        }))},eventsBySession:{},summariesBySession:{}});
+      },{provider,owner});
+      await page.route('**/*',async route=>{
+        const req=route.request(),target=new URL(req.url());
+        if(target.origin===origin&&['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(target.pathname))return route.continue();
+        if(target.origin!==provider||target.search!==''||!['/api/chat','/api/tags'].includes(target.pathname)){
+          unexpected.push('outside-fixture');return route.abort();
+        }
+        const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+        if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+        if(req.method()==='GET'&&target.pathname==='/api/tags')return route.fulfill({headers,json:{models:[{name:'fixture'}]}});
+        if(req.method()!=='POST'||target.pathname!=='/api/chat'||posts.length>=4){
+          unexpected.push('unexpected-model-request');return route.abort();
+        }
+        const body=req.postDataJSON(),last:string=body.messages.at(-1).content;
+        expect(body.model).toBe('fixture');posts.push(last);
+        const propose=(text:string)=>'Thought: Count the words.\nAction: Utility.wordCount\nAction Input: '+JSON.stringify({text});
+        let content:string;
+        switch(posts.length){
+          case 1:expect(last).toContain('What is six times seven?');content='42';break;
+          case 2:expect(last).toContain(allowTask);content=propose(allowText);break;
+          case 3:expect(last).toMatch(/\nObservation: 7$/);expect(body.format).toEqual({type:'integer'});content='7';break;
+          case 4:expect(last).toContain(denyTask);content=propose(denyText);await denyGate;break;
+          default:throw Error('Unexpected fixture request');
+        }
+        return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},
+          body:JSON.stringify({done:false,message:{role:'assistant',content}})+'\n'+JSON.stringify({done:true})+'\n'});
+      });
+      type Msg={id:string;role:string;source?:string;content:string;taskId?:string};
+      type Ev={sessionId:string;type:string;label:string;detail?:string;success?:boolean};
+      type Task={id:string;sessionId:string;status:string;attempts:number};
+      const snapshot=()=>page.evaluate(owner=>{
+        const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+        const t=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+        const q=JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state;
+        const stages=document.querySelectorAll('.workspace-stage');
+        if(state?.currentSessionId!==owner||!Array.isArray(state.sessions)||
+          state.sessions.filter((s:{id:string})=>s.id===owner).length!==1||stages.length!==1||!stages[0].isConnected||document.hidden)
+          throw Error('Current synthetic feed owner refused');
+        return {msgs:(t?.messagesBySession?.[owner]||[]) as Msg[],events:(t?.eventsBySession?.[owner]||[]) as Ev[],
+          tasks:(q?.tasks||[]).filter((task:Task)=>task.sessionId===owner) as Task[]};
+      },owner);
+      const fullControl=async(target:Locator)=>{
+        if(await target.count()!==1)return false;
+        return target.evaluate((el,owner)=>{
+          const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+          if(!el.isConnected||document.hidden||!document.hasFocus()||state?.currentSessionId!==owner||
+            !Array.isArray(state.sessions)||state.sessions.filter((s:{id:string})=>s.id===owner).length!==1||
+            document.querySelectorAll('.workspace-stage').length!==1)return false;
+          const vv=window.visualViewport,r=el.getBoundingClientRect();
+          if(vv&&(vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0))return false;
+          let l=0,t=0,rt=vv?Math.min(innerWidth,vv.width):innerWidth,b=vv?Math.min(innerHeight,vv.height):innerHeight;
+          if(r.width<=0||r.height<=0)return false;
+          for(let p:Element|null=el,depth=0;p;p=p.parentElement){
+            if(++depth>128)return false;
+            const s=getComputedStyle(p),q=p.getBoundingClientRect();
+            if(p.hasAttribute('hidden')||p.hasAttribute('inert')||p.getAttribute('aria-hidden')==='true'||
+               s.display==='none'||s.visibility!=='visible'||!Number.isFinite(Number(s.opacity))||Number(s.opacity)<=0)return false;
+            if(p===el)continue;
+            const x=q.left+p.clientLeft,y=q.top+p.clientTop;
+            if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowX)){l=Math.max(l,x);rt=Math.min(rt,x+p.clientWidth);}
+            if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowY)){t=Math.max(t,y);b=Math.min(b,y+p.clientHeight);}
+          }
+          if(![l,t,rt,b,r.left,r.top,r.right,r.bottom].every(Number.isFinite)||r.left<l||r.top<t||r.right>rt||r.bottom>b)return false;
+          const x=Math.min(6,r.width/4),y=Math.min(6,r.height/4);
+          return [[r.left+x,r.top+y],[r.right-x,r.top+y],[r.left+x,r.bottom-y],[r.right-x,r.bottom-y],
+            [(r.left+r.right)/2,(r.top+r.bottom)/2]].every(([px,py])=>{const hit=document.elementFromPoint(px,py);return !!hit&&el.contains(hit);});
+        },owner);
+      };
+      const hit=async(target:Locator)=>expect.poll(()=>fullControl(target)).toBe(true);
+      let boundFeed:Awaited<ReturnType<Locator['elementHandle']>>=null;
+      const rowLocator=(id:string)=>{
+        expect(id).toMatch(/^msg_\d{1,20}_[a-z0-9]{1,6}$/);
+        return page.locator('[data-index][data-message-id="'+id+'"]');
+      };
+      // Read-only probe until a separate one-shot call explicitly permits a
+      // rendered getter. The getter and all of its identity/geometry checks
+      // are synchronous in the same owned row, and no text is returned.
+      const rowState=async(message:Msg,taskId:string,read:boolean)=>{
+        const row=rowLocator(message.id),n=await row.count();
+        if(n===0)return 'not-mounted';
+        if(n!==1)return 'ambiguous';
+        return row.evaluate((el,{owner,id,message,taskId,read,boundFeed})=>{
+          const stages=document.querySelectorAll('.workspace-stage'),stage=stages.length===1?stages[0]:null;
+          const spacer=el.parentElement,feed=spacer?.parentElement,strip=feed?.nextElementSibling;
+          const storedExact=()=>{
+            const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+            const t=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+            const q=JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state;
+            const msgs=t?.messagesBySession?.[owner],tasks=q?.tasks;
+            if(state?.currentSessionId!==owner||!Array.isArray(state.sessions)||
+              state.sessions.filter((s:{id:string})=>s.id===owner).length!==1||
+              !Array.isArray(msgs)||msgs.length>300||!Array.isArray(tasks)||tasks.length>300||
+              typeof taskId!=='string'||!taskId)return false;
+            const last=msgs.at(-1),user=msgs.filter((m:Msg)=>m.role==='user').at(-1);
+            return last?.id===id&&JSON.stringify(last)===JSON.stringify(message)&&msgs.filter((m:Msg)=>m.id===id).length===1&&
+              user?.taskId===taskId&&tasks.filter((t:Task)=>t.id===taskId).length===1&&
+              tasks.some((t:Task)=>t.id===taskId&&t.sessionId===owner&&t.attempts===1);
+          };
+          if(!el.isConnected||!stage?.isConnected||!feed?.isConnected||!stage.contains(feed)||(boundFeed!==null&&feed!==boundFeed)||
+             !spacer||spacer.parentElement!==feed||spacer.children.length>256||!strip||
+             strip.getAttribute('data-latest-messages-controls')!=='true'||strip.parentElement!==feed.parentElement||
+             document.querySelectorAll('[data-latest-messages-controls="true"]').length!==1||!storedExact()||document.hidden||!document.hasFocus()||
+             document.querySelector('dialog[open],[role="dialog"],[role="alertdialog"]'))return 'owner-refused';
+          const fields=el.querySelectorAll('.prose');
+          if(fields.length!==1||fields[0].children.length!==1||fields[0].firstElementChild?.tagName!=='P')return 'ambiguous';
+          const field=fields[0],paragraph=field.firstElementChild;
+          if(!(paragraph instanceof HTMLElement))return 'owner-refused';
+          const current=()=>{
+            const rows=document.querySelectorAll('[data-index][data-message-id="'+id+'"]');
+            return storedExact()&&stage.isConnected&&document.querySelectorAll('.workspace-stage').length===1&&
+              document.querySelector('.workspace-stage')===stage&&el.isConnected&&feed.isConnected&&stage.contains(feed)&&
+              el.parentElement===spacer&&spacer.parentElement===feed&&feed.nextElementSibling===strip&&strip.isConnected&&
+              strip.parentElement===feed.parentElement&&document.querySelectorAll('[data-latest-messages-controls="true"]').length===1&&
+              rows.length===1&&rows[0]===el&&el.querySelectorAll('.prose').length===1&&el.querySelector('.prose')===field&&
+              field.isConnected&&field.children.length===1&&field.firstElementChild===paragraph&&paragraph.isConnected&&
+              !document.hidden&&document.hasFocus()&&!document.querySelector('dialog[open],[role="dialog"],[role="alertdialog"]');
+          };
+          const vv=window.visualViewport;
+          if(vv&&(vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0))return 'viewport-unverified';
+          const full=(target:Element)=>{
+            const r=target.getBoundingClientRect();
+            let l=0,t=0,rt=vv?Math.min(innerWidth,vv.width):innerWidth,b=vv?Math.min(innerHeight,vv.height):innerHeight;
+            if(r.width<=0||r.height<=0)return false;
+            for(let p:Element|null=target,depth=0;p;p=p.parentElement){
+              if(++depth>128)return false;
+              const s=getComputedStyle(p),q=p.getBoundingClientRect();
+              if(p.hasAttribute('hidden')||p.hasAttribute('inert')||p.getAttribute('aria-hidden')==='true'||
+                s.display==='none'||s.visibility!=='visible'||!Number.isFinite(Number(s.opacity))||Number(s.opacity)<=0)return false;
+              if(p===target)continue;
+              const x=q.left+p.clientLeft,y=q.top+p.clientTop;
+              if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowX)){l=Math.max(l,x);rt=Math.min(rt,x+p.clientWidth);}
+              if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowY)){t=Math.max(t,y);b=Math.min(b,y+p.clientHeight);}
+            }
+            if(![l,t,rt,b,r.left,r.top,r.right,r.bottom].every(Number.isFinite)||r.left<l||r.top<t||r.right>rt||r.bottom>b)return false;
+            const x=Math.min(6,r.width/4),y=Math.min(6,r.height/4);
+            return [[r.left+x,r.top+y],[r.right-x,r.top+y],[r.left+x,r.bottom-y],[r.right-x,r.bottom-y],
+              [(r.left+r.right)/2,(r.top+r.bottom)/2]].every(([px,py])=>{const h=document.elementFromPoint(px,py);return !!h&&target.contains(h);});
+          };
+          if(!current())return 'owner-refused';
+          if(!full(field)||!full(paragraph))return 'not-full-hit';
+          if(!current())return 'owner-refused';
+          if(!read)return 'full-hit';
+          const matches=paragraph.innerText===message.content; // sole rendered getter
+          if(!current()||!full(field)||!full(paragraph)||!current())return 'post-read-refused';
+          return matches?'visible-exact':'visible-mismatch';
+        },{owner,id:message.id,message,taskId,read,boundFeed});
+      };
+      const ownedVisible=async(message:Msg,expectedTask?:string)=>{
+        const first=await snapshot(),taskId=first.msgs.filter(m=>m.role==='user').at(-1)?.taskId;
+        if(typeof taskId!=='string'||!taskId||expectedTask!==undefined&&taskId!==expectedTask)throw Error('Exact latest task identity unavailable');
+        const current=async()=>{
+          const live=await snapshot();
+          expect(live.msgs.at(-1)).toEqual(message);expect(live.msgs.filter(m=>m.id===message.id)).toEqual([message]);
+          expect(live.msgs.filter(m=>m.role==='user').at(-1)?.taskId).toBe(taskId);
+          expect(live.tasks.filter(t=>t.id===taskId)).toMatchObject([{sessionId:owner,attempts:1}]);
+        };
+        await current();await expect.poll(()=>rowState(message,taskId,false)).toBe('full-hit');
+        await current();expect(await rowState(message,taskId,true)).toBe('visible-exact');
+        await expect.poll(()=>rowState(message,taskId,false)).toBe('full-hit');await current();
+      };
+      await page.goto(url);
+      const composer=page.getByPlaceholder('Describe your next objective...'),send=page.getByRole('button',{name:'Send objective'});
+      const dialog=page.getByRole('dialog',{name:'Permission Required'});
+      const submit=async(text:string)=>{
+        await hit(composer);await hit(send);await composer.fill(text);await hit(composer);await hit(send);
+        await composer.press('Enter');
+      };
+      const exactAnswer=async(answer:string)=>{
+        await expect.poll(async()=>(await snapshot()).msgs.filter(m=>m.role==='assistant'&&m.content===answer).length).toBe(1);
+        const message=(await snapshot()).msgs.find(m=>m.role==='assistant'&&m.content===answer)!;
+        await ownedVisible(message);return message;
+      };
+      try{
+        await submit(direct);await exactAnswer('42');
+        await expect.poll(async()=>(await snapshot()).tasks.map(t=>[t.status,t.attempts])).toEqual([['completed',1]]);
+        const afterDirect=await snapshot();
+        await submit(allowTask);await expect(dialog).toBeVisible();
+        const allowPreview=dialog.getByLabel('Exact utility input');await hit(allowPreview);
+        expect(JSON.parse(await allowPreview.innerText())).toEqual({text:allowText});
+        const allow=dialog.getByRole('button',{name:/^Allow once/});await hit(allow);await allow.click();
+        await expect(dialog).toHaveCount(0);
+        const approvedMessage=await exactAnswer('7'),approved=await snapshot();
+        expect(approved.events.slice(afterDirect.events.length).filter(e=>e.type==='tool_result'&&e.success===true&&e.label==='Result: Utility.wordCount')).toHaveLength(1);
+        await expect.poll(async()=>(await snapshot()).tasks.map(t=>[t.status,t.attempts])).toEqual([['completed',1],['completed',1]]);
+        expect(posts).toHaveLength(3);
+        const feed=await rowLocator(approvedMessage.id).locator('xpath=../..').elementHandle();
+        if(!feed)throw Error('Current measured feed unavailable');
+        boundFeed=feed;
+        // Geometry only. Internal numeric stamps never leave this closure;
+        // no product ref/store patch, no scroll or focus setter, no getter of
+        // a message or editor value. Bound lifetime and every observer read.
+        const observer=await feed.evaluateHandle((el,owner)=>{
+          if(!(el instanceof HTMLElement))throw Error('Feed element refused');
+          const stage=el.closest('.workspace-stage'),strip=el.nextElementSibling,spacer=el.firstElementChild;
+          if(!stage||!strip||!(spacer instanceof HTMLElement)||strip.getAttribute('data-latest-messages-controls')!=='true')throw Error('Feed structure refused');
+          const current=()=>{
+            const state=JSON.parse(localStorage.getItem('manus-agent-store')||'{}').state;
+            return el.isConnected&&spacer.isConnected&&strip.isConnected&&stage.isConnected&&el.firstElementChild===spacer&&
+              spacer.parentElement===el&&el.nextElementSibling===strip&&strip.parentElement===el.parentElement&&stage.contains(el)&&
+              document.querySelectorAll('.workspace-stage').length===1&&document.querySelector('.workspace-stage')===stage&&
+              document.querySelectorAll('[data-latest-messages-controls="true"]').length===1&&!document.hidden&&
+              state?.currentSessionId===owner&&Array.isArray(state.sessions)&&state.sessions.filter((s:{id:string})=>s.id===owner).length===1;
+          };
+          type Stamp={top:number;content:number;height:number;width:number;virtual:number;range:string};
+          type Outer={window:number[];chain:{el:Element;x:number;y:number}[]};
+          const outerStamp=():Outer|null=>{
+            const vv=window.visualViewport;
+            if(vv&&(vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0))return null;
+            const values=[scrollX,scrollY,innerWidth,innerHeight,document.documentElement.clientWidth,document.documentElement.clientHeight,
+              ...(vv?[vv.width,vv.height,vv.offsetLeft,vv.offsetTop,vv.pageLeft,vv.pageTop,vv.scale]:[])];
+            const chain:Outer['chain']=[];
+            for(let p=el.parentElement,depth=0;p;p=p.parentElement){
+              if(++depth>128||!p.isConnected)return null;
+              chain.push({el:p,x:p.scrollLeft,y:p.scrollTop});
+            }
+            if(!values.every(n=>Number.isFinite(n)&&Math.abs(n)<=100_000_000)||
+               !chain.every(p=>[p.x,p.y].every(n=>Number.isFinite(n)&&Math.abs(n)<=100_000_000)))return null;
+            return {window:values,chain};
+          };
+          const sameOuter=(a:Outer,b:Outer)=>a.window.length===b.window.length&&a.window.every((n,i)=>n===b.window[i])&&
+            a.chain.length===b.chain.length&&a.chain.every((p,i)=>p.el===b.chain[i].el&&p.x===b.chain[i].x&&p.y===b.chain[i].y);
+          const exactLatest=(button:Element)=>current()&&strip.querySelectorAll('button').length===1&&strip.querySelector('button')===button&&
+            button instanceof HTMLButtonElement&&button.isConnected&&button.parentElement===strip&&!button.disabled;
+          const latestStamp=(button:Element)=>{
+            if(!exactLatest(button)||document.hidden||!document.hasFocus()||document.querySelector('dialog[open],[role="dialog"],[role="alertdialog"]'))return null;
+            const outer=outerStamp();if(!outer)return null;
+            const vv=window.visualViewport,r=button.getBoundingClientRect();
+            let l=0,t=0,rt=vv?Math.min(innerWidth,vv.width):innerWidth,b=vv?Math.min(innerHeight,vv.height):innerHeight;
+            if(r.width<=0||r.height<=0)return null;
+            for(let p:Element|null=button,depth=0;p;p=p.parentElement){
+              if(++depth>128)return null;
+              const s=getComputedStyle(p),q=p.getBoundingClientRect();
+              if(p.hasAttribute('hidden')||p.hasAttribute('inert')||p.getAttribute('aria-hidden')==='true'||
+                s.display==='none'||s.visibility!=='visible'||!Number.isFinite(Number(s.opacity))||Number(s.opacity)<=0)return null;
+              if(p===button)continue;
+              const x=q.left+p.clientLeft,y=q.top+p.clientTop;
+              if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowX)){l=Math.max(l,x);rt=Math.min(rt,x+p.clientWidth);}
+              if(/^(auto|scroll|hidden|clip|overlay)$/.test(s.overflowY)){t=Math.max(t,y);b=Math.min(b,y+p.clientHeight);}
+            }
+            const box=[r.left,r.top,r.right,r.bottom];
+            if(![l,t,rt,b,...box].every(Number.isFinite)||r.left<l||r.top<t||r.right>rt||r.bottom>b)return null;
+            const x=Math.min(6,r.width/4),y=Math.min(6,r.height/4);
+            if(![[r.left+x,r.top+y],[r.right-x,r.top+y],[r.left+x,r.bottom-y],[r.right-x,r.bottom-y],
+              [(r.left+r.right)/2,(r.top+r.bottom)/2]].every(([px,py])=>{const h=document.elementFromPoint(px,py);return !!h&&button.contains(h);}))return null;
+            return {box,outer};
+          };
+          const counts={samples:0,scrollEvents:0,resizeEvents:0,sameSizeUp:0,changedSizeUp:0,down:0,rangeChanges:0,
+            readerAway:0,readerToward:0,readerOther:0,invalid:0};
+          let previous:Stamp|null=null,latest:Stamp|null=null,frameStamp:Stamp|null=null,stableFrames=0;
+          let retired=false,expired=false,stopped=false,frame=0,readerStart:{stamp:Stamp;away:number;outer:Outer}|null=null;
+          let trustedLatest:{button:Element;listener:EventListener;observed:boolean;accepted:boolean}|null=null;
+          const started=performance.now();
+          const measure=():Stamp|null=>{
+            const r=spacer.getBoundingClientRect(),values=[el.scrollTop,el.scrollHeight,el.clientHeight,el.clientWidth,r.height];
+            if(!values.every(n=>Number.isFinite(n)&&Math.abs(n)<=100_000_000)||values[2]<=0||values[3]<=0||values[1]<values[2]||
+               values[0]<0||values[0]>values[1]-values[2]+1||r.height<0||spacer.children.length>256)return null;
+            const indexes=Array.from(spacer.children).map(node=>node.getAttribute('data-index'));
+            if(indexes.some(i=>i===null||!/^(0|[1-9]\d{0,4})$/.test(i)))return null;
+            return {top:values[0],content:values[1],height:values[2],width:values[3],virtual:values[4],range:indexes.join(',')};
+          };
+          const stop=()=>{
+            if(stopped)return;
+            stopped=true;cancelAnimationFrame(frame);resize.disconnect();
+            if(trustedLatest)trustedLatest.button.removeEventListener('click',trustedLatest.listener,true);
+            el.removeEventListener('scroll',onScroll);el.removeEventListener('wheel',onWheel,true);
+            el.removeEventListener('keydown',onKey,true);el.removeEventListener('pointerdown',onPointer,true);
+            el.removeEventListener('touchstart',onTouch,true);
+          };
+          const sample=(kind:'scroll'|'resize'|'frame'|'summary')=>{
+            if(stopped)return;
+            if(!current()){retired=true;stop();return;}
+            if(counts.samples>=4096||performance.now()-started>45_000){expired=true;stop();return;}
+            counts.samples++;
+            if(kind==='scroll')counts.scrollEvents++;
+            if(kind==='resize')counts.resizeEvents++;
+            const stamp=measure();latest=stamp;
+            if(!stamp){counts.invalid++;previous=null;frameStamp=null;stableFrames=0;return;}
+            if(kind==='frame'){
+              const sameFrame=frameStamp&&stamp.top===frameStamp.top&&stamp.content===frameStamp.content&&
+                stamp.height===frameStamp.height&&stamp.width===frameStamp.width&&stamp.virtual===frameStamp.virtual&&stamp.range===frameStamp.range;
+              stableFrames=sameFrame?Math.min(3,stableFrames+1):1;frameStamp=stamp;
+            }
+            if(previous){
+              const same=stamp.content===previous.content&&stamp.height===previous.height&&stamp.width===previous.width&&stamp.virtual===previous.virtual;
+              if(stamp.top<previous.top-1){if(same)counts.sameSizeUp++;else counts.changedSizeUp++;}
+              if(stamp.top>previous.top+1)counts.down++;
+              if(stamp.range!==previous.range)counts.rangeChanges++;
+            }
+            previous=stamp;
+          };
+          const surface=(target:EventTarget|null)=>{
+            if(!current()||!(target instanceof Element)||!el.contains(target))return false;
+            for(let node:Element|null=target,depth=0;node&&node!==el;node=node.parentElement){
+              if(++depth>128)return false;
+              const style=getComputedStyle(node);
+              if(/^(auto|scroll|overlay)$/.test(style.overflowY)&&node.scrollHeight>node.clientHeight+1)return false;
+            }
+            return true;
+          };
+          const readerBudget=()=>{
+            if(counts.readerAway+counts.readerToward+counts.readerOther>=4096||
+              performance.now()-started>45_000){expired=true;stop();return false;}
+            return true;
+          };
+          const onScroll=()=>sample('scroll');
+          const onWheel=(event:WheelEvent)=>{
+            if(stopped||!event.isTrusted||event.ctrlKey||!event.deltaY||!surface(event.target)||!readerBudget())return;
+            if(event.deltaY<0)counts.readerAway++;else counts.readerToward++;
+          };
+          const onKey=(event:KeyboardEvent)=>{
+            if(stopped||!event.isTrusted||!surface(event.target)||!(event.target instanceof Element)||
+               event.target.closest('button,a,input,textarea,select,[contenteditable]')||!readerBudget())return;
+            if(['Home','PageUp','ArrowUp'].includes(event.key)||event.key===' '&&event.shiftKey)counts.readerAway++;
+            else if(['End','PageDown','ArrowDown',' '].includes(event.key))counts.readerToward++;
+          };
+          const onPointer=(event:PointerEvent)=>{
+            if(stopped||!event.isTrusted||event.target!==el||!event.isPrimary||event.button!==0||!current())return;
+            const r=el.getBoundingClientRect(),left=r.left+el.clientLeft;
+            if(event.clientX>=r.left&&event.clientX<r.right&&event.clientY>=r.top&&event.clientY<r.bottom&&
+              (event.clientX<left||event.clientX>=left+el.clientWidth)&&readerBudget())counts.readerOther++;
+          };
+          const onTouch=(event:TouchEvent)=>{
+            if(!stopped&&event.isTrusted&&surface(event.target)&&readerBudget())counts.readerOther++;
+          };
+          const resize=new ResizeObserver(()=>sample('resize'));
+          const tick=()=>{sample('frame');if(!stopped)frame=requestAnimationFrame(tick);};
+          el.addEventListener('scroll',onScroll,{passive:true});el.addEventListener('wheel',onWheel,{capture:true,passive:true});
+          el.addEventListener('keydown',onKey,{capture:true,passive:true});el.addEventListener('pointerdown',onPointer,{capture:true,passive:true});
+          el.addEventListener('touchstart',onTouch,{capture:true,passive:true});resize.observe(el);resize.observe(spacer);
+          sample('summary');if(!stopped)frame=requestAnimationFrame(tick);
+          return {summary:()=>{
+            sample('summary');
+            const stamp=latest,remaining=stamp?stamp.content-stamp.height-stamp.top:null;
+            return {...counts,retired,expired,current:!stopped&&current(),valid:!!stamp,
+              tail:remaining!==null&&remaining<=2,far:remaining!==null&&remaining>100};
+          },point:()=>{
+            if(stopped||!current()||!document.hasFocus())return null;
+            const r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+            const hit=document.elementFromPoint(x,y),vv=window.visualViewport;
+            if(vv&&(vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0))return null;
+            if(![x,y].every(Number.isFinite)||x<0||y<0||x>=(vv?Math.min(innerWidth,vv.width):innerWidth)||
+               y>=(vv?Math.min(innerHeight,vv.height):innerHeight)||!surface(hit))return null;
+            return {x,y}; // only to issue the genuine wheel; never in a typed receipt
+          },primeReader:()=>{
+            const stamp=measure();
+            if(stopped||!current()||!stamp||!frameStamp||stableFrames<3||stamp.top!==frameStamp.top||stamp.content!==frameStamp.content||
+              stamp.height!==frameStamp.height||stamp.width!==frameStamp.width||stamp.virtual!==frameStamp.virtual||stamp.range!==frameStamp.range||
+              stamp.content-stamp.height-stamp.top>2)return false;
+            const outer=outerStamp();if(!outer)return false;
+            readerStart={stamp,away:counts.readerAway,outer};return true;
+          },readerMovedUp:()=>{
+            const now=measure(),start=readerStart,outer=outerStamp();
+            return !stopped&&current()&&!!now&&!!start&&!!outer&&sameOuter(start.outer,outer)&&counts.readerAway>start.away&&now.top<start.stamp.top-1&&
+              now.height===start.stamp.height&&now.width===start.stamp.width&&now.content-now.height-now.top>100;
+          },latestControl:(button:Element)=>!stopped&&exactLatest(button),
+          armLatest:(button:Element)=>{
+            if(stopped||trustedLatest)return false;
+            const before=latestStamp(button);if(!before)return false;
+            const receipt={button,listener:null as unknown as EventListener,observed:false,accepted:false};
+            receipt.listener=(event:Event)=>{
+              receipt.observed=true;
+              const after=latestStamp(button);
+              receipt.accepted=event.isTrusted&&event.currentTarget===button&&event.target instanceof Node&&button.contains(event.target)&&
+                trustedLatest===receipt&&!stopped&&!!after&&sameOuter(before.outer,after.outer)&&before.box.every((v,i)=>v===after.box[i]);
+            };
+            trustedLatest=receipt;
+            button.addEventListener('click',receipt.listener,{capture:true,once:true,passive:true});
+            return true;
+          },latestClickVerified:(button:Element)=>!stopped&&exactLatest(button)&&trustedLatest?.button===button&&
+            trustedLatest.observed&&trustedLatest.accepted,stop};
+        },owner);
+        const summary=()=>observer.evaluate(o=>o.summary());
+        const point=()=>observer.evaluate(o=>o.point());
+        const settle=()=>page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))));
+        try{
+          await expect.poll(summary).toMatchObject({current:true,retired:false,expired:false,valid:true,tail:true});
+          await submit(denyTask);await expect.poll(()=>posts.length).toBe(4);
+          await expect(dialog).toHaveCount(0);
+          await expect.poll(summary).toMatchObject({current:true,valid:true,tail:true});
+          if(reader==='earlier'){
+            await settle();const from=await point();if(!from)throw Error('Owned nonnested reader surface unavailable');
+            await page.mouse.move(from.x,from.y);
+            await expect.poll(()=>observer.evaluate(o=>o.primeReader())).toBe(true);
+            const same=await point();if(!same||same.x!==from.x||same.y!==from.y)throw Error('Reader surface moved before wheel');
+            await page.mouse.wheel(0,-3200);
+            await expect.poll(summary).toMatchObject({current:true,valid:true,far:true,tail:false});
+            await expect.poll(()=>observer.evaluate(o=>o.readerMovedUp())).toBe(true);
+            expect((await summary()).readerAway).toBeGreaterThan(0);
+          }
+          release();await expect(dialog).toBeVisible();
+          await page.setViewportSize({width:1280,height:640});
+          const denyPreview=dialog.getByLabel('Exact utility input');await hit(denyPreview);
+          expect(JSON.parse(await denyPreview.innerText())).toEqual({text:denyText});
+          const deny=dialog.getByRole('button',{name:/^Deny/});await hit(deny);await deny.click();
+          await expect(dialog).toHaveCount(0);
+          await expect.poll(async()=>(await snapshot()).msgs.filter(m=>m.role==='system'&&m.source==='diagnostic'&&m.content===denial).length).toBe(1);
+          await expect.poll(async()=>(await snapshot()).tasks.map(t=>[t.status,t.attempts])).toEqual([['failed',1],['completed',1],['completed',1]]);
+          const complete=await snapshot(),added=complete.msgs.slice(approved.msgs.length);
+          expect(complete.tasks[0].id).toBe(added[0]?.taskId);
+          expect(added.map(m=>[m.role,m.source,m.content])).toEqual([['user','composer',denyTask],['system','diagnostic',denial]]);
+          const deniedEvents=complete.events.slice(approved.events.length).filter(e=>['tool_call','tool_result','error','final_answer'].includes(e.type));
+          expect(deniedEvents.map(e=>e.type)).toEqual(['tool_call','tool_result','error']);
+          expect(deniedEvents[0]).toMatchObject({sessionId:owner,label:'Tool: Utility.wordCount'});
+          expect(JSON.parse(deniedEvents[0].detail!)).toEqual({text:denyText});
+          expect(deniedEvents[1]).toMatchObject({sessionId:owner,label:'Result: Utility.wordCount',success:false,detail:'Error: Permission denied for Utility.wordCount'});
+          expect(deniedEvents[2]).toMatchObject({sessionId:owner,detail:denial});expect(posts).toHaveLength(4);
+          await settle();
+          const observation=await summary();
+          const denialTask=added[0].taskId;if(typeof denialTask!=='string'||!denialTask)throw Error('Current denial task identity unavailable');
+          const beforeRead=await rowState(added[1],denialTask,false);
+          testInfo.annotations.push({type:'ordinary-feed-observation',description:JSON.stringify({reader,beforeRead,...observation})});
+          expect(observation).toMatchObject({current:true,retired:false,expired:false,valid:true});
+          expect(observation.resizeEvents).toBeGreaterThan(0);
+          if(reader==='follow'){
+            expect(observation.readerAway+observation.readerToward+observation.readerOther).toBe(0);
+            // No assertion that a passive equal-size upward event occurred:
+            // it is a bounded clue, not a diagnosis or a hidden state read.
+            await ownedVisible(added[1],denialTask);await expect.poll(summary).toMatchObject({current:true,valid:true,tail:true});
+          }else{
+            expect(observation.readerAway).toBeGreaterThan(0);
+            expect(observation).toMatchObject({far:true,tail:false});
+            expect(['not-mounted','not-full-hit']).toContain(beforeRead); // no hidden read
+            const latest=page.getByRole('button',{name:'Go to latest messages',exact:true});
+            await hit(latest);
+            const button=await latest.elementHandle();if(!button)throw Error('Exact latest control unavailable');
+            try{
+              expect(await observer.evaluate((o,button)=>o.latestControl(button),button)).toBe(true);
+              const beforeClick=await summary();expect(beforeClick).toMatchObject({current:true,far:true});
+              await hit(latest);expect(await observer.evaluate((o,button)=>o.latestControl(button),button)).toBe(true);
+              expect(await observer.evaluate((o,button)=>o.armLatest(button),button)).toBe(true);
+              await button.click(); // separate trusted reader navigation
+              expect(await observer.evaluate((o,button)=>o.latestClickVerified(button),button)).toBe(true);
+              await expect.poll(summary).toMatchObject({current:true,valid:true,tail:true});
+              expect((await summary()).down).toBeGreaterThan(beforeClick.down);
+            }finally{await button.dispose();}
+            await ownedVisible(added[1],denialTask);
+          }
+          await hit(composer);await hit(send);
+          await expect.poll(summary).toMatchObject({current:true,retired:false,expired:false,valid:true,tail:true});
+          const final=await snapshot();
+          expect(final.msgs).toEqual(complete.msgs);expect(final.tasks).toEqual(complete.tasks);
+          expect(posts).toHaveLength(4);expect(unexpected).toEqual([]);expect(pageErrors).toEqual([]);
+        }finally{await observer.evaluate(o=>o.stop());await observer.dispose();await feed.dispose();}
+      }finally{release();}
+    });
+  }
+});

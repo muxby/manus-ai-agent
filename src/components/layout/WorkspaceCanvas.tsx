@@ -310,10 +310,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   });
   const [, refreshAttachmentAccess] = useState(0);
   const [noteDraft, setNoteDraft] = useState<MemoryNoteDraft>();
+  // Exact-count draft reviews must not survive a note being selected and
+  // removed again before React commits the new selection.
+  const noteDraftGeneration=useRef(0);
+  const noteDraftEpoch=noteDraftGeneration.current;
   const noteDraftRef = useRef<MemoryNoteDraft | undefined>(undefined);
   const noteSelectRef = useRef<HTMLSelectElement>(null);
   const [notePickerRevision, setNotePickerRevision] = useState(0);
   const setMemoryNoteDraft = useCallback((next: MemoryNoteDraft | undefined) => {
+    ++noteDraftGeneration.current;
     noteDraftRef.current = next;
     setNoteDraft(next);
   }, []);
@@ -419,6 +424,16 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [, refreshFolder] = useState(0);
   // React to the live grant, including revocation outside this composer.
   const folder = useSyncExternalStore(subscribeWorkspace,()=>getWorkspace(currentSessionId));
+  // This ref/DOM-only guard can be rechecked after the final live model and
+  // grant lookup, including a raw note selection changed without an event.
+  const countDraftControlsCurrent=()=>{
+    const noteControl=noteSelectRef.current;
+    return draftScope.owner===currentSessionId&&typeof currentSessionId==='string'&&
+      folderPicker.generation===folderPickerGeneration&&attachmentInspectionEpoch.current===attachmentDraft.inspectionEpoch&&
+      noteDraftGeneration.current===noteDraftEpoch&&noteDraftRef.current===undefined&&
+      (!noteControl||(noteControl.isConnected&&noteControl.value===''))&&noteSelectRef.current===noteControl&&
+      attachedFiles.length===0&&enabledContext.includes('workspace');
+  };
   const outputFolder = getOutputFolder(currentSessionId);
   const desktopOutput = isTauri();
   const [outputNotice, setOutputNotice] = useState('');
@@ -1511,9 +1526,16 @@ ${objective}` +
               {folder && <>
                 <span>{folder.label} · {folder.files.size} eligible text {folder.files.size === 1 ? 'file' : 'files'} · read only</span>
                 <button type="button" className="underline" onClick={()=>forgetFolder(true)}>Disconnect folder</button>
-                {/* Only bounded relative path keys, not File objects or text.
-                    A fresh grant or another session unmounts the local filter. */}
-                <WorkspaceEligibleFiles key={folder.id} paths={[...folder.files.keys()]} />
+                {/* Only bounded relative path keys reach the list. Its
+                    separate reviewed count objective owns the current
+                    chooser/selection generations, not file contents. */}
+                <WorkspaceEligibleFiles key={folder.id} paths={[...folder.files.keys()]} draft={{
+                  scope:draftScope,grantId:folder.id,
+                  revision:`${folderPickerGeneration}/${attachmentDraft.inspectionEpoch}/${noteDraftEpoch}`,
+                  ready:enabledContext.includes('workspace')&&attachedFiles.length===0&&!selectedNote,
+                  controlsCurrent:countDraftControlsCurrent,
+                  current:()=>countDraftControlsCurrent()&&getWorkspace(currentSessionId)===folder
+                }} />
               </>}
               {folderFeedback && <span role="status">{folderFeedback}</span>}
             </div>
