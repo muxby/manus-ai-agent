@@ -1,5 +1,5 @@
 import {pickWorkspaceFolder,openWorkspaceFolderChooser} from './workspace-folder-picker';
-import { expect, test, type FileChooser } from '@playwright/test';
+import { expect, test, type FileChooser, type Locator } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -469,4 +469,483 @@ test('directory chooser one-shot ownership rejects late selections across sessio
   expect((await state()).sessions).toHaveLength(3);
   expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state?.tasks||[])).toEqual([]);
   expect(posts).toEqual([]);
+});
+
+
+test.describe('reviewed exact count objective from eligible workspace names',()=>{
+  test.use({serviceWorkers:'block'});
+  test('one current local file and literal fill only the clean draft, then ordinary Send and consent reach exact count',async({page,context},info)=>{
+    test.setTimeout(90_000);
+    const folder=info.outputPath('count-draft-folder'),path='reports/résumé 2.TXT',name='résumé 2.TXT';
+    const needle='needle "tag"',input={path,literal:needle};
+    const objective='Use Workspace.findLiteralLines with arguments: '+JSON.stringify(input)+'. Reply with only the exact matching-line count.';
+    const markerOne='LOCAL_COUNT_DRAFT_ROW_ONE',markerTwo='LOCAL_COUNT_DRAFT_ROW_TWO',neighbor='LOCAL_COUNT_DRAFT_NEIGHBOR';
+    await mkdir(join(folder,'reports'),{recursive:true});
+    await writeFile(join(folder,path),'outside\r\n'+needle+' '+markerOne+'\nother\r'+needle+' '+markerTwo+'\n');
+    await writeFile(join(folder,'other.txt'),needle+' '+neighbor);
+    const base=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(base).origin;
+    const endpoint='http://127.0.0.1:11993',model='workspace-count-draft-fixture',A='count-draft-a',B='count-draft-b';
+    const keyA='manus-composer-draft-v2:session:'+A,keyB='manus-composer-draft-v2:session:'+B;
+    const posts:Array<{model:string;messages:Array<{role:string;content:string}>;format?:unknown}>=[];
+    const unexpected:string[]=[],pageErrors:string[]=[];let tags=0;
+    page.on('pageerror',error=>pageErrors.push(error.message));
+    await page.setViewportSize({width:1920,height:1800});
+    await page.addInitScript(({A,B,keyB,endpoint,model,name})=>{
+      const save=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({version:0,state}));
+      save('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
+        modelConfig:{provider:'ollama',model,baseUrl:endpoint,maxTokens:256,temperature:0},providerAccessPoints:{ollama:endpoint}});
+      save('manus-agent-store',{currentSessionId:A,sessions:[
+        {id:A,title:'Count draft A',status:'idle',timestamp:Date.now()},
+        {id:B,title:'Count draft B',status:'idle',timestamp:Date.now()-1},
+      ]});
+      localStorage.setItem(keyB,'Keep the other synthetic draft.');
+      const reads:string[]=[];
+      Object.defineProperty(window,'__countDraftFixtureReads',{value:reads});
+      for(const method of ['arrayBuffer','text','stream','slice'] as const){
+        const original=File.prototype[method];
+        Object.defineProperty(File.prototype,method,{configurable:true,writable:true,value:function(this:File,...args:unknown[]){
+          if([name,'other.txt','count-draft-ordinary.txt'].includes(this.name))reads.push(method+':'+this.name);
+          return Reflect.apply(original,this,args);
+        }});
+      }
+    },{A,B,keyB,endpoint,model,name});
+    await context.route('**/*',route=>{
+      const request=route.request(),url=new URL(request.url());
+      if(url.origin===origin&&['GET','HEAD'].includes(request.method())&&!/^\/api(?:\/|$)/.test(url.pathname))return route.continue();
+      unexpected.push(request.method()+' '+url.origin+url.pathname);return route.abort();
+    });
+    await page.route(endpoint+'/**',async route=>{
+      const request=route.request(),url=new URL(request.url());
+      if(url.origin!==endpoint||url.search||url.hash||!['/api/tags','/api/chat'].includes(url.pathname))return route.fallback();
+      const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
+      if(request.method()==='OPTIONS')return route.fulfill({headers,status:204});
+      if(request.method()==='GET'&&url.pathname==='/api/tags'){
+        tags++;return route.fulfill({headers,json:{models:[{name:model}]}});
+      }
+      if(request.method()!=='POST'||url.pathname!=='/api/chat')return route.fallback();
+      posts.push(request.postDataJSON());
+      if(posts.length>2){unexpected.push('extra local model request');return route.abort();}
+      const content=posts.length===1?'Action: Workspace.findLiteralLines\nAction Input: '+JSON.stringify(input):'2';
+      return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
+        JSON.stringify({done:false,message:{content}})+'\n'+JSON.stringify({done:true})+'\n'});
+    });
+    await page.goto(base);
+    const editor=page.getByPlaceholder('Describe your next objective...');
+    const show=page.getByRole('button',{name:'View eligible files',exact:true});
+    const panel=page.getByRole('region',{name:'Eligible workspace file names'});
+    const query=panel.getByLabel('Filter relative paths');
+    const row=panel.getByRole('button',{name:'Prepare matching-line count for '+path,exact:true});
+    const stage=panel.getByRole('region',{name:'Prepare exact matching-line count draft'});
+    const literal=stage.getByLabel('Case-sensitive literal to count');
+    const review=stage.getByRole('button',{name:'Review exact count draft',exact:true});
+    const preview=stage.getByLabel('Exact matching-line count objective');
+    const fill=stage.getByRole('button',{name:'Fill reviewed count draft',exact:true});
+    const dialog=page.getByRole('dialog',{name:'Permission Required'});
+    const reads=()=>page.evaluate(()=>{
+      const descriptor=Object.getOwnPropertyDescriptor(window,'__countDraftFixtureReads');
+      const value:unknown=descriptor&&Object.hasOwn(descriptor,'value')?descriptor.value:undefined;
+      if(!Array.isArray(value)||value.length>16||!value.every((entry:unknown)=>typeof entry==='string'&&entry.length<=256))
+        throw Error('Missing exact synthetic workspace read counters');
+      return [...value];
+    });
+    const saved=()=>page.evaluate(({keyA,keyB})=>({
+      a:localStorage.getItem(keyA),b:localStorage.getItem(keyB),queue:localStorage.getItem('manus-task-queue-store'),
+      transcript:localStorage.getItem('manus-transcript-store'),approval:localStorage.getItem('manus-approval-store'),
+    }),{keyA,keyB});
+    const noExecution=async()=>{
+      expect(posts).toEqual([]);expect(tags).toBe(0);expect(await reads()).toEqual([]);expect(unexpected).toEqual([]);
+      await expect(dialog).toHaveCount(0);
+    };
+    // These new positive actions must be fully exposed on the actual
+    // desktop, not merely center-clickable or a locator's hidden scroll.
+    // The tall fixture has space for the optional controls and preview.
+    const readyHandle=async(control:Locator,checkPreview=control===fill)=>{
+      await expect(control).toHaveCount(1);
+      const exact=await control.elementHandle();if(!exact)throw Error('Missing exact visible count-draft control');
+      await expect.poll(()=>exact.evaluate(async(el,checkPreview)=>{
+        if(!(el instanceof HTMLButtonElement)||el.disabled)return false;
+        const targets:HTMLElement[]=[el];
+        if(checkPreview){
+          const fields=el.closest('[aria-label="Prepare exact matching-line count draft"]')?.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Exact matching-line count objective"]');
+          if(!fields||fields.length!==1||!fields[0].readOnly) return false;
+          targets.push(fields[0]);
+        }
+        const samples:string[]=[];
+        for(let frame=0;frame<3;frame++){
+          await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
+          if(el.disabled||document.hidden||!document.hasFocus())return false;
+          const v=window.visualViewport,frameChains:number[][][]=[];
+          if(v&&(v.scale!==1||v.offsetLeft!==0||v.offsetTop!==0))return false;
+          for(const target of targets){
+            if(!target.isConnected)return false;
+            const rect=target.getBoundingClientRect();
+            let l=0,t=0,r=Math.min(innerWidth,v?.width??innerWidth),b=Math.min(innerHeight,v?.height??innerHeight);
+            const chain:number[][]=[];
+            for(let node:HTMLElement|null=target;node;node=node.parentElement){
+              const css=getComputedStyle(node),box=node.getBoundingClientRect();
+              if(node.hidden||node.inert||node.getAttribute('aria-hidden')==='true'||Number(css.opacity)!==1||css.display==='none'||css.visibility!=='visible')return false;
+              chain.push([box.left,box.top,box.right,box.bottom,node.clientWidth,node.clientHeight,node.scrollLeft,node.scrollTop]);
+              if(node===target)continue;
+              const x=box.left+node.clientLeft,y=box.top+node.clientTop;
+              if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowX)){l=Math.max(l,x);r=Math.min(r,x+node.clientWidth);}
+              if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowY)){t=Math.max(t,y);b=Math.min(b,y+node.clientHeight);}
+            }
+            if(rect.width<=0||rect.height<=0||rect.left<l||rect.top<t||rect.right>r||rect.bottom>b)return false;
+            const dx=Math.min(6,rect.width/4),dy=Math.min(6,rect.height/4);
+            if(![[rect.left+dx,rect.top+dy],[rect.right-dx,rect.top+dy],[rect.left+dx,rect.bottom-dy],[rect.right-dx,rect.bottom-dy],
+              [(rect.left+rect.right)/2,(rect.top+rect.bottom)/2]].every(([x,y])=>{const hit=document.elementFromPoint(x,y);return !!hit&&target.contains(hit);}))return false;
+            frameChains.push(chain);
+          }
+          samples.push(JSON.stringify(frameChains));
+        }
+        return samples.length===3&&samples.every(value=>value===samples[0]);
+      },checkPreview)).toBe(true);
+      return exact;
+    };
+    const clickReady=async(control:Locator)=>{
+      const exact=await readyHandle(control);try{await exact.click();}finally{await exact.dispose();}
+    };
+    const openNames=async()=>{
+      await show.click();await expect(panel).toBeVisible();await query.fill('RÉSUMÉ');
+      await expect(panel.locator('li')).toHaveText([path]);
+    };
+    const prepare=async()=>{
+      await clickReady(row);await expect(stage).toBeVisible();await literal.fill(needle);await clickReady(review);
+      await expect(preview).toHaveValue(objective);await expect(preview).toHaveAttribute('readonly','');
+    };
+    await editor.fill('Do not replace this existing synthetic draft.');
+    await pickWorkspaceFolder(page,folder);await openNames();
+    await expect(row).toHaveCount(0);await expect(editor).toHaveValue('Do not replace this existing synthetic draft.');
+    await editor.fill(' ');await expect(row).toHaveCount(0);await expect(editor).toHaveValue(' ');
+    await editor.fill('');await expect(row).toHaveCount(1);
+    const baseline=await saved();
+    await row.evaluate(el=>(el as HTMLButtonElement).click());await expect(stage).toHaveCount(0);
+    await clickReady(row);await expect(stage).toBeVisible();
+    await literal.fill(' ');await expect(review).toBeDisabled();
+    await literal.fill(needle);await review.evaluate(el=>(el as HTMLButtonElement).click());await expect(preview).toHaveCount(0);
+    await clickReady(review);await expect(preview).toHaveValue(objective);
+    await fill.evaluate(el=>(el as HTMLButtonElement).click());await expect(editor).toHaveValue('');
+    expect(await saved()).toEqual(baseline);await noExecution();
+
+    // A real compact optional-controls viewport can show the Fill button
+    // while only a sliver of the textarea is exposed. Drive the existing
+    // scroller with a genuine wheel chosen from its measured fit interval,
+    // then prove the actual partial/full geometry at the trusted click.
+    const clippedButton=await fill.elementHandle();
+    if(!clippedButton)throw Error('Missing current count review Fill control');
+    const clipInfo=(bind=false)=>clippedButton.evaluate((button,bind)=>{
+      const property='__fixtureCountClipBinding';
+      const descriptor=Object.getOwnPropertyDescriptor(button,property);
+      const old:unknown=descriptor&&Object.hasOwn(descriptor,'value')?descriptor.value:undefined;
+      if(old&&typeof old==='object'&&'sample' in old&&typeof old.sample==='function')return old.sample();
+      const presentation=button.closest('[aria-label="Prepare exact matching-line count draft"]');
+      const fields=presentation?.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Exact matching-line count objective"]');
+      if(!(button instanceof HTMLButtonElement)||!presentation||!fields||fields.length!==1)return {valid:false};
+      const field=fields[0];
+      let surface=presentation.parentElement;
+      while(surface&&(!/^(auto|scroll|overlay)$/.test(getComputedStyle(surface).overflowY)||surface.scrollHeight<=surface.clientHeight))
+        surface=surface.parentElement;
+      const scroller=surface;
+      if(!scroller||!scroller.closest('.workspace-stage'))return {valid:false};
+      const sample=()=>{
+        if(!button.isConnected||!presentation.isConnected||!field.isConnected||!field.readOnly||
+          !presentation.contains(button)||!presentation.contains(field)||!scroller.isConnected||!scroller.contains(presentation)||
+          document.querySelectorAll('.workspace-stage').length!==1||document.hidden||!document.hasFocus())return {valid:false};
+        const viewport=window.visualViewport;
+        if(viewport&&(viewport.scale!==1||viewport.offsetLeft!==0||viewport.offsetTop!==0))return {valid:false};
+        const visible=(element:HTMLElement)=>{
+          const rect=element.getBoundingClientRect();
+          let l=0,t=0,r=Math.min(innerWidth,viewport?.width??innerWidth),b=Math.min(innerHeight,viewport?.height??innerHeight);
+          for(let node=element.parentElement;node;node=node.parentElement){
+            const css=getComputedStyle(node),box=node.getBoundingClientRect(),x=box.left+node.clientLeft,y=box.top+node.clientTop;
+            if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowX)){l=Math.max(l,x);r=Math.min(r,x+node.clientWidth);}
+            if(/^(auto|scroll|overlay|hidden|clip)$/.test(css.overflowY)){t=Math.max(t,y);b=Math.min(b,y+node.clientHeight);}
+          }
+          const horizontal=rect.left>=l&&rect.right<=r&&rect.width>0,vertical=rect.top>=t&&rect.bottom<=b&&rect.height>0;
+          const low=Math.max(t,rect.top),high=Math.min(b,rect.bottom),left=Math.max(l,rect.left),right=Math.min(r,rect.right);
+          const dx=Math.min(6,(right-left)/4),dy=Math.min(6,(high-low)/4);
+          const hit=right>left&&high>low?document.elementFromPoint((left+right)/2,(low+high)/2):null;
+          const middle=!!hit&&element.contains(hit);
+          const full=horizontal&&vertical&&middle&&[[left+dx,low+dy],[right-dx,low+dy],[left+dx,high-dy],[right-dx,high-dy]]
+            .every(([x,y])=>{const at=document.elementFromPoint(x,y);return !!at&&element.contains(at);});
+          return {rect:[rect.left,rect.top,rect.right,rect.bottom],clip:[l,t,r,b],horizontal,full,
+            partial:horizontal&&rect.top<t&&high>low&&middle};
+        };
+        const f=visible(field),c=visible(button),g=visible(scroller);
+        const top=scroller.scrollTop,max=scroller.scrollHeight-scroller.clientHeight;
+        const low=Math.max(c.rect[3]-c.clip[3],f.rect[1]-f.clip[1]+2,-top);
+        const high=Math.min(c.rect[1]-c.clip[1],f.rect[3]-f.clip[1]-2,max-top);
+        // Target a positive intersection at the old preview's midpoint,
+        // not an entirely hidden field or a clipped Fill button.
+        let delta:number|null=null;
+        if(c.horizontal&&f.horizontal&&[low,high,top,max].every(Number.isFinite)&&Math.ceil(low)<=Math.floor(high)){
+          delta=Math.round((Math.ceil(low)+Math.floor(high))/2);
+          if(Math.abs(delta)>1000)delta=null;
+        }
+        const box=scroller.getBoundingClientRect(),x=box.left+scroller.clientLeft,y=box.top+scroller.clientTop;
+        const left=Math.max(x,g.clip[0])+6,right=Math.min(x+scroller.clientWidth,g.clip[2])-6;
+        const upper=Math.max(y,g.clip[1])+6,bottom=Math.min(y+scroller.clientHeight,g.clip[3])-6;
+        let point:{x:number;y:number}|null=null;
+        if(right>left&&bottom>upper)for(const fy of [.5,.25,.75,.1,.9]){
+          for(const fx of [.5,.25,.75,.1,.9]){
+            const px=left+(right-left)*fx,py=upper+(bottom-upper)*fy,hit=document.elementFromPoint(px,py);
+            if(!hit||!scroller.contains(hit)||hit.closest('input,textarea,select,[contenteditable="true"]'))continue;
+            let nested=false;
+            for(let el:Element|null=hit;el&&el!==scroller;el=el.parentElement)
+              if(/^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowY)&&el.scrollHeight>el.clientHeight){nested=true;break;}
+            if(!nested){point={x:px,y:py};break;}
+          }
+          if(point)break;
+        }
+        const outer:number[][]=[];
+        for(let parent=scroller.parentElement;parent;parent=parent.parentElement)outer.push([parent.scrollTop,parent.scrollLeft]);
+        return {valid:true,delta,point,top,max,left:scroller.scrollLeft,outer,window:[window.scrollX,window.scrollY],
+          partial:f.partial,fillFull:c.full,previewRect:f.rect,previewClip:f.clip,fillRect:c.rect,fillClip:c.clip};
+      };
+      if(bind)Object.defineProperty(button,property,{configurable:true,value:Object.freeze({sample})});
+      return sample();
+    },bind);
+    let plan=await clipInfo();
+    try{
+      // Actual viewport changes, never injected clipping styles.
+      for(const height of [680,600,540,480]){
+        await page.setViewportSize({width:1920,height});
+        await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+        plan=await clipInfo();
+        if(plan.valid&&plan.point&&typeof plan.delta==='number'&&plan.delta!==0)break;
+      }
+      expect(plan.valid).toBe(true);expect(plan.point).toBeTruthy();expect(typeof plan.delta).toBe('number');expect(plan.delta).not.toBe(0);
+      plan=await clipInfo(true);
+      if(!plan.valid||!plan.point||typeof plan.delta!=='number'||!plan.delta)throw Error('No actual bounded clipped-preview wheel target');
+      const firstPlan=plan;
+      await page.mouse.move(firstPlan.point.x,firstPlan.point.y);
+      expect(await clipInfo()).toEqual(firstPlan);
+      await page.mouse.wheel(0,firstPlan.delta);
+      await expect.poll(async()=>{
+        const after=await clipInfo();
+        return !!after.valid&&after.partial&&after.fillFull&&firstPlan.delta*(after.top-firstPlan.top)>0;
+      }).toBe(true);
+      const revealed=await clipInfo();
+      expect(revealed.outer).toEqual(firstPlan.outer);expect(revealed.window).toEqual(firstPlan.window);expect(revealed.left).toBe(firstPlan.left);
+      await clippedButton.evaluate(button=>{
+        const binding:unknown=Object.getOwnPropertyDescriptor(button,'__fixtureCountClipBinding')?.value;
+        if(!binding||typeof binding!=='object'||!('sample' in binding)||typeof binding.sample!=='function')throw Error('Missing current clipped field geometry');
+        const sample=binding.sample;
+        const marker={trusted:false,partial:false,full:false};
+        Object.defineProperty(button,'__fixtureCountClipClick',{value:marker});
+        button.addEventListener('click',event=>{
+          if(!event.isTrusted||event.currentTarget!==button)return;
+          const current=sample();marker.trusted=true;marker.partial=current.partial===true;marker.full=current.fillFull===true;
+        },{capture:true,once:true});
+      });
+      const readyClipped=await readyHandle(fill,false);
+      try{await readyClipped.click();}finally{await readyClipped.dispose();}
+      expect(await clippedButton.evaluate(button=>Object.getOwnPropertyDescriptor(button,'__fixtureCountClipClick')?.value))
+        .toEqual({trusted:true,partial:true,full:true});
+      await expect(editor).toHaveValue('');expect(await saved()).toEqual(baseline);await noExecution();
+      await expect(stage).toBeVisible(); // No valid review was consumed.
+    }finally{
+      await clippedButton.dispose();
+      await page.setViewportSize({width:1920,height:1800});
+    }
+
+    // A raw literal change between trusted capture and bubble is not the
+    // reviewed value, even without an input event to update React state.
+    const changedLiteral=await readyHandle(fill);
+    await changedLiteral.evaluate(button=>{
+      const fields=button.closest('[aria-label="Prepare exact matching-line count draft"]')?.querySelectorAll<HTMLInputElement>('input[type="text"]');
+      if(!fields||fields.length!==1||!fields[0].isConnected)throw Error('Missing exact current synthetic literal');
+      const field=fields[0],marker={trusted:false,changed:false};
+      Object.defineProperty(button,'__fixtureCountDraftLiteral',{value:marker});
+      button.addEventListener('click',event=>{
+        if(!event.isTrusted||event.currentTarget!==button||!field.isConnected)return;
+        marker.trusted=true;field.value='Changed synthetic literal.';marker.changed=field.value==='Changed synthetic literal.';
+      },{capture:true,once:true});
+    });
+    await changedLiteral.click();
+    expect(await changedLiteral.evaluate(button=>Object.getOwnPropertyDescriptor(button,'__fixtureCountDraftLiteral')?.value)).toEqual({trusted:true,changed:true});
+    await changedLiteral.dispose();await expect(stage).toHaveCount(0);await expect(editor).toHaveValue('');
+    expect(await saved()).toEqual(baseline);await noExecution();
+    await prepare();
+
+    // The final observed saved-draft read arms a same-owner preference
+    // getter. Its last current-state check tampers with the raw preview
+    // without a React event, after earlier field checks succeeded.
+    const lastCurrent=await readyHandle(fill);
+    await lastCurrent.evaluate(async(button,key)=>{
+      const settingsPath='/src/store/useSettingsStore.ts',{useSettingsStore}=await import(settingsPath);
+      const storage=Storage.prototype,storageRead=Object.getOwnPropertyDescriptor(storage,'getItem');
+      const modelRead=Object.getOwnPropertyDescriptor(useSettingsStore,'getState');
+      const fields=button.closest('[aria-label="Prepare exact matching-line count draft"]')?.querySelectorAll<HTMLTextAreaElement>('textarea[aria-label="Exact matching-line count objective"]');
+      if(!storageRead||typeof storageRead.value!=='function'||!modelRead||typeof modelRead.value!=='function'||
+        !fields||fields.length!==1||!fields[0].isConnected||!fields[0].readOnly)throw Error('Missing exact current late preference fixture');
+      const field=fields[0],marker={trusted:false,draftReads:0,preferenceReads:0,tampered:false};
+      Object.defineProperty(button,'__fixtureCountDraftLastCurrent',{value:marker});
+      Object.defineProperty(button,'__fixtureCountDraftLastRestore',{value:()=>{
+        Object.defineProperty(storage,'getItem',storageRead);Object.defineProperty(useSettingsStore,'getState',modelRead);
+      }});
+      button.addEventListener('click',event=>{
+        if(!event.isTrusted||event.currentTarget!==button||!field.isConnected)return;
+        marker.trusted=true;
+        Object.defineProperty(storage,'getItem',{...storageRead,value:function(this:Storage,name:string){
+          const value=Reflect.apply(storageRead.value,this,[name]);
+          if(this===localStorage&&name===key){
+            Object.defineProperty(storage,'getItem',storageRead);marker.draftReads++;
+            Object.defineProperty(useSettingsStore,'getState',{...modelRead,value:function(this:unknown,...args:unknown[]){
+              const state=Reflect.apply(modelRead.value,this,args);marker.preferenceReads++;
+              // The final callback does exactly two stageCurrent checks,
+              // each with two live preference reads. No owner or setting
+              // changes; only the actual reviewed textarea's raw value.
+              if(marker.preferenceReads===4){
+                Object.defineProperty(useSettingsStore,'getState',modelRead);
+                field.value='Changed after last current-state read.';marker.tampered=field.value==='Changed after last current-state read.';
+              }
+              return state;
+            }});
+          }
+          return value;
+        }});
+      },{capture:true,once:true});
+    },keyA);
+    try{
+      await lastCurrent.click();
+      expect(await lastCurrent.evaluate(button=>Object.getOwnPropertyDescriptor(button,'__fixtureCountDraftLastCurrent')?.value))
+        .toEqual({trusted:true,draftReads:1,preferenceReads:4,tampered:true});
+    }finally{
+      await lastCurrent.evaluate(button=>{const restore=Object.getOwnPropertyDescriptor(button,'__fixtureCountDraftLastRestore')?.value;
+        if(typeof restore==='function')restore();});
+      await lastCurrent.dispose();
+    }
+    await expect(stage).toHaveCount(0);await expect(editor).toHaveValue('');
+    expect(await saved()).toEqual(baseline);await noExecution();
+    await prepare();
+
+    // The same trusted fill must not survive a reentrant retirement during
+    // the actual saved-draft read. The synthetic discard grants no access.
+    const first=await readyHandle(fill);
+    await first.evaluate((button,key)=>{
+      const discard=Array.from(button.closest('[aria-label="Prepare exact matching-line count draft"]')?.querySelectorAll('button')??[])
+        .find(el=>el.textContent==='Discard count draft review');
+      if(!(discard instanceof HTMLButtonElement)||!discard.isConnected)throw Error('Missing current synthetic discard control');
+      const proto=Storage.prototype,original=Object.getOwnPropertyDescriptor(proto,'getItem');
+      if(!original||typeof original.value!=='function')throw Error('Missing saved draft getter');
+      const marker={trusted:false,reads:0,discard:false};
+      Object.defineProperty(button,'__fixtureCountDraftRetire',{value:marker});
+      Object.defineProperty(button,'__fixtureCountDraftRestore',{value:()=>Object.defineProperty(proto,'getItem',original)});
+      button.addEventListener('click',event=>{
+        if(!event.isTrusted||event.currentTarget!==button||!button.isConnected)return;
+        marker.trusted=true;
+        Object.defineProperty(proto,'getItem',{...original,value:function(this:Storage,name:string){
+          const value=Reflect.apply(original.value,this,[name]);
+          if(this===localStorage&&name===key){
+            Object.defineProperty(proto,'getItem',original);marker.reads++;
+            if(discard.isConnected){discard.click();marker.discard=true;}
+          }
+          return value;
+        }});
+      },{capture:true,once:true});
+    },keyA);
+    try{
+      await first.click();
+      const proof=await first.evaluate(button=>{
+        const descriptor=Object.getOwnPropertyDescriptor(button,'__fixtureCountDraftRetire');
+        return descriptor&&Object.hasOwn(descriptor,'value')?descriptor.value:null;
+      });
+      expect(proof).toEqual({trusted:true,reads:1,discard:true});
+    }finally{
+      await first.evaluate(button=>{const restore=Object.getOwnPropertyDescriptor(button,'__fixtureCountDraftRestore')?.value;if(typeof restore==='function')restore();});
+      await first.dispose();
+    }
+    await expect(stage).toHaveCount(0);await expect(editor).toHaveValue('');expect(await saved()).toEqual(baseline);await noExecution();
+
+    // A changed saved value is never overwritten, even if the in-memory
+    // draft is still empty and the exact local review remains visible.
+    await prepare();
+    await page.evaluate(key=>localStorage.setItem(key,'External synthetic saved draft.'),keyA);
+    await clickReady(fill);await expect(stage).toHaveCount(0);await expect(editor).toHaveValue('');
+    expect((await saved()).a).toBe('External synthetic saved draft.');
+    await page.evaluate(key=>localStorage.removeItem(key),keyA);
+    expect(await saved()).toEqual(baseline);await noExecution();
+
+    // A same-owner model preference ABA is not the original review.
+    await prepare();
+    const oldRecipient=await readyHandle(fill);
+    await oldRecipient.evaluate(async button=>{
+      const settingsPath='/src/store/useSettingsStore.ts',{useSettingsStore}=await import(settingsPath);
+      const marker={trusted:false,changed:false,restored:false};
+      Object.defineProperty(button,'__fixtureCountDraftModel',{value:marker});
+      button.addEventListener('click',event=>{
+        if(!event.isTrusted||event.currentTarget!==button||!button.isConnected)return;
+        const before=useSettingsStore.getState().modelConfig,changed={...before,model:'alternate-count-fixture'};
+        marker.trusted=true;useSettingsStore.setState({modelConfig:changed});
+        marker.changed=useSettingsStore.getState().modelConfig===changed;useSettingsStore.setState({modelConfig:before});
+        marker.restored=useSettingsStore.getState().modelConfig===before;
+      },{capture:true,once:true});
+    });
+    await oldRecipient.click();
+    expect(await oldRecipient.evaluate(button=>Object.getOwnPropertyDescriptor(button,'__fixtureCountDraftModel')?.value))
+      .toEqual({trusted:true,changed:true,restored:true});
+    await oldRecipient.dispose();await expect(stage).toHaveCount(0);await expect(editor).toHaveValue('');
+    expect(await saved()).toEqual(baseline);await noExecution();
+
+    // Retire the exact pending confirmation on a same-task session ABA.
+    await prepare();
+    const stale=await readyHandle(fill);
+    await stale.evaluate(async(button,{A,B})=>{
+      const agentPath='/src/store/useAgentStore.ts',{useAgentStore}=await import(agentPath);
+      const marker={trusted:false,changed:false,restored:false};
+      Object.defineProperty(button,'__fixtureCountDraftOwner',{value:marker});
+      button.addEventListener('click',event=>{
+        if(!event.isTrusted||event.currentTarget!==button||useAgentStore.getState().currentSessionId!==A)return;
+        marker.trusted=true;useAgentStore.getState().setCurrentSession(B);
+        marker.changed=useAgentStore.getState().currentSessionId===B;useAgentStore.getState().setCurrentSession(A);
+        marker.restored=useAgentStore.getState().currentSessionId===A;
+      },{capture:true,once:true});
+    },{A,B});
+    await stale.click();
+    expect(await stale.evaluate(button=>Object.getOwnPropertyDescriptor(button,'__fixtureCountDraftOwner')?.value))
+      .toEqual({trusted:true,changed:true,restored:true});
+    await stale.dispose();await expect(panel).toHaveCount(0);expect(await saved()).toEqual(baseline);await noExecution();
+
+    // A fresh directory selection with identical names is still a new
+    // grant, never authority for an earlier reviewed objective.
+    await openNames();await prepare();
+    await pickWorkspaceFolder(page,folder);await expect(panel).toHaveCount(0);
+    expect(await saved()).toEqual(baseline);await noExecution();
+    await openNames();await prepare();
+    await page.getByLabel('Attach text files',{exact:true}).setInputFiles({name:'count-draft-ordinary.txt',mimeType:'text/plain',buffer:Buffer.from('Synthetic separate attachment.')});
+    await expect(stage).toHaveCount(0);await expect(row).toHaveCount(0);expect(await saved()).toEqual(baseline);
+    await page.getByTitle('Remove attachment').click();await expect(row).toHaveCount(1);await noExecution();
+
+    // Explicit local fill: the exact closed request is the whole editable
+    // draft. No permission, File read, provider or task happens here.
+    await prepare();await clickReady(fill);
+    await expect(editor).toHaveValue(objective);expect(await saved()).toEqual({...baseline,a:objective});
+    await noExecution();
+    // Only the user's subsequent ordinary Send+Allow once may reach the
+    // existing strict count tool. Script the model wire, not the file read.
+    await editor.press('Enter');await expect(dialog).toBeVisible();
+    expect(JSON.parse(await dialog.getByLabel('Exact workspace literal search').inputValue())).toEqual({
+      ...input,recipient:{provider:'ollama',model,endpoint},
+    });
+    expect(posts).toHaveLength(1);expect(posts[0].messages.filter(item=>item.role==='user')).toEqual([{role:'user',content:objective}]);
+    expect(await reads()).toEqual([]);
+    await dialog.getByRole('button',{name:/^Allow once/}).click();
+    await expect(page.locator('[data-message-id] .prose').filter({hasText:/^2$/})).toBeVisible();
+    expect(await reads()).toEqual(['arrayBuffer:'+name]);expect(posts).toHaveLength(2);
+    expect(posts[1].format).toEqual({anyOf:[{type:'integer'},{type:'null'}]});
+    expect(posts[1].messages[1]).toEqual({role:'user',content:'Approved workspace search observation: '+JSON.stringify({path,matchingLines:[2,4],count:2})});
+    expect(JSON.stringify(posts)).not.toContain(markerOne);expect(JSON.stringify(posts)).not.toContain(markerTwo);expect(JSON.stringify(posts)).not.toContain(neighbor);
+    await expect.poll(()=>page.evaluate(({A,markerOne,markerTwo,neighbor})=>{
+      const state=JSON.parse(localStorage.getItem('manus-transcript-store')||'{}').state;
+      const queue=JSON.parse(localStorage.getItem('manus-task-queue-store')||'{}').state;
+      const index=JSON.parse(localStorage.getItem('manus-workspace-index')||'{}').state;
+      const answers=(state?.messagesBySession?.[A]||[]).filter((item:{role:string})=>item.role==='assistant').map((item:{content:string;privateFileTask?:boolean})=>({content:item.content,private:item.privateFileTask===true}));
+      const activity=JSON.stringify({events:state?.eventsBySession,summaries:state?.summariesBySession,index:index?.documents});
+      return {answers,taskStates:(queue?.tasks||[]).map((item:{status:string})=>item.status),
+        privateRecorded:[markerOne,markerTwo,neighbor,'matchingLines'].some(value=>activity.includes(value))};
+    },{A,markerOne,markerTwo,neighbor})).toEqual({answers:[{content:'2',private:true}],taskStates:['completed'],privateRecorded:false});
+    const finalSaved=await saved();expect(finalSaved.a).toBeNull();expect(finalSaved.b).toBe(baseline.b);
+    expect(unexpected).toEqual([]);expect(pageErrors).toEqual([]);
+  });
 });

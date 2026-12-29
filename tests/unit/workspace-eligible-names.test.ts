@@ -3,6 +3,8 @@ import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } fr
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { filterWorkspaceNames, WorkspaceEligibleFiles } from '../../src/components/layout/WorkspaceEligibleFiles';
+import {workspaceCountDraftObjective,workspaceCountPreference,sameWorkspaceCountPreference} from '../../src/lib/workspaceCountDraft';
+import {requestedWorkspaceLiteralCount} from '../../src/agent-core/workspaceLiteralCount';
 
 const session='workspace-eligible-names-fixture';
 const other='workspace-eligible-names-other';
@@ -15,7 +17,9 @@ afterEach(()=>{revokeWorkspace(session);revokeWorkspace(other);vi.restoreAllMock
 
 describe('selected workspace names are local metadata only',()=>{
   it('does not render even relative name metadata until the user expands the panel',()=>{
-    const markup=renderToStaticMarkup(createElement(WorkspaceEligibleFiles,{paths:['synthetic-private-name.txt']}));
+    const markup=renderToStaticMarkup(createElement(WorkspaceEligibleFiles,{paths:['synthetic-private-name.txt'],draft:{
+      scope:{owner:session,generation:0},grantId:'fixture',revision:'0',ready:false,current:()=>false,controlsCurrent:()=>false,
+    }}));
     expect(markup).toContain('View eligible files');
     expect(markup).toContain('aria-expanded="false"');
     expect(markup).not.toContain('synthetic-private-name.txt');
@@ -61,5 +65,37 @@ describe('selected workspace names are local metadata only',()=>{
       expect(getWorkspace(other)).toBeUndefined();
       expect(updates).toEqual([original.id,next.id,undefined,undefined]);
     }finally{unsub();}
+  });
+});
+
+describe('exact matching-line count local draft template',()=>{
+  it('only produces the existing closed JSON objective with the exact untrimmed path and literal',()=>{
+    for(const [path,literal] of [
+      ['notes/résumé 2.TXT',' orchard "one" '],
+      ['اردو/100%.txt','زرد'],
+      ['notes/"quoted".txt','No tools.'],
+      ['a.txt','é'.repeat(128)],
+      ['a.txt','🌱'.repeat(64)],
+    ]){
+      const objective=workspaceCountDraftObjective(path,literal);
+      expect(objective).toBe('Use Workspace.findLiteralLines with arguments: '+JSON.stringify({path,literal})+'. Reply with only the exact matching-line count.');
+      expect(requestedWorkspaceLiteralCount(objective!)).toEqual({path,literal});
+    }
+  });
+  it('refuses ambiguous, hidden, oversized, whitespace or non-relative arguments without a looser fallback',()=>{
+    for(const path of ['/a.txt','a//b.txt','../a.txt','.hidden/a.txt','a\\b.txt','C:a.txt','a\u200b.txt','x'.repeat(513)])
+      expect(workspaceCountDraftObjective(path,'x')).toBeUndefined();
+    for(const literal of ['', ' ', 'a\nline','a\u200b','a'.repeat(129),'界'.repeat(86),'🌱'.repeat(65),null])
+      expect(workspaceCountDraftObjective('a.txt',literal)).toBeUndefined();
+  });
+  it('recognizes only the current valid configured loopback preference, without a probe or other recipient',()=>{
+    const expected={model:'fixture:latest',endpoint:'http://127.0.0.1:11999'};
+    expect(workspaceCountPreference('ollama','fixture:latest','http://127.0.0.1:11999',undefined)).toEqual(expected);
+    expect(sameWorkspaceCountPreference(expected,workspaceCountPreference('ollama','local:fixture:latest','http://127.0.0.1:11999',undefined))).toBe(true);
+    expect(workspaceCountPreference('openai','fixture:latest','http://127.0.0.1:11999',undefined)).toBeUndefined();
+    expect(workspaceCountPreference('ollama','fixture:cloud','http://127.0.0.1:11999',undefined)).toBeUndefined();
+    expect(workspaceCountPreference('ollama','fixture:latest','https://example.com',undefined)).toBeUndefined();
+    expect(workspaceCountPreference('ollama','fixture:latest',undefined,'http://127.0.0.1:11999')).toBeUndefined();
+    expect(sameWorkspaceCountPreference(expected,workspaceCountPreference('ollama','other','http://127.0.0.1:11999',undefined))).toBe(false);
   });
 });
