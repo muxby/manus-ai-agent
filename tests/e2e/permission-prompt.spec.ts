@@ -169,7 +169,12 @@ test('file consent exposes the entire actual read-only preview value, including 
   const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
   const unexpected:string[]=[];
   await page.route('**/*',route=>{const request=route.request();if(new URL(request.url()).origin===origin&&['GET','HEAD'].includes(request.method()))return route.continue();unexpected.push(request.method());return route.abort();});
-  await page.addInitScript(()=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:['tip1','tip2','tip3']}})));
+  const owner='synthetic-file-preview-owner';
+  await page.addInitScript(owner=>{
+    localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:['tip1','tip2','tip3']}}));
+    localStorage.setItem('manus-agent-store',JSON.stringify({version:0,state:{currentSessionId:owner,
+      sessions:[{id:owner,title:'Synthetic file preview',status:'idle',timestamp:1}]}}));
+  },owner);
   await page.goto(url);
   const composer=page.getByPlaceholder('Describe your next objective...');await composer.fill('Unsubmitted synthetic composer draft.');await composer.focus();
   const moduleUrl='/src/agent-core/security/permissions.ts';
@@ -184,14 +189,14 @@ test('file consent exposes the entire actual read-only preview value, including 
   const dialog=page.getByRole('dialog',{name:'Permission Required',exact:true});
   const body=page.locator('body');
   for(const fixture of cases){
-    await page.evaluate(async ({moduleUrl, target, content})=>{
+    await page.evaluate(async ({moduleUrl,owner,target,content})=>{
       const {permissionManager}=await import(moduleUrl);
       document.body.dataset.filePreviewDecision='pending';
       // Actual permission handler, synthetic request only. No registry tool,
       // native dialog, provider, output folder or file creation is invoked.
-      void permissionManager.checkPermission('Workspace.createText','workspace:new-text','Create one new synthetic text file without replacing any existing file',undefined,true,{target,content,followup:'Allow once opens a desktop confirmation. The file is created only after you confirm there too.'})
+      void permissionManager.checkPermission('Workspace.createText','workspace:new-text','Create one new synthetic text file without replacing any existing file',new AbortController().signal,true,{owner,target,content,followup:'Allow once opens a desktop confirmation. The file is created only after you confirm there too.'})
         .then((granted:boolean)=>{document.body.dataset.filePreviewDecision=String(granted);});
-    },{moduleUrl,target,content:fixture.content});
+    },{moduleUrl,owner,target,content:fixture.content});
     const heading=dialog.getByRole('heading',{name:'Permission Required',exact:true});
     await expect(heading).toBeFocused();
     expect(await dialog.evaluate(node=>node instanceof HTMLDialogElement&&node.open&&node.matches(':modal'))).toBe(true);

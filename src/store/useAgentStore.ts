@@ -6,7 +6,7 @@ import { composerDrafts, uniqueDraftOwner, type ComposerDraftScope } from '../li
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { revokeSessionAttachments } from '../tools/attachments';
 import { revokeWorkspace } from '../tools/workspace';
-import { disconnectOutputFolder } from '../tools/workspace/output';
+import { disconnectOutputFolder, retireOutputFolderUnless } from '../tools/workspace/output';
 import { sessionHasPendingTasks, useTaskQueueStore } from './useTaskQueueStore';
 import { useTranscriptStore } from './useTranscriptStore';
 import { useWorkspaceIndexStore } from './useWorkspaceIndexStore';
@@ -21,6 +21,29 @@ export interface AgentSession {
   timestamp: number;
   tags?: string[];
   favorite?: boolean;
+}
+
+// A selected native output belongs to the lifetime of one unique session,
+// not merely its string ID. Ordinary store-owned edits preserve the token;
+// a new/replaced record does not inherit it from copied enumerable data.
+const outputOwnerEpochs=new WeakMap<AgentSession,object>();
+function outputOwnerEpoch(record:AgentSession):object{
+  let token=outputOwnerEpochs.get(record);
+  if(!token){token=Object.freeze({});outputOwnerEpochs.set(record,token);}
+  return token;
+}
+export function uniqueOutputOwnerRecord(sessions:readonly AgentSession[],id:string):AgentSession|undefined{
+  if(!Array.isArray(sessions)||!id)return;
+  const matches=sessions.filter(record=>record?.id===id);
+  return matches.length===1?matches[0]:undefined;
+}
+export function outputSessionOwner(sessions:readonly AgentSession[],id:string):object|undefined{
+  const record=uniqueOutputOwnerRecord(sessions,id);
+  return record?outputOwnerEpoch(record):undefined;
+}
+function inheritOutputOwner(record:AgentSession,next:AgentSession):AgentSession{
+  if(record.id===next.id)outputOwnerEpochs.set(next,outputOwnerEpoch(record));
+  return next;
 }
 
 interface AgentState {
@@ -70,7 +93,7 @@ export const useAgentStore = create<AgentState>()(
         return {sessions,sessionFolders:sanitizeSessionFolders(state.sessionFolders,sessions)};
       }),
       updateSession: (id, updates) => set(state => {
-        const sessions=state.sessions.map(s => s.id === id ? {...s,...updates}:s);
+        const sessions=state.sessions.map(s => s.id === id ? inheritOutputOwner(s,{...s,...updates}):s);
         return {sessions,sessionFolders:updates.id===undefined?state.sessionFolders:sanitizeSessionFolders(state.sessionFolders,sessions)};
       }),
       renameSession: (id,value) => {
@@ -78,7 +101,7 @@ export const useAgentStore = create<AgentState>()(
         if(!result.ok)return result;
         const matches=get().sessions.filter(session=>session.id===id);
         if(matches.length!==1)return {ok:false,error:'The selected session is no longer uniquely available. Close this dialog and select a session again.'};
-        set(state=>({sessions:state.sessions.map(session=>session.id===id?{...session,title:result.title}:session)}));
+        set(state=>({sessions:state.sessions.map(session=>session.id===id?inheritOutputOwner(session,{...session,title:result.title}):session)}));
         // Update only the exact existing session index record, including
         // when WorkspaceCanvas is not mounted. Never edit a note/file record.
         const index=useWorkspaceIndexStore.getState();
@@ -106,10 +129,10 @@ export const useAgentStore = create<AgentState>()(
         return newId;
       },
       updateSessionTags: (id, tags) => set((state) => ({
-        sessions: state.sessions.map(s => s.id === id ? { ...s, tags } : s)
+        sessions: state.sessions.map(s => s.id === id ? inheritOutputOwner(s,{ ...s, tags }) : s)
       })),
       toggleSessionFavorite: (id) => set((state) => ({
-        sessions: state.sessions.map(s => s.id === id ? { ...s, favorite: !s.favorite } : s)
+        sessions: state.sessions.map(s => s.id === id ? inheritOutputOwner(s,{ ...s, favorite: !s.favorite }) : s)
       })),
       deleteSession: (id) => {
         const targets=get().sessions.filter(session=>session.id===id);
@@ -176,8 +199,30 @@ export const useAgentStore = create<AgentState>()(
   )
 );
 
+// A native output chooser begun with no session may adopt one freshly
+// minted session atomically. Never add or select another owner from a
+// delayed picker whose original unsent draft has already changed.
+export function adoptOutputSession(record:AgentSession,scope:ComposerDraftScope,stillCurrent:()=>boolean):boolean{
+  let accepted=false;
+  useAgentStore.setState(state=>{
+    if(!stillCurrent()||useAgentStore.getState()!==state||state.view!=='workspace'||state.currentSessionId!==null||
+      scope.owner!==null||!composerDrafts.isCurrent(scope)||state.sessions.some(item=>item.id===record.id))return state;
+    const sessions=[record,...state.sessions],sessionFolders=sanitizeSessionFolders(state.sessionFolders,sessions);
+    if(!stillCurrent()||useAgentStore.getState()!==state||!composerDrafts.isCurrent(scope))return state;
+    accepted=true;
+    return {sessions,sessionFolders,currentSessionId:record.id};
+  });
+  return accepted;
+}
+
 // Draft selection follows the actual local session synchronously, including
 // a task queue selecting a different session before React renders.
 const syncComposerDraftOwner=()=>{const state=useAgentStore.getState();composerDrafts.selectOwner(uniqueDraftOwner(state.currentSessionId,state.sessions));};
 syncComposerDraftOwner();
 useAgentStore.subscribe(syncComposerDraftOwner);
+// Check both delivered snapshots, not just a later restored same-ID state.
+// Native revocation is exact; local access disappears synchronously.
+useAgentStore.subscribe((next,previous)=>{
+  retireOutputFolderUnless((sessionId,epoch)=>outputSessionOwner(next.sessions,sessionId)===epoch&&
+    outputSessionOwner(previous.sessions,sessionId)===epoch);
+});
