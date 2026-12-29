@@ -17,10 +17,12 @@ function exactModelIdentity(model: unknown): model is string {
 interface QueuedRunPayload {
   taskId: string;
   text: string;
+  historyIsolated?: true;
 }
 
-export function encodeQueuedRun(taskId: string, text: string): string {
-  return TASK_PREFIX + JSON.stringify({ taskId, text } satisfies QueuedRunPayload);
+export function encodeQueuedRun(taskId: string, text: string, historyIsolated?: true): string {
+  if(historyIsolated!==undefined&&historyIsolated!==true)throw Error('Invalid task history choice. Submit the objective again.');
+  return TASK_PREFIX + JSON.stringify({ taskId, text, ...(historyIsolated===true?{historyIsolated}:{}) } satisfies QueuedRunPayload);
 }
 
 export function decodeQueuedRun(value: string): QueuedRunPayload | undefined {
@@ -29,10 +31,12 @@ export function decodeQueuedRun(value: string): QueuedRunPayload | undefined {
   try { data = JSON.parse(value.slice(TASK_PREFIX.length)); } catch { /* invalid */ }
   if (!data || typeof data !== 'object' || !('taskId' in data)
     || typeof data.taskId !== 'string' || !data.taskId || data.taskId.length > 128
-    || !('text' in data) || typeof data.text !== 'string' || !data.text.trim()) {
+    || !('text' in data) || typeof data.text !== 'string' || !data.text.trim()
+    || ('historyIsolated' in data&&data.historyIsolated!==true)) {
     throw Error('Invalid queued task. Please submit it again.');
   }
-  return { taskId: data.taskId, text: data.text };
+  return { taskId: data.taskId, text: data.text,
+    ...('historyIsolated' in data&&data.historyIsolated===true?{historyIsolated:true as const}:{}) };
 }
 
 // History must not leave the exact configured provider, model and endpoint.

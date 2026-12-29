@@ -63,6 +63,8 @@ function exactPresentation({queue,scope,button,row,panel}:OwnedRetry):boolean{
       button.title!==queueRetryControlTitle(queue.status)||button.textContent!==queueRetryControlLabel(queue.status,queue.runnerEnabled))return false;
     const matches=Array.from(panel.querySelectorAll('[data-task-queue-row]')).filter(el=>el.getAttribute('data-task-queue-id')===queue.taskId);
     const titles=row.querySelectorAll('[data-task-queue-title]'),statuses=row.querySelectorAll('[data-task-queue-status]');
+    const history=row.querySelectorAll('[data-task-queue-history-isolated]');
+    if(queue.values.historyIsolated===true?history.length!==1||history[0].textContent!=='Earlier chat off for this task and its retries':history.length!==0)return false;
     const labels=button.querySelectorAll('[data-task-retry-label]'),effect=panel.querySelectorAll('[data-task-queue-retry-effect]');
     return matches.length===1&&matches[0]===row&&titles.length===1&&titles[0].textContent===queue.title&&
       statuses.length===1&&statuses[0].textContent===queue.status&&labels.length===1&&

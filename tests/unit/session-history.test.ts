@@ -131,3 +131,13 @@ describe('same-session model history', () => {
     expect(() => decodeQueuedRun('Manus composer payload: queued/v1\nmalformed')).toThrow();
   });
 });
+
+it('binds the optional one-task inbound choice without changing legacy envelopes and rejects malformed isolation',()=>{
+  const payload='Synthetic text objective.';
+  expect(encodeQueuedRun('queue-1',payload)).toBe('Manus composer payload: queued/v1\n'+JSON.stringify({taskId:'queue-1',text:payload}));
+  expect(decodeQueuedRun(encodeQueuedRun('queue-1',payload,true))).toEqual({taskId:'queue-1',text:payload,historyIsolated:true});
+  for(const value of [false,null,'true',0,1,{},[]]){
+    expect(()=>decodeQueuedRun('Manus composer payload: queued/v1\n'+JSON.stringify({taskId:'queue-1',text:payload,historyIsolated:value}))).toThrow();
+    expect(()=>encodeQueuedRun('queue-1',payload,value as unknown as true)).toThrow();
+  }
+});

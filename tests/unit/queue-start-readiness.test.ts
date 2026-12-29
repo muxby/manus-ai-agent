@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {ScopedAgentEvent,RunScope} from '../../src/agent-core/runScope';
-import {nextReadyQueuedTask,matchingQueuedTask} from '../../src/agent-core/queueDispatch';
+import {nextReadyQueuedTask,matchingQueuedTask,matchingRunningTask,validQueueHistoryChoice} from '../../src/agent-core/queueDispatch';
 import type {QueueDispatchState} from '../../src/agent-core/queueDispatch';
 import type {TaskQueueItem} from '../../src/store/useTaskQueueStore';
 import {useAgentStream} from '../../src/hooks/useAgentStream';
@@ -100,4 +100,25 @@ describe('actual owned stream with asynchronous synthetic event subscription',()
     await expect(stream.executeTask('synthetic','fixture',reserve)).resolves.toBe(false);
     expect(mock.start).not.toHaveBeenCalled();expect(reserve).not.toHaveBeenCalled();
   });
+});
+
+it('binds the exact accepted history choice through queued and running dispatch and refuses ambiguous or malformed running tasks',()=>{
+  const ordinary=task('one',1),isolated=task('one',1,'queued',{historyIsolated:true});
+  expect(matchingQueuedTask([isolated],ordinary)).toBeUndefined();
+  expect(matchingQueuedTask([ordinary],isolated)).toBeUndefined();
+  expect(matchingQueuedTask([isolated],isolated)).toBe(isolated);
+  const run={...isolated,status:'running' as const,attempts:1};
+  expect(matchingRunningTask([run],isolated)).toBe(run);
+  expect(matchingRunningTask([run],ordinary)).toBeUndefined();
+  expect(matchingRunningTask([isolated],isolated)).toBeUndefined();
+  expect(matchingRunningTask([run,{...run,sessionId:'another'}],isolated)).toBeUndefined();
+  expect(matchingRunningTask([{...run,sessionId:'another'}],isolated)).toBeUndefined();
+  expect(matchingRunningTask([{...run,payload:'changed'}],isolated)).toBeUndefined();
+  for(const marker of [null,false,'true',0,1,{}]){
+    const malformed={...run,historyIsolated:marker as unknown as true};
+    expect(validQueueHistoryChoice(marker)).toBe(false);
+    expect(matchingRunningTask([malformed],malformed)).toBeUndefined();
+  }
+  expect(validQueueHistoryChoice(true)).toBe(true);
+  expect(validQueueHistoryChoice(undefined)).toBe(true);
 });

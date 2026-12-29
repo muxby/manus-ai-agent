@@ -22,6 +22,7 @@ export interface TaskQueueItem {
   profileId?: string;
   attachmentCount?: number;
   requiresLocalNote?: boolean; // No note ID, title or text is stored in this queue.
+  historyIsolated?: true; // Only omit earlier chat for this accepted task and its retries.
   attempts: number;
 }
 
@@ -33,6 +34,7 @@ interface EnqueueTaskInput {
   profileId?: string;
   attachmentCount?: number;
   requiresLocalNote?: boolean;
+  historyIsolated?: true;
 }
 
 interface TaskQueueState {
@@ -107,6 +109,8 @@ export const useTaskQueueStore = create<TaskQueueState>()(
       tasks: [],
       runnerEnabled: true,
       enqueueTask: (input) => {
+        if(input.historyIsolated!==undefined&&input.historyIsolated!==true)
+          throw Error('Invalid task history choice. Submit the objective again.');
         const id = input.id || `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const task: TaskQueueItem = {
           id,
@@ -116,6 +120,7 @@ export const useTaskQueueStore = create<TaskQueueState>()(
           profileId: input.profileId,
           attachmentCount: input.attachmentCount,
           requiresLocalNote: input.requiresLocalNote === true ? true : undefined,
+          ...(input.historyIsolated===true?{historyIsolated:true as const}:{}),
           status: 'queued',
           createdAt: Date.now(),
           updatedAt: Date.now(),

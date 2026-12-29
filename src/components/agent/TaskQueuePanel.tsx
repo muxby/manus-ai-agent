@@ -122,6 +122,7 @@ const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
                     Attempt {task.attempts} · Updated {new Date(task.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     {task.error && !(task.status==='failed'&&task.error===INTERRUPTED_TASK_ERROR) ? ` · ${task.error}` : ''}
                   </p>
+                  {task.historyIsolated===true&&<p data-task-queue-history-isolated className="mt-1 text-[10px] text-accent-teal">Earlier chat off for this task and its retries</p>}
                   {task.status==='failed'&&task.error===INTERRUPTED_TASK_ERROR&&<p className="mt-1 break-words text-[11px] text-text-secondary">
                     Interrupted · not resumed automatically. {INTERRUPTED_TASK_ERROR}
                   </p>}

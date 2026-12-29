@@ -482,6 +482,78 @@ describe('agent:start provider selection', () => {
     }
   });
 
+
+  it.each([
+    {label:'dropped flag',record:true as true|undefined,envelope:undefined},
+    {label:'forged flag',record:undefined,envelope:true as const},
+    {label:'malformed saved flag',record:false as unknown as true,envelope:undefined},
+  ])('rejects a $label before any provider availability, credential or tool access',async({record,envelope})=>{
+    const taskId='history-mismatch',sessionId='history-owner',payload=encodeComposerBrief({objective:'Synthetic history mismatch objective',context:'Fixture'});
+    const transport=vi.fn();
+    vi.stubGlobal('localStorage',{getItem:()=>JSON.stringify({state:{modelConfig:{provider:'ollama',model:'fixture'},
+      providerAccessPoints:{ollama:'http://localhost:11434'},fallbackProviderIds:[]}}),setItem:()=>{}});
+    vi.stubGlobal('fetch',transport);
+    useTaskQueueStore.setState({tasks:[{id:taskId,sessionId,title:'Synthetic task',payload,status:'running',
+      createdAt:0,updatedAt:0,attempts:1,historyIsolated:record}]});
+    try{
+      await mock.listeners.get('agent:start')!({payload:{text:encodeQueuedRun(taskId,payload,envelope),sessionId,runId:'history-mismatch-run'}});
+      expect(terminals()).toMatchObject([{type:'error',message:expect.stringContaining('history choice'),runId:'history-mismatch-run'}]);
+      expect(transport).not.toHaveBeenCalled();expect(mock.provider).not.toHaveBeenCalled();
+      expect(mock.getKey).not.toHaveBeenCalled();expect(mock.registry.execute).not.toHaveBeenCalled();
+    }finally{useTaskQueueStore.setState({tasks:[]});}
+  });
+
+  it.each(['ordinary','selected-note'] as const)('rechecks the accepted history choice at deferred provider dispatch and preserves %s status privacy',async(kind)=>{
+    const sessionId='history-deferred-owner',taskId='history-deferred-task',runId='history-deferred-run';
+    const note=kind==='selected-note',marker='SYNTHETIC_SELECTED_HISTORY_NOTE';
+    const payload=encodeComposerBrief(note
+      ?{objective:'Use Memory.readNote on the selected note.',context:'One selected note'}
+      :{objective:'Synthetic ordinary history isolation.',context:'Fixture'});
+    vi.stubGlobal('localStorage',{getItem:()=>JSON.stringify({state:{modelConfig:{provider:'ollama',model:'fixture'},
+      providerAccessPoints:{ollama:'http://localhost:11434'},fallbackProviderIds:[]}}),setItem:()=>{}});
+    const transport=vi.fn(async(url:string)=>{
+      if(url==='http://localhost:11434/api/tags')return new Response(JSON.stringify({models:[{name:'fixture'}]}),{status:200});
+      throw Error('Unexpected provider request');
+    });
+    vi.stubGlobal('fetch',transport);
+    const {OllamaProvider}=await vi.importActual<typeof import('../../src/agent-core/os')>('../../src/agent-core/os');
+    mock.provider.mockImplementation(config=>new OllamaProvider(config));
+    const row={id:taskId,sessionId,title:'Synthetic task',payload,status:'running' as const,
+      createdAt:0,updatedAt:0,attempts:1,historyIsolated:true as const,requiresLocalNote:note?true:undefined};
+    useTaskQueueStore.setState({tasks:[row]});
+    if(note){
+      const id=useWorkspaceIndexStore.getState().saveMemoryNote('Synthetic deferred note',marker);
+      const document=useWorkspaceIndexStore.getState().documents.find(item=>item.id===id)!;
+      expect(stageMemoryNote(sessionId,taskId,document)).toBe(true);
+    }
+    let parked!:()=>void,release!:()=>void;
+    const atStatus=new Promise<void>(r=>{parked=r;}),resume=new Promise<void>(r=>{release=r;});
+    const original=agentIPC.emitEvent;
+    const emit=vi.spyOn(agentIPC,'emitEvent').mockImplementation(async(run,event)=>{
+      if(event.type==='orchestrator_event'&&event.eventType==='task_delegated'){parked();await resume;}
+      await original(run,event);
+    });
+    let pending:Promise<unknown>|undefined;
+    try{
+      pending=mock.listeners.get('agent:start')!({payload:{text:encodeQueuedRun(taskId,payload,true),sessionId,runId}});
+      await atStatus;
+      expect(transport.mock.calls.map(([url])=>url)).toEqual(['http://localhost:11434/api/tags']);
+      const notices=mock.events.filter(e=>e.type==='status_change'&&e.historyContextNotice);
+      if(note)expect(notices).toEqual([]);
+      else expect(notices).toMatchObject([{message:'Earlier chat was excluded for this task and its retries. Later ordinary tasks may still use eligible conversation history.'}]);
+      // Runtime fixture: replace the exact running record during awaited
+      // status delivery, never alter an actual user approval or task.
+      useTaskQueueStore.setState({tasks:[{...row,historyIsolated:undefined}]});
+      release();await pending;
+      expect(transport.mock.calls.map(([url])=>url)).toEqual(['http://localhost:11434/api/tags']);
+      expect(mock.registry.execute).not.toHaveBeenCalled();expect(mock.getKey).not.toHaveBeenCalled();
+      expect(terminals()).toMatchObject([{type:'error',runId,message:note?'Selected-note task stopped. Select the note again with local Ollama and tools enabled; no later task can reuse its access.':expect.stringContaining('history choice')}]);
+      expect(JSON.stringify(mock.events)).not.toContain(marker);
+    }finally{
+      release();await pending?.catch(()=>{});emit.mockRestore();
+      revokeTaskMemoryNote(sessionId,taskId);useWorkspaceIndexStore.setState({documents:[]});useTaskQueueStore.setState({tasks:[]});
+    }
+  });
   it('a failure during configuration still releases the active run through an error event', async () => {
     mock.getKey.mockRejectedValue(new Error('vault unavailable'));
     await start();

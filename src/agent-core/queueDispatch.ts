@@ -48,7 +48,11 @@ export function insertQueuedTask(tasks: readonly TaskQueueItem[], task: TaskQueu
   return [task, ...kept];
 }
 
-export type QueueTaskIdentity = Pick<TaskQueueItem,'id'|'sessionId'|'payload'>;
+export type QueueTaskIdentity = Pick<TaskQueueItem,'id'|'sessionId'|'payload'|'historyIsolated'>;
+
+export function validQueueHistoryChoice(value:unknown):value is true|undefined {
+  return value===true||value===undefined;
+}
 export type QueueDispatchState = Readonly<{
   runnerEnabled:boolean; runnerReady:boolean; streamReady:boolean;
   isRunning:boolean; hasActiveTask:boolean;
@@ -77,5 +81,19 @@ function oldestQueuedTask(tasks:readonly TaskQueueItem[]):TaskQueueItem|undefine
  * bypass earlier queued work on an immediate composer Send. */
 export function matchingQueuedTask(tasks:readonly TaskQueueItem[], requested:QueueTaskIdentity):TaskQueueItem|undefined {
   const task=oldestQueuedTask(tasks);
-  return task&&task.id===requested.id&&task.sessionId===requested.sessionId&&task.payload===requested.payload?task:undefined;
+  return task&&sameQueueIdentity(task,requested)?task:undefined;
+}
+
+function sameQueueIdentity(task:TaskQueueItem,requested:QueueTaskIdentity):boolean {
+  return task.id===requested.id&&task.sessionId===requested.sessionId&&task.payload===requested.payload&&
+    task.historyIsolated===requested.historyIsolated;
+}
+
+/** Match the unique accepted running record, including its inbound-history
+ * choice. A malformed or ambiguous persisted choice must never become an
+ * ordinary request that replays older chat. */
+export function matchingRunningTask(tasks:readonly TaskQueueItem[],requested:QueueTaskIdentity):TaskQueueItem|undefined {
+  const matches=tasks.filter(task=>task.id===requested.id);
+  const task=matches.length===1?matches[0]:undefined;
+  return task&&task.status==='running'&&validQueueHistoryChoice(task.historyIsolated)&&sameQueueIdentity(task,requested)?task:undefined;
 }
