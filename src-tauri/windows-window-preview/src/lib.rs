@@ -48,6 +48,8 @@ const NO_FRAME: &str = "Windows did not provide a usable frame for the selected 
 mod gate;
 mod picker;
 mod picker_layout;
+#[cfg(test)]
+mod picker_receipt;
 use gate::{CaptureGate, RESTART_MESSAGE};
 pub use gate::Reservation;
 
