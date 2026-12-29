@@ -8,16 +8,23 @@ import { nextPermissionFocus } from './permissionFocus';
 import { filePermissionPreview } from './filePermissionPreview';
 import { WorkflowReviewTextPreview } from './WorkflowReviewTextPreview';
 import { WorkflowSplitTextPreview } from './WorkflowSplitTextPreview';
-import { useAgentStore } from '../../store/useAgentStore';
+import { outputSessionOwner, useAgentStore } from '../../store/useAgentStore';
+import { useSettingsStore } from '../../store/useSettingsStore';
+import { captureOutputReviewOwner,outputReviewOwnerCurrent,type OutputReviewOwner } from '../../lib/workspaceOutputApproval';
 import { composerDrafts, uniqueDraftOwner, type ComposerDraftScope } from '../../lib/composerDrafts';
 
+type FileOwnerReceipt=OutputReviewOwner;
 interface PendingRequest {
    id: string;
    req: PermissionRequest;
    callback: (res: PermissionResponse) => void;
    literalOwner?: ComposerDraftScope;
+   fileOwner?:FileOwnerReceipt;
 }
 
+type FileAllowReceipt=Readonly<{request:PendingRequest;event:React.MouseEvent<HTMLButtonElement>['nativeEvent'];
+  modal:HTMLDialogElement;button:HTMLButtonElement;field:HTMLTextAreaElement;target:HTMLParagraphElement;followup:HTMLParagraphElement;
+  action:HTMLElement;tool:HTMLSpanElement;title:HTMLSpanElement}>;
 interface PermissionPromptOverlayProps {
   canStopTask: (signal?: AbortSignal) => boolean;
   onStopTask: (signal?: AbortSignal) => void;
@@ -50,7 +57,7 @@ function LineIterationPreview({content,phase,requestId,field}:{content:string;ph
   </div>;
 }
 
-function FileTextPreview({content,requestId}:{content:string;requestId:string}) {
+function FileTextPreview({content,requestId,field}:{content:string;requestId:string;field:React.RefObject<HTMLTextAreaElement|null>}) {
   const preview=filePermissionPreview(content);
   return <>
     <p className="text-xs text-text-tertiary">Full text preview</p>
@@ -59,7 +66,7 @@ function FileTextPreview({content,requestId}:{content:string;requestId:string}) 
         ?'Read-only JSON string notation preserves the exact carriage return and line feed positions. The file contents are unchanged.'
         :'Read-only exact text. Scroll to review the entire value.'}
     </p>
-    <textarea key={requestId} aria-label="Exact file text preview" aria-describedby="permission-file-preview-format"
+    <textarea ref={field} key={requestId} aria-label="Exact file text preview" aria-describedby="permission-file-preview-format"
       readOnly tabIndex={0} rows={preview.rows} value={preview.value} spellCheck={false} autoComplete="off"
       className="my-2 block w-full max-h-40 resize-none overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-transparent p-1 font-mono text-left text-xs text-text-primary focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent-purple" />
   </>;
@@ -73,6 +80,98 @@ function visibleLiteralOwner(request:PermissionRequest,scope:ComposerDraftScope|
       !!request.signal&&!request.signal.aborted&&!!scope&&scope.owner===preview.owner&&composerDrafts.isCurrent(scope)&&
       state.view==='workspace'&&state.currentSessionId===preview.owner&&uniqueDraftOwner(state.currentSessionId,state.sessions)===preview.owner&&
       !document.hidden&&document.visibilityState==='visible'&&state===useAgentStore.getState()&&composerDrafts.getScope()===scope;
+  }catch{return false;}
+}
+function fileOwnerCurrent(request:PermissionRequest,owner:FileOwnerReceipt|undefined):boolean{
+  try{
+    const preview=request.preview;
+    return !!owner&&!!preview&&'target' in preview&&preview.owner===owner.sessionId&&Object.isFrozen(request)&&Object.isFrozen(preview)&&
+      request.toolName==='Workspace.createText'&&request.category==='workspace:new-text'&&request.onceOnly===true&&
+      request.signal instanceof AbortSignal&&!request.signal.aborted&&outputReviewOwnerCurrent(owner);
+  }catch{return false;}
+}
+function captureFileOwner(request:PermissionRequest):FileOwnerReceipt|undefined{
+  const preview=request.preview;
+  if(!preview||!('target' in preview)||typeof preview.owner!=='string')return;
+  const owner=captureOutputReviewOwner(preview.owner);
+  return fileOwnerCurrent(request,owner)?owner:undefined;
+}
+// File-only top-layer proof. Each actual inline fragment has its own
+// viewport/clip/occlusion check; a union rectangle could include unrelated
+// wrapped text. The textarea may scroll internally. A pointerless painted
+// sibling is still a potential cover, even if elementFromPoint ignores it.
+function fileControlExposed(control:HTMLElement,root:HTMLDialogElement):boolean{
+  const geometry=(element:Element)=>{
+    const list=element.getClientRects();
+    if(list.length>32)return;
+    const rects=Array.from(list,rect=>({left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,width:rect.width,height:rect.height}));
+    return rects.every(rect=>Object.values(rect).every(Number.isFinite))?rects:undefined;
+  };
+  const sameRects=(a:ReturnType<typeof geometry>,b:ReturnType<typeof geometry>)=>
+    !!a&&!!b&&a.length===b.length&&a.every((rect,index)=>{
+      const next=b[index];return rect.left===next.left&&rect.top===next.top&&rect.right===next.right&&rect.bottom===next.bottom&&
+        rect.width===next.width&&rect.height===next.height;
+    });
+  const exactModal=()=>{
+    const dialogs=document.querySelectorAll('dialog[open],[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]');
+    return root.open&&root.matches(':modal')&&root.isConnected&&root.contains(control)&&dialogs.length===1&&dialogs[0]===root&&
+      !Array.from(document.querySelectorAll('[popover]')).some(element=>element.matches(':popover-open'));
+  };
+  const visible=()=>!document.hidden&&document.visibilityState==='visible'&&document.hasFocus();
+  try{
+    if(!control.isConnected||control.ownerDocument!==document||!visible()||!exactModal())return false;
+    const vv=window.visualViewport,w=window.innerWidth,h=window.innerHeight;
+    if(![w,h].every(Number.isFinite)||w<=0||h<=0||vv&&(vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0||
+      ![vv.width,vv.height].every(Number.isFinite)||vv.width<=0||vv.height<=0))return false;
+    let left=0,top=0,right=Math.min(w,vv?.width??w),bottom=Math.min(h,vv?.height??h);
+    const bounds=geometry(control);
+    if(!bounds?.length||bounds.some(box=>box.width<=0||box.height<=0))return false;
+    let reachedRoot=false,depth=0;
+    for(let node:HTMLElement|null=control;node;node=node.parentElement){
+      if(++depth>128||node.hidden||node.inert||node.hasAttribute('inert')||node.getAttribute('aria-hidden')?.trim().toLowerCase()==='true')return false;
+      const css=getComputedStyle(node),scale=css.getPropertyValue('scale').trim(),rotate=css.getPropertyValue('rotate').trim(),
+        zoom=css.getPropertyValue('zoom').trim(),perspective=css.getPropertyValue('perspective').trim(),path=css.getPropertyValue('offset-path').trim(),
+        translate=css.getPropertyValue('translate').trim(),contentVisibility=css.getPropertyValue('content-visibility').trim();
+      if(css.display==='none'||css.visibility!=='visible'||Number(css.opacity)!==1||css.pointerEvents==='none'||
+        [css.filter,css.clipPath,css.getPropertyValue('mask-image'),css.getPropertyValue('-webkit-mask-image'),css.getPropertyValue('mask-border-source'),
+          css.getPropertyValue('backdrop-filter'),css.getPropertyValue('-webkit-backdrop-filter')].some(value=>!!value&&value!=='none')||
+        css.clip&&css.clip!=='auto'||contentVisibility&&contentVisibility!=='visible'||/(?:^|\s)(?:paint|strict|content)(?:\s|$)/.test(css.contain)||
+        scale&&scale!=='none'&&!/^1(?: 1(?: 1)?)?$/.test(scale)||rotate&&rotate!=='none'&&rotate!=='0deg'||
+        zoom&&zoom!=='normal'&&zoom!=='1'||perspective&&perspective!=='none'||path&&path!=='none'||
+        translate&&translate!=='none'&&!/^0px(?: 0px(?: 0px)?)?$/.test(translate))return false;
+      if(css.transform!=='none'){
+        if(typeof DOMMatrixReadOnly!=='function')return false;
+        const matrix=new DOMMatrixReadOnly(css.transform);
+        if(!matrix.is2D||matrix.a!==1||matrix.b!==0||matrix.c!==0||matrix.d!==1)return false;
+      }
+      // Do not clip a scrollable textarea by its own content box. The
+      // painted top-layer modal is the last actual ancestor clip.
+      if(node!==control){
+        const box=node.getBoundingClientRect(),x=box.left+node.clientLeft,y=box.top+node.clientTop;
+        if(![x,y,node.clientWidth,node.clientHeight].every(Number.isFinite))return false;
+        if(css.overflowX!=='visible'){left=Math.max(left,x);right=Math.min(right,x+node.clientWidth);}
+        if(css.overflowY!=='visible'){top=Math.max(top,y);bottom=Math.min(bottom,y+node.clientHeight);}
+      }
+      if(node===root){reachedRoot=true;break;}
+    }
+    if(!reachedRoot||bounds.some(box=>box.left<left||box.top<top||box.right>right||box.bottom>bottom))return false;
+    const unrelated=root.querySelectorAll('*');if(unrelated.length>128)return false;
+    for(const other of unrelated){
+      if(other===control||other.contains(control)||control.contains(other))continue;
+      const boxes=geometry(other);if(!boxes)return false;
+      if(boxes.some(box=>box.width>0&&box.height>0&&bounds.some(bound=>box.left<bound.right&&box.right>bound.left&&
+        box.top<bound.bottom&&box.bottom>bound.top)))return false;
+    }
+    if(!bounds.every(box=>{
+      const dx=Math.min(6,box.width/4),dy=Math.min(6,box.height/4);
+      return [[box.left+dx,box.top+dy],[box.right-dx,box.top+dy],[box.left+dx,box.bottom-dy],[box.right-dx,box.bottom-dy],
+        [(box.left+box.right)/2,(box.top+box.bottom)/2]].every(([x,y])=>{
+        const hit=document.elementFromPoint(x,y);return !!hit&&control.contains(hit);
+      });
+    }))return false;
+    const after=window.visualViewport;
+    return exactModal()&&visible()&&control.isConnected&&sameRects(bounds,geometry(control))&&after===vv&&window.innerWidth===w&&window.innerHeight===h&&
+      (!after||after.scale===1&&after.offsetLeft===0&&after.offsetTop===0&&bounds.every(box=>box.right<=Math.min(w,after.width)&&box.bottom<=Math.min(h,after.height)));
   }catch{return false;}
 }
 function mountedLiteralControl(control:HTMLElement|null,modal:HTMLDialogElement):boolean {
@@ -92,12 +191,17 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
   const heading = useRef<HTMLHeadingElement>(null);
   const lineIterationField=useRef<HTMLTextAreaElement>(null);
   const literalPreview = useRef<HTMLTextAreaElement>(null);
+  const filePreview=useRef<HTMLTextAreaElement>(null);
+  const fileTarget=useRef<HTMLParagraphElement>(null);
+  const fileFollowup=useRef<HTMLParagraphElement>(null);
   const actionText = useRef<HTMLElement>(null);
   const toolText = useRef<HTMLSpanElement>(null);
   const allowOnce = useRef<HTMLButtonElement>(null);
   const allowOnceTitle = useRef<HTMLSpanElement>(null);
   const mountedRequest = useRef<PendingRequest|undefined>(undefined);
   const pendingLiteral = useRef(new Map<string,PendingRequest>());
+  const pendingFiles=useRef(new Map<string,PendingRequest>());
+  const fileActivation=useRef<FileAllowReceipt|null>(null);
   const literalPageHidden = useRef(false);
   const currentRequest = requests[0];
   const showing = currentRequest !== undefined;
@@ -112,23 +216,31 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
       }
       const literal = req.preview?.kind==='workspace-literal-search';
       const literalOwner=literal?composerDrafts.getScope():undefined;
-      if(literal&&(literalPageHidden.current||!visibleLiteralOwner(req,literalOwner))){
+      const file=req.toolName==='Workspace.createText'&&req.category==='workspace:new-text';
+      const fileOwner=file?captureFileOwner(req):undefined;
+      if(literal&&(literalPageHidden.current||!visibleLiteralOwner(req,literalOwner))||
+        file&&(literalPageHidden.current||document.hidden||document.visibilityState!=='visible'||!fileOwner)){
         callback({granted:false,scope:'once'});return;
       }
       const id = crypto.randomUUID();
       const settle = (response: PermissionResponse) => {
         if (!pending.current.delete(id)) return;
-        pendingLiteral.current.delete(id);
+        pendingLiteral.current.delete(id);pendingFiles.current.delete(id);
+        if(fileActivation.current?.request.id===id)fileActivation.current=null;
         req.signal?.removeEventListener('abort', abort);
         callback(response);
         setRequests(prev => prev.filter(request => request.id !== id));
       };
       const abort = () => settle({ granted: false, scope: 'once' });
-      const request:PendingRequest={id,req,callback:settle,...(literalOwner?{literalOwner}:{})};
+      const request:PendingRequest={id,req,callback:settle,...(literalOwner?{literalOwner}:{}),...(fileOwner?{fileOwner}:{})};
       pending.current.set(id, settle);
       if(literal)pendingLiteral.current.set(id,request);
+      if(file)pendingFiles.current.set(id,request);
       req.signal?.addEventListener('abort', abort, { once: true });
-      if(literal&&(literalPageHidden.current||!visibleLiteralOwner(req,literalOwner))){settle({granted:false,scope:'once'});return;}
+      if(literal&&(literalPageHidden.current||!visibleLiteralOwner(req,literalOwner))||
+        file&&(literalPageHidden.current||document.hidden||document.visibilityState!=='visible'||!fileOwnerCurrent(req,fileOwner))){
+        settle({granted:false,scope:'once'});return;
+      }
       setRequests(prev => [...prev, request]);
     };
 
@@ -136,22 +248,42 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
       for(const request of [...pendingLiteral.current.values()])
         if(all||literalPageHidden.current||!visibleLiteralOwner(request.req,request.literalOwner))request.callback({granted:false,scope:'once'});
     };
+    const retireFiles=(all=false)=>{
+      for(const request of [...pendingFiles.current.values()])
+        if(all||literalPageHidden.current||document.hidden||document.visibilityState!=='visible'||!fileOwnerCurrent(request.req,request.fileOwner))
+          request.callback({granted:false,scope:'once'});
+    };
     const offOwner=useAgentStore.subscribe((next,previous)=>{
-      if(!pendingLiteral.current.size)return; // no effects on other lanes
-      try{
-        if(next.currentSessionId!==previous.currentSessionId||next.view!==previous.view||
-          uniqueDraftOwner(next.currentSessionId,next.sessions)!==uniqueDraftOwner(previous.currentSessionId,previous.sessions))retireLiteral(true);
-        else retireLiteral();
-      }catch{retireLiteral(true);}
+      if(pendingLiteral.current.size){
+        try{
+          if(next.currentSessionId!==previous.currentSessionId||next.view!==previous.view||
+            uniqueDraftOwner(next.currentSessionId,next.sessions)!==uniqueDraftOwner(previous.currentSessionId,previous.sessions))retireLiteral(true);
+          else retireLiteral();
+        }catch{retireLiteral(true);}
+      }
+      for(const request of [...pendingFiles.current.values()]){
+        try{
+          const owner=request.fileOwner;
+          if(!owner||next.view!=='workspace'||previous.view!=='workspace'||next.currentSessionId!==owner.sessionId||
+            previous.currentSessionId!==owner.sessionId||outputSessionOwner(next.sessions,owner.sessionId)!==owner.epoch||
+            outputSessionOwner(previous.sessions,owner.sessionId)!==owner.epoch||!fileOwnerCurrent(request.req,owner))
+            request.callback({granted:false,scope:'once'});
+        }catch{request.callback({granted:false,scope:'once'});}
+      }
     });
-    const offDraft=composerDrafts.subscribe(()=>retireLiteral());
-    const visibility=()=>{if(pendingLiteral.current.size)retireLiteral(document.hidden||document.visibilityState!=='visible');};
-    const pageHide=()=>{literalPageHidden.current=true;retireLiteral(true);};
+    const offDraft=composerDrafts.subscribe(()=>{retireLiteral();retireFiles();});
+    const offSettings=useSettingsStore.subscribe((next,previous)=>retireFiles(next.modelConfig!==previous.modelConfig||
+      next.providerAccessPoints!==previous.providerAccessPoints));
+    const visibility=()=>{
+      if(pendingLiteral.current.size)retireLiteral(document.hidden||document.visibilityState!=='visible');
+      if(pendingFiles.current.size)retireFiles(document.hidden||document.visibilityState!=='visible');
+    };
+    const pageHide=()=>{literalPageHidden.current=true;retireLiteral(true);retireFiles(true);};
     const pageShow=()=>{literalPageHidden.current=false;};
     document.addEventListener('visibilitychange',visibility);window.addEventListener('pagehide',pageHide);window.addEventListener('pageshow',pageShow);
     permissionManager.on('request', handleRequest);
     return () => {
-      permissionManager.off('request', handleRequest);offOwner();offDraft();
+      permissionManager.off('request', handleRequest);offOwner();offDraft();offSettings();
       document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',pageHide);window.removeEventListener('pageshow',pageShow);
       for (const settle of pending.current.values()) settle({ granted: false, scope: 'once' });
     };
@@ -223,6 +355,51 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
     request.callback({granted:approved,scope:'once'});
   };
 
+  const fileIdentity=(receipt:FileAllowReceipt)=>{
+    const {request,modal,button,field,target,followup,action,tool,title}=receipt;
+    const refs=()=>!literalPageHidden.current&&mountedRequest.current===request&&pending.current.get(request.id)===request.callback&&
+      pendingFiles.current.get(request.id)===request&&dialog.current===modal&&allowOnce.current===button&&filePreview.current===field&&
+      fileTarget.current===target&&fileFollowup.current===followup&&actionText.current===action&&toolText.current===tool&&allowOnceTitle.current===title;
+    return refs()&&fileOwnerCurrent(request.req,request.fileOwner)&&refs();
+  };
+  const fileDisplayed=(receipt:FileAllowReceipt)=>{
+    const {request,modal,button,field,target,followup,action,tool,title}=receipt,req=request.req,preview=req.preview;
+    if(!preview||!('target' in preview)||!modal.isConnected||!modal.open||!modal.matches(':modal')||
+      button.disabled||!field.readOnly||field.disabled||[field,target,followup,action,tool,title].some(control=>control.childElementCount!==0)||
+      button.children.length!==2||button.children[0]!==title||button.children[1].tagName!=='SPAN'||
+      button.children[1].childElementCount!==0||button.children[1].textContent!=='Ask again next time')return false;
+    return fileControlExposed(target,modal)&&fileControlExposed(field,modal)&&fileControlExposed(button,modal)&&
+      fileControlExposed(followup,modal)&&fileControlExposed(action,modal)&&fileControlExposed(tool,modal)&&fileControlExposed(title,modal)&&
+      title.textContent==='Allow once'&&field.value===filePermissionPreview(preview.content).value&&target.textContent===preview.target&&
+      followup.textContent===preview.followup&&action.textContent===req.actionDescription&&tool.textContent===req.toolName&&
+      field.isConnected&&target.isConnected&&followup.isConnected&&button.isConnected&&modal.open;
+  };
+  const captureFileAllowOnce=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    fileActivation.current=null;
+    const request=currentRequest,modal=dialog.current,button=allowOnce.current,field=filePreview.current,target=fileTarget.current,
+      followup=fileFollowup.current,action=actionText.current,tool=toolText.current,title=allowOnceTitle.current;
+    if(request.req.toolName!=='Workspace.createText'||request.req.category!=='workspace:new-text'||
+      event.nativeEvent.isTrusted!==true||!modal||!button||!field||!target||!followup||!action||!tool||!title||
+      button!==event.currentTarget||!(event.target instanceof Node)||!button.contains(event.target))return;
+    const receipt=Object.freeze({request,event:event.nativeEvent,modal,button,field,target,followup,action,tool,title});
+    try{if(fileIdentity(receipt)&&fileDisplayed(receipt)&&fileIdentity(receipt))fileActivation.current=receipt;}
+    catch{/* No trusted capture receipt for an unverifiable presentation. */}
+  };
+  const handleFileAllowOnce=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    const receipt=fileActivation.current;fileActivation.current=null;
+    const request=currentRequest;
+    let approved=false;
+    try{
+      // Each click (including keyboard activation) must match its trusted
+      // capture, current top-layer modal and raw presented controls. The
+      // textarea itself may scroll; no claim that every glyph was read.
+      approved=!!receipt&&receipt.request===request&&receipt.event===event.nativeEvent&&event.nativeEvent.isTrusted===true&&
+        receipt.button===event.currentTarget&&fileIdentity(receipt)&&fileDisplayed(receipt)&&fileIdentity(receipt)&&
+        fileDisplayed(receipt)&&fileIdentity(receipt);
+    }catch{/* A changed or unreadable review is not consent. */}
+    request.callback({granted:approved,scope:'once'});
+  };
+
   return (
     <dialog
       ref={dialog}
@@ -284,9 +461,9 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
         {currentRequest.req.preview?.kind === 'workflow-line-iteration' && <LineIterationPreview content={currentRequest.req.preview.content} phase={currentRequest.req.preview.phase} requestId={currentRequest.id} field={lineIterationField} />}
         {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && currentRequest.req.preview.kind !== 'workflow-split' && currentRequest.req.preview.kind !== 'workflow-parallel' && currentRequest.req.preview.kind !== 'workflow-line-iteration' && currentRequest.req.preview.kind !== 'workspace-literal-search' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact destination</p>
-           <p className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
-           <FileTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />
-           <p className="text-xs text-text-tertiary">{currentRequest.req.preview.followup}</p>
+           <p ref={fileTarget} className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
+           <FileTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} field={filePreview} />
+           <p ref={fileFollowup} className="text-xs text-text-tertiary">{currentRequest.req.preview.followup}</p>
         </div>}
         <div className="grid grid-cols-1 gap-3">
            {!currentRequest.req.onceOnly && currentRequest.req.preview?.kind!=='workflow-line-iteration' && <>
@@ -310,9 +487,11 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
            <button
              type="button"
              ref={allowOnce}
+             onClickCapture={captureFileAllowOnce}
              onClick={event => {
                const preview=currentRequest.req.preview;
                if(preview?.kind==='workspace-literal-search'){handleAllowOnce(event);return;}
+               if(currentRequest.req.toolName==='Workspace.createText'&&currentRequest.req.category==='workspace:new-text'){handleFileAllowOnce(event);return;}
                if(preview?.kind==='workflow-line-iteration'){
                  if(!event.nativeEvent.isTrusted)return;
                  const node=dialog.current,field=lineIterationField.current,button=event.currentTarget;

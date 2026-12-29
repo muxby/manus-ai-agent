@@ -12,7 +12,7 @@ export interface PermissionRequest {
   actionDescription: string;
   signal?: AbortSignal;
   onceOnly?: boolean;
-  preview?: { kind?: 'file'; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string } | { kind: 'workspace-literal-search'; owner: string; content: string };
+  preview?: { kind?: 'file'; owner?:string; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string } | { kind: 'workspace-literal-search'; owner: string; content: string };
 }
 
 export type PermissionResponse = {
@@ -63,6 +63,32 @@ function exactLiteralPermissionRequest(toolName:string,category:string,actionDes
   }catch{return;}
 }
 
+// Native creation has an independent Yes barrier. Its first approval
+// still must be for the exact target and whole text the renderer reviewed.
+function exactFilePermissionRequest(toolName:string,category:string,actionDescription:string,signal:AbortSignal|undefined,
+  onceOnly:boolean,preview:PermissionRequest['preview']):PermissionRequest|undefined{
+  try{
+    if(toolName!=='Workspace.createText'||category!=='workspace:new-text'||onceOnly!==true||
+      !(signal instanceof AbortSignal)||signal.aborted||typeof actionDescription!=='string'||!actionDescription||actionDescription.length>4096||!preview||typeof preview!=='object'||
+      ![Object.prototype,null].includes(Object.getPrototypeOf(preview)))return;
+    const keys=Reflect.ownKeys(preview);
+    if(keys.length!==4&&keys.length!==5||keys.some(key=>typeof key!=='string'||!['kind','owner','target','content','followup'].includes(key)))return;
+    const read=(key:string)=>{
+      const d=Object.getOwnPropertyDescriptor(preview,key);
+      return d?.enumerable&&Object.hasOwn(d,'value')?d.value:undefined;
+    };
+    const owner=read('owner'),target=read('target'),content=read('content'),followup=read('followup'),kind=read('kind');
+    if(keys.length===5&&kind!=='file'||keys.length===4&&kind!==undefined||typeof owner!=='string'||!owner||owner.length>128||
+      /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\uD800-\uDFFF]/u.test(owner)||
+      typeof target!=='string'||!target||target.length>4096||
+      /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\uD800-\uDFFF]/u.test(target)||
+      typeof content!=='string'||content.length>4096||new TextEncoder().encode(content).length>4096||
+      typeof followup!=='string'||!followup||followup.length>1024||signal?.aborted)return;
+    const exact=Object.freeze({owner,target,content,followup,...(kind==='file'?{kind:'file' as const}:{})});
+    return Object.freeze({toolName,category,actionDescription,signal,onceOnly:true,preview:exact});
+  }catch{return;}
+}
+
 // In-memory representation for the UI simulation
 export class PermissionManager extends EventEmitter {
   private permissions: Map<string, ToolPermission> = new Map();
@@ -88,6 +114,9 @@ export class PermissionManager extends EventEmitter {
     const literalLane=toolName==='Workspace.findLiteralLines'||category==='workspace:find-literal-lines';
     const exactLiteralRequest=literalLane?exactLiteralPermissionRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
     if(literalLane&&!exactLiteralRequest)return false;
+    const fileLane=toolName==='Workspace.createText'||category==='workspace:new-text';
+    const exactFileRequest=fileLane?exactFilePermissionRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
+    if(fileLane&&!exactFileRequest)return false;
     // 1. Check if 'always' granted
     const existing = Array.from(this.permissions.values()).find(
       p => p.tool_category === category && p.scope === 'always'
@@ -169,7 +198,7 @@ export class PermissionManager extends EventEmitter {
         // This new fixed manual operation carries a literal immutable review.
         // Do not let a listener replace its preview after the operation is
         // planned. Keep all prior permission request shapes unchanged.
-        const request:PermissionRequest=exactLiteralRequest??(preview?.kind==='workflow-line-iteration'
+        const request:PermissionRequest=exactLiteralRequest??exactFileRequest??(preview?.kind==='workflow-line-iteration'
           ?Object.freeze({toolName,category,actionDescription,signal,onceOnly,preview:Object.freeze({...preview})})
           :{toolName,category,actionDescription,signal,onceOnly,preview});
         presented = this.emit('request',request,respond);
