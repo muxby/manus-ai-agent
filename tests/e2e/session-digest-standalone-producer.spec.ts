@@ -78,13 +78,13 @@ test('standalone memory: only completed ordinary chat gets provenance; reviewer 
   await expect.poll(async()=>(await stored()).length).toBe(3);
   expect((await stored())[2].digestSource).toBeUndefined();expect((await stored())[2].conversationScope).toBeUndefined();
   await page.reload();await settings.click();await audit.click();
-  const raw=await page.evaluate(()=>localStorage.getItem('manus-local-audit/events-v1')!);
+  const raw=await page.evaluate(()=>JSON.stringify(Object.keys(localStorage).filter(k=>k.startsWith('manus-local-audit/events-v2/')).map(k=>JSON.parse(localStorage.getItem(k)!))));
   expect(raw).not.toMatch(/blue sea|Utility|session_id/);
-  const records=JSON.parse(raw).rows;
+  const records=JSON.parse(raw);
   expect(records.some((r:{event:string;result:string})=>r.event==='tool_execution_end'&&r.result==='ok')).toBe(true);
   expect(new Set(records.map((row:{id:string})=>row.id)).size).toBe(records.length);
   await expect(retained.getByRole('status')).toContainText(records.length+' retained event(s)');
   await retained.getByRole('button',{name:'Disable and delete retained audit events'}).click();
-  expect(await page.evaluate(()=>localStorage.getItem('manus-local-audit/events-v1'))).toBeNull();
+  expect(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('manus-local-audit/events-v')))).toEqual([]);
   expect(outside).toEqual([]);
 });
