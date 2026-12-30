@@ -6,6 +6,7 @@ import type {Tool} from './types';
 export const presetToolName='Workflow.runTextPreset';
 export const workflowPresetUnavailable='The selected task workflow is no longer available. Select the preset and send a new task.';
 export const workflowPresetInvalid='Choose a saved bounded text preset and supply exact nonblank text (at most 2 KiB). Use local Ollama, tools enabled, and no selected note or attachment.';
+export const workflowPresetNoProposal='The model did not propose the selected workflow. No workflow step ran.';
 export const workflowPresetStopped='The approved text preset stopped without a final result. Previously approved local steps may have completed.';
 export const RunAgentPresetTool:Tool={
   name:presetToolName,category:'System',requiresConfirmation:true,isDestructive:false,

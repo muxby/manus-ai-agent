@@ -12,12 +12,13 @@ import {globalRegistry,isAgentWorkflowStepDenial} from '../tools/registry';
 import {permissionManager} from './security/permissions';
 import {auditService} from './security/audit';
 import {requireFlatJsonText} from '../lib/localFlatJsonSchema';
-import {parseReactStepWithProtocol} from './reactStep';
+import {parseSelectedActionProposal,selectedActionProposalMessages} from './selectedActionProposal';
+import type {ModelProvider} from './os';
 import {createPresetResultLedger} from './workflows/presetResultReceipt';
 import {executeSelectedWorkerBatch} from '../components/workflows/selectedTextWorkerBatch';
 import {selectedTextTopology, type SelectedTextTopology} from './workflows/selectedTextTopology';
 
-import {presetToolName,workflowPresetUnavailable,workflowPresetInvalid,workflowPresetStopped} from './agentWorkflowPresetTool';
+import {presetToolName,workflowPresetUnavailable,workflowPresetInvalid,workflowPresetStopped,workflowPresetNoProposal} from './agentWorkflowPresetTool';
 export {RunAgentPresetTool,presetToolName,workflowPresetUnavailable,workflowPresetInvalid,workflowPresetStopped} from './agentWorkflowPresetTool';
 const nameLead=/^\s*(?:(?:\/solo|\/review|\/panel)\s+)?(?:please[ \t]+)?(?:use|run|call)[ \t]+Workflow\.runTextPreset(?=\s|$|[.!?])/i;
 const fullLead=/^\s*(?:(?:\/solo|\/review|\/panel)\s+)?(?:please[ \t]+)?(?:use|run|call)[ \t]+(Workflow\.runTextPreset)[ \t]+with[ \t]+arguments[ \t]*:[ \t]*/i;
@@ -285,25 +286,32 @@ export async function executeAgentWorkflowPreset(input:unknown,context:ToolConte
   }catch{return refuse(workflowPresetStopped);}
 }
 
-export async function proposeAgentPreset(provider:{chat:(...args:any[])=>any},run:AgentWorkflowRun,signal:AbortSignal){
+/** Parse a proposed value only; the actual selected run and permission
+ * boundary still belongs to the live agent/registry. No legacy rescue path. */
+export function decodeAgentPresetProposal(raw:string,name:string):Readonly<{name:string}> {
+  let proposal:ReturnType<typeof parseSelectedActionProposal>;
+  try{proposal=parseSelectedActionProposal(raw,presetToolName,name);}
+  catch{throw Error(workflowPresetStopped);}
+  if(proposal.kind==='refuse')throw Error(workflowPresetNoProposal);
+  // Map only the exact returned reference, not the host's expected string.
+  return Object.freeze({name:proposal.reference});
+}
+export async function proposeAgentPreset(provider:Pick<ModelProvider,'chat'>,run:AgentWorkflowRun,signal:AbortSignal){
   const current=()=>!signal.aborted&&agentPresetCurrent(run);
   if(!current())throw Error(workflowPresetUnavailable);
   let reply='';
-  // No selected input text, diagram, private source, earlier chat, saved
-  // inventory, or unrelated brief/context travels to the model.
-  for await(const chunk of provider.chat([
-    {role:'system',content:'Propose only the exact tool action named below, with the exact preset name. Do not run any tool or invent a result. Return Action and Action Input lines with the one required field name.'},
-    {role:'user',content:'Action: '+presetToolName+'\nAction Input: '+JSON.stringify({name:run.name})},
-  ],{signal})){
+  // Same fixed generic schema for every selected route. The only selected
+  // values in the offer are the action and name. Never send graph, source,
+  // history, private text or preset inventory, and never force a proposal.
+  for await(const chunk of provider.chat(selectedActionProposalMessages(presetToolName,run.name),{signal,selectedActionProposal:true})){
     if(!current())throw Error(workflowPresetUnavailable);
     if(chunk.type==='error')throw Error(workflowPresetStopped);
     if(chunk.type==='text'&&chunk.text){reply+=chunk.text;if(reply.length>4096)throw Error(workflowPresetStopped);}
   }
   if(!current())throw Error(workflowPresetUnavailable);
-  const parsed=parseReactStepWithProtocol(reply,true);
-  if(parsed.step.kind!=='action'||parsed.step.action!==presetToolName||!parsed.acceptedActionInputJson)throw Error(workflowPresetStopped);
-  const input=parseOwnStrings(parsed.acceptedActionInputJson,['name']);
-  if(input.name!==run.name)throw Error(workflowPresetStopped);return input;
+  const input=decodeAgentPresetProposal(reply,run.name);
+  if(!current())throw Error(workflowPresetUnavailable);
+  return input;
 }
 export function formatAgentPresetResult(result:ToolResult,run:AgentWorkflowRun):string|undefined{
   // Checked on both sides of the synchronous tool-result event. The inspector

@@ -8,17 +8,33 @@ import { streamGemini } from './geminiStream';
 import { readOllamaResponse } from './ollamaStream';
 import { AnthropicUsage, openAIUsage } from './providerUsage';
 import { cloudCredentialEndpoint } from '../../providers/cloudCredentialEndpoint';
-import { localOllamaEndpoint } from '../../providers/localOllama';
+import { localOllamaEndpoint, selectedOllamaTag } from '../../providers/localOllama';
 import { localInferenceOptions } from '../../providers/localInferenceOptions';
 import { scalarSchema, type ScalarType } from '../scalarAnswer';
 import { noteDigitsSchema } from '../noteDigitsReport';
 import { htmlVerbatimSchema } from '../htmlVerbatimReport';
+import { selectedActionProposalSchema } from '../selectedActionProposal';
 
-export interface ChatOptions { stop?: string[]; signal?: AbortSignal; scalar?: ScalarType; strictScalar?: true; noteDigits?: true; htmlVerbatim?: true; textVerbatim?: true; utilityInputReview?: true }
+export interface ChatOptions { stop?: string[]; signal?: AbortSignal; scalar?: ScalarType; strictScalar?: true; noteDigits?: true; htmlVerbatim?: true; textVerbatim?: true; utilityInputReview?: true; selectedActionProposal?: true }
 
 export interface ModelProvider {
   chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk>;
 }
+
+// This fixed selected-only shape is not an extension point for callers to
+// supply arbitrary schemas or to change the ordinary, scalar or private-file
+// generation modes. No remote provider may silently ignore the selection hint.
+function rejectRemoteSelectedProposal(options?: ChatOptions): void {
+  if (options?.selectedActionProposal === true) throw Error('Selected action proposals require the selected local Ollama provider.');
+}
+function guardSelectedProposalMode(options?: ChatOptions): void {
+  if (options?.selectedActionProposal !== true) return;
+  if (options.scalar !== undefined || options.strictScalar === true ||
+      options.noteDigits === true || options.htmlVerbatim === true ||
+      options.textVerbatim === true || options.utilityInputReview === true ||
+      options.stop !== undefined) throw Error('Conflicting selected action proposal mode.');
+}
+
 
 export class OpenAIProvider implements ModelProvider {
   private client: OpenAI;
@@ -35,6 +51,7 @@ export class OpenAIProvider implements ModelProvider {
   }
 
   async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
+    rejectRemoteSelectedProposal(options);
     const stream = await this.client.chat.completions.create({
       model: this.model,
       messages: messages as any,
@@ -80,6 +97,7 @@ export class AnthropicProvider implements ModelProvider {
   }
 
   async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
+    rejectRemoteSelectedProposal(options);
     const formattedMessages = messages.filter(m => m.role !== 'system').map(m => ({
       role: m.role === 'user' ? 'user' : 'assistant',
       content: m.content
@@ -115,14 +133,24 @@ export class OllamaProvider implements ModelProvider {
   private baseUrl: string;
   private model: string;
   private readonly generation: ReturnType<typeof localInferenceOptions>;
+  private readonly selectedConfiguredTag: string | undefined;
 
   constructor(config: ModelConfig) {
     this.baseUrl = localOllamaEndpoint(config.baseUrl);
     this.model = (config.model || 'llama3.2').replace(/^local:/, '');
     this.generation = localInferenceOptions(config);
+    this.selectedConfiguredTag = selectedOllamaTag(config.model);
   }
 
   async *chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
+    guardSelectedProposalMode(options);
+    // Defense in depth, not on-device inference proof: selected callers
+    // still require their exact, currently listed nonremote tag receipt.
+    if (options?.selectedActionProposal === true &&
+        (!this.selectedConfiguredTag || this.model !== this.selectedConfiguredTag ||
+          /(?::cloud|-cloud)$/i.test(this.model))) {
+      throw Error('Selected action proposals require an explicitly configured nonremote Ollama tag.');
+    }
     const exactAttachment=options?.htmlVerbatim===true||options?.textVerbatim===true;
     const response = await fetch(`${this.baseUrl}/api/chat`, {
       method: 'POST',
@@ -134,7 +162,8 @@ export class OllamaProvider implements ModelProvider {
         model: this.model,
         messages: messages.map(m => ({ role: m.role, content: m.content })),
         stream: true,
-        format: exactAttachment ? htmlVerbatimSchema()
+        format: options?.selectedActionProposal === true ? selectedActionProposalSchema()
+          : exactAttachment ? htmlVerbatimSchema()
           : options?.noteDigits === true ? noteDigitsSchema()
           // Fixed shape only for the independent, text-only utility reviewer.
           // Never constrain its proposed text to the expected user literal.
@@ -164,6 +193,7 @@ export class GoogleProvider implements ModelProvider {
     this.model = config.model || 'gemini-2.0-flash-exp';
   }
   chat(messages: Message[], options?: ChatOptions): AsyncGenerator<StreamChunk> {
+    rejectRemoteSelectedProposal(options);
     return streamGemini(this.key, this.base, this.model, messages, options?.stop, options?.signal);
   }
 }

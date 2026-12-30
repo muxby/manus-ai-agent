@@ -2,6 +2,10 @@
  * the persisted instant on each read: an inactive/restarted app sees a missed
  * reminder as due. No background thread, payload, auth or automatic run. */
 export const WORKFLOW_SCHEDULE_KEY='manus-workflow-review-schedules-v1';
+export const WORKFLOW_SCHEDULE_LOCK='manus-workflow-review-schedules-v1:commit';
+const MAX_MUTATION_AGE_MS=2000;
+const stale='Reminder controls changed. Nothing was saved. Review the current reminders again.';
+const conflict='Review schedules changed in another window. Refresh and review again.';
 export const MAX_REVIEW_SCHEDULES=8;
 export const MAX_REVIEW_DELAY_MS=31*24*60*60*1000;
 const cap=8192;
@@ -33,23 +37,56 @@ export function reviewScheduleState(schedule:ReviewSchedule,now:number):'upcomin
   if(!instant(now))throw Error('A valid local clock is required.');
   return now>=schedule.due?'due':'upcoming';
 }
-function update(storage:StoragePort,observed:ScheduleSnapshot,entries:readonly ReviewSchedule[]):ScheduleSnapshot{
-  // Only use previously decoded state, not potentially modified caller arrays.
-  const raw=JSON.stringify({version:1,entries}),next=validated(raw);
-  if(storage.getItem(WORKFLOW_SCHEDULE_KEY)!==observed.raw)throw Error('Review schedules changed. Refresh and review again.');
-  storage.setItem(WORKFLOW_SCHEDULE_KEY,raw);
-  return next;
+function reminderLocks():LockManager|undefined {
+  try{const locks=globalThis.navigator?.locks;return typeof locks?.request==='function'?locks:undefined;}
+  catch{return undefined;}
 }
-export function enableReviewSchedule(storage:StoragePort,observed:ScheduleSnapshot,schedule:ReviewSchedule,now:number):ScheduleSnapshot{
-  const prior=validated(observed.raw);
-  if(!instant(now)||schedule.createdAt>now||schedule.due<=now)throw Error('Choose a future review time within 31 days.');
-  if(prior.entries.length>=MAX_REVIEW_SCHEDULES)throw Error('Remove an existing reminder before adding another.');
-  return update(storage,prior,[...prior.entries,schedule]);
+export function reminderMutationAvailable():boolean {return !!reminderLocks();}
+type ReviewMutation=Readonly<{current:()=>boolean;now:()=>number}>;
+/** localStorage compare + write is not an atomic cross-tab operation by
+ * itself. All current-version editors take the same exclusive origin lock.
+ * If busy, reject immediately (never queue a delayed invisible write).
+ * The reviewed v1 storage format and existing reminders need no migration.
+ */
+async function mutate(storage:StoragePort,observed:ScheduleSnapshot,context:ReviewMutation,
+ change:(prior:ScheduleSnapshot)=>readonly ReviewSchedule[]):Promise<ScheduleSnapshot>{
+  const expected=observed.raw,locks=reminderLocks(),began=performance.now();
+  const live=()=>{const age=performance.now()-began;
+    return Number.isFinite(age)&&age>=0&&age<MAX_MUTATION_AGE_MS&&context.current();};
+  if(!locks)throw Error('This runtime cannot safely edit reminders across windows. Existing reminders were not changed. Reopen the same storage profile in a supported runtime.');
+  if(!live())throw Error(stale);
+  return await locks.request(WORKFLOW_SCHEDULE_LOCK,{mode:'exclusive',ifAvailable:true},lock=>{
+    if(!lock)throw Error('Another window is editing review reminders. Nothing was saved. Try again.');
+    // Nothing awaited between current-control/storage checks and setItem.
+    // Re-read AFTER acquiring the real cross-window lock, not before.
+    if(!live())throw Error(stale);
+    const prior=loadReviewSchedules(storage);
+    if(prior.raw!==expected)throw Error(conflict);
+    const raw=JSON.stringify({version:1,entries:change(prior)}),next=validated(raw);
+    if(!live())throw Error(stale);
+    if(storage.getItem(WORKFLOW_SCHEDULE_KEY)!==prior.raw)throw Error(conflict);
+    storage.setItem(WORKFLOW_SCHEDULE_KEY,raw);
+    return next;
+  });
 }
-export function revokeReviewSchedule(storage:StoragePort,observed:ScheduleSnapshot,scheduleId:string):ScheduleSnapshot{
-  const prior=validated(observed.raw);
-  if(!prior.entries.some(row=>row.id===scheduleId))throw Error('That reminder is no longer available.');
-  return update(storage,prior,prior.entries.filter(row=>row.id!==scheduleId));
+export async function enableReviewSchedule(storage:StoragePort,observed:ScheduleSnapshot,schedule:ReviewSchedule,
+ context:ReviewMutation):Promise<ScheduleSnapshot>{
+  // Pin the actual reviewed schedule, not an array/object later modified by a
+  // caller during the asynchronous lock grant.
+  const wanted=validated(JSON.stringify({version:1,entries:[schedule]})).entries[0];
+  return mutate(storage,observed,context,prior=>{
+    const now=context.now();
+    if(!instant(now)||wanted.createdAt>now||wanted.due<=now)throw Error('Choose a future review time within 31 days.');
+    if(prior.entries.length>=MAX_REVIEW_SCHEDULES)throw Error('Remove an existing reminder before adding another.');
+    return [...prior.entries,wanted];
+  });
+}
+export async function revokeReviewSchedule(storage:StoragePort,observed:ScheduleSnapshot,scheduleId:string,
+ context:ReviewMutation):Promise<ScheduleSnapshot>{
+  return mutate(storage,observed,context,prior=>{
+    if(!prior.entries.some(row=>row.id===scheduleId))throw Error('That reminder is no longer available.');
+    return prior.entries.filter(row=>row.id!==scheduleId);
+  });
 }
 export async function digestPresetDiagram(diagram:string):Promise<string>{
   if(typeof diagram!=='string'||diagram.length>256*1024)throw Error('Preset diagram is too large.');

@@ -7,7 +7,9 @@ const key='manus-workflow-presets-v1';
 const library=(last='ToolCall')=>JSON.stringify({version:1,entries:[{name:preset,diagram:JSON.stringify({version:1,
   nodes:['UserMessage','TrimNonblankLines','DeduplicateLines',last].map((type,i)=>({id:'node'+i,type,position:{x:250,y:50+i*80},data:{label:i===1?'PRIVATE_GRAPH_LABEL_CANARY':type}})),
   edges:[1,2,3].map(i=>({id:'edge'+i,source:'node'+(i-1),target:'node'+i}))})}]});
-async function setup(page:Page,reply='Action: Workflow.runTextPreset\nAction Input: {"name":"Clean lines"}',presetLibrary=library()){
+const offeredAction='Workflow.runTextPreset';
+const typedProposal=(reference=preset,action=offeredAction)=>JSON.stringify({kind:'invoke',action,reference});
+async function setup(page:Page,reply=typedProposal(),presetLibrary=library()){
   const posts:unknown[]=[];const outside:string[]=[];
   await page.route('**/*',route=>{
     const request=route.request(),u=new URL(request.url());
@@ -57,6 +59,15 @@ test('normal task chooses one real saved linear preset and produces its actual l
   await expect(page.getByText(/Actual approved local workflow word count/)).toHaveCount(0);
   expect(t.posts).toHaveLength(1);
   expect(JSON.stringify(t.posts)).not.toMatch(/PRIVATE_LOCAL_PRESET_CANARY|PRIVATE_GRAPH_LABEL_CANARY/);
+  const request=t.posts[0] as {format:unknown;messages:Array<{role:string;content:string}>};
+  // The shape never embeds a task's expected action/reference or expected
+  // result. A real provider can refuse or propose a wrong (rejected) value.
+  expect(request.format).toEqual({type:'object',additionalProperties:false,required:['kind','action','reference'],
+    properties:{kind:{type:'string',enum:['invoke','refuse']},action:{type:'string',maxLength:64},reference:{type:'string',maxLength:128}}});
+  expect(JSON.stringify(request.format)).not.toMatch(/Workflow.runTextPreset|Clean lines|PRIVATE_/);
+  expect(request.messages).toHaveLength(2);
+  expect(request.messages[0].content).toContain('Refusal is valid');
+  expect(JSON.parse(request.messages[1].content)).toEqual({action:offeredAction,reference:preset});
   await t.allow();
   await expect(t.prompt.getByText('Workflow.trimNonblankLines',{exact:true})).toBeVisible();
   expect(JSON.parse(await field.inputValue())).toEqual({preset,step:1,operation:'Workflow.trimNonblankLines',input:{text:input}});
@@ -102,10 +113,24 @@ test('the exact selected preset is retired on observed raw replacement during pl
   expect(t.posts).toHaveLength(1);expect(t.outside).toEqual([]);
 });
 test('a fabricated model proposal for another preset never opens permission or runs a local step',async({page})=>{
-  const t=await setup(page,'Action: Workflow.runTextPreset\nAction Input: {"name":"Different preset"}');
+  const t=await setup(page,typedProposal('Different preset'));
   await t.begin();
   await expect(page.getByText(/The approved text preset stopped without a final result/).first()).toBeVisible();
   await expect(t.prompt).toBeHidden();expect(t.posts).toHaveLength(1);expect(t.outside).toEqual([]);
+});
+for(const [description,reply,refused] of [
+  ['explicit no-action refusal',JSON.stringify({kind:'refuse',action:'',reference:''}),true],
+  ['the actual V2 shorthand shape',offeredAction+' "'+preset+'"',false],
+  ['the old textual ReAct action','Action: '+offeredAction+'\nAction Input: '+JSON.stringify({name:preset}),false],
+  ['another offered action',typedProposal(preset,'MCP.callSelectedLocal'),false],
+] as const)test(description+' cannot cause a workflow plan or any local step',async({page})=>{
+  const t=await setup(page,reply);await t.begin();
+  await expect(page.getByText(refused?/The model did not propose the selected workflow. No workflow step ran./:
+    /The approved text preset stopped without a final result/).first()).toBeVisible();
+  await expect(t.prompt).toBeHidden();
+  await expect(page.getByText(/Actual approved local workflow/)).toHaveCount(0);
+  expect(await successfulPresetSteps(page)).toEqual([]);
+  expect(t.posts).toHaveLength(1);expect(t.outside).toEqual([]);
 });
 test('synthetic plan approval is refused rather than running the first step',async({page})=>{
   const t=await setup(page);await t.begin();await expect(t.prompt.getByText('Workflow.runTextPreset',{exact:true})).toBeVisible();
@@ -119,6 +144,7 @@ test('ordinary chat cannot discover the preset bridge in its model tool prompt',
   await expect(page.getByText('Plain test response.',{exact:true}).first()).toBeVisible();
   expect(t.posts).toHaveLength(1);
   expect(JSON.stringify(t.posts)).not.toMatch(/Workflow.runTextPreset|PRIVATE_GRAPH_LABEL_CANARY/);
+  expect((t.posts[0] as {format?:unknown}).format).toBeUndefined();
   await expect(t.prompt).toBeHidden();expect(t.outside).toEqual([]);
 });
 

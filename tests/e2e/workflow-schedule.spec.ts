@@ -105,3 +105,114 @@ test('a pending due selection is retired on a transient draft edit and cannot re
   await page.getByRole('button',{name:'Remove reminder'}).click();
   await expect(composer).toHaveValue('');expect(posts).toEqual([]);
 });
+
+const reminderLock='manus-workflow-review-schedules-v1:commit';
+async function prepareNewReminder(page:Page){
+  await page.getByLabel('Preset for reminder').selectOption(preset);
+  const local=await page.evaluate(()=>{
+    const future=new Date(Date.now()+300000);
+    return new Date(future.getTime()-future.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  });
+  await page.getByLabel('Local reminder time').fill(local);
+  await page.getByRole('button',{name:'Review reminder settings'}).click();
+  await expect(page.getByRole('button',{name:'Enable this reminder'})).toBeVisible();
+}
+const reminders=(page:Page)=>page.evaluate(k=>JSON.parse(localStorage.getItem(k)??'{"version":1,"entries":[]}').entries,skey);
+async function holdStorageDelivery(page:Page){
+  // Deliberately withhold the old renderer's storage/visibility notifications,
+  // not the actual writes or lock. This makes the pre-existing control's
+  // stale observation deterministic even when delivery is very fast.
+  await page.addInitScript(k=>{
+    window.addEventListener('storage',e=>{if((window as any).holdReminderEvents&&e.key===k)e.stopImmediatePropagation();},true);
+    document.addEventListener('visibilitychange',e=>{if((window as any).holdReminderEvents)e.stopImmediatePropagation();},true);
+  },skey);
+}
+test('a real second window holding the reminder lock cannot silently delay an edit or lose a revocation',async({page,context})=>{
+  const posts=await setup(page,true);
+  const blocker=await context.newPage();const otherPosts=await setup(blocker,true);
+  await blocker.evaluate(key=>{
+    void navigator.locks.request(key,{mode:'exclusive'},()=>new Promise<void>(release=>{(window as any).releaseReminderLock=release;}));
+  },reminderLock);
+  await blocker.waitForFunction(()=>typeof (window as any).releaseReminderLock==='function');
+  await page.bringToFront();
+  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
+  const before=await reminders(page);
+  await page.getByRole('button',{name:'Remove reminder'}).click();
+  await expect(page.getByText(/Another window is editing review reminders/)).toBeVisible();
+  expect(await reminders(page)).toEqual(before);
+  await blocker.evaluate(()=>{(window as any).releaseReminderLock();});
+  await page.waitForFunction(async key=>!(await navigator.locks.query()).held?.some(l=>l.name===key),reminderLock);
+  expect(await reminders(page)).toEqual(before); // no queued invisible mutation
+  await page.getByRole('button',{name:'Remove reminder'}).click();
+  await expect(page.getByText('Reminder removed.',{exact:true})).toBeVisible();
+  expect(await reminders(blocker)).toEqual([]);
+  expect(posts).toEqual([]);expect(otherPosts).toEqual([]);
+});
+for(const change of ['revoke-then-stale-enable','enable-then-stale-revoke'] as const)
+test(change+' is rejected against fresh storage while both windows use their actual controls',async({page,context})=>{
+  await holdStorageDelivery(page);
+  const posts=await setup(page,true);
+  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
+  const initial=await reminders(page);
+  if(change==='revoke-then-stale-enable')await prepareNewReminder(page);
+  await page.evaluate(()=>{(window as any).holdReminderEvents=true;});
+  const second=await context.newPage();const otherPosts=await setup(second,true);
+  await second.bringToFront();
+  await second.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
+  if(change==='revoke-then-stale-enable'){
+    await second.getByRole('button',{name:'Remove reminder'}).click();
+    await expect(second.getByText('Reminder removed.',{exact:true})).toBeVisible();
+  }else{
+    await prepareNewReminder(second);
+    await second.getByRole('button',{name:'Enable this reminder'}).click();
+    await expect(second.getByText('Review reminder enabled. No workflow was run.',{exact:true})).toBeVisible();
+  }
+  const updated=await reminders(second);
+  expect(updated).toHaveLength(change==='revoke-then-stale-enable'?0:2);
+  await page.bringToFront();
+  const old=page.getByRole('button',{name:change==='revoke-then-stale-enable'?'Enable this reminder':'Remove reminder',exact:true});
+  await expect(old).toBeVisible();await old.click();
+  await expect(page.getByText(/Review schedules changed in another window/)).toBeVisible();
+  expect(await reminders(page)).toEqual(updated);expect(await reminders(second)).toEqual(updated);
+  if(change==='revoke-then-stale-enable'){
+    await expect(page.getByRole('button',{name:'Enable this reminder'})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'Remove reminder'})).toHaveCount(0);
+  }else{
+    // New reviewed presentation, new click. Preserve the other tab's add.
+    const row=page.getByText(/Due for review/).locator('..');
+    await row.getByRole('button',{name:'Remove reminder'}).click();
+    await expect(page.getByText('Reminder removed.',{exact:true})).toBeVisible();
+    expect(await reminders(second)).toEqual(updated.filter((r:any)=>r.id!==initial[0].id));
+  }
+  expect(posts).toEqual([]);expect(otherPosts).toEqual([]);
+});
+test('closing the exact control while a real acquired lock is delivering its callback prevents mutation',async({page})=>{
+  const posts=await setup(page,true);const initial=await reminders(page);
+  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
+  await page.evaluate(key=>{
+    const original=navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request=((name:string,options:any,callback:any)=>{
+      if(name!==key)return original(name,options,callback);
+      return original(name,options,async lock=>{
+        await new Promise<void>(release=>{(window as any).releaseReminderCallback=release;});
+        return callback(lock);
+      });
+    }) as typeof navigator.locks.request;
+  },reminderLock);
+  await page.getByRole('button',{name:'Remove reminder'}).click();
+  await page.waitForFunction(()=>typeof (window as any).releaseReminderCallback==='function');
+  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
+  await expect(page.getByRole('button',{name:'Remove reminder'})).toHaveCount(0);
+  await page.evaluate(()=>{(window as any).releaseReminderCallback();});
+  await page.waitForFunction(async key=>!(await navigator.locks.query()).held?.some(l=>l.name===key),reminderLock);
+  expect(await reminders(page)).toEqual(initial);expect(posts).toEqual([]);
+});
+test('a runtime without Web Locks exposes existing review reminders but does not mutate them unsafely',async({page})=>{
+  await page.addInitScript(()=>Object.defineProperty(navigator,'locks',{value:undefined}));
+  const posts=await setup(page,true),initial=await reminders(page);
+  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
+  await expect(page.getByText(/This runtime cannot safely edit reminders across windows/)).toBeVisible();
+  await expect(page.getByRole('button',{name:'Remove reminder'})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Review reminder settings'})).toBeDisabled();
+  expect(await reminders(page)).toEqual(initial);expect(posts).toEqual([]);
+});

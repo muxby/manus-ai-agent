@@ -1,3 +1,5 @@
+import {decodeAgentPresetProposal} from '../../src/agent-core/agentWorkflowPreset';
+import {workflowPresetNoProposal,workflowPresetStopped} from '../../src/agent-core/agentWorkflowPresetTool';
 import {describe,expect,it,vi} from 'vitest';
 import {parseAgentWorkflowRequest,presetTaskObjective,prepareAgentPreset,requestsAgentWorkflowPreset,RunAgentPresetTool,workflowPresetInvalid} from '../../src/agent-core/agentWorkflowPreset';
 import {WORKFLOW_PRESETS_KEY} from '../../src/components/workflows/workflowPresets';
@@ -86,5 +88,25 @@ describe('explicit saved text preset task',()=>{
     expect(await m.checkPermission('Workflow.runTextPreset','agent-workflow:plan','Review',signal,true,preview)).toBe(true);
     expect(await m.checkPermission('Workflow.trimNonblankLines','agent-workflow:step','Review',signal,true,preview)).toBe(true);
     expect(seen).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('typed selected workflow proposal is not a workflow grant',()=>{
+  it('maps only an exact returned reference and stops explicit model refusal before any plan',()=>{
+    expect(decodeAgentPresetProposal(JSON.stringify({kind:'invoke',action:'Workflow.runTextPreset',reference:'Clean lines'}),'Clean lines')).toEqual({name:'Clean lines'});
+    expect(()=>decodeAgentPresetProposal(JSON.stringify({kind:'refuse',action:'',reference:''}),'Clean lines')).toThrow(workflowPresetNoProposal);
+  });
+  it('refuses the actual V2 shorthand, legacy textual action, wrong tool/name, extras and duplicate fields without rescue',()=>{
+    const selected='Split training notes',action='Workflow.runTextPreset';
+    const good=JSON.stringify({kind:'invoke',action,reference:selected});
+    for(const raw of [`Workflow.runTextPreset "Split training notes"`,
+      'Action: '+action+'\nAction Input: '+JSON.stringify({name:selected}),
+      JSON.stringify({kind:'invoke',action:'MCP.callSelectedLocal',reference:selected}),
+      JSON.stringify({kind:'invoke',action,reference:selected+' '}),
+      JSON.stringify({kind:'refuse',action:'',reference:selected}),
+      JSON.stringify({kind:'invoke',action,reference:selected,text:'injected'}),
+      good.replace('"reference":','"reference":"another","reference":'),good+' extra']){
+      expect(()=>decodeAgentPresetProposal(raw,selected)).toThrow(workflowPresetStopped);
+    }
   });
 });
