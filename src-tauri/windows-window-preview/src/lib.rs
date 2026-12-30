@@ -48,6 +48,14 @@ const NO_FRAME: &str = "Windows did not provide a usable frame for the selected 
 mod gate;
 mod picker;
 mod picker_layout;
+#[cfg(test)]
+mod picker_receipt;
+#[cfg(test)]
+mod owned_capture_receipt;
+#[cfg(test)]
+mod owned_marker_png;
+#[cfg(test)]
+mod owned_picker_box_witness;
 use gate::{CaptureGate, RESTART_MESSAGE};
 pub use gate::Reservation;
 
@@ -241,6 +249,8 @@ impl TryInto<GraphicsCaptureItemType> for CaptureTarget {
         if identity(window).as_ref() != Some(&self.0) || !matches!(target, GraphicsCaptureItemType::Window(_)) {
             return Err(CHANGED);
         }
+        #[cfg(test)]
+        owned_capture_receipt::note_target(&self.0);
         Ok(target)
     }
 }
@@ -267,6 +277,13 @@ impl GraphicsCaptureApiHandler for FirstFrame {
         } else {
             Err(CHANGED)
         };
+        #[cfg(test)]
+        {
+            let sent = self.0.sender.try_send(result);
+            owned_capture_receipt::note_sent(sent.is_ok());
+            let _ = sent;
+        }
+        #[cfg(not(test))]
         let _ = self.0.sender.try_send(result);
         controls.stop();
         Ok(())
@@ -322,6 +339,8 @@ fn encode_frame(frame: &mut Frame) -> FrameResult {
         let mut writer = encoder.write_header().map_err(|_| NO_FRAME)?;
         writer.write_image_data(&pixels).map_err(|_| NO_FRAME)?;
     }
+    #[cfg(test)]
+    owned_capture_receipt::note_encoded([width,height],[w,h],&png);
     Ok(png)
 }
 
@@ -342,6 +361,8 @@ pub fn capture_once(selection: Selection, reservation: Reservation<'_>) -> Frame
     if identity(window).as_ref() != Some(&selected) {
         return Err(CHANGED);
     }
+    #[cfg(test)]
+    owned_capture_receipt::note_start(&selected);
     let (sender, receiver) = mpsc::sync_channel(1);
     let settings = Settings::new(
         CaptureTarget(selected.clone()),
@@ -364,6 +385,8 @@ pub fn capture_once(selection: Selection, reservation: Reservation<'_>) -> Frame
     if identity(window).as_ref() != Some(&selected) {
         return discard_frame(result, CHANGED);
     }
+    #[cfg(test)]
+    owned_capture_receipt::note_returned(&selected,&result);
     result
 }
 
