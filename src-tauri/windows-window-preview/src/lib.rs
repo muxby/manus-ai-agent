@@ -1,4 +1,5 @@
 #![cfg(windows)]
+#![cfg_attr(all(windows, test), windows_subsystem = "windows")]
 
 //! User-confirmed, one-frame Windows Graphics Capture. No command or model
 //! API receives an HWND, window title, picker entries, or persistent token.
@@ -48,6 +49,18 @@ const NO_FRAME: &str = "Windows did not provide a usable frame for the selected 
 mod gate;
 mod picker;
 mod picker_layout;
+#[cfg(test)]
+mod picker_receipt;
+#[cfg(test)]
+mod owned_capture_receipt;
+#[cfg(test)]
+mod owned_marker_png;
+#[cfg(test)]
+mod owned_picker_box_witness;
+#[cfg(test)]
+mod owned_onset_deadline;
+#[cfg(test)]
+mod owned_gui_caller;
 use gate::{CaptureGate, RESTART_MESSAGE};
 pub use gate::Reservation;
 
@@ -196,6 +209,8 @@ fn verify_foreground_owner(owner: HWND) -> Result<(), &'static str> {
 
 /// Run on the application's Windows UI thread. Titles never leave this dialog.
 pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection>, &'static str> {
+    #[cfg(test)]
+    owned_onset_deadline::current(owned_onset_deadline::Effect::Picker)?;
     let owner = HWND(owner as *mut c_void);
     // Check the actual top-level owner, not cached keyboard focus on the
     // parent: the focused receiver can be a WebView2 child after Cancel.
@@ -227,19 +242,31 @@ pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection
 // This conversion runs on the WinRT capture thread immediately before
 // creating the session. A stale HWND must not be accepted merely because
 // it was valid when the consent dialog opened.
-struct CaptureTarget(WindowIdentity);
+struct CaptureTarget(
+    WindowIdentity,
+    #[cfg(test)] Option<std::time::Instant>,
+);
 
 impl TryInto<GraphicsCaptureItemType> for CaptureTarget {
     type Error = &'static str;
 
     fn try_into(self) -> Result<GraphicsCaptureItemType, Self::Error> {
+        #[cfg(test)]
+        owned_onset_deadline::check_at(self.1)?;
         let window = Window::from_raw_hwnd(self.0.hwnd as *mut c_void);
         if identity(window).as_ref() != Some(&self.0) {
             return Err(CHANGED);
         }
+        #[cfg(test)]
+        owned_onset_deadline::check_at(self.1)?;
         let target: GraphicsCaptureItemType = window.try_into().map_err(|_| NO_FRAME)?;
         if identity(window).as_ref() != Some(&self.0) || !matches!(target, GraphicsCaptureItemType::Window(_)) {
             return Err(CHANGED);
+        }
+        #[cfg(test)]
+        {
+            owned_onset_deadline::check_at(self.1)?;
+            owned_capture_receipt::note_target(&self.0);
         }
         Ok(target)
     }
@@ -249,6 +276,8 @@ type FrameResult = Result<Vec<u8>, &'static str>;
 struct SnapshotJob {
     selected: WindowIdentity,
     sender: SyncSender<FrameResult>,
+    #[cfg(test)]
+    onset: Option<std::time::Instant>,
 }
 struct FirstFrame(SnapshotJob);
 
@@ -263,10 +292,21 @@ impl GraphicsCaptureApiHandler for FirstFrame {
     fn on_frame_arrived(&mut self, frame: &mut Frame, controls: InternalCaptureControl) -> Result<(), Self::Error> {
         let window = Window::from_raw_hwnd(self.0.selected.hwnd as *mut c_void);
         let result = if identity(window).as_ref() == Some(&self.0.selected) {
-            encode_frame(frame)
+            #[cfg(test)]
+            let result = owned_onset_deadline::check_at(self.0.onset).and_then(|_| encode_frame(frame));
+            #[cfg(not(test))]
+            let result = encode_frame(frame);
+            result
         } else {
             Err(CHANGED)
         };
+        #[cfg(test)]
+        {
+            let sent = self.0.sender.try_send(result);
+            owned_capture_receipt::note_sent(sent.is_ok());
+            let _ = sent;
+        }
+        #[cfg(not(test))]
         let _ = self.0.sender.try_send(result);
         controls.stop();
         Ok(())
@@ -322,6 +362,8 @@ fn encode_frame(frame: &mut Frame) -> FrameResult {
         let mut writer = encoder.write_header().map_err(|_| NO_FRAME)?;
         writer.write_image_data(&pixels).map_err(|_| NO_FRAME)?;
     }
+    #[cfg(test)]
+    owned_capture_receipt::note_encoded([width,height],[w,h],&png);
     Ok(png)
 }
 
@@ -337,22 +379,31 @@ fn discard_frame(result: FrameResult, reason: &'static str) -> FrameResult {
 /// Blocking, single-use. Always requests the OS border. Does not capture a
 /// monitor or try to restore, activate or manipulate the selected application.
 pub fn capture_once(selection: Selection, reservation: Reservation<'_>) -> FrameResult {
+    #[cfg(test)]
+    let onset = owned_onset_deadline::current(owned_onset_deadline::Effect::Capture)?;
     let selected = selection.0;
     let window = Window::from_raw_hwnd(selected.hwnd as *mut c_void);
     if identity(window).as_ref() != Some(&selected) {
         return Err(CHANGED);
     }
+    #[cfg(test)]
+    owned_capture_receipt::note_start(&selected);
     let (sender, receiver) = mpsc::sync_channel(1);
     let settings = Settings::new(
+        #[cfg(not(test))]
         CaptureTarget(selected.clone()),
+        #[cfg(test)]
+        CaptureTarget(selected.clone(), onset),
         CursorCaptureSettings::WithoutCursor,
         DrawBorderSettings::WithBorder,
         SecondaryWindowSettings::Exclude,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
         ColorFormat::Rgba8,
-        SnapshotJob { selected: selected.clone(), sender },
+        SnapshotJob { selected: selected.clone(), sender, #[cfg(test)] onset },
     );
+    #[cfg(test)]
+    owned_onset_deadline::check_at(onset)?;
     let capture = FirstFrame::start_free_threaded(settings).map_err(|_| NO_FRAME)?;
     let result = receiver.recv_timeout(Duration::from_secs(4)).unwrap_or(Err(NO_FRAME));
     if capture.stop().is_err() {
@@ -363,6 +414,13 @@ pub fn capture_once(selection: Selection, reservation: Reservation<'_>) -> Frame
     }
     if identity(window).as_ref() != Some(&selected) {
         return discard_frame(result, CHANGED);
+    }
+    #[cfg(test)]
+    {
+        if let Err(reason) = owned_onset_deadline::check_at(onset) {
+            return discard_frame(result, reason);
+        }
+        owned_capture_receipt::note_returned(&selected,&result);
     }
     result
 }
