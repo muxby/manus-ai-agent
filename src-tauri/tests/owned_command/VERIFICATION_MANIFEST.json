@@ -1,0 +1,151 @@
+{
+  "scope": "source-only fixed synthetic Linux feasibility; no native production command, consent, selected file, audit, durable marker, provider gate or arbitrary hostile code execution claim",
+  "toolchain": {
+    "rustc": "1.101.0 4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
+    "cargo": "1.101.0 6b5fa4792",
+    "host": "x86_64-unknown-linux-gnu",
+    "gcc": "Debian 14.2.0-19",
+    "helper_rustflags": "-C target-feature=+crt-static",
+    "probe_rustflags": "normal dynamic linker configuration"
+  },
+  "fixed_source_files": {
+    ".gitignore": {
+      "bytes": 9,
+      "sha256": "306fd52e74fca6746e12acc750f232de15e71da917756a1270d74c91f5eb7368"
+    },
+    "Cargo.toml": {
+      "bytes": 156,
+      "sha256": "fafe32272882bf5b6506f7b8429f0915299c2c2c80548f3cc71683c6f100ea6a"
+    },
+    "Cargo.lock": {
+      "bytes": 2413,
+      "sha256": "56adc868245158885d6c62eb89b08e94e720e29aae1da4e9055e5fa6feb16329"
+    },
+    "README.md": {
+      "bytes": 6360,
+      "sha256": "ec549816de90b8e3186258e5f842522f3f3ce33b15dd554aabed8a6f75d00646"
+    },
+    "run_fixed.py": {
+      "bytes": 10574,
+      "sha256": "75637a7c07dfd22e3737e745731db154b841de146e71245a9633bd67750bdd07"
+    },
+    "src/lib.rs": {
+      "bytes": 381,
+      "sha256": "2eb5172b1c19b139ad34f505192f845f2a18ff939d1459db7666ff1bdce15d74"
+    },
+    "src/bin/held-count-bytes.rs": {
+      "bytes": 1370,
+      "sha256": "1016caebc06b23221c378cde302eebb69e28a5ac0a59b9ac657292886e7daf3e"
+    },
+    "src/bin/held-command-probe.rs": {
+      "bytes": 12502,
+      "sha256": "4983bd1397e3a9a5713e17cf3271361e9ca9db9173cac7d0469432978394c133"
+    }
+  },
+  "reused_supervisor_source": {
+    "local_inference_owned_supervisor.rs": {
+      "bytes": 9825,
+      "sha256": "3b594a7ee288135e2547ecec911494be39b6c0145600718393bd3b9661183d8f"
+    },
+    "local_inference_owned_loopback.rs": {
+      "bytes": 6891,
+      "sha256": "8fb83444ec741cdfd8feaf033075ac0dcb8720611387fa8e592d27eecff6820c"
+    }
+  },
+  "observed_build_artifacts_not_shipped": {
+    "static_held_count_bytes": {
+      "bytes": 1398976,
+      "sha256": "d76b401cb9e56f4b562a88c7ad3aabd47cf882d3f11aa02c3f4400f4c5bb7cde"
+    },
+    "dynamic_held_command_probe": {
+      "bytes": 603440,
+      "sha256": "bdac181d94609ab19a46b197b8984f25e37952c506d61cc6220608895b108a01"
+    },
+    "earlier_failed_static_supervisor": {
+      "bytes": 1732576,
+      "sha256": "4c44b0ce16f8787b7a83e6ff015e4a89661e9be2a48aefc33805de734dd47765"
+    }
+  },
+  "observed_pinned_runtime_and_policy": {
+    "ld-linux-x86-64.so.2": {
+      "bytes": 225672,
+      "sha256": "b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+    },
+    "libc.so.6": {
+      "bytes": 1995216,
+      "sha256": "c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+    },
+    "libgcc_s.so.1": {
+      "bytes": 182856,
+      "sha256": "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+    },
+    "unshare": {
+      "bytes": 92792,
+      "sha256": "e7d3961bd874d5a4fe531efe6feb61b358b8000bd8c5fe91c5f1bdd9af81a002"
+    },
+    "bubblewrap": {
+      "bytes": 80248,
+      "sha256": "573236e5328ac2ebb08f59ae3a9805b4f8d12bdef14be8af4450d5463294985f"
+    },
+    "libseccomp.so.2": {
+      "bytes": 182560,
+      "sha256": "c851a2378b4ef3a42ada5f8ff1604ad38f6bbcafa2aeea3f6680160d628c2f27"
+    },
+    "generated_policy": {
+      "bytes": 280,
+      "sha256": "c6304fe0150fa208275f3be133e95ce586c8bd36282bc6ec7d473b72badec3a5"
+    }
+  },
+  "synthetic_stage": {
+    "bytes": 40,
+    "sha256": "c3037b8db9b0328933e4b304d3562a3deeceb155ea86c6533a7bc33b95c6deee"
+  },
+  "final_actual_checks": [
+    {
+      "test": "unexpected extra empty private mount",
+      "status": "pass-required-refusal",
+      "launched_helper": false
+    },
+    {
+      "test": "mismatching fixed helper digest",
+      "status": "pass-required-refusal",
+      "launched_helper": false
+    },
+    {
+      "test": "changed staged bytes",
+      "status": "pass-required-refusal",
+      "launched_helper": false
+    },
+    {
+      "test": "oversized 4097-byte synthetic input",
+      "status": "pass-required-refusal",
+      "launched_helper": false
+    },
+    {
+      "test": "fixed stage and binary",
+      "status": "pass",
+      "launched_helper": true,
+      "actual_stdout_count": 40,
+      "separate_network_namespace_and_socket_denial": true,
+      "root_exit_status": 0,
+      "observed_kernel_echild": true,
+      "additional_reaped_descendants": 0
+    }
+  ],
+  "native_stdout_parser_unit": "1 passed, 0 failed; pure parser fixture, not owned child evidence",
+  "historical_static_failure": {
+    "status": "failed before owned helper launch",
+    "error": "start exact fixed helper: Operation not permitted (os error 1)",
+    "prior_log_sha256": "e7c920c7813d42585b9128b720051888151a97162cd8e21db4c51ff428f54e45"
+  },
+  "internal_evidence_digests_only": {
+    "final_command_run": "ae220cc34cbaf4d96f183cd92d9885d869128f183d319b7c9d3df5392bb9b130",
+    "native_parser_test_log": "ef6c809333c996089c11f832ad4e8a0c0cc8fb05290f788cc138b862789d2497",
+    "changed-stage.log": "10c991eb67a1353bc77aee00f8833f9fc59f9e2bc2fc2a13c41b5db332ad940b",
+    "fixed-synthetic-byte-count.log": "6ef4a0be634a399343cc0b7caa2a9b20b0d27f6614e36d3de761b05a147e1b8c",
+    "oversized-stage.log": "cb4c4d11c466182fc694ddb9cfe2851b8b5246efa817d3d7aa61db99af7ae767",
+    "unexpected-private-mount.log": "b292a90e84b7b639fdf40da9c4e50bb2cdf53e3dae6dde73cc0608ae558f466b",
+    "wrong-helper.log": "2f7632e4bdc3890fd1d99be01e6f2f24b165da167aecd590b6af465bfeccfe69"
+  },
+  "verification_notes": "Build-dependent digests describe this tested cloud and trusted checkout; runner independently pins helper hash at compile time and exactly three read-only probe libraries. Other recorded artifact/tool hashes are evidence, not a secure package signature or general runtime selection/authority. Earlier static failure is retained separately; no weakened namespace, socket, consent or durable predicate. See README for exact reproduce commands."
+}
