@@ -1,3 +1,4 @@
+import {parseSelectedActionProposal,selectedActionProposalMessages} from './selectedActionProposal';
 import {prepareSelectedMcpResultReview,discardSelectedMcpResultReview,executeSelectedMcpResultReview} from './mcp/selectedResultInterpretation';
 import {createSelectedResultLedger} from './agentSelectedMcpReceipt';
 import {isTransferredPluginInput,useTransferredPluginInput,type TransferredPluginInput} from './plugins/LocalTextPlugin';
@@ -301,16 +302,19 @@ export async function proposeSelectedMcp(provider:{chat:(...args:any[])=>any},ru
   const current=()=>!signal.aborted&&selectedMcpCurrent(run);
   if(!current())throw Error(selectedMcpUnavailable);
   let reply='';
-  for await(const chunk of provider.chat([
-    {role:'system',content:'Propose only the exact action and opaque reference below. Return Action and Action Input lines. Do not guess results or request other tools.'},
-    {role:'user',content:'Action: '+run.selectedTool+'\nAction Input: '+JSON.stringify({id:run.id})},
-  ],{signal})){
+  for await(const chunk of provider.chat(selectedActionProposalMessages(run.selectedTool,run.id),{signal,selectedActionProposal:true})){
     if(!current())throw Error(selectedMcpUnavailable);
     if(chunk.type==='error')throw Error(selectedMcpStopped);
     if(chunk.type==='text'&&chunk.text){reply+=chunk.text;if(reply.length>4096)throw Error(selectedMcpStopped);}
   }
   if(!current())throw Error(selectedMcpUnavailable);
-  return parseSelectedMcpAction(reply,run.id,run.selectedTool);
+  // Only the actual typed returned reference can enter the exact registry
+  // validation. A valid refusal is not a tool call, nor a fallback trigger.
+  let proposed:ReturnType<typeof parseSelectedActionProposal>;
+  try{proposed=parseSelectedActionProposal(reply,run.selectedTool,run.id);}
+  catch{throw Error(run.selectedTool===selectedDocumentName?selectedDocumentStopped:run.selectedTool===selectedPluginName?selectedPluginStopped:selectedMcpStopped);}
+  if(proposed.kind==='refuse')throw Error('The local model declined to propose the selected action. No tool permission or call was started.');
+  return Object.freeze({id:proposed.reference});
 }
 const results=createSelectedResultLedger<SelectedMcpRun>();
 export async function executeSelectedMcp(input:unknown,context:ToolContext,tool:SelectionTool=selectedMcpName):Promise<ToolResult>{

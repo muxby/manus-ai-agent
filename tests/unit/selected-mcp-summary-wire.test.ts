@@ -8,6 +8,8 @@ import {prepareSelectedMcpResultReview,executeSelectedMcpResultReview,discardSel
 const model='qwen2.5:1.5b';
 it('selected-only exact real loopback text receipt + captured envelope shape; manual parser remains closed and selected requests never replay',async()=>{
   const calls:string[]=[],posts:string[]=[];
+  let hold=false,received!:()=>void,peerClosed!:()=>void;
+  const arrived=new Promise<void>(resolve=>{received=resolve;}),closed=new Promise<void>(resolve=>{peerClosed=resolve;});
   const server=createServer(async(req,res)=>{
     const chunks:Buffer[]=[];for await(const part of req)chunks.push(part);
     calls.push(req.method+' '+req.url);
@@ -27,6 +29,7 @@ it('selected-only exact real loopback text receipt + captured envelope shape; ma
     if(req.url==='/api/tags'){send({models:[{name:model,model}]});return;}
     if(req.url==='/api/chat'){
       posts.push(Buffer.concat(chunks).toString());
+      if(hold){res.once('close',peerClosed);res.writeHead(200,{'content-type':'application/json'});res.write('{"model":');received();return;}
       send({model,done:true,done_reason:'stop',message:{role:'assistant',content:'{"answer": "4"}'},prompt_eval_count:82,prompt_eval_cached_count:0});
       return;
     }
@@ -55,5 +58,12 @@ it('selected-only exact real loopback text receipt + captured envelope shape; ma
     discardMcpResultSummaryReview(manual);
     expect(posts).toEqual([selected.body,manual.body]);
     expect(calls.slice(-4)).toEqual(['GET /api/tags','POST /api/chat','GET /api/tags','POST /api/chat']);
+    // A Stop after real response streaming begins must close the client
+    // reader, retire the receipt and never issue a second model request.
+    hold=true;const pending=prepareSelectedMcpResultReview(manifest,result,config,access,question),stop=new AbortController();
+    const rejected=expect(executeSelectedMcpResultReview(pending,stop.signal,()=>true)).rejects.toThrow();
+    await arrived;stop.abort();await rejected;await closed;
+    await expect(executeSelectedMcpResultReview(pending,signal,()=>true)).rejects.toThrow();
+    expect(posts).toEqual([selected.body,manual.body,pending.body]);
   }finally{await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});}
 });

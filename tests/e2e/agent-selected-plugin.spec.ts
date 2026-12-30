@@ -14,7 +14,7 @@ for(const grant of [true,false])test('normal agent '+(grant?'runs exactly one en
      if(u.pathname==='/api/tags'&&req.method()==='GET')return live?r.continue():r.fulfill({headers,json:{models:[{model,name:model}]}});
      if(u.pathname==='/api/chat'&&req.method()==='POST'){
        posts.push(req.postDataJSON());if(live)return r.continue();
-       const content='Action: Plugin.runSelectedRecipe\nAction Input: '+JSON.stringify({id});
+       const content=JSON.stringify({kind:'invoke',action:'Plugin.runSelectedRecipe',reference:id});
        return r.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:JSON.stringify({done:false,message:{content}})+'\n'+JSON.stringify({done:true})+'\n'});
      }
    }

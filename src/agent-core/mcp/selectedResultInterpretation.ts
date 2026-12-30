@@ -85,20 +85,26 @@ async function execute(review:BaseTransfer,kind:Selection['kind'],outer:AbortSig
   const guard=()=>{signal.throwIfAborted();if(!validSource()||!owns())throw invalid();};
   async function getText(url:string,init:RequestInit,max:number){
     guard();const response=await fetch(url,{...init,signal,credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',mode:'cors'});
-    let r:ReadableStreamDefaultReader<Uint8Array>|undefined;
+    let r:ReadableStreamDefaultReader<Uint8Array>|undefined,complete=false;
+    const cancelReader=()=>{if(r)void r.cancel().catch(()=>{});};
     try{
       guard();const length=response.headers.get('content-length');
       if(response.status!==200||response.redirected||response.url!==url||!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type')??'')||
         (length!==null&&(!/^\d+$/u.test(length)||Number(length)>max)))throw invalid();
       r=response.body?.getReader();if(!r)throw invalid();
+      signal.addEventListener('abort',cancelReader,{once:true});if(signal.aborted)cancelReader();
       let text='',size=0;const decoder=new TextDecoder('utf-8',{fatal:true});
       for(let n=0;n<65536;n++){
         guard();const {done,value}=await r.read();guard();
-        if(done)return text+decoder.decode();
+        if(done){complete=true;return text+decoder.decode();}
         if(!value.length||(size+=value.length)>max)throw invalid();text+=decoder.decode(value,{stream:true});
       }
       throw invalid();
-    }finally{if(r)void r.cancel().catch(()=>{});else void response.body?.cancel().catch(()=>{});}
+    }finally{
+      signal.removeEventListener('abort',cancelReader);
+      if(r){if(!complete)cancelReader();r.releaseLock();}
+      else void response.body?.cancel().catch(()=>{});
+    }
   }
   const operation=(async()=>{try{
     const catalog=object(parseUnambiguousLocalJson(await getText(review.catalogUrl,{method:'GET',headers:{Accept:'application/json'}},1048576),invalid));

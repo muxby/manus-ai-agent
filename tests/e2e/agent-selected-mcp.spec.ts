@@ -7,7 +7,7 @@ const arg='PRIVATE_SELECTED_ARGS alpha beta',question='PRIVATE_SELECTED_QUESTION
 const methods=['initialize','notifications/initialized','tools/list'];
 async function setup(page:Page){
   const requests:{method:string;params?:unknown}[]=[],posts:any[]=[],blocked:string[]=[];
-  let session=0,changed=false,id='',wrong=false,unsupported=false;
+  let session=0,changed=false,id='',wrong=false,refusal=false,unsupported=false;
   const cors={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers':'Content-Type, Accept, MCP-Session-Id, MCP-Protocol-Version','Access-Control-Expose-Headers':'MCP-Session-Id'};
   await page.route('**/*',async route=>{
@@ -33,7 +33,7 @@ async function setup(page:Page){
       if(method==='POST'&&address.pathname==='/api/chat'){
         const body=req.postDataJSON();posts.push(body);
         if(body.stream===false)return route.fulfill({status:200,headers:cors,json:{model,done:true,done_reason:'stop',message:{role:'assistant',content:JSON.stringify({answer:'The count is 3.'})}}});
-        const response='Action: MCP.callSelectedLocal\nAction Input: '+JSON.stringify({id:wrong?'11aa2222-2222-4222-8222-222222222222':id});
+        const response=refusal?'{"kind":"refuse","action":"","reference":""}':JSON.stringify({kind:'invoke',action:'MCP.callSelectedLocal',reference:wrong?'11aa2222-2222-4222-8222-222222222222':id});
         return route.fulfill({status:200,headers:{...cors,'content-type':'application/x-ndjson'},body:JSON.stringify({done:false,message:{content:response}})+'\n'+JSON.stringify({done:true})+'\n'});
       }
     }
@@ -67,12 +67,14 @@ async function setup(page:Page){
     expect(posts).toEqual([]);
   }
   async function begin(){await handoff();await composer.press('Enter');await expect(review).toBeVisible();}
-  return {requests,posts,blocked,composer,prompt,review,allow,deny,final,handoff,begin,change:()=>{changed=true;},wrong:()=>{wrong=true;},unsupported:()=>{unsupported=true;}};
+  return {requests,posts,blocked,composer,prompt,review,allow,deny,final,handoff,begin,change:()=>{changed=true;},wrong:()=>{wrong=true;},refuse:()=>{refusal=true;},unsupported:()=>{unsupported=true;}};
 }
 test('normal selected MCP task makes one genuine transport call and separately reviewed result transfer, with opaque first model request',async({page})=>{
   const t=await setup(page);await t.begin();
   expect(t.posts).toHaveLength(1);
   expect(JSON.stringify(t.posts[0])).not.toMatch(/PRIVATE_SELECTED_|SELECTED_SERVER_|selected_fixture|11984/);
+  const grammar=JSON.stringify(t.posts[0].format);
+  expect(grammar).toContain('reference');expect(grammar).not.toContain('MCP.callSelectedLocal');expect(grammar).not.toMatch(/[a-f0-9]{8}-[a-f0-9]{4}-/u);
   expect(t.requests.map(x=>x.method)).toEqual(methods);
   expect(JSON.parse(await t.review.inputValue())).toMatchObject({endpoint,server,version:'1',protocol:'2025-11-25',tool,
     description:'Original exact fixture',validatedFields:[{key:'text',type:'string',required:true,maxLength:100}],parameters:{name:tool,arguments:{text:arg}}});
@@ -287,4 +289,11 @@ test('unsupported downstream-sized question cannot even prepare an opaque task o
     const path='/src/agent-core/agentSelectedMcp.ts',{getSelectedMcpDraft}=await import(path);return !!getSelectedMcpDraft();
   })).toBe(false);
   expect(t.posts).toEqual([]);expect(t.requests.map(x=>x.method)).toEqual(methods);
+});
+
+test('explicit typed model refusal starts no permission, local call or follow-up model request',async({page})=>{
+  const t=await setup(page);await t.handoff();t.refuse();await t.composer.press('Enter');
+  await expect(page.getByText(/The local model declined to propose the selected action/).first()).toBeVisible();
+  await expect(t.prompt).toHaveCount(0);expect(t.requests.map(x=>x.method)).toEqual(methods);expect(t.posts).toHaveLength(1);
+  await expect(t.final).toHaveCount(0);expect(t.blocked).toEqual([]);
 });

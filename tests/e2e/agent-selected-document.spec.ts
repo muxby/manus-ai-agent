@@ -17,7 +17,7 @@ async function opened(page:Page){
       if(u.pathname==='/api/chat'&&req.method()==='POST'){
         const body=req.postDataJSON();posts.push(body);if(live)return route.continue();
         if(body.stream===false)return route.fulfill({headers:cors,json:{model,done:true,done_reason:'stop',message:{role:'assistant',content:JSON.stringify({answer:'Read one exact document after approval.'})}}});
-        const action='Action: Browser.readSelectedDocument\nAction Input: '+JSON.stringify({id});
+        const action=JSON.stringify({kind:'invoke',action:'Browser.readSelectedDocument',reference:id});
         return route.fulfill({headers:{...cors,'content-type':'application/x-ndjson'},body:JSON.stringify({done:false,message:{content:action}})+'\n'+JSON.stringify({done:true})+'\n'});
       }
     }
