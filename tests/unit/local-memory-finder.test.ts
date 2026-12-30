@@ -95,3 +95,28 @@ describe('local memory chooser literal search',()=>{
     expect(current.current(documents)).toBe(false);
   });
 });
+
+describe('reviewed Finder note selection identity',()=>{
+  it('resolves only the exact most recent current preview, not a title, clone or another note',()=>{
+    const one=memory('one','Garden one','River stone path.'),two=memory('two','Garden two','River stone field.');
+    const docs=[one,two],receipt=found(docs,'river stone');
+    const first=receipt.review(0,docs)!;
+    expect(receipt.selection(first,docs)).toBe(one);
+    expect(receipt.selection({...first},docs)).toBeUndefined();
+    expect(receipt.selection(first,[...docs])).toBeUndefined();
+    const second=receipt.review(1,docs)!;
+    expect(receipt.selection(first,docs)).toBeUndefined();
+    expect(receipt.selection(second,docs)).toBe(two);
+    two.content='Another river stone field.';
+    expect(receipt.selection(second,docs)).toBeUndefined();
+    const next=found(docs,'river stone'),fresh=next.review(1,docs)!;
+    docs[1]={...two};
+    expect(next.selection(fresh,docs)).toBeUndefined();
+  });
+  it('allows the ordinary local preview but refuses ambiguous selectable titles',()=>{
+    const one=memory('one','Same title','River stone path.'),two=memory('two','Same title','Another garden.');
+    const docs=[one,two],receipt=found(docs,'river stone'),preview=receipt.review(0,docs)!;
+    expect(preview).toEqual({title:one.title,text:one.content});
+    expect(receipt.selection(preview,docs)).toBeUndefined();
+  });
+});
