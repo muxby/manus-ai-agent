@@ -26,3 +26,5 @@ The explicitly called `prepareSelectedPairReview` now permits one **local plan p
 The same presenter can validate a terminal report only from its very own exact ledger and accepted plan IDs. There is no real report path while native and two-member registry admission remain unavailable. An isolated browser fixture exercises report presentation with two synthetic proposal callbacks and no granted tools; the denied rows carry no invented result. A report acknowledgment here is not authority to publish to a chat. The normal app has no adapter injection or fixture mode.
 
 For the separate native count-only execution authority and compatibility fixture, see [Held native count receipt contract](./assigned-native-count-receipts.md). Equal observed counts are never transferable operation authority; a local pair preview intentionally stays held without the native issuer.
+
+A separately scoped future mixed count/slug pair is documented in [held heterogeneous route review](./heterogeneous-pair-route-review.md). It does not generalize the existing two-count factory or its local preview.
