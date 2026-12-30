@@ -3,10 +3,11 @@
 // b801213f8a676f80885998c7b0790bc5a18164df. MIT License,
 // Copyright (c) 2026 Freefall contributors; public/licenses/freefall-mit.txt.
 // No process enumeration, image path lookup, foreground change or OS input.
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use windows::Win32::{
     Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_TIMEOUT},
     System::Threading::{
-        GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessId, GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
         PROCESS_SYNCHRONIZE,
     },
 };
@@ -113,6 +114,53 @@ pub(crate) fn with_live_process_birth<T>(
         owner,
         metadata,
     )
+}
+
+// One selected process object, held from the picker result through a
+// completed capture and (only for the separate opt-in) the control review.
+// OwnedHandle is the standard owning Windows handle type; no raw HANDLE
+// Send/Sync implementation or lifetime extension is manufactured here.
+pub(crate) struct RetainedProcess {
+    handle: OwnedHandle,
+    owner: WindowProcessOwner,
+    birth: u64,
+}
+
+impl RetainedProcess {
+    pub(crate) fn bind(
+        expected: WindowProcessOwner,
+        birth: u64,
+        mut owner: impl FnMut() -> Option<WindowProcessOwner>,
+    ) -> Option<Self> {
+        // Compare the chosen HWND's scalar owner before opening the already
+        // selected PID. Never open a newly discovered owner on a stale HWND.
+        if birth == 0 || owner() != Some(expected) { return None; }
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false,
+            expected.process_id()) }.ok()?;
+        if raw.0.is_null() || raw.0 as isize == -1 { return None; }
+        // SAFETY: successful OpenProcess transfers exactly one owned handle.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+        let retained = Self { handle, owner: expected, birth };
+        if retained.current_birth() != Some(birth) || owner() != Some(expected)
+            || retained.current_birth() != Some(birth) || owner() != Some(expected) { return None; }
+        Some(retained)
+    }
+
+    fn current_birth(&self) -> Option<u64> {
+        let raw = HANDLE(self.handle.as_raw_handle());
+        if unsafe { GetProcessId(raw) } != self.owner.process_id() { return None; }
+        creation_time_of_handle(raw)
+    }
+
+    pub(crate) fn observe<T>(
+        &self,
+        expected: WindowProcessOwner,
+        owner: impl FnMut() -> Option<WindowProcessOwner>,
+        metadata: impl FnOnce(u64) -> Option<T>,
+    ) -> Option<T> {
+        if expected != self.owner { return None; }
+        observe_bound(expected, || self.current_birth().filter(|t| *t == self.birth), owner, metadata)
+    }
 }
 
 #[cfg(test)]
