@@ -44,6 +44,8 @@ import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } fr
 import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
 import {ComposerModelStatus} from './ComposerModelStatus';
 import {MemoryNoteFinder} from './MemoryNoteFinder';
+import {AgentWorkflowPresetTask} from './AgentWorkflowPresetTask';
+import {parseAgentWorkflowRequest,requestsAgentWorkflowPreset,prepareAgentPreset,stageAgentPreset,workflowPresetInvalid,workflowPresetUnavailable,type PreparedAgentPreset} from '../../agent-core/agentWorkflowPreset';
 import {PlainAttachmentInspection} from './PlainAttachmentInspection';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice, subscribeOutputFolder } from '../../tools/workspace/output';
@@ -961,7 +963,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     });
   }, [eventsBySession, messagesBySession, sessions, summariesBySession, upsertIndexDocument]);
 
-  const handleSend = () => {
+  const presetDraft=useRef<Readonly<{scope:ComposerDraftScope;selection:PreparedAgentPreset;command:string}>|null>(null);
+  useLayoutEffect(()=>{
+    const prior=presetDraft.current;
+    if(prior&&(prior.scope!==draftScope||prior.command!==inputValue))presetDraft.current=null;
+  },[draftScope,inputValue]);
+  const handleSend = (trusted=false) => {
      if(!objective||draftScope.owner!==currentSessionId||!composerDrafts.isCurrent(draftScope)||
         useAgentStore.getState().currentSessionId!==currentSessionId||composerDrafts.snapshot(draftScope).text!==inputValue)return;
      if(composerDirectiveProblem(objective,textOnlyTask))return;
@@ -984,6 +991,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        setNoteNotice('Select a memory note and enable tools for an exact local lookup.');
        return;
      }
+     let presetSelection:PreparedAgentPreset|undefined;
+     if(requestsAgentWorkflowPreset(objective)){
+       try{
+         if(!trusted||textOnlyTask||noteForRun||attachedFiles.length||useSettingsStore.getState().modelConfig.provider!=='ollama')throw Error(workflowPresetInvalid);
+         const request=parseAgentWorkflowRequest(objective);if(!request)throw Error(workflowPresetInvalid);
+         const fresh=prepareAgentPreset(request),prior=presetDraft.current;
+         if(prior&&prior.scope===draftScope&&prior.command===objective){
+           if(fresh.raw!==prior.selection.raw)throw Error(workflowPresetUnavailable);
+           presetSelection=prior.selection;
+         }else presetSelection=fresh;
+       }catch(error){setQueueRefusal({scope:draftScope,message:error instanceof Error?error.message:workflowPresetInvalid});return;}
+     }
      if (noteForRun && (!isCurrentMemoryNote(noteForRun) || modelConfig.provider !== 'ollama')) {
        setNoteNotice(modelConfig.provider !== 'ollama' ? 'Select a local Ollama model or remove the note.' : memoryNoteUnavailable);
        return;
@@ -991,7 +1010,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      const sessionId = currentSessionId || `session_${Date.now()}`;
      const taskPayload = textOnlyTask ?? encodeComposerBrief(buildTaskBrief());
      const attachmentCount = !textOnlyTask && attachedFiles.length ? attachedFiles.length : undefined;
-     const taskTitle = noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
+     const taskTitle = presetSelection?'Selected text workflow task':noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
      const shouldRunImmediately = runnerReady && streamReady && canStart() && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current
        && !useTaskQueueStore.getState().tasks.some(task => task.status === 'queued');
 
@@ -1038,6 +1057,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        });
      }
 
+     if(presetSelection&&(!composerDrafts.isCurrent(draftScope)||composerDrafts.snapshot(draftScope).text!==inputValue||
+       !stageAgentPreset(presetSelection,sessionId,taskId,currentSessionId))){
+       failTask(taskId,workflowPresetUnavailable);
+       setQueueRefusal({scope:draftScope,message:workflowPresetUnavailable});return;
+     }
      if (noteForRun && !stageMemoryNote(sessionId, taskId, noteForRun)) {
        failTask(taskId, memoryNoteUnavailable);
        if (shouldRunImmediately) updateSession(sessionId, {status:'failed',timestamp:Date.now()});
@@ -1050,10 +1074,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        setAttachmentDraft(prev=>prev.owner===currentSessionId&&useAgentStore.getState().currentSessionId===currentSessionId?{...prev,notice:attachmentUnavailable}:prev);
        return;
      }
+     if(presetSelection)presetDraft.current=null;
      const consumedInspectionEpoch=retireAttachmentInspection();
      addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId,
        privateNoteTask: noteForRun ? true : undefined, privateFileTask: attachmentCount ? true : undefined });
-     if (!noteForRun && !attachmentCount) rememberObjective(objective);
+     if (!noteForRun && !attachmentCount&&!presetSelection) rememberObjective(objective);
      // This explicit successful submission consumes only its exact original
      // draft, before selecting the newly created session or starting a task.
      // Keyboard Send need not cause an outside click or session change.
@@ -1699,6 +1724,9 @@ ${objective}` +
               </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
               {outputNotice && <span role="status">{outputNotice}</span>}
             </div>
+            <AgentWorkflowPresetTask scope={draftScope} ready={modelConfig.provider==='ollama'&&!inputValue&&!attachedFiles.length&&!selectedNote&&!textOnlyTask}
+              onPrepared={(selection,command)=>{presetDraft.current=Object.freeze({scope:draftScope,selection,command});
+                requestAnimationFrame(()=>focusComposer(draftScope));}}/>
             {(availableNotes.length > 0 || selectedNote) && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               <label className="flex min-w-0 items-center gap-2">Attach a memory note
                 <select key={`${currentSessionId ?? 'draft'}:${notePickerRevision}`} ref={noteSelectRef}
@@ -1817,7 +1845,7 @@ ${objective}` +
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
-                    handleSend();
+                    handleSend(e.nativeEvent.isTrusted);
                   }
                 }}
                 rows={1}
@@ -1840,7 +1868,7 @@ ${objective}` +
                   }}
                 />
                 <button
-                  onClick={handleSend}
+                  onClick={event=>handleSend(event.nativeEvent.isTrusted)}
                   disabled={!objective||!!submissionProblem}
                   title={submissionProblem}
                   aria-label="Send objective"
@@ -1913,7 +1941,7 @@ ${objective}` +
                   Continue Editing
                 </button>
                 <button
-                  onClick={handleSend}
+                  onClick={event=>handleSend(event.nativeEvent.isTrusted)}
                   disabled={!objective||!!submissionProblem}
                   title={submissionProblem}
                   className="flex items-center gap-2 rounded-lg bg-accent-purple px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent-purple/20 disabled:cursor-not-allowed disabled:opacity-50"

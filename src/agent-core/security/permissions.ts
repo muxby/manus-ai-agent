@@ -12,7 +12,7 @@ export interface PermissionRequest {
   actionDescription: string;
   signal?: AbortSignal;
   onceOnly?: boolean;
-  preview?: { kind?: 'file'; owner?:string; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string } | { kind: 'workspace-literal-search'; owner: string; content: string };
+  preview?: { kind?: 'file'; owner?:string; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string } | { kind: 'workspace-literal-search'; owner: string; content: string } | {kind:'agent-workflow';owner:string;content:string};
 }
 
 export type PermissionResponse = {
@@ -60,6 +60,25 @@ function exactLiteralPermissionRequest(toolName:string,category:string,actionDes
       content.length>8192||signal.aborted)return;
     return Object.freeze({toolName,category,actionDescription,signal,onceOnly:true,
       preview:Object.freeze({kind,owner,content})});
+  }catch{return;}
+}
+
+// The explicit agent preset route always carries an immutable exact plan
+// or current step review. It is not a reusable manual/tool approval.
+const agentWorkflowStepNames=new Set(['Workflow.normalizeWhitespace','Workflow.trimNonblankLines','Workflow.deduplicateLines',
+  'Workflow.reviewText','Workflow.filterLines','Utility.slugify','Utility.wordCount',
+  'Workflow.containsLiteral','Workflow.appendRepeatCopy','Workflow.splitFirstLine','Workflow.joinText']);
+function exactAgentWorkflowRequest(toolName:string,category:string,actionDescription:string,signal:AbortSignal|undefined,
+  onceOnly:boolean,preview:PermissionRequest['preview']):PermissionRequest|undefined{
+  try{
+    if(!(category==='agent-workflow:plan'&&toolName==='Workflow.runTextPreset'||category==='agent-workflow:step'&&agentWorkflowStepNames.has(toolName))||
+      onceOnly!==true||!(signal instanceof AbortSignal)||signal.aborted||typeof actionDescription!=='string'||!actionDescription||actionDescription.length>512||
+      !preview||![Object.prototype,null].includes(Object.getPrototypeOf(preview))||Reflect.ownKeys(preview).length!==3)return;
+    const read=(key:string)=>{const d=Object.getOwnPropertyDescriptor(preview,key);return d?.enumerable&&Object.hasOwn(d,'value')?d.value:undefined;};
+    const kind=read('kind'),owner=read('owner'),content=read('content');
+    if(kind!=='agent-workflow'||typeof owner!=='string'||!owner||owner.length>256||/[\p{Cc}\p{Cf}\u2028\u2029\uD800-\uDFFF]/u.test(owner)||
+      typeof content!=='string'||!content||content.length>8192||signal.aborted)return;
+    return Object.freeze({toolName,category,actionDescription,signal,onceOnly:true,preview:Object.freeze({kind,owner,content})});
   }catch{return;}
 }
 
@@ -114,6 +133,9 @@ export class PermissionManager extends EventEmitter {
     const literalLane=toolName==='Workspace.findLiteralLines'||category==='workspace:find-literal-lines';
     const exactLiteralRequest=literalLane?exactLiteralPermissionRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
     if(literalLane&&!exactLiteralRequest)return false;
+    const agentWorkflowLane=toolName==='Workflow.runTextPreset'||category.startsWith('agent-workflow:')||preview?.kind==='agent-workflow';
+    const exactAgentWorkflow=agentWorkflowLane?exactAgentWorkflowRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
+    if(agentWorkflowLane&&!exactAgentWorkflow)return false;
     const fileLane=toolName==='Workspace.createText'||category==='workspace:new-text';
     const exactFileRequest=fileLane?exactFilePermissionRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
     if(fileLane&&!exactFileRequest)return false;
@@ -198,7 +220,7 @@ export class PermissionManager extends EventEmitter {
         // This new fixed manual operation carries a literal immutable review.
         // Do not let a listener replace its preview after the operation is
         // planned. Keep all prior permission request shapes unchanged.
-        const request:PermissionRequest=exactLiteralRequest??exactFileRequest??(preview?.kind==='workflow-line-iteration'
+        const request:PermissionRequest=exactLiteralRequest??exactFileRequest??exactAgentWorkflow??(preview?.kind==='workflow-line-iteration'
           ?Object.freeze({toolName,category,actionDescription,signal,onceOnly,preview:Object.freeze({...preview})})
           :{toolName,category,actionDescription,signal,onceOnly,preview});
         presented = this.emit('request',request,respond);

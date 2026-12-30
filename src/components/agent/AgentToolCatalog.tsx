@@ -10,6 +10,10 @@ import { LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import type { Tool } from '../../tools/types';
 
 function describeAccess(tool: Tool, hasWorkspace: boolean, hasOutput: boolean, isLocalModel: boolean) {
+  if(tool.name==='Workflow.runTextPreset')return {
+    state:isLocalModel?'Explicit saved text preset task':'Choose local Ollama for presets',
+    detail:'Use saved text workflow in the composer. One selected bounded text preset, exact input, one plan review and fresh review for each local operation. Supports literal conditions, bounded repeats, named snapshots and ordered joins. Eligible two-branch text transforms use dedicated workers. No input or diagram goes to the model.',ready:false,
+  };
   if (tool.name === 'Memory.readNote') return {
     state: isLocalModel ? 'Explicit task note only' : 'Select local Ollama for notes',
     detail: 'Select one note in the composer. Exact text and recipient require one-time approval; edits or revocation end access. For model reporting: ' + LOOPBACK_READ_DISCLOSURE + ' The separate explicit local lookup does not send the note text back to the model.',

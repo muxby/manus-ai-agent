@@ -6,7 +6,7 @@ import {
 } from './parallelTextProtocol';
 
 export const PARALLEL_WORKER_TIMEOUT_MS = 10_000;
-type WorkerFailure = {status:'failed';message:string;stopUnconfirmed?:true} | {status:'cancelled'};
+type WorkerFailure = {status:'failed';message:string;stopUnconfirmed?:true;retryReason?:'worker-timeout'} | {status:'cancelled'};
 export type ParallelWorkerOutcome = WorkerFailure | {status:'ok';first:string;second:string};
 type Slot = {
   worker:Worker;
@@ -31,7 +31,7 @@ function newParallelWorker(branch:ParallelBranch):Worker {
     : new Worker(new URL('./parallelTextWorker.ts',import.meta.url),{type:'module',name:'manus-parallel-second'});
 }
 
-/** Called only by the private manual pair runner after both exact consents.
+/** Used by the fixed manual pair or selected text diamond after both exact consents.
  * Both workers prepare independently; neither starts until both are ready.
  */
 export function runParallelWorkers(
@@ -65,7 +65,7 @@ export function runParallelWorkers(
     };
     const cancel=()=>finish({status:'cancelled'});
     const fail=()=>finish({status:'failed',message:unavailable});
-    const timedOut=()=>finish({status:'failed',message:'Local parallel workers timed out. No final result was returned.'});
+    const timedOut=()=>finish({status:'failed',message:'Local parallel workers timed out. No final result was returned.',retryReason:'worker-timeout'});
     const owned=()=>!settled&&current();
     const withinDeadline=()=>{
       if(!owned()){cancel();return false;}

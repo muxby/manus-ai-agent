@@ -31,6 +31,9 @@ import { auditService } from '../agent-core/security/audit';
 
 import { defaultUtilities, prepareUtilityInput } from './utilityInput';
 import { getWorkflowTextTool, prepareWorkflowTextInput, MAX_WORKFLOW_INPUT } from './workflowTextTools';
+// Keep the registered descriptor free of workflow/registry runtime imports.
+// Runtime guards are loaded only during an exact requested execution.
+import {RunAgentPresetTool,workflowPresetStopped} from '../agent-core/agentWorkflowPresetTool';
 
 export { MAX_WORKFLOW_INPUT };
 
@@ -53,7 +56,7 @@ export class ToolRegistry {
       // Only capabilities backed by real, scoped implementations reach a model.
       // Legacy raw paths, shell commands, network and desktop APIs are not a sandbox.
       for (const tool of [
-        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ReadMemoryNoteTool, ...defaultUtilities,
+        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ReadMemoryNoteTool, RunAgentPresetTool, ...defaultUtilities,
       ]) this.register(tool);
       return;
     }
@@ -195,16 +198,20 @@ export class ToolRegistry {
     name: string,
     input: unknown,
     context: ToolContext,
-    origin?: 'interactive-text-workflow',
+    origin?: 'interactive-text-workflow'|'agent-text-workflow-step',
   ): Promise<ToolResult> {
-    const isManualWorkflow = origin === 'interactive-text-workflow';
+    const agentStep=origin==='agent-text-workflow-step'?context.agentWorkflowStep:undefined;
+    const presetRuntime=origin==='agent-text-workflow-step'?await import('../agent-core/agentWorkflowPreset'):undefined;
+    if(origin==='agent-text-workflow-step'&&!presetRuntime?.claimAgentPresetStep(agentStep,context,name,input))
+      return {success:false,output:null,error:workflowPresetStopped,duration_ms:0};
+    const isManualWorkflow = origin === 'interactive-text-workflow'||origin==='agent-text-workflow-step';
     const workflow = isManualWorkflow ? getWorkflowTextTool(name) : undefined;
     const tool = isManualWorkflow ? workflow?.tool : this.getByName(name);
     if (isManualWorkflow) {
       if (!workflow) {
         return { success: false, output: null, error: 'Unsupported workflow tool.', duration_ms: 0 };
       }
-      const snapshot = prepareWorkflowTextInput(name, input);
+      const snapshot = agentStep ? agentStep.input : prepareWorkflowTextInput(name, input);
       if (!snapshot) {
         return { success: false, output: null, error: 'Invalid workflow text.', duration_ms: 0 };
       }
@@ -214,6 +221,11 @@ export class ToolRegistry {
       return { success: false, output: null, error: `Tool "${name}" not found. Available: ${Array.from(this.tools.keys()).join(', ')}`, duration_ms: 0 };
     }
 
+    if(tool===RunAgentPresetTool){
+      const runtime=await import('../agent-core/agentWorkflowPreset');
+      return runtime.executeAgentWorkflowPreset(input,context);
+    }
+    const agentStepChanged=()=>!!agentStep&&!presetRuntime?.agentPresetStepCurrent(agentStep,context,name,input);
     const cancelled: ToolResult = { success: false, output: null, error: "Tool execution cancelled.", duration_ms: 0 };
     if (context.signal.aborted) return cancelled;
 
@@ -223,7 +235,7 @@ export class ToolRegistry {
     if (utility) input = utility.input;
 
     const sessionId=context.sessionId||'default',outputRunId=context.runId,outputSignal=context.signal;
-    const actor = workflow ? 'manual-workflow' : 'agent';
+    const actor = workflow&&!agentStep ? 'manual-workflow' : 'agent';
 
     const attachment = tool === ReadAttachmentTool ? findAttachment(input, context) : undefined;
     const attachmentDestination = attachment ? attachmentRecipient(context) : undefined;
@@ -304,6 +316,7 @@ export class ToolRegistry {
     try {
       // The start audit may yield to a changed folder or recipient. Do not
       // open a stale workspace permission prompt after that boundary.
+      if(agentStepChanged())throw Error(workflowPresetStopped);
       if(workspaceChanged())throw Error('Workspace selection or model destination changed. Request access again.');
       if(outputChanged())throw Error('Output folder, run or model destination changed. Request access again.');
       let isGranted: boolean;
@@ -338,6 +351,13 @@ export class ToolRegistry {
             owner:sessionId,target:outputTarget(outputFolder,proposal),content:proposal.text,
             followup:'Allow once opens a desktop confirmation. The file is created only after you confirm there too.',
           }));
+      } else if (workflow&&agentStep) {
+        // Same fixed implementation and input validation as the manual
+        // workflow; the agent-owned route has an exact fresh step review.
+        if(agentStepChanged())throw Error(workflowPresetStopped);
+        isGranted=await permissionManager.checkPermission(tool.name,'agent-workflow:step',
+          `Approve local preset step ${agentStep.position}: ${workflow.label}. No text is sent to the model.`,context.signal,true,
+          Object.freeze({kind:'agent-workflow',owner:sessionId,content:agentStep.preview}));
       } else if (workflow) {
         // An approval belongs to this step alone, not another step, a future
         // run, or any agent, workspace, or attachment permission.
@@ -362,6 +382,7 @@ export class ToolRegistry {
         isGranted = await this.checkPermissionsSafe(tool, input, context.signal, permissionScope, workspaceDestination, utility?.json);
       }
       if (context.signal.aborted) throw new Error(cancelled.error);
+      if(agentStepChanged())throw Error(workflowPresetStopped);
       if (attachment && (attachment !== findAttachment(input, context)
         || attachmentDestination !== attachmentRecipient(context))) throw new Error('Attachment access changed. Select it again.');
       if (noteChanged()) throw new Error(memoryNoteUnavailable);
@@ -422,6 +443,7 @@ export class ToolRegistry {
       // replacement. Recheck grants immediately before handing any output back
       // to the model, not just before the File read.
       if (context.signal.aborted) return cancelled;
+      if(agentStepChanged())return {success:false,output:null,error:workflowPresetStopped,duration_ms};
       if (noteChanged()) {
         return { success:false, output:null, error:memoryNoteUnavailable, duration_ms };
       }

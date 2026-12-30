@@ -6,6 +6,7 @@ import { useTranscriptStore } from '../store/useTranscriptStore';
 import { collectSessionContext, conversationScope, decodeQueuedRun } from '../agent-core/sessionHistory';
 import { matchingRunningTask } from '../agent-core/queueDispatch';
 import { Agent } from '../agent-core/agent';
+import {parseAgentWorkflowRequest,hasStagedAgentPreset,bindAgentPreset,agentPresetCurrent,revokeAgentPreset,workflowPresetUnavailable,workflowPresetInvalid,type AgentWorkflowRun} from '../agent-core/agentWorkflowPreset';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
 import { composerAttachmentCount, planAgentTask } from '../agent-core/composerBrief';
@@ -200,6 +201,7 @@ export function useAgentRunner() {
       };
       let rustAbortUnlisten: (() => void) | undefined;
       let attachmentTaskId: string | undefined;
+      let presetTaskId:string|undefined,presetRun:AgentWorkflowRun|undefined;
 
       try {
         rustAbortUnlisten = await listen('agent:event', (evt) => {
@@ -237,6 +239,17 @@ export function useAgentRunner() {
         if(!textOnly && !attachmentTaskId && requestsAttachmentRead(plan.objective))throw Error(attachmentUnavailable);
         const primaryConfig = loadModelConfig();
         const noteTaskId = queueItem?.requiresLocalNote === true ? queueItem.id : undefined;
+        const presetRequest=parseAgentWorkflowRequest(plan.objective);
+        if(presetRequest){
+          presetTaskId=queued?.taskId;
+          if(textOnly||attachmentTaskId||noteTaskId||primaryConfig.provider!=='ollama')throw Error(workflowPresetInvalid);
+          if(!presetTaskId||!hasStagedAgentPreset(sessionId,presetTaskId,presetRequest))throw Error(workflowPresetUnavailable);
+        }
+        const assertPresetSelection=()=>{
+          if(presetRequest&&(presetRun?!agentPresetCurrent(presetRun):!presetTaskId||!hasStagedAgentPreset(sessionId,presetTaskId,presetRequest)))
+            throw Error(workflowPresetUnavailable);
+        };
+        assertPresetSelection();
         const countRequest=requestedWorkspaceLiteralCount(plan.objective);
         // A closed request cannot silently leave the tools-enabled selected
         // workspace route or ask another provider to infer an answer.
@@ -298,11 +311,11 @@ export function useAgentRunner() {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
           if (!local) throw Error('The Ollama provider is not configured.');
           assertQueuedChoice();
-          assertCountSelection();
+          assertCountSelection();assertPresetSelection();
           const availability = await checkOllamaAvailability(local.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, local.model, ac.signal);
           if (!isCurrent()) return;
           assertQueuedChoice();
-          assertCountSelection();
+          assertCountSelection();assertPresetSelection();
           if (availability.kind !== 'available') {
             // Do not disclose this task to a remote fallback just because
             // the user-selected local endpoint is unavailable.
@@ -356,11 +369,16 @@ export function useAgentRunner() {
         // Ollama tasks have exactly one checked local candidate, so the
         // attachment recipient is known before the first model request.
         let workspaceDestination: WorkspaceDestination | undefined;
-        if((attachmentTaskId || noteTaskId || countRequest) && checkedLocal){
+        if((attachmentTaskId || noteTaskId || countRequest||presetRequest) && checkedLocal){
           const endpoint=providerAccessPoint(checkedLocal.baseUrl??'','ollama');
           if(endpoint)workspaceDestination={provider:'ollama',model:checkedLocal.model,endpoint};
         }
         if(countRequest&&!workspaceDestination)throw Error(workspaceLiteralCountRecipientRequired);
+        if(presetRequest&&presetTaskId){
+          assertPresetSelection();if(!queueItem)throw Error(workflowPresetUnavailable);
+          presetRun=bindAgentPreset(sessionId,presetTaskId,runId,presetRequest,ac.signal,()=>isCurrent()?workspaceDestination:undefined,queueItem);
+          if(!presetRun)throw Error(workflowPresetUnavailable);
+        }
         assertCountSelection();
         const liveAttachmentContext={...fileScope,workspaceDestination:()=>isCurrent()?workspaceDestination:undefined};
         const expectedRecipient=attachmentTaskId ? attachmentRecipient(liveAttachmentContext) : undefined;
@@ -380,7 +398,7 @@ export function useAgentRunner() {
         let runAgent: Agent | undefined;
         const assertPrivateCurrent=()=>{
           assertQueuedChoice();
-          assertCountSelection();
+          assertCountSelection();assertPresetSelection();
           assertAttachmentCurrent();
           runAgent?.assertWorkspaceObservationCurrent();
           if(noteTaskId && (activeMemoryNote(notePublishScope)?.reference!==noteReference
@@ -444,7 +462,7 @@ export function useAgentRunner() {
         // add a generic status whose message would be redacted by that path.
         const historyContext = queuedIdentity?.historyIsolated===true
           ? {messages:[],notice:noteTaskId?undefined:'Earlier chat was excluded for this task and its retries. Later ordinary tasks may still use eligible conversation history.'}
-          : queued && !attachmentTaskId && !noteTaskId && !countRequest ? collectSessionContext(
+          : queued && !attachmentTaskId && !noteTaskId && !countRequest && !presetRequest ? collectSessionContext(
             useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
           ) : {messages:[],notice:undefined};
         const history = historyContext.messages;
@@ -502,7 +520,7 @@ export function useAgentRunner() {
           : plan.primaryTask;
         assertCountSelection();
         await agent.run(primaryTask, {
-          sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,
+          sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,agentWorkflowRun:presetRun,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history, plan.objective, checkedLocal?utilityInputReview:undefined);
@@ -516,13 +534,13 @@ export function useAgentRunner() {
         // The input reviewer occupied the first helper's slot; a panel
         // may still have its second text reviewer, never a third helper.
         const remainingPlan=usedInputReviewer?{...plan,reviewers:plan.reviewers.slice(1)}:plan;
-        if (!remainingPlan.reviewers.length || attachmentTaskId || noteTaskId || final.privateFileTask) {
+        if (!remainingPlan.reviewers.length || attachmentTaskId || noteTaskId || final.privateFileTask||presetRun) {
           // No helper receives private note or file content. Rebind the exact
           // scope and recipient immediately before deferred bridge publication.
           await emitIfCurrent(final, noteTaskId ? () => {
             assertPrivateCurrent();
             if (!heldNoteRecipient || heldNoteRecipient !== expectedNoteRecipient) throw Error(memoryNoteUnavailable);
-          } : attachmentTaskId || final.privateFileTask ? assertPrivateCurrent : undefined);
+          } : attachmentTaskId || final.privateFileTask||presetRun ? assertPrivateCurrent : undefined);
           return;
         }
         // Never send failed/denied tool attempts into another generation
@@ -548,6 +566,7 @@ export function useAgentRunner() {
         releaseOwnerStop();
         rustAbortUnlisten?.();
         if(attachmentTaskId)releaseAttachmentRun(sessionId,attachmentTaskId,runId);
+        if(presetTaskId)revokeAgentPreset(presetTaskId);
         if (acRef.current === ac) cleanupRun();
       }
     }).then((fn) => {

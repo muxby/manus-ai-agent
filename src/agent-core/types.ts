@@ -85,6 +85,8 @@ export interface WorkspaceDestination {
 }
 
 export interface ToolContext {
+  agentWorkflowRun?: import('./agentWorkflowPreset').AgentWorkflowRun;
+  agentWorkflowStep?: import('./agentWorkflowPreset').AgentWorkflowStepScope;
   sessionId: string;
   runId?: string;
   attachmentTaskId?: string;
