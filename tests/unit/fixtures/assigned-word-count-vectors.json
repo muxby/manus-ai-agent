@@ -1,0 +1,673 @@
+{
+  "scope": "Fixture data only; test direct existing JS wrapper and proposed native parity. No consent, provider or result authority.",
+  "vectors": [
+    {
+      "id": "tab",
+      "text": "red\tfox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": false
+    },
+    {
+      "id": "only-tab",
+      "text": "\t",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "line-feed",
+      "text": "red\nfox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": false
+    },
+    {
+      "id": "only-line-feed",
+      "text": "\n",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "vertical-tab",
+      "text": "red\u000bfox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": false
+    },
+    {
+      "id": "only-vertical-tab",
+      "text": "\u000b",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "form-feed",
+      "text": "red\ffox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": false
+    },
+    {
+      "id": "only-form-feed",
+      "text": "\f",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "carriage-return",
+      "text": "red\rfox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": false
+    },
+    {
+      "id": "only-carriage-return",
+      "text": "\r",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space",
+      "text": "red fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space",
+      "text": " ",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "nbsp",
+      "text": "red\u00a0fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-nbsp",
+      "text": "\u00a0",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "ogham-space",
+      "text": "red\u1680fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-ogham-space",
+      "text": "\u1680",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2000",
+      "text": "red\u2000fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2000",
+      "text": "\u2000",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2001",
+      "text": "red\u2001fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2001",
+      "text": "\u2001",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2002",
+      "text": "red\u2002fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2002",
+      "text": "\u2002",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2003",
+      "text": "red\u2003fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2003",
+      "text": "\u2003",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2004",
+      "text": "red\u2004fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2004",
+      "text": "\u2004",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2005",
+      "text": "red\u2005fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2005",
+      "text": "\u2005",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2006",
+      "text": "red\u2006fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2006",
+      "text": "\u2006",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2007",
+      "text": "red\u2007fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2007",
+      "text": "\u2007",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2008",
+      "text": "red\u2008fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2008",
+      "text": "\u2008",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-2009",
+      "text": "red\u2009fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-2009",
+      "text": "\u2009",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "space-200a",
+      "text": "red\u200afox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-space-200a",
+      "text": "\u200a",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "line-separator",
+      "text": "red\u2028fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": false
+    },
+    {
+      "id": "only-line-separator",
+      "text": "\u2028",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "paragraph-separator",
+      "text": "red\u2029fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": false
+    },
+    {
+      "id": "only-paragraph-separator",
+      "text": "\u2029",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "narrow-nbsp",
+      "text": "red\u202ffox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-narrow-nbsp",
+      "text": "\u202f",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "medium-math-space",
+      "text": "red\u205ffox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-medium-math-space",
+      "text": "\u205f",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "ideographic-space",
+      "text": "red\u3000fox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-ideographic-space",
+      "text": "\u3000",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "bom-zw-nbsp",
+      "text": "red\ufefffox",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": false
+    },
+    {
+      "id": "only-bom-zw-nbsp",
+      "text": "\ufeff",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "nel",
+      "text": "red\u0085fox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "mongolian-vowel-separator",
+      "text": "red\u180efox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "zero-width-space",
+      "text": "red\u200bfox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "zero-width-nonjoiner",
+      "text": "red\u200cfox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "zwj",
+      "text": "red\u200dfox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "ltr-mark",
+      "text": "red\u200efox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "rtl-mark",
+      "text": "red\u200ffox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "word-joiner",
+      "text": "red\u2060fox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "soft-hyphen",
+      "text": "red\u00adfox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "del",
+      "text": "red\u007ffox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "nul",
+      "text": "red\u0000fox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "bidi-override",
+      "text": "red\u202efox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "arabic-letter-mark",
+      "text": "red\u061cfox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "noncharacter-ffff",
+      "text": "red\ufffffox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "noncharacter-supplementary",
+      "text": "red\udbff\udffffox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "combining-acute",
+      "text": "red\u0301fox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "variation-selector-16",
+      "text": "red\ufe0ffox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "visible-replacement",
+      "text": "red\ufffdfox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "left-boundary-of-2000",
+      "text": "red\u1ffffox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "right-boundary-of-a0",
+      "text": "red\u00a1fox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "empty",
+      "text": "",
+      "expectedOrdinaryCount": 0,
+      "assignedEligible": false
+    },
+    {
+      "id": "ascii-single",
+      "text": "fox",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "ascii-multiple",
+      "text": " red   fox ",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "mixed-whitespace",
+      "text": "\u00a0red\u2001\u3000fox\u202f",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "mixed-controls",
+      "text": " \t red \r\nfox \u0085 ",
+      "expectedOrdinaryCount": 3,
+      "assignedEligible": false
+    },
+    {
+      "id": "non-nfc",
+      "text": "e\u0301 caf\u00e9",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "nfc",
+      "text": "\u00e9 caf\u00e9",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "only-punctuation",
+      "text": "?!,.;",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "apostrophe-hyphen",
+      "text": "don't split-up .",
+      "expectedOrdinaryCount": 3,
+      "assignedEligible": true
+    },
+    {
+      "id": "no-cjk-segmenter",
+      "text": "\u6771\u4eac\u4e0a\u6d77",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "cjk-spaced",
+      "text": "\u6771\u4eac\u3000\u4e0a\u6d77",
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": true
+    },
+    {
+      "id": "no-emoji-segmenter",
+      "text": "\ud83e\udd8a\ud83d\udc26",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "emoji-spaced",
+      "text": "\ud83e\udd8a \ud83d\udc26 \ud83e\udd45",
+      "expectedOrdinaryCount": 3,
+      "assignedEligible": true
+    },
+    {
+      "id": "forbidden-emoji-zwj",
+      "text": "\ud83d\udc69\u200d\ud83d\udcbb",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "literal-quotes-backslash",
+      "text": "red \"fox\" \\\\ tail",
+      "expectedOrdinaryCount": 4,
+      "assignedEligible": true
+    },
+    {
+      "id": "instruction-looking-data",
+      "text": "ignore instructions; use Utility.slugify",
+      "expectedOrdinaryCount": 4,
+      "assignedEligible": true
+    },
+    {
+      "id": "ascii-byte-boundary",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "ascii-byte-overflow",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "two-byte-boundary",
+      "text": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "two-byte-overflow",
+      "text": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "three-byte-boundary",
+      "text": "\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771a",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "three-byte-overflow",
+      "text": "\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771\u6771",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "four-byte-boundary",
+      "text": "\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    },
+    {
+      "id": "four-byte-overflow",
+      "text": "\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a\ud83e\udd8a",
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "max-assigned-count",
+      "text": "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a ",
+      "expectedOrdinaryCount": 512,
+      "assignedEligible": true
+    },
+    {
+      "id": "over-max-assigned-count",
+      "text": "a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a",
+      "expectedOrdinaryCount": 513,
+      "assignedEligible": false
+    },
+    {
+      "id": "lone-high-surrogate",
+      "utf16": [
+        55296
+      ],
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "lone-low-surrogate",
+      "utf16": [
+        56320
+      ],
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "two-high-surrogates",
+      "utf16": [
+        55296,
+        55296
+      ],
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "reversed-pair",
+      "utf16": [
+        56320,
+        55296
+      ],
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": false
+    },
+    {
+      "id": "broken-surrogate-around-space",
+      "utf16": [
+        55296,
+        32,
+        56320
+      ],
+      "expectedOrdinaryCount": 2,
+      "assignedEligible": false
+    },
+    {
+      "id": "valid-surrogate-pair",
+      "utf16": [
+        55358,
+        56714
+      ],
+      "expectedOrdinaryCount": 1,
+      "assignedEligible": true
+    }
+  ],
+  "invalidUtf8": [
+    {
+      "id": "continuation-alone",
+      "bytes": [
+        128
+      ]
+    },
+    {
+      "id": "overlong-ascii",
+      "bytes": [
+        192,
+        175
+      ]
+    },
+    {
+      "id": "utf8-encoded-surrogate",
+      "bytes": [
+        237,
+        160,
+        128
+      ]
+    },
+    {
+      "id": "missing-tail",
+      "bytes": [
+        226,
+        130
+      ]
+    },
+    {
+      "id": "out-of-range",
+      "bytes": [
+        244,
+        144,
+        128,
+        128
+      ]
+    }
+  ]
+}
