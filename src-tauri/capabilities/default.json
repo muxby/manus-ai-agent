@@ -8,6 +8,8 @@
     "core:event:allow-unlisten",
     "allow-capture-native-window-preview",
     "allow-native-window-preview-state",
+    "allow-review-native-window-control",
+    "allow-retire-native-window-control",
     "allow-get-system-memory",
     "allow-get-app-version",
     "allow-open-external-url",
