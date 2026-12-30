@@ -1,0 +1,383 @@
+# HELD NONMERGE diagnostic source; root may activate only after reviewed prerequisites.
+# No product merge, arbitrary/user window, global input, Enigo, provider or artifact.
+# Separate fixed no-resume diagnostic only; no actual positive acceptance.
+# Separate exact owner/current review and approval are required before any activation.
+name: Held Owned WGC Stage C exact NO-RESUME suspended phase localization R1
+on:
+  pull_request:
+    types: [opened]
+    branches: ['main']
+permissions: {}
+concurrency:
+  group: manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1
+  cancel-in-progress: false
+jobs:
+  scope:
+    if: >-
+      github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.event_name == 'pull_request' && github.event.action == 'opened' && github.actor == 'muxby' && github.event.sender.login == 'muxby' && github.event.repository.id == 1245806311 && github.repository == 'muxby/manus-ai-agent' && github.event.repository.private == false && github.event.pull_request.draft == true && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.base.sha == '29ee415be3427d57f9bd9b1c5dfcc2130559e805' && github.event.pull_request.head.ref == 'manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1-20261230' && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.id == 1245806311
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    timeout-minutes: 5
+    outputs:
+      verified_sha: ${{ steps.verify.outputs.verified_sha }}
+      verified_pr: ${{ steps.verify.outputs.verified_pr }}
+      verified_tree: ${{ steps.verify.outputs.verified_tree }}
+      verified_workflow: ${{ steps.verify.outputs.verified_workflow }}
+    steps:
+      - name: Verify exact opened owned Stage C diagnostic and prior compiler terminal
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIAG_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$DIAG_PR" =~ ^[1-9][0-9]*$ ]]
+          tmp="$(mktemp -d "$RUNNER_TEMP/wgc-stage-c-scope.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          get() {
+            gh api --method GET "repos/muxby/manus-ai-agent/$1" > "$tmp/$2" 2> "$tmp/error" || { echo 'FAIL: exact current ref or PR lookup.' >&2; exit 1; }
+            [[ -s "$tmp/$2" && "$(wc -c < "$tmp/$2")" -le 16777216 ]] || { echo 'FAIL: bounded scope receipt.' >&2; exit 1; }
+          }
+          get "pulls/$DIAG_PR" diag.json
+          get "pulls/$DIAG_PR/files?per_page=25" files.json
+          get "git/ref/heads/main" main.json
+          get "git/commits/29ee415be3427d57f9bd9b1c5dfcc2130559e805" main-commit.json
+          get "git/ref/heads/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1-20261230" head.json
+          get "git/commits/$HEAD_SHA" commit.json
+          jq -e --arg sha "$HEAD_SHA" --argjson number "$DIAG_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def owned: (.id==1245806311 and .full_name=="muxby/manus-ai-agent" and .private==false and .owner.login=="muxby");
+            def exact: (.number==$number and .draft==true and .user.login=="muxby" and .base.ref=="main" and .base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .head.ref=="manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1-20261230" and .head.sha==$sha and (.base.repo|owned) and (.head.repo|owned));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|owned) and (.pull_request|exact)) and .state=="open" and .changed_files==24 and .commits==1 and exact' "$tmp/diag.json" >/dev/null
+          jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/main.json" >/dev/null
+          jq -e '.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .tree.sha=="49ef6d9640bd7d071a18956b187580d23ffcd625"' "$tmp/main-commit.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.ref=="refs/heads/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1-20261230" and .object.type=="commit" and .object.sha==$sha' "$tmp/head.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.sha==$sha and (.parents|length==1) and .parents[0].sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/commit.json" >/dev/null
+          workflow_blob="$(jq -er '[.[]|select(.filename==".github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml" and .status=="added")]|select(length==1)|.[0].sha|select(test("^[0-9a-f]{40}$"))' "$tmp/files.json")"
+          jq -e --arg wf "$workflow_blob" 'type=="array" and length==24 and (map({filename,status,sha})|sort_by(.filename))==(([{"filename":"src-tauri/windows-window-preview/Cargo.toml","status":"modified","sha":"aae240352e8eae0515fdcaa837797f65b3e89b07"},{"filename":"src-tauri/Cargo.lock","status":"modified","sha":"bcc9c69c31d8d60c032c5385b4445d5bdbb970df"},{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"f9f566dd0bec5fbaf153123263098bf2701f5bbf"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"5acb6f39e3a75b5c1eae991c98bba87c6da94727"},{"filename":"src-tauri/windows-window-preview/src/owned_onset_deadline.rs","status":"added","sha":"e2359498ac9abe7fb283514714206b9fd6292b7f"},{"filename":"src-tauri/windows-window-preview/src/owned_gui_caller.rs","status":"added","sha":"fb97500bfcd28179c2ada3562008caf62b984c4d"},{"filename":"src-tauri/windows-window-preview/src/owned_gui_host_wire.rs","status":"added","sha":"fbe644f5e0099b83d40b57b09ba05f11c26cc93f"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"src-tauri/windows-window-preview/src/owned_capture_receipt.rs","status":"added","sha":"bb5b960299b6260e122d52b084a21cb1fdc2d30d"},{"filename":"src-tauri/windows-window-preview/src/owned_marker_png.rs","status":"added","sha":"fc853541053cd6ec002d328ed2b446d4bd6a3476"},{"filename":"src-tauri/windows-window-preview/src/owned_picker_box_witness.rs","status":"added","sha":"12ce2aa1e6adecc2d1bf1ff315e1d82b27600db9"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_marker_decoy_b.cs","status":"added","sha":"fe9fb258a1c02be8efb2e3c5d9e85754e11d58b2"},{"filename":"tests/native-fixtures/owned_marker_stage_c.cs","status":"added","sha":"a3c61d822507c63f31219c9546a63a912972e605"},{"filename":"tests/native-fixtures/owned_stage_c_wire.py","status":"added","sha":"29ff499c5faff6fdb9b7cc0e8b812b0c29cf7251"},{"filename":"tests/native-fixtures/owned_stage_c_wire_cases.py","status":"added","sha":"5e47ca06ddf005ea9e53245565bda7bd1c3ea3b2"},{"filename":"tests/native-fixtures/owned_stage_c_trust.ps1","status":"added","sha":"366cc5d9b6ae884c93ab516765b503b5ba5c5d94"},{"filename":"tests/native-fixtures/owned_stage_c_root_acl.ps1","status":"added","sha":"40ea4decc483c09b1c05a486624712ac1cea6583"},{"filename":"tests/native-fixtures/owned_stage_c_host.py","status":"added","sha":"d12d37ea6b2bb8ddf86b25edb66dc5909b1641f3"},{"filename":"tests/native-fixtures/owned_stage_c_outer_wire.py","status":"added","sha":"1a94c91d1edd910368f047f05251c1e86f7c5bb2"},{"filename":"tests/native-fixtures/owned_stage_c_outer_supervisor.py","status":"added","sha":"be6ee38c17d0c3c11df9cb044298c0094b88e539"},{"filename":"tests/native-fixtures/owned_stage_c_outer_child.py","status":"added","sha":"234dc14d327efc677185ac02bbb68908948b523f"},{"filename":"tests/native-fixtures/owned_stage_c_compile_check.py","status":"added","sha":"a851f89e03fec399827949e53fdd930db0dba998"}] + [{filename:".github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml",status:"added",sha:$wf}])|sort_by(.filename))' "$tmp/files.json" >/dev/null
+          diagnostic_tree="$(jq -er '.tree.sha|select(test("^[0-9a-f]{40}$"))' "$tmp/commit.json")"
+          get "git/trees/49ef6d9640bd7d071a18956b187580d23ffcd625?recursive=1" base-tree.json
+          get "git/trees/$diagnostic_tree?recursive=1" diagnostic-tree.json
+          jq -en --arg dt "$diagnostic_tree" --arg wf "$workflow_blob" --slurpfile b "$tmp/base-tree.json" --slurpfile d "$tmp/diagnostic-tree.json" '
+            def files($v): ($v.tree | map(select(.type!="tree") | {path,mode,type,sha}) | sort_by(.path));
+            def inventory($v;$n): ($v.truncated==false and ($v.tree|type=="array") and (files($v)|length==$n) and (files($v)|all(.mode=="100644" and .type=="blob" and (.sha|test("^[0-9a-f]{40}$")))) and (files($v)|map(.path)|unique|length==$n));
+            def old: [{path:"src-tauri/Cargo.lock",mode:"100644",type:"blob",sha:"617ecf545a0e3a9ffdf0eeefafeb50d0fcd2cb69"},{path:"src-tauri/windows-window-preview/Cargo.toml",mode:"100644",type:"blob",sha:"f96b659a351a968550b6d8a44b80ef4318cccc58"},{path:"src-tauri/windows-window-preview/src/lib.rs",mode:"100644",type:"blob",sha:"16052cf2d9b69b413797cb53ab3a7bc1c0a784e8"},{path:"src-tauri/windows-window-preview/src/picker.rs",mode:"100644",type:"blob",sha:"176479d8dfae3bc819f789dc322a06f2ae49cb7c"}];
+            def overlay: ([{"filename":"src-tauri/windows-window-preview/Cargo.toml","status":"modified","sha":"aae240352e8eae0515fdcaa837797f65b3e89b07"},{"filename":"src-tauri/Cargo.lock","status":"modified","sha":"bcc9c69c31d8d60c032c5385b4445d5bdbb970df"},{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"f9f566dd0bec5fbaf153123263098bf2701f5bbf"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"5acb6f39e3a75b5c1eae991c98bba87c6da94727"},{"filename":"src-tauri/windows-window-preview/src/owned_onset_deadline.rs","status":"added","sha":"e2359498ac9abe7fb283514714206b9fd6292b7f"},{"filename":"src-tauri/windows-window-preview/src/owned_gui_caller.rs","status":"added","sha":"fb97500bfcd28179c2ada3562008caf62b984c4d"},{"filename":"src-tauri/windows-window-preview/src/owned_gui_host_wire.rs","status":"added","sha":"fbe644f5e0099b83d40b57b09ba05f11c26cc93f"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"src-tauri/windows-window-preview/src/owned_capture_receipt.rs","status":"added","sha":"bb5b960299b6260e122d52b084a21cb1fdc2d30d"},{"filename":"src-tauri/windows-window-preview/src/owned_marker_png.rs","status":"added","sha":"fc853541053cd6ec002d328ed2b446d4bd6a3476"},{"filename":"src-tauri/windows-window-preview/src/owned_picker_box_witness.rs","status":"added","sha":"12ce2aa1e6adecc2d1bf1ff315e1d82b27600db9"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_marker_decoy_b.cs","status":"added","sha":"fe9fb258a1c02be8efb2e3c5d9e85754e11d58b2"},{"filename":"tests/native-fixtures/owned_marker_stage_c.cs","status":"added","sha":"a3c61d822507c63f31219c9546a63a912972e605"},{"filename":"tests/native-fixtures/owned_stage_c_wire.py","status":"added","sha":"29ff499c5faff6fdb9b7cc0e8b812b0c29cf7251"},{"filename":"tests/native-fixtures/owned_stage_c_wire_cases.py","status":"added","sha":"5e47ca06ddf005ea9e53245565bda7bd1c3ea3b2"},{"filename":"tests/native-fixtures/owned_stage_c_trust.ps1","status":"added","sha":"366cc5d9b6ae884c93ab516765b503b5ba5c5d94"},{"filename":"tests/native-fixtures/owned_stage_c_root_acl.ps1","status":"added","sha":"40ea4decc483c09b1c05a486624712ac1cea6583"},{"filename":"tests/native-fixtures/owned_stage_c_host.py","status":"added","sha":"d12d37ea6b2bb8ddf86b25edb66dc5909b1641f3"},{"filename":"tests/native-fixtures/owned_stage_c_outer_wire.py","status":"added","sha":"1a94c91d1edd910368f047f05251c1e86f7c5bb2"},{"filename":"tests/native-fixtures/owned_stage_c_outer_supervisor.py","status":"added","sha":"be6ee38c17d0c3c11df9cb044298c0094b88e539"},{"filename":"tests/native-fixtures/owned_stage_c_outer_child.py","status":"added","sha":"234dc14d327efc677185ac02bbb68908948b523f"},{"filename":"tests/native-fixtures/owned_stage_c_compile_check.py","status":"added","sha":"a851f89e03fec399827949e53fdd930db0dba998"}]|map({path:.filename,mode:"100644",type:"blob",sha}));
+            ($b|length==1) and ($d|length==1) and ($b[0].sha=="49ef6d9640bd7d071a18956b187580d23ffcd625") and ($d[0].sha==$dt)
+            and inventory($b[0];817) and inventory($d[0];837)
+            and ((files($b[0])|map(select(.path=="src-tauri/Cargo.lock" or .path=="src-tauri/windows-window-preview/Cargo.toml" or .path=="src-tauri/windows-window-preview/src/lib.rs" or .path=="src-tauri/windows-window-preview/src/picker.rs")))==old)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/owned_onset_deadline.rs" or .path=="src-tauri/windows-window-preview/src/owned_gui_caller.rs" or .path=="src-tauri/windows-window-preview/src/owned_gui_host_wire.rs" or .path=="src-tauri/windows-window-preview/src/picker_receipt.rs" or .path=="src-tauri/windows-window-preview/src/owned_capture_receipt.rs" or .path=="src-tauri/windows-window-preview/src/owned_marker_png.rs" or .path=="src-tauri/windows-window-preview/src/owned_picker_box_witness.rs" or .path=="tests/native-fixtures/owned_marker_target_a.cs" or .path=="tests/native-fixtures/owned_marker_decoy_b.cs" or .path=="tests/native-fixtures/owned_marker_stage_c.cs" or .path=="tests/native-fixtures/owned_stage_c_wire.py" or .path=="tests/native-fixtures/owned_stage_c_wire_cases.py" or .path=="tests/native-fixtures/owned_stage_c_trust.ps1" or .path=="tests/native-fixtures/owned_stage_c_root_acl.ps1" or .path=="tests/native-fixtures/owned_stage_c_host.py" or .path=="tests/native-fixtures/owned_stage_c_outer_wire.py" or .path=="tests/native-fixtures/owned_stage_c_outer_supervisor.py" or .path=="tests/native-fixtures/owned_stage_c_outer_child.py" or .path=="tests/native-fixtures/owned_stage_c_compile_check.py" or .path==".github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml")))==[])
+            and (files($d[0])==(((files($b[0])|map(select(.path!="src-tauri/Cargo.lock" and .path!="src-tauri/windows-window-preview/Cargo.toml" and .path!="src-tauri/windows-window-preview/src/lib.rs" and .path!="src-tauri/windows-window-preview/src/picker.rs"))) + overlay + [{path:".github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml",mode:"100644",type:"blob",sha:$wf}])|sort_by(.path)))' >/dev/null
+          # Exact independently observed PR239 compiler-only terminal. Existing read-only scope;
+          # no GH_TOKEN or actions credentials to Windows role job.
+          prior_sha='9d3150db62df5e99346bfed054e2f59dce4eb7c9'
+          prior_pr='239'
+          prior_run='52732019495'
+          prior_state='open'
+          prior_branch='manus-owned-wgc-stage-c-29ee415b-actual-role-compile-r2-20261230'
+          prior_workflow='.github/workflows/manus-owned-wgc-stage-c-29ee415b-actual-role-compile-r2.yml'
+          prior_tree='304307d1002f77fb32a0125c2abaa17ea9f4477f'
+          prior_workflow_blob='b57196cfda66e19348532476c05dfca130201fb4'
+          prior_checker_blob='05d916f8958b59cf2a990d75ff84b831c5047518'
+          prior_ordinary_run='52732019159'
+          # Only exact independently verified prior run/head/branch can satisfy this gate.
+          [[ "$prior_sha" =~ ^[0-9a-f]{40}$ && "$prior_pr" =~ ^[1-9][0-9]*$ && "$prior_run" =~ ^[1-9][0-9]*$ && "$prior_state" =~ ^(open|closed)$ && "$prior_pr" != "$DIAG_PR" && "$prior_sha" != "$HEAD_SHA" ]] || { echo 'FAIL: exact prior compiler terminal not sealed.' >&2; exit 1; }
+          get "pulls/$prior_pr" prior-compile-pr.json
+          get "git/ref/heads/$prior_branch" prior-compile-ref.json
+          get "git/commits/$prior_sha" prior-compile-commit.json
+          get "git/trees/$prior_tree?recursive=1" prior-compile-tree.json
+          get "actions/runs/$prior_run" prior-compile-run.json
+          get "actions/runs/$prior_run/jobs?filter=latest&per_page=4" prior-compile-jobs.json
+          get "actions/runs/$prior_run/artifacts?per_page=1" prior-compile-artifacts.json
+          get "actions/runs/$prior_ordinary_run" prior-ordinary-run.json
+          jq -e --arg sha "$prior_sha" --arg branch "$prior_branch" --arg state "$prior_state" --argjson number "$prior_pr" '
+            def owned: (.id==1245806311 and .full_name=="muxby/manus-ai-agent" and .private==false and .owner.login=="muxby");
+            .number==$number and .state==$state and .draft==true and .user.login=="muxby"
+            and .base.ref=="main" and .base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and (.base.repo|owned)
+            and .head.ref==$branch and .head.sha==$sha and (.head.repo|owned)
+            and .changed_files==21 and .commits==1 and .merged==false' "$tmp/prior-compile-pr.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --arg branch "$prior_branch" '.ref==("refs/heads/"+$branch) and .object.type=="commit" and .object.sha==$sha' "$tmp/prior-compile-ref.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --arg tree "$prior_tree" '.sha==$sha and .tree.sha==$tree and (.parents|length==1) and .parents[0].sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/prior-compile-commit.json" >/dev/null
+          jq -e --arg tree "$prior_tree" --arg path "$prior_workflow" --arg wf "$prior_workflow_blob" --arg checker "$prior_checker_blob" '
+            .sha==$tree and .truncated==false and (.tree|type=="array")
+            and ([.tree[]|select(.type=="blob")]|length==834)
+            and ([.tree[]|select(.path==$path and .mode=="100644" and .type=="blob" and .sha==$wf)]|length==1)
+            and ([.tree[]|select(.path=="tests/native-fixtures/owned_stage_c_compile_check.py" and .mode=="100644" and .type=="blob" and .sha==$checker)]|length==1)' "$tmp/prior-compile-tree.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --arg branch "$prior_branch" --arg path "$prior_workflow" --argjson id "$prior_run" --argjson number "$prior_pr" '
+            .id==$id and .workflow_id==474207200 and .head_sha==$sha and .head_branch==$branch and .event=="pull_request" and .run_attempt==1
+            and .actor.login=="muxby" and .triggering_actor.login=="muxby" and .path==$path
+            and .status=="completed" and .conclusion=="success"
+            and (.pull_requests|length==1) and .pull_requests[0].number==$number and .pull_requests[0].head.sha==$sha
+            and .pull_requests[0].base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .pull_requests[0].base.ref=="main"' "$tmp/prior-compile-run.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --argjson id "$prior_run" '
+            .total_count==3 and (.jobs|type=="array") and (.jobs|length==3)
+            and ([.jobs[].name]|sort)==["final-current","native","scope"]
+            and ([.jobs[]|{name,id}]|sort_by(.name))==[{name:"final-current",id:163207776761},{name:"native",id:163203783359},{name:"scope",id:163203652688}]
+            and (.jobs|all(.run_id==$id and .head_sha==$sha and .status=="completed" and .conclusion=="success"))' "$tmp/prior-compile-jobs.json" >/dev/null
+          jq -e '.total_count==0 and .artifacts==[]' "$tmp/prior-compile-artifacts.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --arg branch "$prior_branch" --argjson id "$prior_ordinary_run" --argjson number "$prior_pr" '
+            .id==$id and .workflow_id==464992696 and .head_sha==$sha and .head_branch==$branch and .event=="pull_request" and .run_attempt==1
+            and .actor.login=="muxby" and .triggering_actor.login=="muxby" and .path==".github/workflows/offline-regression.yml"
+            and .status=="completed" and .conclusion=="success"
+            and (.pull_requests|length==1) and .pull_requests[0].number==$number and .pull_requests[0].head.sha==$sha
+            and .pull_requests[0].base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .pull_requests[0].base.ref=="main"' "$tmp/prior-ordinary-run.json" >/dev/null
+          echo 'PASS: exact prior fixed-role compiler-only success/current, zero dedicated artifacts and matching ordinary regression success; no runtime inference.'
+          echo 'PASS: exact owner-opened actual-only scope, frozen main, twenty-three pinned role/checker files plus one workflow and prior compiler/ordinary prerequisites.'
+          printf 'verified_sha=%s\nverified_pr=%s\nverified_tree=%s\nverified_workflow=%s\n' "$HEAD_SHA" "$DIAG_PR" "$diagnostic_tree" "$workflow_blob" >> "$GITHUB_OUTPUT"
+  native:
+    needs: scope
+    if: github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.actor == 'muxby' && needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+      VERIFIED_TREE: ${{ needs.scope.outputs.verified_tree }}
+      VERIFIED_WORKFLOW: ${{ needs.scope.outputs.verified_workflow }}
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          persist-credentials: false
+      - name: Fresh exact supported Windows compiler and no-resume localization
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Windows ]]
+          [[ "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" =~ ^[0-9a-f]{40}$ && "$VERIFIED_TREE" =~ ^[0-9a-f]{40}$ && "$VERIFIED_WORKFLOW" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" && "$(git rev-parse 'HEAD^{tree}')" == "$VERIFIED_TREE" && "$(git rev-parse 'HEAD:.github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml')" == "$VERIFIED_WORKFLOW" ]]
+          git diff-index --quiet HEAD --
+          [[ "$(git rev-parse 'HEAD:.github/scripts/public-native-build-env.sh')" == '5f2503874acf402ff3cb28486be2d8feb765b2a3' && "$(git rev-parse 'HEAD:tests/native-fixtures/owned_stage_c_compile_check.py')" == 'a851f89e03fec399827949e53fdd930db0dba998' ]]
+          python -I -B - <<'SANITIZER'
+          import hashlib,stat
+          from pathlib import Path
+          try:
+              p=Path.cwd()/'.github/scripts/public-native-build-env.sh'
+              for a in (p,*p.parents):
+                  st=a.lstat()
+                  if a.is_symlink() or getattr(st,'st_file_attributes',0)&0x400:
+                      raise ValueError()
+              if p.resolve(strict=True)!=p or not stat.S_ISREG(p.lstat().st_mode):
+                  raise ValueError()
+              raw=p.read_bytes()
+              def blob(b): return hashlib.sha1(('blob '+str(len(b))+'\0').encode('ascii')+b).hexdigest()
+              normalized=raw.replace(b'\r\n',b'\n')
+              expected='5f2503874acf402ff3cb28486be2d8feb765b2a3'
+              if not 0<len(raw)<=65536 or b'\0' in raw or (blob(raw)!=expected and (b'\r' in normalized or blob(normalized)!=expected)):
+                  raise ValueError()
+          except Exception:
+              raise SystemExit('FAIL: trusted sanitizer physical identity.') from None
+          SANITIZER
+          env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh <<'LOCAL_ONLY'
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" ]]
+          [[ ! -v MANUS_SELECTED_PROCESS_TEST_CHILD ]] || { echo 'FAIL: unexpected fixture mode.'; exit 1; }
+          proof="$(mktemp -d "$RUNNER_TEMP/wgc-stage-c-role-compile.XXXXXX")"
+          trap 'rm -rf -- "$proof"' EXIT
+          owned_root="$(mktemp -d "$RUNNER_TEMP/wgc-stage-c-owned.XXXXXX")"
+          cleanup_private() { rm -rf -- "$proof" "$owned_root"; }
+          trap cleanup_private EXIT
+          rustc -vV > "$proof/rustc-host.log" 2>"$proof/rustc-host.err" || { echo "FAIL: exact native x64 toolchain."; exit 1; }
+          python -I -B - "$proof/rustc-host.log" <<'HOST'
+          import sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          if not 0<p.stat().st_size<=16384:
+              raise SystemExit('FAIL: exact native x64 toolchain.')
+          raw=p.read_bytes()
+          if not 0<len(raw)<=16384 or b'\x00' in raw:
+              raise SystemExit('FAIL: exact native x64 toolchain.')
+          normalized=raw.replace(b'\r\n',b'\n')
+          if b'\r' in normalized or [line for line in normalized.split(b'\n') if line.startswith(b'host:')]!=[b'host: x86_64-pc-windows-msvc']:
+              raise SystemExit('FAIL: exact native x64 toolchain.')
+          HOST
+          python -I -B - "$proof" <<'CHECKER'
+          import hashlib,os,stat,sys
+          from pathlib import Path
+          try:
+              def need(v):
+                  if not v: raise ValueError()
+              def plain(p,file=False):
+                  need(p.is_absolute() and p.resolve(strict=True)==p)
+                  for a in (p,*p.parents):
+                      s=a.lstat()
+                      need(not a.is_symlink() and not(getattr(s,'st_file_attributes',0)&0x400))
+                  mode=p.lstat().st_mode
+                  need(stat.S_ISREG(mode) if file else stat.S_ISDIR(mode))
+                  return p
+              def blob(raw):
+                  return hashlib.sha1(('blob '+str(len(raw))+'\0').encode('ascii')+raw).hexdigest()
+              proof=plain(Path(sys.argv[1])); temp=plain(Path(os.environ['RUNNER_TEMP']))
+              need(proof.parent==temp and proof.name.startswith('wgc-stage-c-role-compile.'))
+              source=plain(Path.cwd()/'tests/native-fixtures/owned_stage_c_compile_check.py',True)
+              before=source.stat()
+              need(0<before.st_size<=131072)
+              raw=source.read_bytes()
+              normalized=raw.replace(b'\r\n',b'\n')
+              expected='a851f89e03fec399827949e53fdd930db0dba998'
+              body=raw if blob(raw)==expected else normalized
+              need(len(body)==115994 and b'\r' not in body and b'\0' not in body and blob(body)==expected
+                   and hashlib.sha256(body).hexdigest()=='b903dcdb7c8a8ebcba4de6426754fce0c330a417cabb13c3361262044caf9476')
+              after=plain(source,True).stat()
+              need((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns)==
+                   (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns))
+              target=proof/'check.py'
+              with target.open('xb') as f:
+                  need(f.write(body)==len(body)); f.flush(); os.fsync(f.fileno())
+              need(plain(target,True).read_bytes()==body)
+          except Exception:
+              raise SystemExit('FAIL: exact private role compiler checker physical identity.') from None
+          CHECKER
+          python -I -B "$proof/check.py" "$proof" pre "$owned_root"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --locked --format-version=1 --filter-platform x86_64-pc-windows-msvc > "$proof/meta.json" 2>"$proof/meta.err" || { echo 'FAIL: exact locked Windows metadata.'; exit 1; }
+          python -I -B "$proof/check.py" "$proof" metadata "$owned_root"
+          if cargo test --manifest-path src-tauri/Cargo.toml --release --locked --package manus-windows-window-preview --lib --message-format=json --no-run > "$proof/rust.jsonl" 2>"$proof/rust.err"; then
+            :
+          else
+            rc=$?
+            # Failure diagnostic only; always retain the original nonzero Cargo status.
+            python -I -B "$proof/check.py" "$proof" rust-failure "$owned_root" "$rc" || true
+            echo 'FAIL: Windows preview unit harness compile only.' >&2
+            exit "$rc"
+          fi
+          python -I -B "$proof/check.py" "$proof" rust "$owned_root"
+          python -I -B "$proof/check.py" "$proof" roles "$owned_root"
+          # Exact outer checker 75s retained-job and inner host 45s independent hard bounds.
+          # Passive parent post positive bound is separate; overall hosted job timeout
+          # is only fail/unknown fallback, never proof of actual cleanup.
+          python -I -B "$proof/check.py" "$proof" actual-parent "$owned_root"
+          python -I -B "$proof/check.py" "$proof" actual-final "$owned_root"
+          cleanup_private
+          [[ ! -e "$proof" && ! -e "$owned_root" ]] || { echo 'FAIL: private actual diagnostic scratch cleanup.' >&2; exit 1; }
+          trap - EXIT
+          echo 'PASS: private actual diagnostic scratch removed.'
+          LOCAL_ONLY
+  final-current:
+    needs: [scope, native]
+    if: always() && github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.actor == 'muxby' && needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Revalidate exact current owned receipt source, prior prerequisite and zero artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIAG_PR: ${{ github.event.pull_request.number }}
+          VERIFIED_TREE: ${{ needs.scope.outputs.verified_tree }}
+          VERIFIED_WORKFLOW: ${{ needs.scope.outputs.verified_workflow }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: |
+          set -euo pipefail
+          [[ "$NATIVE_RESULT" == success ]] || { echo 'FAIL: no-resume localization has no positive actual receipt.'; exit 1; }
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$DIAG_PR" =~ ^[1-9][0-9]*$ ]]
+          tmp="$(mktemp -d "$RUNNER_TEMP/wgc-stage-c-scope.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          get() {
+            gh api --method GET "repos/muxby/manus-ai-agent/$1" > "$tmp/$2" 2> "$tmp/error" || { echo 'FAIL: exact current ref or PR lookup.' >&2; exit 1; }
+            [[ -s "$tmp/$2" && "$(wc -c < "$tmp/$2")" -le 16777216 ]] || { echo 'FAIL: bounded scope receipt.' >&2; exit 1; }
+          }
+          get "pulls/$DIAG_PR" diag.json
+          get "pulls/$DIAG_PR/files?per_page=25" files.json
+          get "git/ref/heads/main" main.json
+          get "git/commits/29ee415be3427d57f9bd9b1c5dfcc2130559e805" main-commit.json
+          get "git/ref/heads/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1-20261230" head.json
+          get "git/commits/$HEAD_SHA" commit.json
+          jq -e --arg sha "$HEAD_SHA" --argjson number "$DIAG_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def owned: (.id==1245806311 and .full_name=="muxby/manus-ai-agent" and .private==false and .owner.login=="muxby");
+            def exact: (.number==$number and .draft==true and .user.login=="muxby" and .base.ref=="main" and .base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .head.ref=="manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1-20261230" and .head.sha==$sha and (.base.repo|owned) and (.head.repo|owned));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|owned) and (.pull_request|exact)) and .state=="open" and .changed_files==24 and .commits==1 and exact' "$tmp/diag.json" >/dev/null
+          jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/main.json" >/dev/null
+          jq -e '.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .tree.sha=="49ef6d9640bd7d071a18956b187580d23ffcd625"' "$tmp/main-commit.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.ref=="refs/heads/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1-20261230" and .object.type=="commit" and .object.sha==$sha' "$tmp/head.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.sha==$sha and (.parents|length==1) and .parents[0].sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/commit.json" >/dev/null
+          workflow_blob="$(jq -er '[.[]|select(.filename==".github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml" and .status=="added")]|select(length==1)|.[0].sha|select(test("^[0-9a-f]{40}$"))' "$tmp/files.json")"
+          jq -e --arg wf "$workflow_blob" 'type=="array" and length==24 and (map({filename,status,sha})|sort_by(.filename))==(([{"filename":"src-tauri/windows-window-preview/Cargo.toml","status":"modified","sha":"aae240352e8eae0515fdcaa837797f65b3e89b07"},{"filename":"src-tauri/Cargo.lock","status":"modified","sha":"bcc9c69c31d8d60c032c5385b4445d5bdbb970df"},{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"f9f566dd0bec5fbaf153123263098bf2701f5bbf"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"5acb6f39e3a75b5c1eae991c98bba87c6da94727"},{"filename":"src-tauri/windows-window-preview/src/owned_onset_deadline.rs","status":"added","sha":"e2359498ac9abe7fb283514714206b9fd6292b7f"},{"filename":"src-tauri/windows-window-preview/src/owned_gui_caller.rs","status":"added","sha":"fb97500bfcd28179c2ada3562008caf62b984c4d"},{"filename":"src-tauri/windows-window-preview/src/owned_gui_host_wire.rs","status":"added","sha":"fbe644f5e0099b83d40b57b09ba05f11c26cc93f"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"src-tauri/windows-window-preview/src/owned_capture_receipt.rs","status":"added","sha":"bb5b960299b6260e122d52b084a21cb1fdc2d30d"},{"filename":"src-tauri/windows-window-preview/src/owned_marker_png.rs","status":"added","sha":"fc853541053cd6ec002d328ed2b446d4bd6a3476"},{"filename":"src-tauri/windows-window-preview/src/owned_picker_box_witness.rs","status":"added","sha":"12ce2aa1e6adecc2d1bf1ff315e1d82b27600db9"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_marker_decoy_b.cs","status":"added","sha":"fe9fb258a1c02be8efb2e3c5d9e85754e11d58b2"},{"filename":"tests/native-fixtures/owned_marker_stage_c.cs","status":"added","sha":"a3c61d822507c63f31219c9546a63a912972e605"},{"filename":"tests/native-fixtures/owned_stage_c_wire.py","status":"added","sha":"29ff499c5faff6fdb9b7cc0e8b812b0c29cf7251"},{"filename":"tests/native-fixtures/owned_stage_c_wire_cases.py","status":"added","sha":"5e47ca06ddf005ea9e53245565bda7bd1c3ea3b2"},{"filename":"tests/native-fixtures/owned_stage_c_trust.ps1","status":"added","sha":"366cc5d9b6ae884c93ab516765b503b5ba5c5d94"},{"filename":"tests/native-fixtures/owned_stage_c_root_acl.ps1","status":"added","sha":"40ea4decc483c09b1c05a486624712ac1cea6583"},{"filename":"tests/native-fixtures/owned_stage_c_host.py","status":"added","sha":"d12d37ea6b2bb8ddf86b25edb66dc5909b1641f3"},{"filename":"tests/native-fixtures/owned_stage_c_outer_wire.py","status":"added","sha":"1a94c91d1edd910368f047f05251c1e86f7c5bb2"},{"filename":"tests/native-fixtures/owned_stage_c_outer_supervisor.py","status":"added","sha":"be6ee38c17d0c3c11df9cb044298c0094b88e539"},{"filename":"tests/native-fixtures/owned_stage_c_outer_child.py","status":"added","sha":"234dc14d327efc677185ac02bbb68908948b523f"},{"filename":"tests/native-fixtures/owned_stage_c_compile_check.py","status":"added","sha":"a851f89e03fec399827949e53fdd930db0dba998"}] + [{filename:".github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml",status:"added",sha:$wf}])|sort_by(.filename))' "$tmp/files.json" >/dev/null
+          diagnostic_tree="$(jq -er '.tree.sha|select(test("^[0-9a-f]{40}$"))' "$tmp/commit.json")"
+          get "git/trees/49ef6d9640bd7d071a18956b187580d23ffcd625?recursive=1" base-tree.json
+          get "git/trees/$diagnostic_tree?recursive=1" diagnostic-tree.json
+          jq -en --arg dt "$diagnostic_tree" --arg wf "$workflow_blob" --slurpfile b "$tmp/base-tree.json" --slurpfile d "$tmp/diagnostic-tree.json" '
+            def files($v): ($v.tree | map(select(.type!="tree") | {path,mode,type,sha}) | sort_by(.path));
+            def inventory($v;$n): ($v.truncated==false and ($v.tree|type=="array") and (files($v)|length==$n) and (files($v)|all(.mode=="100644" and .type=="blob" and (.sha|test("^[0-9a-f]{40}$")))) and (files($v)|map(.path)|unique|length==$n));
+            def old: [{path:"src-tauri/Cargo.lock",mode:"100644",type:"blob",sha:"617ecf545a0e3a9ffdf0eeefafeb50d0fcd2cb69"},{path:"src-tauri/windows-window-preview/Cargo.toml",mode:"100644",type:"blob",sha:"f96b659a351a968550b6d8a44b80ef4318cccc58"},{path:"src-tauri/windows-window-preview/src/lib.rs",mode:"100644",type:"blob",sha:"16052cf2d9b69b413797cb53ab3a7bc1c0a784e8"},{path:"src-tauri/windows-window-preview/src/picker.rs",mode:"100644",type:"blob",sha:"176479d8dfae3bc819f789dc322a06f2ae49cb7c"}];
+            def overlay: ([{"filename":"src-tauri/windows-window-preview/Cargo.toml","status":"modified","sha":"aae240352e8eae0515fdcaa837797f65b3e89b07"},{"filename":"src-tauri/Cargo.lock","status":"modified","sha":"bcc9c69c31d8d60c032c5385b4445d5bdbb970df"},{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"f9f566dd0bec5fbaf153123263098bf2701f5bbf"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"5acb6f39e3a75b5c1eae991c98bba87c6da94727"},{"filename":"src-tauri/windows-window-preview/src/owned_onset_deadline.rs","status":"added","sha":"e2359498ac9abe7fb283514714206b9fd6292b7f"},{"filename":"src-tauri/windows-window-preview/src/owned_gui_caller.rs","status":"added","sha":"fb97500bfcd28179c2ada3562008caf62b984c4d"},{"filename":"src-tauri/windows-window-preview/src/owned_gui_host_wire.rs","status":"added","sha":"fbe644f5e0099b83d40b57b09ba05f11c26cc93f"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"src-tauri/windows-window-preview/src/owned_capture_receipt.rs","status":"added","sha":"bb5b960299b6260e122d52b084a21cb1fdc2d30d"},{"filename":"src-tauri/windows-window-preview/src/owned_marker_png.rs","status":"added","sha":"fc853541053cd6ec002d328ed2b446d4bd6a3476"},{"filename":"src-tauri/windows-window-preview/src/owned_picker_box_witness.rs","status":"added","sha":"12ce2aa1e6adecc2d1bf1ff315e1d82b27600db9"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_marker_decoy_b.cs","status":"added","sha":"fe9fb258a1c02be8efb2e3c5d9e85754e11d58b2"},{"filename":"tests/native-fixtures/owned_marker_stage_c.cs","status":"added","sha":"a3c61d822507c63f31219c9546a63a912972e605"},{"filename":"tests/native-fixtures/owned_stage_c_wire.py","status":"added","sha":"29ff499c5faff6fdb9b7cc0e8b812b0c29cf7251"},{"filename":"tests/native-fixtures/owned_stage_c_wire_cases.py","status":"added","sha":"5e47ca06ddf005ea9e53245565bda7bd1c3ea3b2"},{"filename":"tests/native-fixtures/owned_stage_c_trust.ps1","status":"added","sha":"366cc5d9b6ae884c93ab516765b503b5ba5c5d94"},{"filename":"tests/native-fixtures/owned_stage_c_root_acl.ps1","status":"added","sha":"40ea4decc483c09b1c05a486624712ac1cea6583"},{"filename":"tests/native-fixtures/owned_stage_c_host.py","status":"added","sha":"d12d37ea6b2bb8ddf86b25edb66dc5909b1641f3"},{"filename":"tests/native-fixtures/owned_stage_c_outer_wire.py","status":"added","sha":"1a94c91d1edd910368f047f05251c1e86f7c5bb2"},{"filename":"tests/native-fixtures/owned_stage_c_outer_supervisor.py","status":"added","sha":"be6ee38c17d0c3c11df9cb044298c0094b88e539"},{"filename":"tests/native-fixtures/owned_stage_c_outer_child.py","status":"added","sha":"234dc14d327efc677185ac02bbb68908948b523f"},{"filename":"tests/native-fixtures/owned_stage_c_compile_check.py","status":"added","sha":"a851f89e03fec399827949e53fdd930db0dba998"}]|map({path:.filename,mode:"100644",type:"blob",sha}));
+            ($b|length==1) and ($d|length==1) and ($b[0].sha=="49ef6d9640bd7d071a18956b187580d23ffcd625") and ($d[0].sha==$dt)
+            and inventory($b[0];817) and inventory($d[0];837)
+            and ((files($b[0])|map(select(.path=="src-tauri/Cargo.lock" or .path=="src-tauri/windows-window-preview/Cargo.toml" or .path=="src-tauri/windows-window-preview/src/lib.rs" or .path=="src-tauri/windows-window-preview/src/picker.rs")))==old)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/owned_onset_deadline.rs" or .path=="src-tauri/windows-window-preview/src/owned_gui_caller.rs" or .path=="src-tauri/windows-window-preview/src/owned_gui_host_wire.rs" or .path=="src-tauri/windows-window-preview/src/picker_receipt.rs" or .path=="src-tauri/windows-window-preview/src/owned_capture_receipt.rs" or .path=="src-tauri/windows-window-preview/src/owned_marker_png.rs" or .path=="src-tauri/windows-window-preview/src/owned_picker_box_witness.rs" or .path=="tests/native-fixtures/owned_marker_target_a.cs" or .path=="tests/native-fixtures/owned_marker_decoy_b.cs" or .path=="tests/native-fixtures/owned_marker_stage_c.cs" or .path=="tests/native-fixtures/owned_stage_c_wire.py" or .path=="tests/native-fixtures/owned_stage_c_wire_cases.py" or .path=="tests/native-fixtures/owned_stage_c_trust.ps1" or .path=="tests/native-fixtures/owned_stage_c_root_acl.ps1" or .path=="tests/native-fixtures/owned_stage_c_host.py" or .path=="tests/native-fixtures/owned_stage_c_outer_wire.py" or .path=="tests/native-fixtures/owned_stage_c_outer_supervisor.py" or .path=="tests/native-fixtures/owned_stage_c_outer_child.py" or .path=="tests/native-fixtures/owned_stage_c_compile_check.py" or .path==".github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml")))==[])
+            and (files($d[0])==(((files($b[0])|map(select(.path!="src-tauri/Cargo.lock" and .path!="src-tauri/windows-window-preview/Cargo.toml" and .path!="src-tauri/windows-window-preview/src/lib.rs" and .path!="src-tauri/windows-window-preview/src/picker.rs"))) + overlay + [{path:".github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml",mode:"100644",type:"blob",sha:$wf}])|sort_by(.path)))' >/dev/null
+          # Exact independently observed PR239 compiler-only terminal. Existing read-only scope;
+          # no GH_TOKEN or actions credentials to Windows role job.
+          prior_sha='9d3150db62df5e99346bfed054e2f59dce4eb7c9'
+          prior_pr='239'
+          prior_run='52732019495'
+          prior_state='open'
+          prior_branch='manus-owned-wgc-stage-c-29ee415b-actual-role-compile-r2-20261230'
+          prior_workflow='.github/workflows/manus-owned-wgc-stage-c-29ee415b-actual-role-compile-r2.yml'
+          prior_tree='304307d1002f77fb32a0125c2abaa17ea9f4477f'
+          prior_workflow_blob='b57196cfda66e19348532476c05dfca130201fb4'
+          prior_checker_blob='05d916f8958b59cf2a990d75ff84b831c5047518'
+          prior_ordinary_run='52732019159'
+          # Only exact independently verified prior run/head/branch can satisfy this gate.
+          [[ "$prior_sha" =~ ^[0-9a-f]{40}$ && "$prior_pr" =~ ^[1-9][0-9]*$ && "$prior_run" =~ ^[1-9][0-9]*$ && "$prior_state" =~ ^(open|closed)$ && "$prior_pr" != "$DIAG_PR" && "$prior_sha" != "$HEAD_SHA" ]] || { echo 'FAIL: exact prior compiler terminal not sealed.' >&2; exit 1; }
+          get "pulls/$prior_pr" prior-compile-pr.json
+          get "git/ref/heads/$prior_branch" prior-compile-ref.json
+          get "git/commits/$prior_sha" prior-compile-commit.json
+          get "git/trees/$prior_tree?recursive=1" prior-compile-tree.json
+          get "actions/runs/$prior_run" prior-compile-run.json
+          get "actions/runs/$prior_run/jobs?filter=latest&per_page=4" prior-compile-jobs.json
+          get "actions/runs/$prior_run/artifacts?per_page=1" prior-compile-artifacts.json
+          get "actions/runs/$prior_ordinary_run" prior-ordinary-run.json
+          jq -e --arg sha "$prior_sha" --arg branch "$prior_branch" --arg state "$prior_state" --argjson number "$prior_pr" '
+            def owned: (.id==1245806311 and .full_name=="muxby/manus-ai-agent" and .private==false and .owner.login=="muxby");
+            .number==$number and .state==$state and .draft==true and .user.login=="muxby"
+            and .base.ref=="main" and .base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and (.base.repo|owned)
+            and .head.ref==$branch and .head.sha==$sha and (.head.repo|owned)
+            and .changed_files==21 and .commits==1 and .merged==false' "$tmp/prior-compile-pr.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --arg branch "$prior_branch" '.ref==("refs/heads/"+$branch) and .object.type=="commit" and .object.sha==$sha' "$tmp/prior-compile-ref.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --arg tree "$prior_tree" '.sha==$sha and .tree.sha==$tree and (.parents|length==1) and .parents[0].sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/prior-compile-commit.json" >/dev/null
+          jq -e --arg tree "$prior_tree" --arg path "$prior_workflow" --arg wf "$prior_workflow_blob" --arg checker "$prior_checker_blob" '
+            .sha==$tree and .truncated==false and (.tree|type=="array")
+            and ([.tree[]|select(.type=="blob")]|length==834)
+            and ([.tree[]|select(.path==$path and .mode=="100644" and .type=="blob" and .sha==$wf)]|length==1)
+            and ([.tree[]|select(.path=="tests/native-fixtures/owned_stage_c_compile_check.py" and .mode=="100644" and .type=="blob" and .sha==$checker)]|length==1)' "$tmp/prior-compile-tree.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --arg branch "$prior_branch" --arg path "$prior_workflow" --argjson id "$prior_run" --argjson number "$prior_pr" '
+            .id==$id and .workflow_id==474207200 and .head_sha==$sha and .head_branch==$branch and .event=="pull_request" and .run_attempt==1
+            and .actor.login=="muxby" and .triggering_actor.login=="muxby" and .path==$path
+            and .status=="completed" and .conclusion=="success"
+            and (.pull_requests|length==1) and .pull_requests[0].number==$number and .pull_requests[0].head.sha==$sha
+            and .pull_requests[0].base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .pull_requests[0].base.ref=="main"' "$tmp/prior-compile-run.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --argjson id "$prior_run" '
+            .total_count==3 and (.jobs|type=="array") and (.jobs|length==3)
+            and ([.jobs[].name]|sort)==["final-current","native","scope"]
+            and ([.jobs[]|{name,id}]|sort_by(.name))==[{name:"final-current",id:163207776761},{name:"native",id:163203783359},{name:"scope",id:163203652688}]
+            and (.jobs|all(.run_id==$id and .head_sha==$sha and .status=="completed" and .conclusion=="success"))' "$tmp/prior-compile-jobs.json" >/dev/null
+          jq -e '.total_count==0 and .artifacts==[]' "$tmp/prior-compile-artifacts.json" >/dev/null
+          jq -e --arg sha "$prior_sha" --arg branch "$prior_branch" --argjson id "$prior_ordinary_run" --argjson number "$prior_pr" '
+            .id==$id and .workflow_id==464992696 and .head_sha==$sha and .head_branch==$branch and .event=="pull_request" and .run_attempt==1
+            and .actor.login=="muxby" and .triggering_actor.login=="muxby" and .path==".github/workflows/offline-regression.yml"
+            and .status=="completed" and .conclusion=="success"
+            and (.pull_requests|length==1) and .pull_requests[0].number==$number and .pull_requests[0].head.sha==$sha
+            and .pull_requests[0].base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .pull_requests[0].base.ref=="main"' "$tmp/prior-ordinary-run.json" >/dev/null
+          echo 'PASS: exact prior fixed-role compiler-only success/current, zero dedicated artifacts and matching ordinary regression success; no runtime inference.'
+          echo 'PASS: exact owner-opened actual-only scope, frozen main, twenty-three pinned role/checker files plus one workflow and prior compiler/ordinary prerequisites.'
+          [[ "$diagnostic_tree" == "$VERIFIED_TREE" && "$workflow_blob" == "$VERIFIED_WORKFLOW" && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          get "actions/runs/$GITHUB_RUN_ID" run.json
+          jq -e --arg sha "$HEAD_SHA" --argjson id "$GITHUB_RUN_ID" --argjson number "$DIAG_PR" '.id==$id and .head_sha==$sha and .head_branch=="manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1-20261230" and .event=="pull_request" and .run_attempt==1 and .actor.login=="muxby" and .triggering_actor.login=="muxby" and .path==".github/workflows/manus-owned-wgc-stage-c-29ee415b-no-resume-localization-r1.yml" and (.pull_requests|length==1) and .pull_requests[0].number==$number and .pull_requests[0].head.sha==$sha and .pull_requests[0].base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .pull_requests[0].base.ref=="main"' "$tmp/run.json" >/dev/null
+          get "actions/runs/$GITHUB_RUN_ID/artifacts?per_page=1" artifacts.json
+          jq -e '.total_count==0 and .artifacts==[]' "$tmp/artifacts.json" >/dev/null
+          echo 'PASS: artifact-free exact current Stage C owned fixture receipt; no general/user-window control claim.'
