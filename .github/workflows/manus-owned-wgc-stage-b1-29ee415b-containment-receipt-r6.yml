@@ -1,0 +1,254 @@
+# Held diagnostic source only — root-controlled exact owner-open first-attempt gate; never merge.
+# One fixed owned no-UI Windows-subsystem containment executable; exact host/outer/inner nested jobs only.
+# No WGC, real window, desktop input, marker or Rust executable load. No generic launcher.
+# R6 preserves exact limits and NormalExit; stall verifies exact ready body before expiry, then terminal EOF.
+# Independent source review and current main checks required before enabling via owner-open PR.
+name: Held Owned WGC B1 no-UI containment receipt R6
+on:
+  pull_request:
+    types: [opened]
+    branches: ['main']
+permissions: {}
+concurrency:
+  group: manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6
+  cancel-in-progress: false
+jobs:
+  scope:
+    if: >-
+      github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.event_name == 'pull_request' && github.event.action == 'opened' && github.actor == 'muxby' && github.event.sender.login == 'muxby' && github.event.repository.id == 1245806311 && github.repository == 'muxby/manus-ai-agent' && github.event.repository.private == false && github.event.pull_request.draft == true && github.event.pull_request.user.login == 'muxby' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.base.sha == '29ee415be3427d57f9bd9b1c5dfcc2130559e805' && github.event.pull_request.head.ref == 'manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6-20261230' && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.id == 1245806311
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 5
+    outputs:
+      verified_sha: ${{ steps.verify.outputs.verified_sha }}
+      verified_pr: ${{ steps.verify.outputs.verified_pr }}
+      verified_tree: ${{ steps.verify.outputs.verified_tree }}
+      verified_workflow: ${{ steps.verify.outputs.verified_workflow }}
+    steps:
+      - name: Verify exact opened B1 no-UI containment diagnostic
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIAG_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$DIAG_PR" =~ ^[1-9][0-9]*$ ]]
+          tmp="$(mktemp -d "$RUNNER_TEMP/wgc-stage-b1-containment-scope.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          get() {
+            gh api --method GET "repos/muxby/manus-ai-agent/$1" > "$tmp/$2" 2> "$tmp/error" || { echo 'FAIL: exact current ref or PR lookup.' >&2; exit 1; }
+            [[ -s "$tmp/$2" && "$(wc -c < "$tmp/$2")" -le 16777216 ]] || { echo 'FAIL: bounded scope receipt.' >&2; exit 1; }
+          }
+          get "pulls/$DIAG_PR" diag.json
+          get "pulls/$DIAG_PR/files?per_page=13" files.json
+          get "git/ref/heads/main" main.json
+          get "git/commits/29ee415be3427d57f9bd9b1c5dfcc2130559e805" main-commit.json
+          get "git/ref/heads/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6-20261230" head.json
+          get "git/commits/$HEAD_SHA" commit.json
+          jq -e --arg sha "$HEAD_SHA" --argjson number "$DIAG_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def owned: (.id==1245806311 and .full_name=="muxby/manus-ai-agent" and .private==false and .owner.login=="muxby");
+            def exact: (.number==$number and .draft==true and .user.login=="muxby" and .base.ref=="main" and .base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .head.ref=="manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6-20261230" and .head.sha==$sha and (.base.repo|owned) and (.head.repo|owned));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|owned) and (.pull_request|exact)) and .state=="open" and .changed_files==12 and .commits==1 and exact' "$tmp/diag.json" >/dev/null
+          jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/main.json" >/dev/null
+          jq -e '.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .tree.sha=="49ef6d9640bd7d071a18956b187580d23ffcd625"' "$tmp/main-commit.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.ref=="refs/heads/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6-20261230" and .object.type=="commit" and .object.sha==$sha' "$tmp/head.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.sha==$sha and (.parents|length==1) and .parents[0].sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/commit.json" >/dev/null
+          workflow_blob="$(jq -er '[.[]|select(.filename==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml" and .status=="added")]|select(length==1)|.[0].sha|select(test("^[0-9a-f]{40}$"))' "$tmp/files.json")"
+          jq -e --arg wf "$workflow_blob" 'type=="array" and length==12 and (map({filename,status,sha})|sort_by(.filename))==(([{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"3bc8da68c459e24b3a7f1bcfea5d7447120cb510"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"4b92f1070e63661b992ed63900b1d859f8b1d4f3"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_role_wire.cs","status":"added","sha":"4b8b9c9773eb03822f66dfeaf6f253731e6b4080"},{"filename":"tests/native-fixtures/owned_role_wire_pure_cases.cs","status":"added","sha":"15bc5f60da5b85d1661ba88a9c28468e1a197b3b"},{"filename":"tests/native-fixtures/owned_role_wire_pure_runner.cs","status":"added","sha":"e3122b6057c94acd4e27856334ed1e896cd00cb3"},{"filename":"tests/native-fixtures/owned_role_wire_containment_inner.cs","status":"added","sha":"2568d6609927ca011dc910f31f74d8096fb4bde6"},{"filename":"tests/native-fixtures/owned_role_wire_containment_outer.cs","status":"added","sha":"b696c9e458348009c11cebee16cb295ac1e92f0b"},{"filename":"tests/native-fixtures/owned_role_wire_containment_check.py","status":"added","sha":"7120618517c6786a21cb5702e906ba84c5ea42d4"},{"filename":"tests/native-fixtures/owned_role_wire_containment_trust.ps1","status":"added","sha":"82136aa598594580026e9fde744d8c95a750c66b"}] + [{filename:".github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml",status:"added",sha:$wf}])|sort_by(.filename))' "$tmp/files.json" >/dev/null
+          diagnostic_tree="$(jq -er '.tree.sha|select(test("^[0-9a-f]{40}$"))' "$tmp/commit.json")"
+          get "git/trees/49ef6d9640bd7d071a18956b187580d23ffcd625?recursive=1" base-tree.json
+          get "git/trees/$diagnostic_tree?recursive=1" diagnostic-tree.json
+          jq -en --arg dt "$diagnostic_tree" --arg wf "$workflow_blob" --slurpfile b "$tmp/base-tree.json" --slurpfile d "$tmp/diagnostic-tree.json" '
+            def files($v): ($v.tree | map(select(.type!="tree") | {path,mode,type,sha}) | sort_by(.path));
+            def inventory($v;$n): ($v.truncated==false and ($v.tree|type=="array") and (files($v)|length==$n) and (files($v)|all(.mode=="100644" and .type=="blob" and (.sha|test("^[0-9a-f]{40}$")))) and (files($v)|map(.path)|unique|length==$n));
+            def old: [{path:"src-tauri/windows-window-preview/src/lib.rs",mode:"100644",type:"blob",sha:"16052cf2d9b69b413797cb53ab3a7bc1c0a784e8"},{path:"src-tauri/windows-window-preview/src/picker.rs",mode:"100644",type:"blob",sha:"176479d8dfae3bc819f789dc322a06f2ae49cb7c"}];
+            def overlay: ([{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"3bc8da68c459e24b3a7f1bcfea5d7447120cb510"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"4b92f1070e63661b992ed63900b1d859f8b1d4f3"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_role_wire.cs","status":"added","sha":"4b8b9c9773eb03822f66dfeaf6f253731e6b4080"},{"filename":"tests/native-fixtures/owned_role_wire_pure_cases.cs","status":"added","sha":"15bc5f60da5b85d1661ba88a9c28468e1a197b3b"},{"filename":"tests/native-fixtures/owned_role_wire_pure_runner.cs","status":"added","sha":"e3122b6057c94acd4e27856334ed1e896cd00cb3"},{"filename":"tests/native-fixtures/owned_role_wire_containment_inner.cs","status":"added","sha":"2568d6609927ca011dc910f31f74d8096fb4bde6"},{"filename":"tests/native-fixtures/owned_role_wire_containment_outer.cs","status":"added","sha":"b696c9e458348009c11cebee16cb295ac1e92f0b"},{"filename":"tests/native-fixtures/owned_role_wire_containment_check.py","status":"added","sha":"7120618517c6786a21cb5702e906ba84c5ea42d4"},{"filename":"tests/native-fixtures/owned_role_wire_containment_trust.ps1","status":"added","sha":"82136aa598594580026e9fde744d8c95a750c66b"}]|map({path:.filename,mode:"100644",type:"blob",sha}));
+            ($b|length==1) and ($d|length==1) and ($b[0].sha=="49ef6d9640bd7d071a18956b187580d23ffcd625") and ($d[0].sha==$dt)
+            and inventory($b[0];817) and inventory($d[0];827)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/lib.rs" or .path=="src-tauri/windows-window-preview/src/picker.rs")))==old)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/picker_receipt.rs" or .path=="tests/native-fixtures/owned_marker_target_a.cs" or .path=="tests/native-fixtures/owned_role_wire.cs" or .path=="tests/native-fixtures/owned_role_wire_pure_cases.cs" or .path=="tests/native-fixtures/owned_role_wire_pure_runner.cs" or .path=="tests/native-fixtures/owned_role_wire_containment_inner.cs" or .path=="tests/native-fixtures/owned_role_wire_containment_outer.cs" or .path=="tests/native-fixtures/owned_role_wire_containment_check.py" or .path=="tests/native-fixtures/owned_role_wire_containment_trust.ps1" or .path==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml")))==[])
+            and (files($d[0])==(((files($b[0])|map(select(.path!="src-tauri/windows-window-preview/src/lib.rs" and .path!="src-tauri/windows-window-preview/src/picker.rs"))) + overlay + [{path:".github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml",mode:"100644",type:"blob",sha:$wf}])|sort_by(.path)))' >/dev/null
+          echo 'PASS: exact owner-opened diagnostic scope, frozen main and eleven-path B1 source overlay.'
+          printf 'verified_sha=%s\nverified_pr=%s\nverified_tree=%s\nverified_workflow=%s\n' "$HEAD_SHA" "$DIAG_PR" "$diagnostic_tree" "$workflow_blob" >> "$GITHUB_OUTPUT"
+  native:
+    needs: scope
+    if: github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.actor == 'muxby' && needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: windows-2022
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+      VERIFIED_TREE: ${{ needs.scope.outputs.verified_tree }}
+      VERIFIED_WORKFLOW: ${{ needs.scope.outputs.verified_workflow }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          persist-credentials: false
+      - name: Exact source and one fixed B1 no-UI containment acceptance
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Windows ]]
+          [[ "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" =~ ^[0-9a-f]{40}$ && "$VERIFIED_TREE" =~ ^[0-9a-f]{40}$ && "$VERIFIED_WORKFLOW" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" && "$(git rev-parse 'HEAD^{tree}')" == "$VERIFIED_TREE" && "$(git rev-parse 'HEAD:.github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml')" == "$VERIFIED_WORKFLOW" ]]
+          git diff-index --quiet HEAD --
+          [[ "$(git rev-parse 'HEAD:.github/scripts/public-native-build-env.sh')" == '5f2503874acf402ff3cb28486be2d8feb765b2a3' ]]
+          python -I -B - <<'SANITIZER'
+          import hashlib,stat
+          from pathlib import Path
+          try:
+              p=Path.cwd()/'.github/scripts/public-native-build-env.sh'
+              for a in (p,*p.parents):
+                  st=a.lstat()
+                  if a.is_symlink() or getattr(st,'st_file_attributes',0)&0x400:
+                      raise ValueError()
+              if p.resolve(strict=True)!=p or not stat.S_ISREG(p.lstat().st_mode):
+                  raise ValueError()
+              raw=p.read_bytes()
+              def blob(b): return hashlib.sha1(('blob '+str(len(b))+'\0').encode('ascii')+b).hexdigest()
+              normalized=raw.replace(b'\r\n',b'\n')
+              expected='5f2503874acf402ff3cb28486be2d8feb765b2a3'
+              if not 0<len(raw)<=65536 or b'\0' in raw or (blob(raw)!=expected and (b'\r' in normalized or blob(normalized)!=expected)):
+                  raise ValueError()
+          except Exception:
+              raise SystemExit('FAIL: trusted sanitizer physical identity.') from None
+          SANITIZER
+          env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh <<'LOCAL_ONLY'
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$MANUS_PUBLIC_OPEN_VERIFIED_SHA" ]]
+          [[ ! -v MANUS_SELECTED_PROCESS_TEST_CHILD ]] || { echo 'FAIL: unexpected fixture mode.'; exit 1; }
+          proof="$(mktemp -d "$RUNNER_TEMP/wgc-stage-b1-containment.XXXXXX")"
+          trap 'rm -rf -- "$proof"' EXIT
+          [[ "$(git rev-parse 'HEAD:tests/native-fixtures/owned_role_wire_containment_check.py')" == '7120618517c6786a21cb5702e906ba84c5ea42d4' && "$(git rev-parse 'HEAD:tests/native-fixtures/owned_role_wire_containment_trust.ps1')" == '82136aa598594580026e9fde744d8c95a750c66b' ]]
+          copy_fixed_diagnostic() {
+            python -I -B - "$proof" "$1" <<'COPY'
+          import hashlib,os,re,stat,sys
+          from pathlib import Path
+          def need(v):
+              if not v: raise ValueError('refused')
+          def physical(p,file=False):
+              p=Path(p)
+              need(p.is_absolute() and p.resolve(strict=True)==p)
+              for x in (p,*p.parents):
+                  s=x.lstat();need(not x.is_symlink() and not getattr(s,'st_file_attributes',0)&0x400)
+              need(stat.S_ISREG(p.lstat().st_mode) if file else stat.S_ISDIR(p.lstat().st_mode))
+              return p
+          def blob(raw):return hashlib.sha1(('blob '+str(len(raw))+'\0').encode('ascii')+raw).hexdigest()
+          def bounded_read(path,limit):
+              before=physical(path,True).stat()
+              ident=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns)
+              need(0<before.st_size<=limit)
+              with path.open('rb') as stream:
+                  need(ident(os.fstat(stream.fileno()))==ident(before))
+                  data=stream.read(limit+1)
+                  need(len(data)==before.st_size and ident(os.fstat(stream.fileno()))==ident(before))
+              need(ident(physical(path,True).stat())==ident(before))
+              return data
+          try:
+              need(len(sys.argv)==3 and sys.argv[2] in ('copy','verify'))
+              proof=physical(sys.argv[1]);temp=physical(os.environ['RUNNER_TEMP']);repo=physical(Path.cwd())
+              need(proof.parent==temp and not proof.is_relative_to(repo) and re.fullmatch(r'wgc-stage-b1-containment\.[A-Za-z0-9]+',proof.name))
+              rows=(
+                  ('tests/native-fixtures/owned_role_wire_containment_check.py','check.py','7120618517c6786a21cb5702e906ba84c5ea42d4','37e9be17b0c153fa9fc9dbb9d528f9e1cbbcc790a3254c200391c54d8315e173',55089),
+                  ('tests/native-fixtures/owned_role_wire_containment_trust.ps1','verify-csharp-trust.ps1','82136aa598594580026e9fde744d8c95a750c66b','7c1c28642abe08ee5f09e109aa97838cfb8cd7d5e8c4ba1cc8acda565dba4fa3',3819),
+              )
+              for rel,name,expected,sha,size in rows:
+                  source=physical(repo.joinpath(*rel.split('/')),True)
+                  raw=bounded_read(source,2*size)
+                  normalized=raw.replace(b'\r\n',b'\n')
+                  if blob(raw)!=expected:
+                      need(raw!=normalized and b'\r' not in normalized and b'\0' not in normalized)
+                      raw=normalized
+                  need(len(raw)==size and blob(raw)==expected and hashlib.sha256(raw).hexdigest()==sha)
+                  target=proof/name
+                  if sys.argv[2]=='copy':
+                      need(not target.exists())
+                      with target.open('xb') as out:
+                          need(out.write(raw)==size)
+                  target=physical(target,True)
+                  need(target.parent==proof and bounded_read(target,size)==raw)
+          except Exception:
+              raise SystemExit('FAIL: exact private diagnostic script identity.') from None
+          COPY
+          }
+          copy_fixed_diagnostic copy
+          python -I -B "$proof/check.py" "$proof"
+          copy_fixed_diagnostic verify
+          rm -rf -- "$proof"
+          [[ ! -e "$proof" ]]
+          trap - EXIT
+          LOCAL_ONLY
+  final-current:
+    needs: [scope, native]
+    if: always() && github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.actor == 'muxby' && needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Revalidate exact current B1 no-UI containment source and zero artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIAG_PR: ${{ github.event.pull_request.number }}
+          VERIFIED_TREE: ${{ needs.scope.outputs.verified_tree }}
+          VERIFIED_WORKFLOW: ${{ needs.scope.outputs.verified_workflow }}
+          NATIVE_RESULT: ${{ needs.native.result }}
+        run: |
+          set -euo pipefail
+          [[ "$NATIVE_RESULT" == success ]] || { echo 'FAIL: actual B1 no-UI containment compile and fixed owned proof.'; exit 1; }
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$GITHUB_RUN_ATTEMPT" == 1 && "$RUNNER_ENVIRONMENT" == github-hosted && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$DIAG_PR" =~ ^[1-9][0-9]*$ ]]
+          tmp="$(mktemp -d "$RUNNER_TEMP/wgc-stage-b1-containment-scope.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          get() {
+            gh api --method GET "repos/muxby/manus-ai-agent/$1" > "$tmp/$2" 2> "$tmp/error" || { echo 'FAIL: exact current ref or PR lookup.' >&2; exit 1; }
+            [[ -s "$tmp/$2" && "$(wc -c < "$tmp/$2")" -le 16777216 ]] || { echo 'FAIL: bounded scope receipt.' >&2; exit 1; }
+          }
+          get "pulls/$DIAG_PR" diag.json
+          get "pulls/$DIAG_PR/files?per_page=13" files.json
+          get "git/ref/heads/main" main.json
+          get "git/commits/29ee415be3427d57f9bd9b1c5dfcc2130559e805" main-commit.json
+          get "git/ref/heads/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6-20261230" head.json
+          get "git/commits/$HEAD_SHA" commit.json
+          jq -e --arg sha "$HEAD_SHA" --argjson number "$DIAG_PR" --slurpfile event "$GITHUB_EVENT_PATH" '
+            def owned: (.id==1245806311 and .full_name=="muxby/manus-ai-agent" and .private==false and .owner.login=="muxby");
+            def exact: (.number==$number and .draft==true and .user.login=="muxby" and .base.ref=="main" and .base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .head.ref=="manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6-20261230" and .head.sha==$sha and (.base.repo|owned) and (.head.repo|owned));
+            ($event|length==1) and ($event[0]|.action=="opened" and .sender.login=="muxby" and (.repository|owned) and (.pull_request|exact)) and .state=="open" and .changed_files==12 and .commits==1 and exact' "$tmp/diag.json" >/dev/null
+          jq -e '.ref=="refs/heads/main" and .object.type=="commit" and .object.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/main.json" >/dev/null
+          jq -e '.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .tree.sha=="49ef6d9640bd7d071a18956b187580d23ffcd625"' "$tmp/main-commit.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.ref=="refs/heads/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6-20261230" and .object.type=="commit" and .object.sha==$sha' "$tmp/head.json" >/dev/null
+          jq -e --arg sha "$HEAD_SHA" '.sha==$sha and (.parents|length==1) and .parents[0].sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805"' "$tmp/commit.json" >/dev/null
+          workflow_blob="$(jq -er '[.[]|select(.filename==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml" and .status=="added")]|select(length==1)|.[0].sha|select(test("^[0-9a-f]{40}$"))' "$tmp/files.json")"
+          jq -e --arg wf "$workflow_blob" 'type=="array" and length==12 and (map({filename,status,sha})|sort_by(.filename))==(([{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"3bc8da68c459e24b3a7f1bcfea5d7447120cb510"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"4b92f1070e63661b992ed63900b1d859f8b1d4f3"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_role_wire.cs","status":"added","sha":"4b8b9c9773eb03822f66dfeaf6f253731e6b4080"},{"filename":"tests/native-fixtures/owned_role_wire_pure_cases.cs","status":"added","sha":"15bc5f60da5b85d1661ba88a9c28468e1a197b3b"},{"filename":"tests/native-fixtures/owned_role_wire_pure_runner.cs","status":"added","sha":"e3122b6057c94acd4e27856334ed1e896cd00cb3"},{"filename":"tests/native-fixtures/owned_role_wire_containment_inner.cs","status":"added","sha":"2568d6609927ca011dc910f31f74d8096fb4bde6"},{"filename":"tests/native-fixtures/owned_role_wire_containment_outer.cs","status":"added","sha":"b696c9e458348009c11cebee16cb295ac1e92f0b"},{"filename":"tests/native-fixtures/owned_role_wire_containment_check.py","status":"added","sha":"7120618517c6786a21cb5702e906ba84c5ea42d4"},{"filename":"tests/native-fixtures/owned_role_wire_containment_trust.ps1","status":"added","sha":"82136aa598594580026e9fde744d8c95a750c66b"}] + [{filename:".github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml",status:"added",sha:$wf}])|sort_by(.filename))' "$tmp/files.json" >/dev/null
+          diagnostic_tree="$(jq -er '.tree.sha|select(test("^[0-9a-f]{40}$"))' "$tmp/commit.json")"
+          get "git/trees/49ef6d9640bd7d071a18956b187580d23ffcd625?recursive=1" base-tree.json
+          get "git/trees/$diagnostic_tree?recursive=1" diagnostic-tree.json
+          jq -en --arg dt "$diagnostic_tree" --arg wf "$workflow_blob" --slurpfile b "$tmp/base-tree.json" --slurpfile d "$tmp/diagnostic-tree.json" '
+            def files($v): ($v.tree | map(select(.type!="tree") | {path,mode,type,sha}) | sort_by(.path));
+            def inventory($v;$n): ($v.truncated==false and ($v.tree|type=="array") and (files($v)|length==$n) and (files($v)|all(.mode=="100644" and .type=="blob" and (.sha|test("^[0-9a-f]{40}$")))) and (files($v)|map(.path)|unique|length==$n));
+            def old: [{path:"src-tauri/windows-window-preview/src/lib.rs",mode:"100644",type:"blob",sha:"16052cf2d9b69b413797cb53ab3a7bc1c0a784e8"},{path:"src-tauri/windows-window-preview/src/picker.rs",mode:"100644",type:"blob",sha:"176479d8dfae3bc819f789dc322a06f2ae49cb7c"}];
+            def overlay: ([{"filename":"src-tauri/windows-window-preview/src/lib.rs","status":"modified","sha":"3bc8da68c459e24b3a7f1bcfea5d7447120cb510"},{"filename":"src-tauri/windows-window-preview/src/picker.rs","status":"modified","sha":"4b92f1070e63661b992ed63900b1d859f8b1d4f3"},{"filename":"src-tauri/windows-window-preview/src/picker_receipt.rs","status":"added","sha":"7d1e978a21ed0cb4b8493d7bfb740fabd6625732"},{"filename":"tests/native-fixtures/owned_marker_target_a.cs","status":"added","sha":"2a1b5c451f9587f48623b8f60da36eda8eb5f113"},{"filename":"tests/native-fixtures/owned_role_wire.cs","status":"added","sha":"4b8b9c9773eb03822f66dfeaf6f253731e6b4080"},{"filename":"tests/native-fixtures/owned_role_wire_pure_cases.cs","status":"added","sha":"15bc5f60da5b85d1661ba88a9c28468e1a197b3b"},{"filename":"tests/native-fixtures/owned_role_wire_pure_runner.cs","status":"added","sha":"e3122b6057c94acd4e27856334ed1e896cd00cb3"},{"filename":"tests/native-fixtures/owned_role_wire_containment_inner.cs","status":"added","sha":"2568d6609927ca011dc910f31f74d8096fb4bde6"},{"filename":"tests/native-fixtures/owned_role_wire_containment_outer.cs","status":"added","sha":"b696c9e458348009c11cebee16cb295ac1e92f0b"},{"filename":"tests/native-fixtures/owned_role_wire_containment_check.py","status":"added","sha":"7120618517c6786a21cb5702e906ba84c5ea42d4"},{"filename":"tests/native-fixtures/owned_role_wire_containment_trust.ps1","status":"added","sha":"82136aa598594580026e9fde744d8c95a750c66b"}]|map({path:.filename,mode:"100644",type:"blob",sha}));
+            ($b|length==1) and ($d|length==1) and ($b[0].sha=="49ef6d9640bd7d071a18956b187580d23ffcd625") and ($d[0].sha==$dt)
+            and inventory($b[0];817) and inventory($d[0];827)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/lib.rs" or .path=="src-tauri/windows-window-preview/src/picker.rs")))==old)
+            and ((files($b[0])|map(select(.path=="src-tauri/windows-window-preview/src/picker_receipt.rs" or .path=="tests/native-fixtures/owned_marker_target_a.cs" or .path=="tests/native-fixtures/owned_role_wire.cs" or .path=="tests/native-fixtures/owned_role_wire_pure_cases.cs" or .path=="tests/native-fixtures/owned_role_wire_pure_runner.cs" or .path=="tests/native-fixtures/owned_role_wire_containment_inner.cs" or .path=="tests/native-fixtures/owned_role_wire_containment_outer.cs" or .path=="tests/native-fixtures/owned_role_wire_containment_check.py" or .path=="tests/native-fixtures/owned_role_wire_containment_trust.ps1" or .path==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml")))==[])
+            and (files($d[0])==(((files($b[0])|map(select(.path!="src-tauri/windows-window-preview/src/lib.rs" and .path!="src-tauri/windows-window-preview/src/picker.rs"))) + overlay + [{path:".github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml",mode:"100644",type:"blob",sha:$wf}])|sort_by(.path)))' >/dev/null
+          echo 'PASS: exact owner-opened diagnostic scope, frozen main and eleven-path B1 source overlay.'
+          [[ "$diagnostic_tree" == "$VERIFIED_TREE" && "$workflow_blob" == "$VERIFIED_WORKFLOW" && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          get "actions/runs/$GITHUB_RUN_ID" run.json
+          jq -e --arg sha "$HEAD_SHA" --argjson id "$GITHUB_RUN_ID" --argjson number "$DIAG_PR" '.id==$id and .head_sha==$sha and .head_branch=="manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6-20261230" and .event=="pull_request" and .run_attempt==1 and .actor.login=="muxby" and .triggering_actor.login=="muxby" and .path==".github/workflows/manus-owned-wgc-stage-b1-29ee415b-containment-receipt-r6.yml" and (.pull_requests|length==1) and .pull_requests[0].number==$number and .pull_requests[0].head.sha==$sha and .pull_requests[0].base.sha=="29ee415be3427d57f9bd9b1c5dfcc2130559e805" and .pull_requests[0].base.ref=="main"' "$tmp/run.json" >/dev/null
+          get "actions/runs/$GITHUB_RUN_ID/artifacts?per_page=1" artifacts.json
+          jq -e '.total_count==0 and .artifacts==[]' "$tmp/artifacts.json" >/dev/null
+          echo 'PASS: artifact-free current exact B1 no-UI containment compile and owned host/outer/inner acceptance; no WGC or desktop input.'
