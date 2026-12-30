@@ -1650,8 +1650,22 @@ fn main() {
         })
         .manage(AgentState::new())
         .manage(workspace_output::WorkspaceOutputState::default())
+        .manage(native_window_preview::PreviewControlState::default())
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                let closes = matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed);
+                // Focus loss to our native consent modal is expected. Only
+                // observed hidden/minimized state (or close) retires a lease.
+                let visibility_event = matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(false));
+                if closes || visibility_event && (window.is_visible().ok() != Some(true)
+                    || window.is_minimized().ok() != Some(false)) {
+                    window.state::<native_window_preview::PreviewControlState>().retire_document();
+                }
+            }
+        })
         .on_page_load(|window, payload| {
             if window.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                window.state::<native_window_preview::PreviewControlState>().retire_document();
                 let agent = window.state::<AgentState>();
                 let output = window.state::<workspace_output::WorkspaceOutputState>();
                 let Ok(mut runs) = agent.runs.lock() else {
@@ -1673,6 +1687,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             native_window_preview::capture_native_window_preview,
             native_window_preview::native_window_preview_state,
+            native_window_preview::review_native_window_control,
+            native_window_preview::retire_native_window_control,
             get_system_memory,
             get_app_version,
             open_external_url,

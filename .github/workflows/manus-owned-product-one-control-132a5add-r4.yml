@@ -1,0 +1,483 @@
+name: Owned installed Manus one-control acceptance 132a5add (NONMERGE)
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+permissions: {}
+concurrency:
+  group: manus-owned-product-132a5add-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  scope:
+    if: >-
+      github.run_attempt == 1 && github.triggering_actor == 'muxby' && github.event_name == 'pull_request' && github.event.action == 'opened' && github.actor == 'muxby' && github.event.sender.login == 'muxby' && github.event.pull_request.user.login == 'muxby' && github.repository == 'muxby/manus-ai-agent' && github.event.repository.full_name == github.repository && github.event.repository.id == 1245806311 && github.event.repository.private == false && github.event.pull_request.number > 0 && github.event.pull_request.draft == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.ref == 'manus-owned-product-one-control-132a5add-r4-20261230' && github.event.pull_request.head.repo.id == 1245806311 && github.event.pull_request.base.repo.id == 1245806311 && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.repo.full_name == github.repository && github.event.pull_request.head.repo.private == false && github.event.pull_request.base.repo.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verified_sha: ${{ steps.verify.outputs.verified_sha }}
+      verified_pr: ${{ steps.verify.outputs.verified_pr }}
+      verified_tree: ${{ steps.verify.outputs.verified_tree }}
+    steps:
+      - name: Verify exact owner draft and frozen product overlay
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          python -I -B - <<'PY'
+          import json, os, re, subprocess, sys
+          BASE='29ee415be3427d57f9bd9b1c5dfcc2130559e805'
+          BASE_TREE='49ef6d9640bd7d071a18956b187580d23ffcd625'
+          PRODUCT='04e3381461e3c4af41bbeba284a4c5827a8c86b5'
+          PRODUCT_TREE='132a5add5f5977075810c932bd615ab966b5f870'
+          BRANCH='manus-owned-product-one-control-132a5add-r4-20261230'
+          WF='.github/workflows/manus-owned-product-one-control-132a5add-r4.yml'
+          DRIVER='tests/native-fixtures/manus_owned_one_control_acceptance.ps1'
+          INVENTORY={".github/workflows/offline-regression.yml":["modified","b2326d66f46b2bcf84c21bae5a510358704f4ed5"],"docs/freefall-one-control-acceptance.md":["added","3b5277e5aa1a9ad4edf718b38f9c04892da85091"],"docs/freefall-window-guide.md":["modified","f0412c99311f0da2d5e1c0c2faf223284dc94f49"],"src-tauri/build.rs":["modified","b2035c2ece39dafd3ce6d4946d3944966b09cc82"],"src-tauri/capabilities/default.json":["modified","e26c3e9542d7fb4f5f4b70984554935ba2ce41e3"],"src-tauri/src/main.rs":["modified","f3792ecdc686972f083c69976c03f75d6c3cae28"],"src-tauri/src/native_window_preview.rs":["modified","ce28ef814fcb3c0a0ece79182e013f29931d07da"],"src-tauri/windows-window-preview/Cargo.toml":["modified","415b60af61c69c6bb57bb7d77df53fd6998c046c"],"src-tauri/windows-window-preview/examples/freefall_invoke_fixture.rs":["added","808f40d97b58927e45bea01ab3839d36865528e3"],"src-tauri/windows-window-preview/src/control_review.rs":["added","bd7c68fb9e19a2b94f84cccda3ef759bbc95451c"],"src-tauri/windows-window-preview/src/gate.rs":["modified","c5948e585bf090162fe22d7ced8d2695dfef69df"],"src-tauri/windows-window-preview/src/lib.rs":["modified","e0c89dfca20bab080128ace7007e192443304071"],"src-tauri/windows-window-preview/src/picker_layout.rs":["modified","9a0ae4ceaa2f5ab7bc122f2b0ea93d6f9b84ba68"],"src-tauri/windows-window-preview/src/picker.rs":["modified","ad6a2f7081f04dc75784c03c8ba50cf19455f51f"],"src-tauri/windows-window-preview/src/selected_process.rs":["modified","34db5a9d889f8d3d43643265028db963ae23a0f8"],"src/components/screen/captureNativeWindowFrame.ts":["modified","0a7eaeab95dfaaf82b5baafac90c64b7d8a477b8"],"src/components/screen/WindowPreview.tsx":["modified","280dbcddb75ff3512beb8296c813d7cfce072676"],"src/ipclib/BackendAdapter.ts":["modified","1b2c4523516a74f3fbac4687987b26169cbaa4ef"],"tests/e2e/native-control-review.spec.ts":["added","391a290247dd3f144192d167589d72e728d716bc"],"tests/unit/native-ipc-surface.test.ts":["modified","762e9651239ef7848e6c8ab32f47851557e875bd"],"tests/unit/native-window-preview-retention.test.ts":["modified","24aa910537683f7b17f897f864d102573ef54082"],"tests/native-fixtures/manus_owned_one_control_acceptance.ps1":["added","62b62d78e48f5855a140185520aa7caabcd84a97"],".github/workflows/manus-owned-product-one-control-132a5add-r4.yml":["added",None]}
+          sha=os.environ['EXPECTED_SHA']
+          pr=int(os.environ['EXPECTED_PR'])
+          def need(x):
+              if not x: raise RuntimeError()
+          def get(suffix):
+              p=subprocess.run(['gh','api','--method','GET','repos/muxby/manus-ai-agent/'+suffix],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=30)
+              need(0<len(p.stdout)<=8*1024*1024)
+              return json.loads(p.stdout)
+          def repo(o):
+              return o['id']==1245806311 and o['full_name']=='muxby/manus-ai-agent' and o['private'] is False and o['owner']['login']=='muxby'
+          def exact(o):
+              return o['number']==pr and o['draft'] is True and o['user']['login']=='muxby' and o['base']['ref']=='main' and o['base']['sha']==BASE and o['head']['ref']==BRANCH and o['head']['sha']==sha and repo(o['base']['repo']) and repo(o['head']['repo'])
+          def leaves(tree,count):
+              v=get('git/trees/'+tree+'?recursive=1');need(v['sha']==tree and v['truncated'] is False)
+              arr=[e for e in v['tree'] if e['type']!='tree']
+              need(len(arr)==count and all(e['type']=='blob' and e['mode']=='100644' and re.fullmatch('[0-9a-f]{40}',e['sha']) for e in arr))
+              out={e['path']:(e['mode'],e['sha'],e['size']) for e in arr};need(len(out)==count)
+              return out
+          try:
+              event=json.load(open(os.environ['GITHUB_EVENT_PATH'],encoding='utf-8'))
+              need(event['action']=='opened' and event['sender']['login']=='muxby' and repo(event['repository']) and exact(event['pull_request']))
+              live=get('pulls/'+str(pr));need(exact(live) and live['state']=='open' and live['commits']==1 and live['changed_files']==23)
+              main=get('git/ref/heads/main');head=get('git/ref/heads/'+BRANCH)
+              need(main['ref']=='refs/heads/main' and main['object']['type']=='commit' and main['object']['sha']==BASE)
+              need(head['ref']=='refs/heads/'+BRANCH and head['object']['type']=='commit' and head['object']['sha']==sha)
+              bc=get('git/commits/'+BASE);pc=get('git/commits/'+PRODUCT);cc=get('git/commits/'+sha)
+              need(bc['sha']==BASE and bc['tree']['sha']==BASE_TREE)
+              need(pc['sha']==PRODUCT and pc['tree']['sha']==PRODUCT_TREE and [p['sha'] for p in pc['parents']]==[BASE])
+              need(cc['sha']==sha and [p['sha'] for p in cc['parents']]==[BASE])
+              tree=cc['tree']['sha'];need(re.fullmatch('[0-9a-f]{40}',tree))
+              bl=leaves(BASE_TREE,817);pl=leaves(PRODUCT_TREE,821);cl=leaves(tree,823)
+              need(set(cl)==set(pl)|{WF,DRIVER} and all(cl[k]==v for k,v in pl.items()))
+              diff={k for k in set(bl)|set(cl) if bl.get(k)!=cl.get(k)}
+              need(diff==set(INVENTORY))
+              for k,(status,pin) in INVENTORY.items():
+                  need((status=='added' and k not in bl) or (status=='modified' and k in bl))
+                  need(k in cl and (pin is None or cl[k][1]==pin))
+              files=get('pulls/'+str(pr)+'/files?per_page=23')
+              need(len(files)==23 and len({f['filename'] for f in files})==23 and {f['filename'] for f in files}==diff)
+              for f in files:
+                  k=f['filename'];need(f['status']==INVENTORY[k][0] and f['sha']==cl[k][1] and 'previous_filename' not in f)
+              if os.environ.get('FINAL_CHECK')=='1':
+                  artifacts=get('actions/runs/'+os.environ['GITHUB_RUN_ID']+'/artifacts?per_page=1')
+                  need(artifacts['total_count']==0 and artifacts['artifacts']==[])
+                  print('PASS: exact product-plus-two current source and zero artifacts after native gate.')
+              else:
+                  with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as f:
+                      f.write('verified_sha='+sha+'\nverified_pr='+str(pr)+'\nverified_tree='+tree+'\n')
+                  print('PASS: exact owner opened draft; frozen 821-file product plus two nonmerge diagnostics only.')
+          except Exception:
+              raise SystemExit('FAIL: exact owner/current/product overlay scope.') from None
+          PY
+  native:
+    needs: scope
+    if: needs.scope.result == 'success' && needs.scope.outputs.verified_sha == github.event.pull_request.head.sha && needs.scope.outputs.verified_pr == github.event.pull_request.number
+    runs-on: windows-2025
+    timeout-minutes: 85
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      MANUS_PUBLIC_OPEN_VERIFIED_SHA: ${{ needs.scope.outputs.verified_sha }}
+      MANUS_PUBLIC_OPEN_VERIFIED_PR: ${{ needs.scope.outputs.verified_pr }}
+      EXPECTED_TREE: ${{ needs.scope.outputs.verified_tree }}
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      TARGET_BUNDLE: nsis
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.scope.outputs.verified_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify exact immutable physical source
+        run: |
+          set -euo pipefail
+          python -I -B - <<'PY'
+          import hashlib, os, stat, subprocess
+          from pathlib import Path
+          def need(x):
+              if not x: raise RuntimeError()
+          def git(*args): return subprocess.check_output(['git',*args],stderr=subprocess.DEVNULL)
+          def physical(p,file=False):
+              p=p.absolute()
+              for i,n in enumerate((p,*p.parents)):
+                  s=n.lstat()
+                  need(not getattr(s,'st_file_attributes',0)&0x400 and (stat.S_ISREG(s.st_mode) if i==0 and file else stat.S_ISDIR(s.st_mode)))
+                  if file and i==0: need(s.st_nlink==1)
+              return p
+          def blob(raw): return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+          try:
+              need(git('rev-parse','HEAD').decode().strip()==os.environ['MANUS_PUBLIC_OPEN_VERIFIED_SHA'])
+              need(git('rev-parse','HEAD^{tree}').decode().strip()==os.environ['EXPECTED_TREE'])
+              need(not git('ls-files','--others','-z') and all(r.startswith(b'H ') for r in git('ls-files','-v','-z').split(b'\0') if r))
+              for args in [('diff','--cached','--quiet','HEAD','--'),('diff','--quiet','--')]:
+                  subprocess.run(['git',*args],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+              seen=set()
+              for entry in git('ls-tree','-r','-z','HEAD').split(b'\0'):
+                  if not entry: continue
+                  info,path=entry.split(b'\t',1);mode,kind,sha=info.decode().split(' ')
+                  name=path.decode('utf-8');need(mode=='100644' and kind=='blob' and name not in seen and not any(c in ('','.','..') or '\\' in c or ':' in c for c in name.split('/')))
+                  seen.add(name);f=physical(Path(name),True);raw=f.read_bytes()
+                  if blob(raw)!=sha: need(b'\0' not in raw and blob(raw.replace(b'\r\n',b'\n'))==sha)
+              need(len(seen)==823)
+              # The fixed sanitizer must still be the exact pre-existing base blob.
+              need(git('rev-parse','HEAD:.github/scripts/public-native-build-env.sh').decode().strip()=='5f2503874acf402ff3cb28486be2d8feb765b2a3')
+              need(not Path('src-tauri/target').exists() and not Path('src-tauri/permissions').exists() and not Path('node_modules').exists())
+              print('PASS: immutable physical source, exact head/index and sanitizer.')
+          except Exception:
+              raise SystemExit('FAIL: immutable physical source.') from None
+          PY
+      - name: Build exact locked product package and fixed fixture
+        timeout-minutes: 70
+        run: |
+          set -euo pipefail
+          out="$(cygpath -u "$RUNNER_TEMP")/manus-owned-product-build.log"
+          if env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$out" 2>&1 <<'LOCAL'
+          proof_root="$(cygpath -u "$RUNNER_TEMP")/manus-owned-product-one-control"
+          [[ ! -e "$proof_root" ]]
+          mkdir -- "$proof_root"
+          npm ci --ignore-scripts --no-audit --no-fund
+          node -e 'require("fs").writeFileSync("ci-bundle.json",JSON.stringify({bundle:{active:true,publisher:"Manus AI Agent contributors",category:"DeveloperTool",shortDescription:"Desktop AI workspace",icon:["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico"]}}))'
+          cargo metadata --manifest-path src-tauri/Cargo.toml --format-version=1 --locked --filter-platform x86_64-pc-windows-msvc > "$proof_root/metadata.json"
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles nsis --config "$(pwd)/ci-bundle.json" -- --locked --message-format=json > "$proof_root/build.jsonl"
+          python -I -B - <<'PY'
+          import hashlib,json,os,re,stat,struct,subprocess,tomllib
+          from pathlib import Path
+          root=Path.cwd().resolve()
+          private=Path(os.environ['RUNNER_TEMP'])/'manus-owned-product-one-control'
+          target=(root/'src-tauri/target').resolve(strict=True)
+          manifest=root/'src-tauri/Cargo.toml'
+          fixture_src=root/'src-tauri/windows-window-preview/examples/freefall_invoke_fixture.rs'
+          def need(x):
+              if not x: raise RuntimeError()
+          def pairs(values):
+              d={}
+              for k,v in values: need(k not in d);d[k]=v
+              return d
+          def physical(path,file=False,allow_linked=False):
+              p=Path(path)
+              need(p.is_absolute() and p.resolve(strict=True)==p)
+              for i,n in enumerate((p,*p.parents)):
+                  s=n.lstat()
+                  need(not getattr(s,'st_file_attributes',0)&0x400 and (stat.S_ISREG(s.st_mode) if file and i==0 else stat.S_ISDIR(s.st_mode)))
+                  if file and i==0 and not allow_linked: need(s.st_nlink==1)
+              return p
+          def read(p,limit=16*1024*1024):
+              p=physical(p,True);need(0<p.stat().st_size<=limit)
+              return json.loads(p.read_bytes(),object_pairs_hook=pairs)
+          def git(*a): return subprocess.check_output(['git',*a],stderr=subprocess.DEVNULL)
+          def messages(path):
+              path=physical(path,True);need(0<path.stat().st_size<=64*1024*1024)
+              result=[]
+              with path.open('rb') as f:
+                  for i,line in enumerate(f):
+                      need(i<100000 and len(line)<=4*1024*1024)
+                      if line.lstrip().startswith(b'{'):
+                          m=json.loads(line,object_pairs_hook=pairs)
+                          if m.get('reason') in ('compiler-artifact','build-script-executed','build-finished'): result.append(m)
+              return result
+          def success(msgs):
+              a=[m for m in msgs if m['reason']=='build-finished'];need(len(a)==1 and a[0].get('success') is True)
+          def pe(path,subsystems):
+              p=physical(path,True,True);need(4096<p.stat().st_size<=256*1024*1024)
+              with p.open('rb') as f:
+                  h=f.read(64);need(h[:2]==b'MZ');off=struct.unpack_from('<I',h,60)[0];need(64<=off<=1048576)
+                  f.seek(off);h=f.read(128)
+              need(len(h)==128 and h[:4]==b'PE\0\0' and struct.unpack_from('<H',h,4)[0]==0x8664 and struct.unpack_from('<H',h,24)[0]==0x20b and struct.unpack_from('<H',h,24+68)[0] in subsystems)
+          def hashfile(path):
+              with path.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def blob(raw): return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+          stage='metadata'
+          try:
+              physical(private);physical(target);physical(manifest,True);physical(fixture_src,True)
+              meta=read(private/'metadata.json',64*1024*1024)
+              need(physical(Path(meta['workspace_root']))==manifest.parent and physical(Path(meta['target_directory']))==target)
+              apps=[p for p in meta['packages'] if p['name']=='manus-tauri' and p['source'] is None and p['version']=='0.1.0']
+              fixture=[p for p in meta['packages'] if p['name']=='manus-windows-window-preview' and p['source'] is None and p['version']=='0.1.0']
+              wins=[p for p in meta['packages'] if p['name']=='windows' and p['version']=='0.62.2' and p['source']=='registry+https://github.com/rust-lang/crates.io-index']
+              need(len(apps)==len(fixture)==len(wins)==1)
+              app,preview,win=apps[0],fixture[0],wins[0]
+              need(app['id'] in meta['workspace_members'] and physical(Path(app['manifest_path']),True)==manifest)
+              need(physical(Path(preview['manifest_path']),True)==fixture_src.parent.parent/'Cargo.toml')
+              exact_targets=[t for t in preview['targets'] if t['kind']==['example'] and t['name']=='freefall_invoke_fixture']
+              need(len(exact_targets)==1 and physical(Path(exact_targets[0]['src_path']),True)==fixture_src)
+              stage='actual_package_artifacts'
+              msgs=messages(private/'build.jsonl');success(msgs)
+              apps=[m for m in msgs if m['reason']=='compiler-artifact' and m.get('package_id')==app['id'] and m['target']['kind']==['bin'] and m['target']['name']=='manus-tauri']
+              need(len(apps)==1 and apps[0]['profile']['test'] is False and physical(Path(apps[0]['target']['src_path']),True)==root/'src-tauri/src/main.rs')
+              exe=physical(Path(apps[0]['executable']),True,True);need(exe==target/'release/manus-tauri.exe')
+              pe(exe,{2});baseline=hashfile(exe)
+              packs=list((target/'release/bundle/nsis').glob('*.exe'));need(len(packs)==1);package=physical(packs[0],True);package_hash=hashfile(package)
+              stage='compiled_local_capability'
+              cap=read(root/'src-tauri/capabilities/default.json');cap.pop('$schema')
+              commands=['capture_native_window_preview','native_window_preview_state','review_native_window_control','retire_native_window_control','get_system_memory','get_app_version','open_external_url','workspace_pick_output','workspace_revoke_output','workspace_create_new_text','agent_start','agent_abort','is_agent_running','emit_agent_event','vault_set','vault_has','vault_get','vault_delete']
+              need(cap['identifier']=='default' and cap['local'] is True and cap['webviews']==['main'] and 'remote' not in cap and set(cap['permissions'])=={'core:app:allow-version','core:event:allow-listen','core:event:allow-unlisten'}|{'allow-'+c.replace('_','-') for c in commands})
+              schema=root/'src-tauri/gen/schemas'
+              capgen=read(schema/'capabilities.json');acl=read(schema/'acl-manifests.json')
+              need(capgen=={'default':cap})
+              expected={}
+              permroot=root/'src-tauri/permissions/autogenerated';physical(permroot)
+              need({p.name for p in permroot.iterdir()}=={c+'.toml' for c in commands})
+              for c in commands:
+                  entries=[]
+                  for action,verb in [('allow','Enables'),('deny','Denies')]:
+                      ident=action+'-'+c.replace('_','-')
+                      desc=f'{verb} the {c} command without any pre-configured scope.'
+                      entries.append({'identifier':ident,'description':desc,'commands':{action:[c]}})
+                      expected[ident]={'identifier':ident,'description':desc,'commands':{'allow':[c] if action=='allow' else [],'deny':[c] if action=='deny' else []}}
+                  f=physical(permroot/(c+'.toml'),True);need(tomllib.loads(f.read_text(encoding='utf-8'))=={'permission':entries})
+              need(acl['__app-acl__']=={'default_permission':None,'permissions':expected,'permission_sets':{},'global_scope_schema':None})
+              outs={m['out_dir'] for m in msgs if m['reason']=='build-script-executed' and m.get('package_id')==app['id']}
+              need(1<=len(outs)<=4)
+              for value in outs:
+                  out=physical(Path(value));parts=out.relative_to(target).parts
+                  need((len(parts)==4 and parts[:2]==('release','build') and re.fullmatch('manus-tauri-[0-9a-f]{16}',parts[2]) and parts[3]=='out') or (len(parts)==5 and parts[:3]==('release','build','manus-tauri') and re.fullmatch('[0-9a-f]{16}',parts[3]) and parts[4]=='out'))
+                  need(read(out/'capabilities.json')==capgen and read(out/'acl-manifests.json')==acl)
+              stage='locked_fixture'
+              direct=subprocess.run(['cargo','build','--manifest-path',str(manifest),'--release','--locked','-p','manus-windows-window-preview','--example','freefall_invoke_fixture','--message-format=json'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=270)
+              dst=private/'fixture.exe'
+              need(not dst.exists())
+              if direct.returncode==0:
+                  fn=private/'fixture-build.jsonl';fn.write_bytes(direct.stdout)
+                  dm=messages(fn);success(dm)
+                  fs=[m for m in dm if m['reason']=='compiler-artifact' and m.get('package_id')==preview['id'] and m['target']['kind']==['example'] and m['target']['name']=='freefall_invoke_fixture']
+                  need(len(fs)==1 and physical(Path(fs[0]['target']['src_path']),True)==fixture_src and fs[0]['profile']['test'] is False)
+                  fe=physical(Path(fs[0]['executable']),True,True);need(fe.is_relative_to(target));pe(fe,{2,3})
+                  dst.write_bytes(fe.read_bytes());need(hashfile(dst)==hashfile(fe))
+                  method='locked_example'
+              else:
+                  # Only the known nested non-member layout can authorize the same-locked-artifact fallback.
+                  need(preview['id'] not in meta['workspace_members'])
+                  err=direct.stderr.decode('utf-8','replace')
+                  need(('did not match any packages' in err or 'not found in workspace' in err or 'no example target named' in err) and len(direct.stdout)<65536)
+                  wa=[m for m in msgs if m['reason']=='compiler-artifact' and m.get('package_id')==win['id'] and m['target']['kind']==['lib']]
+                  features={'Win32_Foundation','Win32_UI_WindowsAndMessaging','Win32_Graphics_Gdi','Win32_System_LibraryLoader'}
+                  candidates=[]
+                  for m in wa:
+                      if not features<=set(m['features']): continue
+                      for value in m['filenames']:
+                          p=Path(value)
+                          if p.suffix=='.rlib':
+                              p=physical(p,True,True)
+                              need(p.parent==target/'release/deps' and re.fullmatch('libwindows-[0-9a-f]{16}\\.rlib',p.name))
+                              candidates.append(p)
+                  need(len(set(candidates))==1);rlib=candidates[0]
+                  version=subprocess.check_output(['rustc','-vV'],stderr=subprocess.DEVNULL).decode();need('host: x86_64-pc-windows-msvc' in version)
+                  subprocess.run(['rustc','--target','x86_64-pc-windows-msvc','--edition=2021','--crate-name','freefall_invoke_fixture','-C','opt-level=3','-C','debuginfo=0','--extern','windows='+str(rlib),'-L','dependency='+str(rlib.parent),'-o',str(dst),str(fixture_src)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=180)
+                  method='same_locked_windows_rlib'
+              pe(dst,{2,3});need(hashfile(exe)==baseline and hashfile(package)==package_hash)
+              stage='physical_postbuild'
+              # Only these four pre-existing generated copies can change; all actual source stays exact.
+              schema_names={'src-tauri/gen/schemas/'+n for n in ('acl-manifests.json','capabilities.json','desktop-schema.json','windows-schema.json')}
+              changed={v.decode() for v in git('diff','--name-only','--no-renames','-z','HEAD','--').split(b'\0') if v}
+              need(changed<=schema_names)
+              subprocess.run(['git','diff','--cached','--quiet','HEAD','--'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+              if changed: subprocess.run(['git','restore','--source=HEAD','--worktree','--',*sorted(changed)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+              n=0
+              for entry in git('ls-tree','-r','-z','HEAD').split(b'\0'):
+                  if not entry: continue
+                  info,path=entry.split(b'\t',1);mode,kind,sha=info.decode().split()
+                  f=physical(root/path.decode(),True);raw=f.read_bytes()
+                  need(mode=='100644' and kind=='blob' and (blob(raw)==sha or (b'\0' not in raw and blob(raw.replace(b'\r\n',b'\n'))==sha)))
+                  n+=1
+              need(n==823 and all(r.startswith(b'H ') for r in git('ls-files','-v','-z').split(b'\0') if r))
+              extra={v.decode() for v in git('ls-files','--others','-z').split(b'\0') if v}
+              allowed={'ci-bundle.json'}|{'src-tauri/permissions/autogenerated/'+c+'.toml' for c in commands}
+              need(allowed<=extra and all(v in allowed or v.startswith(('node_modules/','dist/','src-tauri/target/')) for v in extra))
+              need(hashfile(exe)==baseline and hashfile(package)==package_hash)
+              (private/'fixture.sha256').write_text(hashfile(dst).upper()+'\n',encoding='ascii')
+              (private/'installer.sha256').write_text(package_hash.upper()+'\n',encoding='ascii')
+              (private/'build.receipt').write_text(method+'\n',encoding='ascii')
+          except Exception:
+              # Only stage enum stays in private log; wrapper emits a bounded enum.
+              (private/'build.failure').write_text(stage+'\n',encoding='ascii')
+              raise SystemExit(1) from None
+          PY
+          LOCAL
+          then
+            method="$(cat "$(cygpath -u "$RUNNER_TEMP")/manus-owned-product-one-control/build.receipt")"
+            [[ "$method" == locked_example || "$method" == same_locked_windows_rlib ]]
+            printf 'PASS: exact locked installed-product package, compiled local ACL and owned fixture method=%s.\n' "$method"
+          else
+            failure="$(cat "$(cygpath -u "$RUNNER_TEMP")/manus-owned-product-one-control/build.failure" 2>/dev/null || true)"
+            case "$failure" in metadata|actual_package_artifacts|compiled_local_capability|locked_fixture|physical_postbuild) printf 'FAIL: locked product/fixture gate stage=%s.\n' "$failure";; *) echo 'FAIL: locked product dependency/build invocation.';; esac
+            exit 1
+          fi
+      - name: Actual installed owned picker and one selected control acceptance
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          private="$(cygpath -u "$RUNNER_TEMP")/manus-owned-product-one-control"
+          # The known fresh build artifacts and actual driver run only within the existing fixed credential-free child filter.
+          # Any synchronous provider timeout is a blocked test and cleanup unverified, not a positive receipt.
+          set +e
+          env -u BASH_ENV -u ENV bash --noprofile --norc .github/scripts/public-native-build-env.sh > "$private/driver.out" 2> "$private/driver.err" <<'LOCAL'
+          private="$(cygpath -u "$RUNNER_TEMP")/manus-owned-product-one-control"
+          fixture="$(cygpath -w "$private/fixture.exe")"
+          root="$(cygpath -w "$private")"
+          driver="$(cygpath -w "$(pwd)/tests/native-fixtures/manus_owned_one_control_acceptance.ps1")"
+          fixture_hash="$(cat "$private/fixture.sha256")"
+          installer_hash="$(cat "$private/installer.sha256")"
+          [[ "$fixture_hash" =~ ^[A-F0-9]{64}$ && "$installer_hash" =~ ^[A-F0-9]{64}$ ]]
+          MSYS2_ARG_CONV_EXCL='*' powershell.exe -NoProfile -NonInteractive -File "$driver" -FixturePath "$fixture" -FixtureHash "$fixture_hash" -InstallerHash "$installer_hash" -PrivateRoot "$root"
+          LOCAL
+          rc=$?
+          set -e
+          python -I -B - "$rc" <<'PY'
+          import json,os,re,sys
+          from pathlib import Path
+          def need(x):
+              if not x:raise RuntimeError()
+          def pairs(values):
+              d={}
+              for k,v in values:need(k not in d);d[k]=v
+              return d
+          private=Path(os.environ['RUNNER_TEMP'])/'manus-owned-product-one-control'
+          prefix='MANUS-OWNED-PRODUCT-ACCEPTANCE '
+          allowed={
+           'host':{'not_run','unsupported_or_noninteractive','workstation_26100_or_newer','server_26100_or_newer'},
+           'install':{'not_run','exact_nsis_payload'},
+           'profile':{'not_run','fresh_private_webview_profile'},
+           'passive':{'not_run','pass'},
+           'empty':{'not_run','refused_still_open','refused_closed','disabled_then_cancelled'},
+           'cancel':{'not_run','pass'},
+           'visual':{'not_run','exact','blocked','wrong'},
+           'invoke':{'not_run','uncertain','returned_one_target_zero_decoy'},
+           'stale':{'not_run','uncertain','unexpected_modal_cancelled','control_unavailable','native_refused_without_modal'},
+           'secret':{'not_run','sole_exact_row'},
+           'cleanup':{'not_run','known_originals_retired','unverified'},
+           'stage':{'host','install','startup','profile','sterile_before_ui','startup_skip_setup','startup_after_skip','startup_window_preview','fixture','passive','empty','cancel','selected_invoke','stale_replacement','complete'},
+           'predicate':{'not_run','none','catalog_native','catalog_stream','catalog_desktop','catalog_liveness','catalog_open_desktop','catalog_enum_bound','catalog_unknown_eligible','catalog_style_uncertain','catalog_enum','catalog_desktop_changed','catalog_close','catalog_callback','catalog_expected_set','catalog_foreground','app_lookup','app_current_identity','app_ancestry','app_coverage','app_invoke','app_wait_foreground'},
+           'result':{'blocked','failed','pass','visual_blocked_after_semantic','cleanup_unverified'}
+          }
+          try:
+              rc=int(sys.argv[1]);out=private/'driver.out'
+              need(out.is_file() and out.stat().st_size<=65536)
+              data=out.read_bytes().decode('utf-8-sig',errors='strict')
+              rows=[line for line in data.splitlines() if line.startswith(prefix)]
+              need(len(rows)==1 and len(rows[0])<=1400)
+              v=json.loads(rows[0][len(prefix):],object_pairs_hook=pairs)
+              need(set(v)==set(allowed)|{'schema'} and type(v['schema']) is int and v['schema']==1 and all(type(v[k]) is str and v[k] in options for k,options in allowed.items()))
+              if v['result'] in {'pass','visual_blocked_after_semantic'}:
+                  need(v['host'] in {'workstation_26100_or_newer','server_26100_or_newer'} and v['stage']=='complete' and v['predicate']=='none' and v['install']=='exact_nsis_payload' and v['profile']=='fresh_private_webview_profile' and v['passive']=='pass' and v['empty']!='not_run' and v['cancel']=='pass' and v['secret']=='sole_exact_row' and v['invoke']=='returned_one_target_zero_decoy' and v['stale'] in {'control_unavailable','native_refused_without_modal'} and v['cleanup']=='known_originals_retired')
+                  need(v['visual']==('exact' if v['result']=='pass' else 'blocked'))
+              need((rc==0)==(v['result']=='pass'))
+              need(v['cleanup']!='unverified' or v['result']=='cleanup_unverified')
+              # Re-emit only the closed enumerated receipt, never driver output, errors or OCR.
+              print(prefix+json.dumps(v,separators=(',',':'),sort_keys=True))
+              if v['result']!='pass':sys.exit(1)
+          except Exception:
+              raise SystemExit('FAIL: native installed-product receipt absent/invalid; effect and cleanup unverified.') from None
+          PY
+  final-current:
+    needs: [scope, native]
+    if: always() && needs.scope.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Verify exact current source and no artifacts after native gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ needs.scope.outputs.verified_sha }}
+          EXPECTED_PR: ${{ needs.scope.outputs.verified_pr }}
+          FINAL_CHECK: '1'
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_REPOSITORY" == muxby/manus-ai-agent && "$GITHUB_RUN_ATTEMPT" == 1 && "$GITHUB_ACTOR" == muxby && "$GITHUB_TRIGGERING_ACTOR" == muxby && "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_PR" =~ ^[1-9][0-9]*$ ]]
+          python -I -B - <<'PY'
+          import json, os, re, subprocess, sys
+          BASE='29ee415be3427d57f9bd9b1c5dfcc2130559e805'
+          BASE_TREE='49ef6d9640bd7d071a18956b187580d23ffcd625'
+          PRODUCT='04e3381461e3c4af41bbeba284a4c5827a8c86b5'
+          PRODUCT_TREE='132a5add5f5977075810c932bd615ab966b5f870'
+          BRANCH='manus-owned-product-one-control-132a5add-r4-20261230'
+          WF='.github/workflows/manus-owned-product-one-control-132a5add-r4.yml'
+          DRIVER='tests/native-fixtures/manus_owned_one_control_acceptance.ps1'
+          INVENTORY={".github/workflows/offline-regression.yml":["modified","b2326d66f46b2bcf84c21bae5a510358704f4ed5"],"docs/freefall-one-control-acceptance.md":["added","3b5277e5aa1a9ad4edf718b38f9c04892da85091"],"docs/freefall-window-guide.md":["modified","f0412c99311f0da2d5e1c0c2faf223284dc94f49"],"src-tauri/build.rs":["modified","b2035c2ece39dafd3ce6d4946d3944966b09cc82"],"src-tauri/capabilities/default.json":["modified","e26c3e9542d7fb4f5f4b70984554935ba2ce41e3"],"src-tauri/src/main.rs":["modified","f3792ecdc686972f083c69976c03f75d6c3cae28"],"src-tauri/src/native_window_preview.rs":["modified","ce28ef814fcb3c0a0ece79182e013f29931d07da"],"src-tauri/windows-window-preview/Cargo.toml":["modified","415b60af61c69c6bb57bb7d77df53fd6998c046c"],"src-tauri/windows-window-preview/examples/freefall_invoke_fixture.rs":["added","808f40d97b58927e45bea01ab3839d36865528e3"],"src-tauri/windows-window-preview/src/control_review.rs":["added","bd7c68fb9e19a2b94f84cccda3ef759bbc95451c"],"src-tauri/windows-window-preview/src/gate.rs":["modified","c5948e585bf090162fe22d7ced8d2695dfef69df"],"src-tauri/windows-window-preview/src/lib.rs":["modified","e0c89dfca20bab080128ace7007e192443304071"],"src-tauri/windows-window-preview/src/picker_layout.rs":["modified","9a0ae4ceaa2f5ab7bc122f2b0ea93d6f9b84ba68"],"src-tauri/windows-window-preview/src/picker.rs":["modified","ad6a2f7081f04dc75784c03c8ba50cf19455f51f"],"src-tauri/windows-window-preview/src/selected_process.rs":["modified","34db5a9d889f8d3d43643265028db963ae23a0f8"],"src/components/screen/captureNativeWindowFrame.ts":["modified","0a7eaeab95dfaaf82b5baafac90c64b7d8a477b8"],"src/components/screen/WindowPreview.tsx":["modified","280dbcddb75ff3512beb8296c813d7cfce072676"],"src/ipclib/BackendAdapter.ts":["modified","1b2c4523516a74f3fbac4687987b26169cbaa4ef"],"tests/e2e/native-control-review.spec.ts":["added","391a290247dd3f144192d167589d72e728d716bc"],"tests/unit/native-ipc-surface.test.ts":["modified","762e9651239ef7848e6c8ab32f47851557e875bd"],"tests/unit/native-window-preview-retention.test.ts":["modified","24aa910537683f7b17f897f864d102573ef54082"],"tests/native-fixtures/manus_owned_one_control_acceptance.ps1":["added","62b62d78e48f5855a140185520aa7caabcd84a97"],".github/workflows/manus-owned-product-one-control-132a5add-r4.yml":["added",None]}
+          sha=os.environ['EXPECTED_SHA']
+          pr=int(os.environ['EXPECTED_PR'])
+          def need(x):
+              if not x: raise RuntimeError()
+          def get(suffix):
+              p=subprocess.run(['gh','api','--method','GET','repos/muxby/manus-ai-agent/'+suffix],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=True,timeout=30)
+              need(0<len(p.stdout)<=8*1024*1024)
+              return json.loads(p.stdout)
+          def repo(o):
+              return o['id']==1245806311 and o['full_name']=='muxby/manus-ai-agent' and o['private'] is False and o['owner']['login']=='muxby'
+          def exact(o):
+              return o['number']==pr and o['draft'] is True and o['user']['login']=='muxby' and o['base']['ref']=='main' and o['base']['sha']==BASE and o['head']['ref']==BRANCH and o['head']['sha']==sha and repo(o['base']['repo']) and repo(o['head']['repo'])
+          def leaves(tree,count):
+              v=get('git/trees/'+tree+'?recursive=1');need(v['sha']==tree and v['truncated'] is False)
+              arr=[e for e in v['tree'] if e['type']!='tree']
+              need(len(arr)==count and all(e['type']=='blob' and e['mode']=='100644' and re.fullmatch('[0-9a-f]{40}',e['sha']) for e in arr))
+              out={e['path']:(e['mode'],e['sha'],e['size']) for e in arr};need(len(out)==count)
+              return out
+          try:
+              event=json.load(open(os.environ['GITHUB_EVENT_PATH'],encoding='utf-8'))
+              need(event['action']=='opened' and event['sender']['login']=='muxby' and repo(event['repository']) and exact(event['pull_request']))
+              live=get('pulls/'+str(pr));need(exact(live) and live['state']=='open' and live['commits']==1 and live['changed_files']==23)
+              main=get('git/ref/heads/main');head=get('git/ref/heads/'+BRANCH)
+              need(main['ref']=='refs/heads/main' and main['object']['type']=='commit' and main['object']['sha']==BASE)
+              need(head['ref']=='refs/heads/'+BRANCH and head['object']['type']=='commit' and head['object']['sha']==sha)
+              bc=get('git/commits/'+BASE);pc=get('git/commits/'+PRODUCT);cc=get('git/commits/'+sha)
+              need(bc['sha']==BASE and bc['tree']['sha']==BASE_TREE)
+              need(pc['sha']==PRODUCT and pc['tree']['sha']==PRODUCT_TREE and [p['sha'] for p in pc['parents']]==[BASE])
+              need(cc['sha']==sha and [p['sha'] for p in cc['parents']]==[BASE])
+              tree=cc['tree']['sha'];need(re.fullmatch('[0-9a-f]{40}',tree))
+              bl=leaves(BASE_TREE,817);pl=leaves(PRODUCT_TREE,821);cl=leaves(tree,823)
+              need(set(cl)==set(pl)|{WF,DRIVER} and all(cl[k]==v for k,v in pl.items()))
+              diff={k for k in set(bl)|set(cl) if bl.get(k)!=cl.get(k)}
+              need(diff==set(INVENTORY))
+              for k,(status,pin) in INVENTORY.items():
+                  need((status=='added' and k not in bl) or (status=='modified' and k in bl))
+                  need(k in cl and (pin is None or cl[k][1]==pin))
+              files=get('pulls/'+str(pr)+'/files?per_page=23')
+              need(len(files)==23 and len({f['filename'] for f in files})==23 and {f['filename'] for f in files}==diff)
+              for f in files:
+                  k=f['filename'];need(f['status']==INVENTORY[k][0] and f['sha']==cl[k][1] and 'previous_filename' not in f)
+              if os.environ.get('FINAL_CHECK')=='1':
+                  artifacts=get('actions/runs/'+os.environ['GITHUB_RUN_ID']+'/artifacts?per_page=1')
+                  need(artifacts['total_count']==0 and artifacts['artifacts']==[])
+                  print('PASS: exact product-plus-two current source and zero artifacts after native gate.')
+              else:
+                  with open(os.environ['GITHUB_OUTPUT'],'a',encoding='utf-8') as f:
+                      f.write('verified_sha='+sha+'\nverified_pr='+str(pr)+'\nverified_tree='+tree+'\n')
+                  print('PASS: exact owner opened draft; frozen 821-file product plus two nonmerge diagnostics only.')
+          except Exception:
+              raise SystemExit('FAIL: exact owner/current/product overlay scope.') from None
+          PY
