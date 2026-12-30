@@ -39,13 +39,18 @@ pub(crate) fn choose_index(owner: HWND, labels: &[String]) -> PickerResult {
         true
     }) { return PickerResult::Failed(PickerFailure::State); }
     let template = DialogTemplate::new();
+    #[cfg(test)]
+    super::picker_receipt::note_opening(owner.0 as isize, labels.len());
     // SAFETY: standard DWORD-aligned template remains live until the modal
     // exits; only the exact caller-verified foreground Manus HWND owns it.
     let result = unsafe {
         DialogBoxIndirectParamW(None, template.as_ptr().cast(), Some(owner), Some(dialog_proc), LPARAM(0))
     };
     let _ = STATE.with(|state| state.borrow_mut().take());
-    decode_result(result, labels.len())
+    let decoded = decode_result(result, labels.len());
+    #[cfg(test)]
+    super::picker_receipt::note_returned(owner.0 as isize, result, &decoded);
+    decoded
 }
 
 fn list_message(list: HWND, message: u32, w: usize, l: isize) -> isize {
@@ -72,8 +77,13 @@ fn initialize(dialog: HWND) -> Result<(), isize> {
     }
     list_message(list, LB_SETCURSEL, usize::MAX, 0);
     if !list_error(list_message(list, LB_GETCURSEL, 0, 0)) { return Err(DIALOG_DEFAULT_FAILED); }
-    STATE.with(|state| state.borrow_mut().as_mut().map(|s| s.ready = true))
-        .ok_or(DIALOG_STATE_FAILED)
+    let ready = STATE.with(|state| state.borrow_mut().as_mut().map(|s| s.ready = true))
+        .ok_or(DIALOG_STATE_FAILED);
+    #[cfg(test)]
+    if ready.is_ok() {
+        super::picker_receipt::note_initialized(dialog.0 as isize, list.0 as isize, labels.len());
+    }
+    ready
 }
 
 fn snapshot(dialog: HWND) -> isize {
@@ -87,7 +97,10 @@ fn snapshot(dialog: HWND) -> isize {
             || list_message(list, LB_GETITEMDATA, row as usize, 0) != row + 1
         { return DIALOG_FAILED; }
     }
-    snapshot_result(row, count)
+    let outcome = snapshot_result(row, count);
+    #[cfg(test)]
+    super::picker_receipt::note_snapshot(dialog.0 as isize, list.0 as isize, row, count, outcome);
+    outcome
 }
 
 unsafe extern "system" fn dialog_proc(dialog: HWND, message: u32, w: WPARAM, l: LPARAM) -> isize {
@@ -105,13 +118,21 @@ unsafe extern "system" fn dialog_proc(dialog: HWND, message: u32, w: WPARAM, l: 
                 // focusing, selecting or double-clicking a list row cannot.
                 SNAPSHOT_ID if (w.0 >> 16) == 0 && l.0 != 0
                     && unsafe { GetDlgItem(Some(dialog), i32::from(SNAPSHOT_ID)).is_ok_and(|button| button.0 as isize == l.0) }
-                    => snapshot(dialog),
+                    => {
+                        let outcome = snapshot(dialog);
+                        #[cfg(test)]
+                        super::picker_receipt::note_notification(dialog.0 as isize, l.0, outcome);
+                        outcome
+                    },
                 _ => return 0,
             }
         }
         _ => return 0,
     };
     // SAFETY: called only for a window created by our synchronous modal.
-    let _ = unsafe { EndDialog(dialog, outcome) };
+    let ended = unsafe { EndDialog(dialog, outcome) };
+    #[cfg(test)]
+    super::picker_receipt::note_ended(dialog.0 as isize, outcome, ended.is_ok());
+    let _ = ended;
     1
 }
