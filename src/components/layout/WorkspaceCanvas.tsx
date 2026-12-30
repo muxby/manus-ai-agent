@@ -1,3 +1,4 @@
+import {requestsSelectedMcp,parseSelectedMcp,currentSelectedMcpDraft,stageSelectedMcp,subscribeSelectedMcpDraft,getSelectedMcpDraft,discardSelectedMcpDraft,selectedMcpUnavailable,type SelectedMcpDraft} from '../../agent-core/agentSelectedMcp';
 
 
 
@@ -961,7 +962,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     });
   }, [eventsBySession, messagesBySession, sessions, summariesBySession, upsertIndexDocument]);
 
-  const handleSend = () => {
+  const selectedMcpDraft=useSyncExternalStore(subscribeSelectedMcpDraft,getSelectedMcpDraft,getSelectedMcpDraft);
+  const handleSend = (trusted=false) => {
      if(!objective||draftScope.owner!==currentSessionId||!composerDrafts.isCurrent(draftScope)||
         useAgentStore.getState().currentSessionId!==currentSessionId||composerDrafts.snapshot(draftScope).text!==inputValue)return;
      if(composerDirectiveProblem(objective,textOnlyTask))return;
@@ -979,6 +981,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        return;
      }
      const noteForRun = !textOnlyTask ? selectedNote : undefined;
+     let mcpSelection:SelectedMcpDraft|undefined;
+     if(requestsSelectedMcp(objective)){
+       try{
+         if(!trusted||textOnlyTask||noteForRun||attachedFiles.length||useSettingsStore.getState().modelConfig.provider!=='ollama')throw Error(selectedMcpUnavailable);
+         const reference=parseSelectedMcp(objective);
+         mcpSelection=reference?currentSelectedMcpDraft(reference,draftScope):undefined;
+         if(!mcpSelection||mcpSelection.command!==inputValue)throw Error(selectedMcpUnavailable);
+       }catch{setQueueRefusal({scope:draftScope,message:selectedMcpUnavailable});return;}
+     }
      if(noteForRun && attachedFiles.length) {setNoteNotice(conflictingPrivateSelection);return;}
      if (requestedLocalNoteDigitsField(objective) && !noteForRun) {
        setNoteNotice('Select a memory note and enable tools for an exact local lookup.');
@@ -991,7 +1002,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      const sessionId = currentSessionId || `session_${Date.now()}`;
      const taskPayload = textOnlyTask ?? encodeComposerBrief(buildTaskBrief());
      const attachmentCount = !textOnlyTask && attachedFiles.length ? attachedFiles.length : undefined;
-     const taskTitle = noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
+     const taskTitle = mcpSelection?(mcpSelection.selectedTool==='Plugin.runSelectedRecipe'?'Selected local recipe task':mcpSelection.selectedTool==='Browser.readSelectedDocument'?'Selected document task':'Selected local MCP task'):noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
      const shouldRunImmediately = runnerReady && streamReady && canStart() && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current
        && !useTaskQueueStore.getState().tasks.some(task => task.status === 'queued');
 
@@ -1038,6 +1049,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        });
      }
 
+     if(mcpSelection&&(!composerDrafts.isCurrent(draftScope)||composerDrafts.snapshot(draftScope).text!==inputValue||
+       !stageSelectedMcp(mcpSelection,sessionId,taskId,currentSessionId))){
+       failTask(taskId,selectedMcpUnavailable);setQueueRefusal({scope:draftScope,message:selectedMcpUnavailable});return;
+     }
      if (noteForRun && !stageMemoryNote(sessionId, taskId, noteForRun)) {
        failTask(taskId, memoryNoteUnavailable);
        if (shouldRunImmediately) updateSession(sessionId, {status:'failed',timestamp:Date.now()});
@@ -1053,7 +1068,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      const consumedInspectionEpoch=retireAttachmentInspection();
      addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId,
        privateNoteTask: noteForRun ? true : undefined, privateFileTask: attachmentCount ? true : undefined });
-     if (!noteForRun && !attachmentCount) rememberObjective(objective);
+     if (!noteForRun && !attachmentCount && !mcpSelection) rememberObjective(objective);
      // This explicit successful submission consumes only its exact original
      // draft, before selecting the newly created session or starting a task.
      // Keyboard Send need not cause an outside click or session change.
@@ -1699,6 +1714,13 @@ ${objective}` +
               </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
               {outputNotice && <span role="status">{outputNotice}</span>}
             </div>
+            {selectedMcpDraft&&selectedMcpDraft.scope===draftScope&&selectedMcpDraft.command===inputValue&&
+              <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+                <span>{selectedMcpDraft.selectedTool==='Plugin.runSelectedRecipe'?'Selected recipe: ':selectedMcpDraft.selectedTool==='Browser.readSelectedDocument'?'Selected document: ':'Selected local MCP tool: '}{selectedMcpDraft.toolName}. Recipient: {selectedMcpDraft.recipient}. {selectedMcpDraft.selectedTool==='Plugin.runSelectedRecipe'?'Only the opaque reference goes to the model. Send to review the local run; its input and output are not sent to the model.':'Send to review the exact call and later the result transfer separately.'}</span>
+                <button type="button" onClick={event=>{if(event.nativeEvent.isTrusted){discardSelectedMcpDraft(selectedMcpDraft);
+                  if(composerDrafts.isCurrent(draftScope)&&composerDrafts.snapshot(draftScope).text===selectedMcpDraft.command)setInputValue('');}}}
+                  className="rounded border border-border-subtle px-2 py-1">{selectedMcpDraft.selectedTool==='Plugin.runSelectedRecipe'?'Remove selected recipe task':selectedMcpDraft.selectedTool==='Browser.readSelectedDocument'?'Remove selected document task':'Remove selected MCP task'}</button>
+              </div>}
             {(availableNotes.length > 0 || selectedNote) && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               <label className="flex min-w-0 items-center gap-2">Attach a memory note
                 <select key={`${currentSessionId ?? 'draft'}:${notePickerRevision}`} ref={noteSelectRef}
@@ -1817,7 +1839,7 @@ ${objective}` +
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
-                    handleSend();
+                    handleSend(e.nativeEvent.isTrusted);
                   }
                 }}
                 rows={1}
@@ -1840,7 +1862,7 @@ ${objective}` +
                   }}
                 />
                 <button
-                  onClick={handleSend}
+                  onClick={event=>handleSend(event.nativeEvent.isTrusted)}
                   disabled={!objective||!!submissionProblem}
                   title={submissionProblem}
                   aria-label="Send objective"
@@ -1913,7 +1935,7 @@ ${objective}` +
                   Continue Editing
                 </button>
                 <button
-                  onClick={handleSend}
+                  onClick={event=>handleSend(event.nativeEvent.isTrusted)}
                   disabled={!objective||!!submissionProblem}
                   title={submissionProblem}
                   className="flex items-center gap-2 rounded-lg bg-accent-purple px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent-purple/20 disabled:cursor-not-allowed disabled:opacity-50"

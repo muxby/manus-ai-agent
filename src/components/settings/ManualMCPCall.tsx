@@ -3,6 +3,7 @@ import {executeManualMCP,type MCPManualResult} from '../../agent-core/mcp';
 import {prepareManualProposal,type ManualManifest,type ManualProposal} from '../../agent-core/mcp/ManualToolContract';
 import { ManualMcpSuggestion } from './ManualMcpSuggestion';
 import { ManualMcpResultSummary } from './ManualMcpResultSummary';
+import {AgentMcpDraftHandoff} from './AgentMcpDraftHandoff';
 import { ManualMcpResultDraft } from './ManualMcpResultDraft';
 import {readEligibleManualMcpText} from '../../agent-core/mcp/MCPClient';
 import { composerDrafts,type ComposerDraftScope } from '../../lib/composerDrafts';
@@ -278,6 +279,8 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
     {proposal && <div className="space-y-2 rounded-lg border border-accent-purple/40 p-3">
       <p className="font-semibold">Exact call to {proposal.manifest.endpoint}</p>
       <pre aria-label="Exact MCP call parameters" dir="ltr" className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-bg-tertiary p-2 font-mono">{proposal.jsonPreview}</pre>
+      {!busy&&<AgentMcpDraftHandoff proposal={proposal} signal={selectionSignal}
+        current={()=>{const owner=previewOwnerRef.current;return !!owner&&owner.proposal===proposal&&previewCurrent(owner);}}/>}
       <label className="flex items-start gap-2"><input type="checkbox" checked={trusted} onChange={event=>setTrusted(event.target.checked)} />
         I trust this local server and approve these exact arguments for one call.</label>
       <button type="button" className={action} disabled={!trusted} onClick={()=>void run()}>Run approved call once</button>

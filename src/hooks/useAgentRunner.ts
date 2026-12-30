@@ -6,6 +6,7 @@ import { useTranscriptStore } from '../store/useTranscriptStore';
 import { collectSessionContext, conversationScope, decodeQueuedRun } from '../agent-core/sessionHistory';
 import { matchingRunningTask } from '../agent-core/queueDispatch';
 import { Agent } from '../agent-core/agent';
+import {parseSelectedMcp,hasStagedSelectedMcp,bindSelectedMcp,selectedMcpCurrent,revokeSelectedMcp,selectedMcpUnavailable,type SelectedMcpRun} from '../agent-core/agentSelectedMcp';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
 import { composerAttachmentCount, planAgentTask } from '../agent-core/composerBrief';
@@ -200,6 +201,7 @@ export function useAgentRunner() {
       };
       let rustAbortUnlisten: (() => void) | undefined;
       let attachmentTaskId: string | undefined;
+      let selectedMcpTaskId:string|undefined,selectedMcpRun:SelectedMcpRun|undefined;
 
       try {
         rustAbortUnlisten = await listen('agent:event', (evt) => {
@@ -237,6 +239,17 @@ export function useAgentRunner() {
         if(!textOnly && !attachmentTaskId && requestsAttachmentRead(plan.objective))throw Error(attachmentUnavailable);
         const primaryConfig = loadModelConfig();
         const noteTaskId = queueItem?.requiresLocalNote === true ? queueItem.id : undefined;
+        const mcpReference=parseSelectedMcp(plan.objective);
+        if(mcpReference){
+          selectedMcpTaskId=queued?.taskId;
+          if(textOnly||attachmentTaskId||noteTaskId||primaryConfig.provider!=='ollama'||!selectedMcpTaskId||
+            !hasStagedSelectedMcp(sessionId,selectedMcpTaskId,mcpReference))throw Error(selectedMcpUnavailable);
+        }
+        const assertMcpSelection=()=>{
+          if(mcpReference&&(selectedMcpRun?!selectedMcpCurrent(selectedMcpRun):!selectedMcpTaskId||!hasStagedSelectedMcp(sessionId,selectedMcpTaskId,mcpReference)))
+            throw Error(selectedMcpUnavailable);
+        };
+        assertMcpSelection();
         const countRequest=requestedWorkspaceLiteralCount(plan.objective);
         // A closed request cannot silently leave the tools-enabled selected
         // workspace route or ask another provider to infer an answer.
@@ -290,7 +303,7 @@ export function useAgentRunner() {
         }
         // Check exact current named tool prior to any model traffic,
         // including the local model availability request.
-        const utilityInputReview=!countRequest&&plan.utilityInputReview&&!textOnly&&!attachmentTaskId&&!noteTaskId&&primaryConfig.provider==='ollama'
+        const utilityInputReview=!mcpReference&&!countRequest&&plan.utilityInputReview&&!textOnly&&!attachmentTaskId&&!noteTaskId&&primaryConfig.provider==='ollama'
           ? requireUtilityInputReviewTool(plan.objective,globalRegistry.getAll(),name=>globalRegistry.getByName(name))
           : undefined;
         let checkedLocal: ModelConfig | undefined;
@@ -298,11 +311,11 @@ export function useAgentRunner() {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
           if (!local) throw Error('The Ollama provider is not configured.');
           assertQueuedChoice();
-          assertCountSelection();
+          assertCountSelection();assertMcpSelection();
           const availability = await checkOllamaAvailability(local.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, local.model, ac.signal);
           if (!isCurrent()) return;
           assertQueuedChoice();
-          assertCountSelection();
+          assertCountSelection();assertMcpSelection();
           if (availability.kind !== 'available') {
             // Do not disclose this task to a remote fallback just because
             // the user-selected local endpoint is unavailable.
@@ -356,11 +369,16 @@ export function useAgentRunner() {
         // Ollama tasks have exactly one checked local candidate, so the
         // attachment recipient is known before the first model request.
         let workspaceDestination: WorkspaceDestination | undefined;
-        if((attachmentTaskId || noteTaskId || countRequest) && checkedLocal){
+        if((attachmentTaskId || noteTaskId || countRequest||mcpReference) && checkedLocal){
           const endpoint=providerAccessPoint(checkedLocal.baseUrl??'','ollama');
           if(endpoint)workspaceDestination={provider:'ollama',model:checkedLocal.model,endpoint};
         }
         if(countRequest&&!workspaceDestination)throw Error(workspaceLiteralCountRecipientRequired);
+        if(mcpReference&&selectedMcpTaskId){
+          assertMcpSelection();if(!queueItem)throw Error(selectedMcpUnavailable);
+          selectedMcpRun=bindSelectedMcp(sessionId,selectedMcpTaskId,runId,mcpReference,ac.signal,()=>isCurrent()?workspaceDestination:undefined,queueItem);
+          if(!selectedMcpRun)throw Error(selectedMcpUnavailable);
+        }
         assertCountSelection();
         const liveAttachmentContext={...fileScope,workspaceDestination:()=>isCurrent()?workspaceDestination:undefined};
         const expectedRecipient=attachmentTaskId ? attachmentRecipient(liveAttachmentContext) : undefined;
@@ -380,7 +398,7 @@ export function useAgentRunner() {
         let runAgent: Agent | undefined;
         const assertPrivateCurrent=()=>{
           assertQueuedChoice();
-          assertCountSelection();
+          assertCountSelection();assertMcpSelection();
           assertAttachmentCurrent();
           runAgent?.assertWorkspaceObservationCurrent();
           if(noteTaskId && (activeMemoryNote(notePublishScope)?.reference!==noteReference
@@ -444,7 +462,7 @@ export function useAgentRunner() {
         // add a generic status whose message would be redacted by that path.
         const historyContext = queuedIdentity?.historyIsolated===true
           ? {messages:[],notice:noteTaskId?undefined:'Earlier chat was excluded for this task and its retries. Later ordinary tasks may still use eligible conversation history.'}
-          : queued && !attachmentTaskId && !noteTaskId && !countRequest ? collectSessionContext(
+          : queued && !attachmentTaskId && !noteTaskId && !countRequest&&!mcpReference ? collectSessionContext(
             useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
           ) : {messages:[],notice:undefined};
         const history = historyContext.messages;
@@ -457,7 +475,7 @@ export function useAgentRunner() {
         const finalContext = (usedTools: boolean) => ({
           taskId: queued?.taskId,
           // Don't replay even the final summary if it can include tool-derived content.
-          conversationScope: usedTools || attachmentTaskId || noteTaskId ? undefined : scope,
+          conversationScope: usedTools || attachmentTaskId || noteTaskId || mcpReference ? undefined : scope,
         });
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
@@ -502,7 +520,7 @@ export function useAgentRunner() {
           : plan.primaryTask;
         assertCountSelection();
         await agent.run(primaryTask, {
-          sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,
+          sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,selectedMcpRun,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history, plan.objective, checkedLocal?utilityInputReview:undefined);
@@ -516,13 +534,13 @@ export function useAgentRunner() {
         // The input reviewer occupied the first helper's slot; a panel
         // may still have its second text reviewer, never a third helper.
         const remainingPlan=usedInputReviewer?{...plan,reviewers:plan.reviewers.slice(1)}:plan;
-        if (!remainingPlan.reviewers.length || attachmentTaskId || noteTaskId || final.privateFileTask) {
+        if (!remainingPlan.reviewers.length || attachmentTaskId || noteTaskId || final.privateFileTask||selectedMcpRun) {
           // No helper receives private note or file content. Rebind the exact
           // scope and recipient immediately before deferred bridge publication.
           await emitIfCurrent(final, noteTaskId ? () => {
             assertPrivateCurrent();
             if (!heldNoteRecipient || heldNoteRecipient !== expectedNoteRecipient) throw Error(memoryNoteUnavailable);
-          } : attachmentTaskId || final.privateFileTask ? assertPrivateCurrent : undefined);
+          } : attachmentTaskId || final.privateFileTask||selectedMcpRun ? assertPrivateCurrent : undefined);
           return;
         }
         // Never send failed/denied tool attempts into another generation
@@ -548,6 +566,7 @@ export function useAgentRunner() {
         releaseOwnerStop();
         rustAbortUnlisten?.();
         if(attachmentTaskId)releaseAttachmentRun(sessionId,attachmentTaskId,runId);
+        if(selectedMcpTaskId)revokeSelectedMcp(selectedMcpTaskId);
         if (acRef.current === ac) cleanupRun();
       }
     }).then((fn) => {

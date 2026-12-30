@@ -1,3 +1,4 @@
+import {SelectedMcpTool,SelectedDocumentTool,SelectedPluginTool,selectedPluginName,selectedMcpName,selectedDocumentName} from '../agent-core/agentSelectedMcpTool';
 /**
  * ToolRegistry with Pluggable Tool Discovery
  * Task 6: Uses ToolDiscoveryService for dynamic tool management
@@ -53,7 +54,7 @@ export class ToolRegistry {
       // Only capabilities backed by real, scoped implementations reach a model.
       // Legacy raw paths, shell commands, network and desktop APIs are not a sandbox.
       for (const tool of [
-        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ReadMemoryNoteTool, ...defaultUtilities,
+        ...workspaceTools, CreateWorkspaceTextTool, ReadAttachmentTool, ReadMemoryNoteTool, SelectedMcpTool,SelectedDocumentTool,SelectedPluginTool, ...defaultUtilities,
       ]) this.register(tool);
       return;
     }
@@ -214,6 +215,11 @@ export class ToolRegistry {
       return { success: false, output: null, error: `Tool "${name}" not found. Available: ${Array.from(this.tools.keys()).join(', ')}`, duration_ms: 0 };
     }
 
+    if(tool===SelectedMcpTool||tool===SelectedDocumentTool||tool===SelectedPluginTool){
+      if(origin)return {success:false,output:null,error:'Unsupported selected MCP origin.',duration_ms:0};
+      const runtime=await import('../agent-core/agentSelectedMcp');
+      return runtime.executeSelectedMcp(input,context,tool===SelectedPluginTool?selectedPluginName:tool===SelectedDocumentTool?selectedDocumentName:selectedMcpName);
+    }
     const cancelled: ToolResult = { success: false, output: null, error: "Tool execution cancelled.", duration_ms: 0 };
     if (context.signal.aborted) return cancelled;
 

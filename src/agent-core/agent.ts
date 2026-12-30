@@ -1,3 +1,5 @@
+import {SelectedMcpTool,SelectedPluginTool,selectedPluginName,selectedPluginStopped,selectedPluginDenied,SelectedDocumentTool,selectedDocumentName,selectedDocumentStopped,selectedDocumentDenied,selectedDocumentTransferDenied,selectedMcpUnavailable,selectedMcpStopped,selectedMcpDenied,selectedMcpTransferDenied} from './agentSelectedMcpTool';
+import {requestsSelectedMcp,attachSelectedMcpExecution,selectedMcpContextCurrent,proposeSelectedMcp,formatSelectedMcpResult} from './agentSelectedMcp';
 /**
  * Agent with Configurable Parameters
  * Task 11: Uses AgentConfigService instead of hardcoded values
@@ -81,6 +83,11 @@ export class Agent {
     task: string, context: Partial<ToolContext> = {}, history: readonly PriorConversationMessage[] = [],
     objective: string = task, utilityInputReview?: Tool,
   ): Promise<string> {
+    if(context.selectedMcpRun||requestsSelectedMcp(objective)){
+      if(!context.selectedMcpRun||context.attachmentTaskId||context.memoryNoteTaskId||utilityInputReview||this._abortCtrl||
+        this.attachmentScopeActive||this.noteScopeActive||this.fileScopeActive)throw Error(selectedMcpUnavailable);
+      return this.runReviewedMcp(context,objective);
+    }
     if (context.attachmentTaskId && context.memoryNoteTaskId) throw Error(conflictingPrivateSelection);
     if (this.attachmentScopeActive || this.noteScopeActive || this.fileScopeActive
       || ((context.attachmentTaskId || context.memoryNoteTaskId) && this._abortCtrl)) {
@@ -106,6 +113,38 @@ export class Agent {
     this.noteScopeActive = !!context.memoryNoteTaskId;
     try { return await this.runInternal(task,context,[],objective); }
     finally { isolated.clear();this.attachmentScopeActive=false;this.noteScopeActive=false;this.fileScopeActive=false;this._abortCtrl=null; }
+  }
+
+  private async runReviewedMcp(context:Partial<ToolContext>,objective:string):Promise<string>{
+    const run=context.selectedMcpRun!,controller=new AbortController();
+    if(!context.signal||!context.sessionId||!context.runId)throw Error(selectedMcpUnavailable);
+    const signal=AbortSignal.any([context.signal,run.signal,controller.signal]);
+    const exact:ToolContext={sessionId:context.sessionId,runId:context.runId,selectedMcpRun:run,signal,
+      workingDirectory:'',onProgress:()=>{}};
+    const activeTool=run.selectedTool===selectedPluginName?SelectedPluginTool:run.selectedTool===selectedDocumentName?SelectedDocumentTool:SelectedMcpTool,doc=activeTool===SelectedDocumentTool,plugin=activeTool===SelectedPluginTool;
+    const current=()=>!signal.aborted&&selectedMcpContextCurrent(run,exact)&&
+      this.registry.getByName(activeTool.name)===activeTool&&this.registry.getAll().includes(activeTool);
+    this._abortCtrl={controller,signal};
+    try{
+      if(!attachSelectedMcpExecution(run,context.signal,signal,objective)||!current())throw Error(selectedMcpUnavailable);
+      this.emit({type:'status_change',status:'thinking'});
+      if(!current())throw Error(selectedMcpUnavailable);
+      const input=await proposeSelectedMcp(this.provider,run,signal);
+      if(!current())throw Error(selectedMcpUnavailable);
+      this.emit({type:'tool_call',toolName:activeTool.name,input:plugin?{selectedPlugin:true}:doc?{selectedDocument:true}:{selectedMcp:true},iteration:0});
+      if(!current())throw Error(selectedMcpUnavailable);
+      const result=await this.registry.execute(activeTool.name,input,exact);
+      if(!current())throw Error(selectedMcpStopped);
+      const observed=result.output,success=result.success,content=formatSelectedMcpResult(result,run);
+      this.emit({type:'tool_result',toolName:activeTool.name,output:plugin?(content?'Approved local recipe completed.':'Selected local recipe did not complete.'):doc?(content?'Approved document interpretation completed.':'Selected document task did not complete.'):content?'Approved selected local MCP interpretation completed.':'Selected local MCP task did not complete.',success:!!content,durationMs:result.duration_ms,iteration:0});
+      if(!current()||observed!==result.output||success!==result.success||content!==formatSelectedMcpResult(result,run))throw Error(selectedMcpStopped);
+      if(!content&&plugin)throw Error(result.error===selectedPluginDenied?selectedPluginDenied:selectedPluginStopped);
+      if(!content&&doc)throw Error([selectedDocumentDenied,selectedDocumentTransferDenied].includes(result.error??'')?result.error:selectedDocumentStopped);
+      if(!content)throw Error([selectedMcpDenied,selectedMcpTransferDenied,
+        'The selected MCP call completed but did not return an eligible plain-text result. No result was sent to the model.',
+        'The selected MCP call completed, but its model transfer preview exceeds the limit. No summary request was sent.'].includes(result.error??'')?result.error:selectedMcpStopped);
+      this.emit({type:'final_answer',content,iteration:0});return content;
+    }finally{if(this._abortCtrl?.controller===controller)this._abortCtrl=null;}
   }
 
   private async runInternal(task:string, context:Partial<ToolContext>,
@@ -228,7 +267,7 @@ export class Agent {
     }
 
     const available = this.registry.getAll().filter(tool =>
-      (tool !== ReadAttachmentTool || activeAttachmentFiles(toolContext).length > 0)
+      tool!==SelectedMcpTool && tool!==SelectedDocumentTool && tool!==SelectedPluginTool && (tool !== ReadAttachmentTool || activeAttachmentFiles(toolContext).length > 0)
       && (tool !== ReadMemoryNoteTool || !!activeMemoryNote(toolContext))
       && (tool !== CreateWorkspaceTextTool || (!!toolContext.runId && !!getOutputFolder(this.sessionId)))
       && (!workspaceTools.includes(tool) || !!getWorkspace(this.sessionId))

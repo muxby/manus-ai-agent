@@ -25,6 +25,8 @@ interface PendingRequest {
 type FileAllowReceipt=Readonly<{request:PendingRequest;event:React.MouseEvent<HTMLButtonElement>['nativeEvent'];
   modal:HTMLDialogElement;button:HTMLButtonElement;field:HTMLTextAreaElement;target:HTMLParagraphElement;followup:HTMLParagraphElement;
   action:HTMLElement;tool:HTMLSpanElement;title:HTMLSpanElement}>;
+type IntegrationAllowReceipt=Readonly<{request:PendingRequest;event:MouseEvent;modal:HTMLDialogElement;button:HTMLButtonElement;
+  field:HTMLTextAreaElement;action:HTMLElement;tool:HTMLSpanElement;title:HTMLSpanElement}>;
 interface PermissionPromptOverlayProps {
   canStopTask: (signal?: AbortSignal) => boolean;
   onStopTask: (signal?: AbortSignal) => void;
@@ -72,11 +74,15 @@ function FileTextPreview({content,requestId,field}:{content:string;requestId:str
   </>;
 }
 
+function exactAgentReview(kind:string|undefined){return kind==='agent-mcp'||kind==='agent-document'||kind==='agent-plugin';}
 function visibleLiteralOwner(request:PermissionRequest,scope:ComposerDraftScope|undefined):boolean {
   try {
     const preview=request.preview,state=useAgentStore.getState();
-    return preview?.kind==='workspace-literal-search'&&Object.isFrozen(request)&&Object.isFrozen(preview)&&
-      request.toolName==='Workspace.findLiteralLines'&&request.category==='workspace:find-literal-lines'&&request.onceOnly===true&&
+    return !!preview&&(preview.kind==='workspace-literal-search'&&request.toolName==='Workspace.findLiteralLines'&&request.category==='workspace:find-literal-lines'||
+      preview.kind==='agent-plugin'&&request.toolName==='Plugin.runSelectedRecipe'&&request.category==='agent-plugin:run'||
+      preview.kind==='agent-document'&&request.toolName==='Browser.readSelectedDocument'&&(request.category==='agent-document:read'||request.category==='agent-document:transfer')||
+      preview.kind==='agent-mcp'&&request.toolName==='MCP.callSelectedLocal'&&(request.category==='agent-mcp:call'||request.category==='agent-mcp:transfer'))&&
+      Object.isFrozen(request)&&Object.isFrozen(preview)&&request.onceOnly===true&&
       !!request.signal&&!request.signal.aborted&&!!scope&&scope.owner===preview.owner&&composerDrafts.isCurrent(scope)&&
       state.view==='workspace'&&state.currentSessionId===preview.owner&&uniqueDraftOwner(state.currentSessionId,state.sessions)===preview.owner&&
       !document.hidden&&document.visibilityState==='visible'&&state===useAgentStore.getState()&&composerDrafts.getScope()===scope;
@@ -202,6 +208,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
   const pendingLiteral = useRef(new Map<string,PendingRequest>());
   const pendingFiles=useRef(new Map<string,PendingRequest>());
   const fileActivation=useRef<FileAllowReceipt|null>(null);
+  const integrationActivation=useRef<IntegrationAllowReceipt|null>(null);
   const literalPageHidden = useRef(false);
   const currentRequest = requests[0];
   const showing = currentRequest !== undefined;
@@ -214,7 +221,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
         callback({ granted: false, scope: 'once' });
         return;
       }
-      const literal = req.preview?.kind==='workspace-literal-search';
+      const literal = req.preview?.kind==='workspace-literal-search'||exactAgentReview(req.preview?.kind);
       const literalOwner=literal?composerDrafts.getScope():undefined;
       const file=req.toolName==='Workspace.createText'&&req.category==='workspace:new-text';
       const fileOwner=file?captureFileOwner(req):undefined;
@@ -227,6 +234,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
         if (!pending.current.delete(id)) return;
         pendingLiteral.current.delete(id);pendingFiles.current.delete(id);
         if(fileActivation.current?.request.id===id)fileActivation.current=null;
+        if(integrationActivation.current?.request.id===id)integrationActivation.current=null;
         req.signal?.removeEventListener('abort', abort);
         callback(response);
         setRequests(prev => prev.filter(request => request.id !== id));
@@ -355,6 +363,39 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
     request.callback({granted:approved,scope:'once'});
   };
 
+  const integrationIdentity=(receipt:IntegrationAllowReceipt)=>{
+    const {request,modal,button,field,action,tool,title}=receipt;
+    const refs=()=>!literalPageHidden.current&&mountedRequest.current===request&&pending.current.get(request.id)===request.callback&&
+      pendingLiteral.current.get(request.id)===request&&dialog.current===modal&&allowOnce.current===button&&literalPreview.current===field&&
+      actionText.current===action&&toolText.current===tool&&allowOnceTitle.current===title;
+    return refs()&&exactAgentReview(request.req.preview?.kind)&&visibleLiteralOwner(request.req,request.literalOwner)&&refs();
+  };
+  const integrationDisplayed=(receipt:IntegrationAllowReceipt)=>{
+    const {request,modal,button,field,action,tool,title}=receipt,preview=request.req.preview;
+    return !!preview&&('content' in preview)&&exactAgentReview(preview.kind)&&modal.isConnected&&modal.open&&modal.matches(':modal')&&button.type==='button'&&!button.disabled&&
+      field.readOnly&&!field.disabled&&[field,action,tool,title].every(control=>control.childElementCount===0)&&
+      button.children.length===2&&button.children[0]===title&&button.children[1].tagName==='SPAN'&&button.children[1].childElementCount===0&&
+      button.children[1].textContent==='Ask again next time'&&[field,action,tool,title,button].every(control=>fileControlExposed(control,modal))&&
+      field.value===preview.content&&action.textContent===request.req.actionDescription&&tool.textContent===request.req.toolName&&title.textContent==='Allow once';
+  };
+  const captureIntegrationAllowOnce=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    integrationActivation.current=null;
+    const request=currentRequest,modal=dialog.current,button=allowOnce.current,field=literalPreview.current,
+      action=actionText.current,tool=toolText.current,title=allowOnceTitle.current;
+    if(!exactAgentReview(request.req.preview?.kind)||!event.nativeEvent.isTrusted||!modal||!button||!field||!action||!tool||!title||
+      button!==event.currentTarget||!(event.target instanceof Node)||!button.contains(event.target))return;
+    const receipt=Object.freeze({request,event:event.nativeEvent,modal,button,field,action,tool,title});
+    try{if(integrationIdentity(receipt)&&integrationDisplayed(receipt)&&integrationIdentity(receipt))integrationActivation.current=receipt;}catch{/* Refuse. */}
+  };
+  const handleIntegrationAllowOnce=(event:React.MouseEvent<HTMLButtonElement>)=>{
+    const receipt=integrationActivation.current; integrationActivation.current=null;
+    let approved=false;
+    try{approved=!!receipt&&receipt.request===currentRequest&&receipt.event===event.nativeEvent&&event.nativeEvent.isTrusted&&
+      receipt.button===event.currentTarget&&integrationIdentity(receipt)&&integrationDisplayed(receipt)&&integrationIdentity(receipt)&&
+      integrationDisplayed(receipt)&&integrationIdentity(receipt);}catch{/* Refuse. */}
+    currentRequest.callback({granted:approved,scope:'once'});
+  };
+
   const fileIdentity=(receipt:FileAllowReceipt)=>{
     const {request,modal,button,field,target,followup,action,tool,title}=receipt;
     const refs=()=>!literalPageHidden.current&&mountedRequest.current===request&&pending.current.get(request.id)===request.callback&&
@@ -440,6 +481,13 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
              readOnly tabIndex={0} rows={6} value={currentRequest.req.preview.content} spellCheck={false} autoComplete="off" dir="ltr"
              className="my-2 block w-full max-h-40 resize-none overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-transparent p-1 font-mono text-left text-xs text-text-primary focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent-purple" />
         </div>}
+        {(currentRequest.req.preview?.kind === 'agent-mcp'||currentRequest.req.preview?.kind==='agent-document'||currentRequest.req.preview?.kind==='agent-plugin') && <div className="mb-5 min-w-0 rounded-lg border border-border-subtle bg-bg-primary p-3">
+           <p className="text-xs text-text-tertiary">{currentRequest.req.category==='agent-plugin:run'?'Exact selected local recipe run':currentRequest.req.category==='agent-document:read'?'Exact selected document read':currentRequest.req.category==='agent-document:transfer'?'Exact document excerpt transfer':currentRequest.req.category==='agent-mcp:call'?'Exact selected local MCP call':'Exact selected local MCP model transfer'}</p>
+           <textarea key={currentRequest.id} ref={literalPreview} aria-label={currentRequest.req.preview.kind==='agent-plugin'?'Exact selected recipe review':currentRequest.req.preview.kind==='agent-document'?'Exact selected document review':'Exact selected MCP review'} readOnly tabIndex={0} rows={4}
+             value={currentRequest.req.preview.content} spellCheck={false} autoComplete="off" dir="ltr"
+             className="my-2 block w-full max-h-32 resize-none overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-transparent p-1 font-mono text-left text-xs text-text-primary"/>
+           <p className="text-xs text-text-tertiary">Review the whole exact JSON before allowing once.</p>
+        </div>}
         {currentRequest.req.preview?.kind === 'utility' && <div className="mb-5 min-w-0 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact input for this local tool</p>
            <pre tabIndex={0} aria-label="Exact utility input" dir="ltr" className="my-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-left text-xs text-text-primary">{currentRequest.req.preview.content}</pre>
@@ -459,7 +507,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
         {currentRequest.req.preview?.kind === 'workflow-split' && <WorkflowSplitTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />}
         {currentRequest.req.preview?.kind === 'workflow-parallel' && <ParallelTextPreview content={currentRequest.req.preview.content} phase={currentRequest.req.preview.phase} requestId={currentRequest.id} />}
         {currentRequest.req.preview?.kind === 'workflow-line-iteration' && <LineIterationPreview content={currentRequest.req.preview.content} phase={currentRequest.req.preview.phase} requestId={currentRequest.id} field={lineIterationField} />}
-        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && currentRequest.req.preview.kind !== 'workflow-split' && currentRequest.req.preview.kind !== 'workflow-parallel' && currentRequest.req.preview.kind !== 'workflow-line-iteration' && currentRequest.req.preview.kind !== 'workspace-literal-search' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
+        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && currentRequest.req.preview.kind !== 'workflow-split' && currentRequest.req.preview.kind !== 'workflow-parallel' && currentRequest.req.preview.kind !== 'workflow-line-iteration' && currentRequest.req.preview.kind !== 'workspace-literal-search' && currentRequest.req.preview.kind !== 'agent-mcp' && currentRequest.req.preview.kind !== 'agent-document' && currentRequest.req.preview.kind !== 'agent-plugin' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
            <p className="text-xs text-text-tertiary">Exact destination</p>
            <p ref={fileTarget} className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
            <FileTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} field={filePreview} />
@@ -487,9 +535,10 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
            <button
              type="button"
              ref={allowOnce}
-             onClickCapture={captureFileAllowOnce}
+             onClickCapture={event=>{captureFileAllowOnce(event);captureIntegrationAllowOnce(event);}}
              onClick={event => {
                const preview=currentRequest.req.preview;
+               if(exactAgentReview(preview?.kind)){handleIntegrationAllowOnce(event);return;}
                if(preview?.kind==='workspace-literal-search'){handleAllowOnce(event);return;}
                if(currentRequest.req.toolName==='Workspace.createText'&&currentRequest.req.category==='workspace:new-text'){handleFileAllowOnce(event);return;}
                if(preview?.kind==='workflow-line-iteration'){

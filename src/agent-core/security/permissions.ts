@@ -12,7 +12,7 @@ export interface PermissionRequest {
   actionDescription: string;
   signal?: AbortSignal;
   onceOnly?: boolean;
-  preview?: { kind?: 'file'; owner?:string; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string } | { kind: 'workspace-literal-search'; owner: string; content: string };
+  preview?: { kind?: 'file'; owner?:string; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string } | { kind: 'workspace-literal-search'; owner: string; content: string } | {kind:'agent-mcp';owner:string;content:string} | {kind:'agent-document';owner:string;content:string}|{kind:'agent-plugin';owner:string;content:string};
 }
 
 export type PermissionResponse = {
@@ -60,6 +60,24 @@ function exactLiteralPermissionRequest(toolName:string,category:string,actionDes
       content.length>8192||signal.aborted)return;
     return Object.freeze({toolName,category,actionDescription,signal,onceOnly:true,
       preview:Object.freeze({kind,owner,content})});
+  }catch{return;}
+}
+
+function exactSelectedIntegrationRequest(toolName:string,category:string,actionDescription:string,signal:AbortSignal|undefined,
+  onceOnly:boolean,preview:PermissionRequest['preview']):PermissionRequest|undefined{
+  try{
+    const mcp=toolName==='MCP.callSelectedLocal'&&(category==='agent-mcp:call'||category==='agent-mcp:transfer');
+    const documentRead=toolName==='Browser.readSelectedDocument'&&(category==='agent-document:read'||category==='agent-document:transfer');
+    const plugin=toolName==='Plugin.runSelectedRecipe'&&category==='agent-plugin:run';
+    if(!(mcp||documentRead||plugin)||
+      onceOnly!==true||!(signal instanceof AbortSignal)||signal.aborted||typeof actionDescription!=='string'||!actionDescription||actionDescription.length>512||
+      !preview||![Object.prototype,null].includes(Object.getPrototypeOf(preview))||Reflect.ownKeys(preview).length!==3)return;
+    const read=(key:string)=>{const d=Object.getOwnPropertyDescriptor(preview,key);return d?.enumerable&&Object.hasOwn(d,'value')?d.value:undefined;};
+    const kind=read('kind'),owner=read('owner'),content=read('content');
+    if(kind!==(mcp?'agent-mcp':documentRead?'agent-document':'agent-plugin')||typeof owner!=='string'||!owner||owner.length>256||/[\p{Cc}\p{Cf}\u2028\u2029\uD800-\uDFFF]/u.test(owner)||
+      typeof content!=='string'||!content||content.length>(mcp||documentRead||plugin?16384:8192)||signal.aborted)return;
+    if(kind!=='agent-mcp'&&kind!=='agent-document'&&kind!=='agent-plugin')return;
+    return Object.freeze({toolName,category,actionDescription,signal,onceOnly:true,preview:Object.freeze({kind,owner,content})});
   }catch{return;}
 }
 
@@ -114,6 +132,9 @@ export class PermissionManager extends EventEmitter {
     const literalLane=toolName==='Workspace.findLiteralLines'||category==='workspace:find-literal-lines';
     const exactLiteralRequest=literalLane?exactLiteralPermissionRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
     if(literalLane&&!exactLiteralRequest)return false;
+    const selectedIntegrationLane=toolName==='MCP.callSelectedLocal'||category.startsWith('agent-mcp:')||preview?.kind==='agent-mcp'||toolName==='Browser.readSelectedDocument'||category.startsWith('agent-document:')||preview?.kind==='agent-document'||toolName==='Plugin.runSelectedRecipe'||category.startsWith('agent-plugin:')||preview?.kind==='agent-plugin';
+    const selectedIntegrationRequest=selectedIntegrationLane?exactSelectedIntegrationRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
+    if(selectedIntegrationLane&&!selectedIntegrationRequest)return false;
     const fileLane=toolName==='Workspace.createText'||category==='workspace:new-text';
     const exactFileRequest=fileLane?exactFilePermissionRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
     if(fileLane&&!exactFileRequest)return false;
@@ -198,7 +219,7 @@ export class PermissionManager extends EventEmitter {
         // This new fixed manual operation carries a literal immutable review.
         // Do not let a listener replace its preview after the operation is
         // planned. Keep all prior permission request shapes unchanged.
-        const request:PermissionRequest=exactLiteralRequest??exactFileRequest??(preview?.kind==='workflow-line-iteration'
+        const request:PermissionRequest=exactLiteralRequest??exactFileRequest??selectedIntegrationRequest??(preview?.kind==='workflow-line-iteration'
           ?Object.freeze({toolName,category,actionDescription,signal,onceOnly,preview:Object.freeze({...preview})})
           :{toolName,category,actionDescription,signal,onceOnly,preview});
         presented = this.emit('request',request,respond);

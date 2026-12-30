@@ -10,6 +10,18 @@ import { LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import type { Tool } from '../../tools/types';
 
 function describeAccess(tool: Tool, hasWorkspace: boolean, hasOutput: boolean, isLocalModel: boolean) {
+  if(tool.name==='Plugin.runSelectedRecipe')return {
+    state:isLocalModel?'Explicit selected local text recipe':'Choose local Ollama for recipe tasks',
+    detail:'Enable a data-only text recipe in Plugins, preview the input, and stage it from there. Run only after a one-time approval. No files, network, or plugin results to a model.'
+  };
+  if(tool.name==='Browser.readSelectedDocument')return {
+    state:isLocalModel?'Explicit selected document task':'Choose local Ollama for document tasks',
+    detail:'Review a bundled guide or numeric public RFC in Browser and stage one exact reference. Reading and sending an excerpt to the local model require separate one-use approvals.'
+  };
+  if(tool.name==='MCP.callSelectedLocal')return {
+    state:isLocalModel?'Explicit selected local MCP task':'Choose local Ollama for MCP tasks',
+    detail:'Discover one supported local MCP tool in Settings, validate its arguments, and prepare a task. Send an opaque reference. The exact selected call and eligible result transfer require separate one-time reviews. No automatically exposed server tools, credentials, remote endpoints or retry.',ready:false,
+  };
   if (tool.name === 'Memory.readNote') return {
     state: isLocalModel ? 'Explicit task note only' : 'Select local Ollama for notes',
     detail: 'Select one note in the composer. Exact text and recipient require one-time approval; edits or revocation end access. For model reporting: ' + LOOPBACK_READ_DISCLOSURE + ' The separate explicit local lookup does not send the note text back to the model.',

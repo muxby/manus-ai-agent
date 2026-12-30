@@ -89,6 +89,7 @@ export interface ToolContext {
   runId?: string;
   attachmentTaskId?: string;
   memoryNoteTaskId?: string;
+  selectedMcpRun?: import('./agentSelectedMcp').SelectedMcpRun;
   memoryNoteLookup?: true;
   attachmentDestination?: () => string | undefined;
   workspaceDestination?: () => WorkspaceDestination | undefined;
