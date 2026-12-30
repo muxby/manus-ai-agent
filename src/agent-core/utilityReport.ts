@@ -38,6 +38,9 @@ export function reportMessages(report: ReportValue, objective: string): Message[
   return [
     {role:'system',content:'You are reporting the result of a tool the user requested. The tool has already succeeded. '+
       'The action-proposal protocol was for the previous step, before the tool ran. Do not repeat those instructions or produce another action. ' +
+      (report.tool==='Utility.wordCount'&&report.type==='integer'
+        ? 'For a request simply to count the words in supplied text, the successful count IS the requested result. Return the count by itself, even if the user did not spell out a response format. Missing format instructions are not unfinished work. '
+        : '')+
       'If the observed value completes the latest user objective, reply with that exact JSON '+report.type+
       ' only. Copy it without rounding, labels, explanations, or Markdown. '+
       'If there is more work to do, more context is needed, or the user wants a different format, reply null to continue. '+

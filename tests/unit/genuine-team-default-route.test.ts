@@ -60,6 +60,9 @@ function fixture(c:HeldIndependentUtilityCandidate,decision=true,recipient:objec
     if(p?.kind!=='model-preview')throw new Error('Missing held exact child data.');
     expect(p.recipient).toBe(c.recipient);expect(p.childId).toBe(r.id);expect(p.phase).toBe(r.phase);
     expect(p.messages.map(m=>m.role)).toEqual(['system','user']);
+    expect(p.responseFormat).toEqual(r.phase==='answer'
+      ? {type:'object',properties:{answer:{type:c.toolName==='Utility.wordCount'?'number':'string'}},required:['answer'],additionalProperties:false}
+      : {type:'object',properties:{kind:{type:'string'},tool:{type:'string'},text:{type:'string'}},required:['kind','tool','text'],additionalProperties:false});
     expect(JSON.parse(p.messages[1].content)).toEqual({title:c.assignment.title,task:c.assignment.task,
       tool:c.toolName,literalText:c.assignment.literal,...(r.phase==='answer'?{observation:r.observation}:{})});
     const serialized=JSON.stringify(p.messages);

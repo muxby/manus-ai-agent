@@ -5,7 +5,7 @@ import {expect,test} from '@playwright/test';
 // the real ED4/native child admission remain held.
 // Requires the integrated real permission manager/overlay and registry. It
 // intentionally runs only in the composed review, never a model certification.
-const modes=['allow','stop-request'] as const;
+const modes=['allow','stop-request','decline-plan','decline-join','retire-plan'] as const;
 for(const mode of modes){
   test('held assigned normal-chat panel with real controls: '+mode,async({page})=>{
     const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin,unexpectedPosts:string[]=[];
@@ -25,7 +25,7 @@ for(const mode of modes){
     await expect.poll(async()=>{try{return await page.evaluate(async path=>(await import(path)).permissionManager.listenerCount('request'),permissionPath);}catch{return 0;}}).toBeGreaterThan(0);
     await page.evaluate(async({mode,paths})=>{
       const [agent,queue,settings,profiles,brief,owned,held,team,candidateModule,registry,audit,utilities,panel]=await Promise.all(paths.map(path=>import(path)));
-      const marker={created:false,askCalls:0,registryCalls:0,wrapperCalls:0,joinCalls:0,done:false,status:null as string|null,
+      const marker={created:false,askCalls:0,registryCalls:0,wrapperCalls:0,done:false,status:null as string|null,
         phase:null as string|null,source:null as string|null,output:null as unknown,events:null as unknown,
         beforeMutation:null as boolean|null,afterMutation:null as boolean|null,stage:null as boolean|null,restored:null as boolean|null,
         rebindRefused:null as boolean|null,reentrantReached:false,refusalReached:false,refused:null as boolean|null,
@@ -68,11 +68,10 @@ for(const mode of modes){
       const end=(lease:any)=>({receipt:lease.receipt,kind:'ended'});
       const claim=(lease:any,kind:string,request?:any)=>team.claimTeamPhaseEffect(lease,root.sessionId,root.runId,
         lease.kind,lease.member,pins,endpoint,kind,request);
-      const reviewPlan=async(_p:any,l:any)=>{
-        if(!claim(l,'review')||!claim(l,'decision'))throw Error('Synthetic plan refused');return ok(l,true);
-      };
-      const run=await panel.createVisibleHeldTeamRun(route,root,controller.signal,lifetime,runner,{
-        reviewPlan,reviewJoin:async(_r:any,l:any)=>{marker.joinCalls++;return reviewPlan(_r,l);},
+      // No test callback can approve the assignment or join. Both must use
+      // actual trusted clicks on the held coordination review surface.
+      (window as any).__retireHeldReview=()=>owned.finishOwnedRunStop(root);
+      const run=await panel.createReviewedVisibleHeldTeamRun(route,root,controller.signal,lifetime,runner,{
         ask:async(r:any,l:any)=>{
           marker.askCalls++;
           if(mode==='stop-request'){
@@ -114,26 +113,46 @@ for(const mode of modes){
     const dialog=page.getByRole('dialog',{name:'Permission Required'});
     const observed=()=>page.evaluate(()=>(window as any).__heldRootMarker);
     const roster=page.locator('section[aria-label="Assigned workers"]');
-    if(mode==='stop-request'){
-      await expect(roster.getByText('Preparing proposal')).toBeVisible();
-      await expect(roster).not.toContainText('red fox');
-      await roster.getByRole('button',{name:'Request stop for Word count'}).click();
-    }else{
-      await expect(dialog).toBeVisible();
-      // Modal owns interaction while open; the separate roster is only a
-      // visual status projection, not another approval button.
-      await expect(roster).toContainText('Waiting for approval');
-      await expect(roster).not.toContainText('red fox');
-      await expect(dialog.getByLabel('Exact assigned utility input')).toHaveValue(JSON.stringify({text:'red fox'},null,2));
-      await dialog.getByRole('button',{name:/^Allow once/}).click();
+    const plan=page.getByRole('dialog',{name:'Review worker assignment'}),join=page.getByRole('dialog',{name:'Review worker report'});
+    await expect(plan).toBeVisible();
+    const assignment=JSON.parse(await plan.getByRole('textbox',{name:'Exact worker review details'}).inputValue());
+    expect(assignment).toMatchObject({tool:'Utility.wordCount',text:'red fox'});expect(assignment.workerId).toBeTruthy();
+    expect((await observed()).askCalls).toBe(0);
+    const allow=plan.getByRole('button',{name:'Allow assignment once'});
+    await allow.evaluate((button:HTMLButtonElement)=>button.click());await expect(plan).toBeVisible();
+    expect((await observed()).askCalls).toBe(0);
+    if(mode==='retire-plan')await page.evaluate(()=>(window as any).__retireHeldReview());
+    else if(mode==='decline-plan')await plan.getByRole('button',{name:'Decline'}).click();
+    else {
+      await allow.click();await expect(plan).toBeHidden();
+      if(mode==='stop-request'){
+        await expect(roster.getByText('Preparing proposal')).toBeVisible();
+        await expect(roster).not.toContainText('red fox');
+        await roster.getByRole('button',{name:'Request stop for Word count'}).click();
+      }else{
+        await expect(dialog).toBeVisible();await expect(roster).toContainText('Waiting for approval');
+        await expect(roster).not.toContainText('red fox');
+        await expect(dialog.getByLabel('Exact assigned utility input')).toHaveValue(JSON.stringify({text:'red fox'},null,2));
+        await dialog.getByRole('button',{name:/^Allow once/}).click();
+      }
+      await expect(join).toBeVisible();
+      const report=JSON.parse(await join.getByRole('textbox',{name:'Exact worker review details'}).inputValue());
+      expect(report.workerId).toBe(assignment.workerId);
+      if(mode==='stop-request'){expect(report.status).toBe('stopped');expect(report).not.toHaveProperty('result');}
+      else expect(report).toMatchObject({status:'complete',source:'tool-observed',result:2});
+      expect((await observed()).output).toBeNull();
+      const confirm=join.getByRole('button',{name:'Return report once'});
+      await confirm.evaluate((el:HTMLButtonElement)=>el.click());await expect(join).toBeVisible();
+      if(mode==='decline-join')await join.press('Escape');else await confirm.click();
     }
     await expect.poll(async()=>(await observed()).done).toBe(true);
-    const m=await observed();
-    expect(m).toMatchObject({created:true,registryCalls:mode==='allow'?1:0,askCalls:mode==='allow'?2:1,
-      wrapperCalls:mode==='allow'?1:0,joinCalls:1,status:'reviewed',phase:mode==='allow'?'complete':'stopped',
-      source:mode==='allow'?'tool-observed':null,output:mode==='allow'?2:null,problem:null});
-    expect(m.events).toHaveLength(mode==='allow'?2:0);expect(JSON.stringify(m.events)).not.toContain('red fox');
-    await expect(roster.getByText('No active assignments')).toBeVisible();
-    await expect(roster.getByRole('button')).toHaveCount(0);await expect(dialog).toBeHidden();expect(unexpectedPosts).toEqual([]);
+    const m=await observed(),called=mode==='allow'||mode==='decline-join',beforeProposal=mode==='retire-plan'||mode==='decline-plan';
+    expect(m).toMatchObject({created:true,registryCalls:called?1:0,askCalls:beforeProposal?0:called?2:1,
+      wrapperCalls:called?1:0,status:mode==='decline-plan'?'denied':mode==='decline-join'?'withheld':mode==='retire-plan'?'retired':'reviewed',
+      phase:mode==='allow'?'complete':mode==='stop-request'?'stopped':null,source:mode==='allow'?'tool-observed':null,
+      output:mode==='allow'?2:null,problem:null});
+    expect(m.events).toHaveLength(called?2:0);expect(JSON.stringify(m.events)).not.toContain('red fox');
+    await expect(roster.getByText('No active assignments')).toBeVisible();await expect(roster.getByRole('button')).toHaveCount(0);
+    await expect(dialog).toBeHidden();await expect(plan).toBeHidden();await expect(join).toBeHidden();expect(unexpectedPosts).toEqual([]);
   });
 }

@@ -10,7 +10,7 @@ import {WordCountTool,SlugifyTool} from '../tools/utilities';
 import {prepareUtilityInput} from '../tools/utilityInput';
 import {checkAnswer,checkProposal,readModelOnly,readPlan} from './genuineTeamContracts';
 import type {Assignment,Plan} from './genuineTeamContracts';
-import {projectWorkerMessages,type WorkerMessage} from './genuineTeamWorkerMessages';
+import {projectWorkerMessages,assignedWorkerReplySchema,type WorkerMessage} from './genuineTeamWorkerMessages';
 import {canonicalTeamEndpoint,localInferenceAvailable,reserveLocalInference,acknowledgeInferenceTermination,quarantineLocalInference} from './genuineTeamInferenceGate';
 import type {LocalInferenceTicket} from './genuineTeamInferenceGate';
 // The object is an opaque *candidate* receipt until the real registry's private
@@ -63,7 +63,7 @@ type Scope=Readonly<{
 }>;
 type Child={readonly id:string;readonly member:TeamMember;readonly a:Assignment;readonly c:AbortController;phase:Phase;output?:Output;source?:Source};
 type WorkerBinding=Readonly<{request:Request;approvalJson?:string}>;
-type Binding={root:TeamKernelRoot;lease:Lease;pins:TeamOwnerPins;check:()=>boolean;step:number;worker?:WorkerBinding;generation?:LocalInferenceTicket;startExecution?:()=>void};
+type Binding={root:TeamKernelRoot;lease:Lease;pins:TeamOwnerPins;check:()=>boolean;step:number;reviewedInput?:Plan|readonly Report[];worker?:WorkerBinding;generation?:LocalInferenceTicket;startExecution?:()=>void};
 function effects(kind:Kind):readonly Effect[]{
   return kind==='propose'||kind==='answer'?['catalog','generation']:kind==='approval'?['review','decision','execute']:['review','decision'];
 }
@@ -107,7 +107,7 @@ export function claimTeamPhaseEffect(candidate:Lease,sessionId:string,runId:stri
 // sibling output, workspace, model credentials, IDs, or capability tokens
 // are included in model messages. The root/child IDs stay local metadata.
 // Inspection is not a grant, native dispatch permit or settlement proof.
-export type TeamWorkerPreview=Readonly<{kind:'model';childId:string;phase:'propose'|'answer';messages:readonly WorkerMessage[]}>|
+export type TeamWorkerPreview=Readonly<{kind:'model';childId:string;phase:'propose'|'answer';messages:readonly WorkerMessage[];responseFormat:ReturnType<typeof assignedWorkerReplySchema>}>|
   Readonly<{kind:'approval';childId:string;title:string;tool:NonNullable<Assignment['tool']>;inputJson:string}>;
 export function inspectTeamWorkerRequest(request:TeamWorkerRequest,candidate:TeamWorkerLease,sessionId:string,runId:string,member:TeamMember|null,currentPins:TeamOwnerPins,endpoint:string):TeamWorkerPreview|null{
   const b=bindings.get(candidate),worker=b?.worker;
@@ -125,7 +125,8 @@ export function inspectTeamWorkerRequest(request:TeamWorkerRequest,candidate:Tea
     const final=request.phase==='answer';
     if(final!== (b.lease.kind==='answer') || (final&&(!a.tool||request.observation===undefined)))return null;
     const messages=projectWorkerMessages(a,request.phase,request.observation);
-    result=Object.freeze({kind:'model',childId:request.id,phase:request.phase,messages});
+    const responseFormat=assignedWorkerReplySchema(a,request.phase,request.observation);
+    result=Object.freeze({kind:'model',childId:request.id,phase:request.phase,messages,responseFormat});
   }else return null;
   // A trusted current predicate can retire the owner or cross its deadline.
   // Do not emit any preview after that transition.
@@ -304,7 +305,7 @@ export function createTeamRun(s:Scope,rawPlan:string){
     if(typeof remove!=='function')throw refused();
     unsubscribe=remove;ownerCurrent();
   }catch{dispose();}
-  async function phase<T>(kind:Kind,k:Child|null,call:(l:Lease)=>Promise<PhaseDone<T>>,worker?:WorkerBinding):Promise<T>{
+  async function phase<T>(kind:Kind,k:Child|null,call:(l:Lease)=>Promise<PhaseDone<T>>,worker?:WorkerBinding,reviewedInput?:Plan|readonly Report[]):Promise<T>{
     ensure(k??undefined);
     if(active)throw refused();
     const phaseDeadline=Math.min(deadline,performance.now()+60_000);
@@ -319,7 +320,7 @@ export function createTeamRun(s:Scope,rawPlan:string){
       if(performance.now()<phaseDeadline)return true;
       retire('stopped');return false;
     }
-    const binding:Binding={root:kernelRoot,lease,pins,step:0,worker,check:()=>active===binding&&!c.signal.aborted&&
+    const binding:Binding={root:kernelRoot,lease,pins,step:0,worker,reviewedInput,check:()=>active===binding&&!c.signal.aborted&&
       timely()&&live(k??undefined)&&active===binding&&!c.signal.aborted&&timely(),
       ...(kind==='approval'&&k?{startExecution:()=>{setPhase(k,'executing');}}:{})};
     active=binding;bindings.set(lease,binding);
@@ -422,6 +423,15 @@ export function createTeamRun(s:Scope,rawPlan:string){
     const row=heldJoin;heldJoin=null;return row.rows;
   }
   return Object.freeze({views,dispose,
+    // Read-only identity for this exact one-child plan or immutable report
+    // object. A current lease belonging to another kernel or a copied
+    // payload is not reviewable here. This never approves a phase.
+    reviewIdentity(kind:'plan'|'join',payload:unknown,lease:TeamWorkerLease){
+      const b=active;
+      if(kids.length!==1||!b||b.lease!==lease||b.root!==kernelRoot||b.lease.kind!==kind||
+        b.lease.member!==null||b.reviewedInput!==payload||!b.reviewedInput||!b.check()||active!==b)return null;
+      return Object.freeze({root:kernelRoot,member:kids[0].member,childId:kids[0].id});
+    },
     subscribe(listener:()=>void):()=>void{
       if(disposed||typeof listener!=='function')return ()=>{};
       listeners.add(listener);return ()=>{listeners.delete(listener);};
@@ -450,14 +460,14 @@ export function createTeamRun(s:Scope,rawPlan:string){
       if(started||finished)return outcome('failed');started=true;deadline=performance.now()+240_000;
       try{
         ensure();if(!localInferenceAvailable(endpoint))return outcome('recipient-blocked');
-        const permitted=await phase('plan',null,l=>reviewPlan(plan,l));ensure();
+        const permitted=await phase('plan',null,l=>reviewPlan(plan,l),undefined,plan);ensure();
         if(permitted!==true){if(permitted!==false)throw refused();for(const k of kids)setPhase(k,'denied');return outcome('denied');}
         reviewedPlan=true;changed();
         // One actual local request at a time. Each member has private state
         // and an exact independent conversation; no sibling transcript copy.
         for(const k of kids){ensure();if(!k.c.signal.aborted)await work(k);}
         ensure();const rows=Object.freeze(kids.map(report));
-        const publish=await phase('join',null,l=>reviewJoin(rows,l));ensure();
+        const publish=await phase('join',null,l=>reviewJoin(rows,l),undefined,rows);ensure();
         if(publish!==true){if(publish!==false)throw refused();return outcome('withheld');}
         const receipt=Object.freeze({}) as TeamJoinReceipt;
         heldJoin=Object.freeze({receipt,rows});return Object.freeze({status:'reviewed',receipt});

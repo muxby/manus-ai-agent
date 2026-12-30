@@ -80,6 +80,31 @@ function wrapped(s:ReturnType<typeof base>,bypass?:Lease['kind']):Scope{
 function runFor(s:ReturnType<typeof base>,raw:string,bypass?:Lease['kind']){return createTeamRun(wrapped(s,bypass),raw);}
 afterEach(()=>{vi.restoreAllMocks();vi.useRealTimers();});
 describe('bounded team planner and independent worker turns',()=>{
+  it('only the exact current single-child plan or immutable rows from this kernel can be displayed for review',async()=>{
+    const s=base(),run=runFor(s,json([first])),foreign=runFor(s,json([first]));
+    let prior:Readonly<{payload:Plan;lease:Lease}>|undefined;
+    let childId:string|undefined,member:object|undefined,root:object|undefined;
+    s.reviewPlan.mockImplementationOnce(async(plan,lease)=>{
+      const id=run.reviewIdentity('plan',plan,lease);if(!id)throw Error('Missing exact plan identity');
+      childId=id.childId;member=id.member;root=id.root;
+      expect(foreign.reviewIdentity('plan',plan,lease)).toBeNull();
+      expect(run.reviewIdentity('plan',{...plan},lease)).toBeNull();
+      expect(run.reviewIdentity('plan',plan,{...lease})).toBeNull();
+      expect(run.reviewIdentity('join',plan,lease)).toBeNull();prior={payload:plan,lease};
+      return ok(lease,true);
+    });
+    s.reviewJoin.mockImplementationOnce(async(rows,lease)=>{
+      if(!prior)throw Error('Plan missing');
+      expect(run.reviewIdentity('plan',prior.payload,prior.lease)).toBeNull();
+      expect(run.reviewIdentity('join',rows,lease)).toEqual({root,member,childId});
+      expect(rows).toHaveLength(1);expect(rows[0].id).toBe(childId);
+      expect(run.reviewIdentity('join',[...rows],lease)).toBeNull();
+      expect(foreign.reviewIdentity('join',rows,lease)).toBeNull();return ok(lease,true);
+    });
+    expect((await run.run()).status).toBe('reviewed');expect(s.reviewJoin).toHaveBeenCalledTimes(1);
+    expect(prior&&run.reviewIdentity('plan',prior.payload,prior.lease)).toBeNull();
+    run.dispose();foreign.dispose();
+  });
   it('reads zero helper solo and one or two helper team plans',()=>{
     expect(readPlan(json([{...first,tools:[],literalText:null}],'solo')).mode).toBe('solo');
     expect(readPlan(json([first])).assignments).toHaveLength(1);

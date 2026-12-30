@@ -1,11 +1,16 @@
 import React,{useCallback,useSyncExternalStore} from 'react';
 import {useAgentStore} from '../../store/useAgentStore';
-import {assignedPanelSnapshot,emptyAssignedPanel,requestAssignedPanelStop,subscribeAssignedPanel} from '../../agent-core/genuineTeamPanel';
+import {assignedPanelSnapshot,assignedReviewSnapshot,emptyAssignedPanel,requestAssignedPanelStop,subscribeAssignedPanel} from '../../agent-core/genuineTeamPanel';
+
+import {AssignedReviewDialog} from './AssignedReviewDialog';
+const noReview=()=>null;
 
 export function AssignedWorkersPanel(){
   const session=useAgentStore(state=>state.view==='workspace'?state.currentSessionId:null);
   const snapshot=useSyncExternalStore(subscribeAssignedPanel,useCallback(()=>assignedPanelSnapshot(session),[session]),()=>emptyAssignedPanel);
+  const review=useSyncExternalStore(subscribeAssignedPanel,useCallback(()=>assignedReviewSnapshot(session),[session]),noReview);
   return <section aria-label="Assigned workers" className="shrink-0 border-b border-border-subtle bg-bg-primary px-3 py-2">
+    {review&&<AssignedReviewDialog view={review}/>}
     <div className="flex flex-wrap items-baseline justify-between gap-x-3">
       <h3 className="text-xs font-semibold text-text-primary">Assigned workers</h3>
       {!snapshot.rows.length&&<span className="text-[11px] text-text-secondary">No active assignments</span>}

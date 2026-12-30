@@ -166,7 +166,7 @@ export function prepareHeldIndependentUtility(input:RouteInput,offered:readonly 
   }catch{return invalid();}
 }
 type ModelData=Readonly<{kind:'model-preview';childId:string;phase:'propose'|'answer';recipient:Recipient;
-  messages:Extract<TeamWorkerPreview,{kind:'model'}>['messages']}>;
+  messages:Extract<TeamWorkerPreview,{kind:'model'}>['messages'];responseFormat:Extract<TeamWorkerPreview,{kind:'model'}>['responseFormat']}>;
 type ApprovalData=Readonly<{kind:'approval-preview';sessionId:string;runId:string;childId:string;title:string;recipient:Recipient;
   // Exact existing utility consent data, not a real request, grant or
   // sufficient child-owner proof. Production must bind a new exact team
@@ -216,7 +216,7 @@ export function inspectHeldIndependentWorker(candidate:HeldIndependentUtilityCan
     }
     let result:ModelData|ApprovalData;
     if(p.kind==='model'){
-      result=Object.freeze({kind:'model-preview',childId:id.childId,phase:p.phase,recipient:candidate.recipient,messages:p.messages});
+      result=Object.freeze({kind:'model-preview',childId:id.childId,phase:p.phase,recipient:candidate.recipient,messages:p.messages,responseFormat:p.responseFormat});
     }else{
       if(p.tool!==candidate.toolName||p.inputJson!==candidate.inputJson)return null;
       result=Object.freeze({kind:'approval-preview',sessionId,runId,childId:id.childId,title:p.title,recipient:candidate.recipient,
