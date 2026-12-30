@@ -16,8 +16,8 @@ import {globalRegistry} from '../tools/registry';
 import {providerRegistry} from '../providers/ProviderRegistry';
 import {DEFAULT_OLLAMA_ENDPOINT,localOllamaEndpoint,resolveOllamaEndpointChoice,selectedOllamaTag} from '../providers/localOllama';
 import {matchingRunningTask} from './queueDispatch';
-import {prepareHeldIndependentUtility} from './genuineTeamDefaultRoute';
-import type {HeldIndependentUtilityCandidate} from './genuineTeamDefaultRoute';
+import {prepareHeldIndependentUtility,prepareHeldCountPairSourceData} from './genuineTeamDefaultRoute';
+import type {HeldIndependentUtilityCandidate,HeldCountPairSourceData} from './genuineTeamDefaultRoute';
 import {ownedRunnerControllerCurrent,subscribeOwnedRunRetirement} from './ownedRunStop';
 import type {OwnedRunLifetime,OwnedRunnerController} from './ownedRunStop';
 import type {RunScope} from './runScope';
@@ -29,6 +29,10 @@ type SelectedRootInput=Readonly<{root:Readonly<RunScope>;rootSignal:AbortSignal;
 declare const heldRootBrand:unique symbol;
 export type HeldAssignedRoot=Readonly<{[heldRootBrand]:true;candidate:HeldIndependentUtilityCandidate;pins:TeamOwnerPins;
   current:(pins:TeamOwnerPins)=>boolean;subscribeRetire:(pins:TeamOwnerPins,retire:()=>void)=>()=>void;dispose:()=>void}>;
+declare const heldPairSourceBrand:unique symbol;
+export type HeldCountPairSource=Readonly<{[heldPairSourceBrand]:true;data:HeldCountPairSourceData;pins:TeamOwnerPins;
+  current:(pins:TeamOwnerPins)=>boolean;subscribeRetire:(pins:TeamOwnerPins,retire:()=>void)=>()=>void;dispose:()=>void}>;
+const pairSources=new WeakMap<object,Readonly<{scope:RunScope;rootSignal:AbortSignal;lifetime:OwnedRunLifetime;runner:OwnedRunnerController;source:HeldCountPairSource}>>();
 const roots=new WeakMap<object,Readonly<{scope:RunScope;rootSignal:AbortSignal;lifetime:OwnedRunLifetime;runner:OwnedRunnerController;route:HeldAssignedRoot}>>();
 // One exact runner receipt can be bound only once per OwnedStop entry
 // (ownedRunStop binds at most one controller receipt to that entry). The
@@ -77,9 +81,17 @@ const retiredNoop=()=>{};
 export function bindHeldSelectedAssignedRoot(input:SelectedRootInput):HeldAssignedRoot|null{
   // Refused/malformed adapters and shutdown stores cannot throw through the
   // normal composer runner. Reservation still occurs before consulting them.
-  try{return bindSelectedRoot(input);}catch{return null;}
+  try{return bindSelectedRoot(input,'single');}catch{return null;}
 }
-function bindSelectedRoot(input:SelectedRootInput):HeldAssignedRoot|null{
+// Caller must first choose the matching intent WITHOUT effects. A failed
+// single or pair binding burns the same actual renderer attempt: do not try
+// a second mode after refusal. This source is inert and mints no child.
+export function bindHeldSelectedCountPairSource(input:SelectedRootInput):HeldCountPairSource|null{
+  try{return bindSelectedRoot(input,'pair');}catch{return null;}
+}
+function bindSelectedRoot(input:SelectedRootInput,mode:'single'):HeldAssignedRoot|null;
+function bindSelectedRoot(input:SelectedRootInput,mode:'pair'):HeldCountPairSource|null;
+function bindSelectedRoot(input:SelectedRootInput,mode:'single'|'pair'):HeldAssignedRoot|HeldCountPairSource|null{
   // Trusted root callback from the actual runner after its EXISTING local
   // availability check. Selected config is not native/ED4 admission proof.
   // The actual runner supplies a plain own-data adapter record. Reserve its
@@ -199,6 +211,17 @@ function bindSelectedRoot(input:SelectedRootInput):HeldAssignedRoot|null{
     if(retired||!sameOwner(agent)||!sameQueue(queue)||!sameProfile(profiles)||draft.owner!==sessionId||!composerDrafts.isCurrent(draft)||
       !registry.current()||!normalizedSelection(settings.modelConfig,settings.providerAccessPoints,defaultEndpoint,selected)||
       !persistedSelection(defaultEndpoint,selected)||!noPrivateSelection()){retire();return null;}
+    if(mode==='pair'){
+      // Same selected document, one checked provider, scopes and observers
+      // as the existing single route; both counts share one recipient object.
+      const data=prepareHeldCountPairSourceData(identity.payload,Object.freeze({provider:'ollama',model:selected.model,endpoint:selected.endpoint}),
+        globalRegistry.getAll(),name=>!retired&&registry.current()?globalRegistry.getByName(name):undefined);
+      if(!data||retired){retire();return null;}
+      pins=Object.freeze({owner,recipient:data.recipient,queue:queueItem,storage:Object.freeze({})});
+      if(!current(pins))return null;
+      const source=Object.freeze({data,pins,current,subscribeRetire,dispose:retire}) as HeldCountPairSource;
+      pairSources.set(source,Object.freeze({scope:root,rootSignal,lifetime,runner,source}));return source;
+    }
     const made=prepareHeldIndependentUtility(Object.freeze({payload:identity.payload,source:'verified-composer-queue' as const,
       historyIsolated:true,attachmentBound:false,noteBound:false,privateFileBound:false,readWorkspaceSelected:false,outputFolderSelected:false,
       local:Object.freeze({provider:'ollama',model:selected.model,endpoint:selected.endpoint}),candidateCount:1}),
@@ -218,4 +241,12 @@ export function heldAssignedRootCurrent(route:HeldAssignedRoot,scope:RunScope,si
   const record=roots.get(route);
   return !!record&&record.route===route&&record.scope.sessionId===scope.sessionId&&record.scope.runId===scope.runId&&
     record.rootSignal===signal&&record.lifetime===lifetime&&record.runner===runner&&route.current(route.pins);
+}
+
+// A shaped or single-mode object cannot stand in for the exact pair source.
+// This read never issues a pair plan, native member, phase permit or grant.
+export function heldCountPairSourceCurrent(source:HeldCountPairSource,scope:RunScope,signal:AbortSignal,lifetime:OwnedRunLifetime,runner:OwnedRunnerController):boolean{
+  const record=pairSources.get(source);
+  return !!record&&record.source===source&&record.scope.sessionId===scope.sessionId&&record.scope.runId===scope.runId&&
+    record.rootSignal===signal&&record.lifetime===lifetime&&record.runner===runner&&source.current(source.pins);
 }

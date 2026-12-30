@@ -1,5 +1,5 @@
 import {describe, expect, it, vi} from 'vitest';
-import {createTeamRun,claimTeamPhaseEffect} from '../../src/agent-core/genuineTeamRuntime';
+import {createTeamRun,createHeldTwoWordCountRun,claimTeamPhaseEffect} from '../../src/agent-core/genuineTeamRuntime';
 import type {TeamWorkerLease,TeamWorkerRequest} from '../../src/agent-core/genuineTeamRuntime';
 import {globalRegistry} from '../../src/tools/registry';
 
@@ -31,4 +31,23 @@ describe('actual registry boundary rejects fabricated observations',()=>{
       expect(join).not.toHaveBeenCalled();expect(runner.views()).toEqual([]);
     }finally{runner.dispose();}
   });
+});
+
+// Even with two live in-memory scheduling lanes, no native-backed result
+// capability exists merely because an adapter can state the right number.
+it('the real registry cannot verify a raw claimed scalar in either held count lane',async()=>{
+  const sessionId='pair-unverified',runId='run-pair-unverified',endpoint='http://127.0.0.1:29962';
+  const pins={owner:{},recipient:{},queue:{},storage:{}},calls:string[]=[],join=vi.fn();
+  const claim=(l:TeamWorkerLease,e:Parameters<typeof claimTeamPhaseEffect>[7],r?:TeamWorkerRequest)=>
+    claimTeamPhaseEffect(l,sessionId,runId,l.kind,l.member,pins,endpoint,e,r);
+  const run=createHeldTwoWordCountRun({sessionId,runId,endpoint,signal:new AbortController().signal,pins,current:()=>true,
+    subscribeRetire:()=>()=>{},reviewPlan:async(_p,l)=>{claim(l,'review');claim(l,'decision');return {receipt:l.receipt,kind:'ok',value:true};},
+    ask:async(r,l)=>{calls.push(r.phase);claim(l,'catalog',r);claim(l,'generation',r);
+      return {receipt:l.receipt,kind:'ok',value:JSON.stringify({kind:'use',tool:'Utility.wordCount',text:r.assignment.literal})};},
+    executeUtility:async(r,l)=>{claim(l,'review',r);claim(l,'decision',r);claim(l,'execute',r);
+      return {receipt:l.receipt,kind:'ok',value:{kind:'observed',receipt:Object.freeze({success:true,output:2,duration_ms:0})}};},
+    reviewJoin:async()=>{join();throw Error('Unverified result cannot be reviewed');},
+  },'red fox','blue heron takes flight');
+  try{expect((await run.run()).status).toBe('uncertain');expect(calls).not.toContain('answer');expect(join).not.toHaveBeenCalled();}
+  finally{run.dispose();}
 });

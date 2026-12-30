@@ -1,6 +1,6 @@
 import {fileControlExposed} from '../lib/permissionControlExposure';
 
-export type ReviewView=Readonly<{title:string;action:string;recipient:string;details:string;allow:string}>;
+export type ReviewView=Readonly<{title:string;action:string;recipient:string;details:string;allow:string;layout?:'pair'}>;
 export type ReviewControls=Readonly<{dialog:HTMLDialogElement;heading:HTMLElement;action:HTMLElement;
   recipient:HTMLElement;field:HTMLTextAreaElement;button:HTMLButtonElement}>;
 export function sameReviewControls(a:ReviewControls,b:ReviewControls):boolean{

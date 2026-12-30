@@ -3,7 +3,7 @@
 // call exists here. The actual ED4 app-wide native broker, exact root/child
 // ownership and real trusted team approval remain activation prerequisites.
 // Do not route another task or fall back after a worker phase has begun.
-import {planAgentTask,composerAttachmentCount,composerQuotedWordCount} from './composerBrief';
+import {planAgentTask,composerAttachmentCount,composerQuotedWordCount,composerQuotedWordCountPair} from './composerBrief';
 import {decodeTextOnly} from './textOnly';
 import {requireUtilityInputReviewTool} from './utilityInputReview';
 import {literalUtilityArguments} from './namedUtility';
@@ -102,6 +102,24 @@ function baselineCurrent(b:StaticBaseline){
 function staticTool(tool:Tool):tool is Tool&{name:TeamTool}{
   return (tool===WordCountTool&&tool.name==='Utility.wordCount')||
     (tool===SlugifyTool&&tool.name==='Utility.slugify');
+}
+// Inert metadata for review of a separately selected pair source. This is
+// not an independent utility candidate: the actual registry must not accept
+// it as per-child approval, execution or observation authority.
+export type HeldCountPairSourceData=Readonly<{literals:readonly [string,string];recipient:Recipient}>;
+export function prepareHeldCountPairSourceData(payload:string,local:unknown,offered:readonly Tool[],
+  lookup:(name:string)=>Tool|undefined):HeldCountPairSourceData|null{
+  try{
+    const baseline=captureStatic(WordCountTool,'Utility.wordCount');if(!baseline)return null;
+    const literals=composerQuotedWordCountPair(payload),recipient=localRecipient(local);
+    if(!literals||!recipient||!baselineCurrent(baseline)||lookup('Utility.wordCount')!==WordCountTool||
+      !Array.prototype.includes.call(offered,WordCountTool)||!baselineCurrent(baseline))return null;
+    for(const text of literals){
+      const input=prepareUtilityInput(WordCountTool,Object.freeze({text}));
+      if(!input||'error' in input||input.input.text!==text||!baselineCurrent(baseline))return null;
+    }
+    return Object.freeze({literals,recipient});
+  }catch{return null;}
 }
 // Accept the existing closed /review utility literal or one ordinary
 // verified-isolated composer word-count question with a quoted literal.

@@ -6,6 +6,7 @@
 // renderer inference slot does not establish native/store/provider completion;
 // do not connect these callbacks to the composer or a real POST before the
 // app-wide durable native broker replaces the isolated slot at that boundary.
+import {createHeldPhaseLane} from './genuineTeamPhaseLane';
 import {WordCountTool,SlugifyTool} from '../tools/utilities';
 import {prepareUtilityInput} from '../tools/utilityInput';
 import {checkAnswer,checkProposal,readModelOnly,readPlan} from './genuineTeamContracts';
@@ -18,7 +19,7 @@ import type {LocalInferenceTicket} from './genuineTeamInferenceGate';
 type AssignedUtilityRegistryObservation=object;
 import type {ToolResult} from './types';
 
-type Phase='planned'|'asking'|'approval'|'executing'|'observed'|'complete'|'denied'|'stopped'|'failed';
+type Phase='planned'|'model-queued'|'review-queued'|'asking'|'approval'|'executing'|'observed'|'complete'|'denied'|'stopped'|'failed';
 type Output=string|number;
 type Source='model-only'|'tool-observed';
 type Report=Readonly<{id:string;title:string;phase:Phase;output?:Output;source?:Source}>;
@@ -63,7 +64,7 @@ type Scope=Readonly<{
 }>;
 type Child={readonly id:string;readonly member:TeamMember;readonly a:Assignment;readonly c:AbortController;phase:Phase;output?:Output;source?:Source};
 type WorkerBinding=Readonly<{request:Request;approvalJson?:string}>;
-type Binding={root:TeamKernelRoot;lease:Lease;pins:TeamOwnerPins;check:()=>boolean;step:number;reviewedInput?:Plan|readonly Report[];worker?:WorkerBinding;generation?:LocalInferenceTicket;startExecution?:()=>void};
+type Binding={root:TeamKernelRoot;lease:Lease;pins:TeamOwnerPins;check:()=>boolean;step:number;reviewedInput?:Plan|readonly Report[];worker?:WorkerBinding;generation?:LocalInferenceTicket;startExecution?:()=>void;onReview?:()=>void};
 function effects(kind:Kind):readonly Effect[]{
   return kind==='propose'||kind==='answer'?['catalog','generation']:kind==='approval'?['review','decision','execute']:['review','decision'];
 }
@@ -100,6 +101,7 @@ export function claimTeamPhaseEffect(candidate:Lease,sessionId:string,runId:stri
     finally{if(!attached)acknowledgeInferenceTermination(ticket);}
   }
   b.step++;
+  if(kind==='approval'&&effect==='review')b.onReview?.();
   if(kind==='approval'&&effect==='execute')b.startExecution?.();
   return true;
 }
@@ -199,6 +201,53 @@ function pinSnapshot(value:unknown):TeamOwnerPins{
 function samePins(a:TeamOwnerPins,b:unknown){
   try{const snap=pinSnapshot(b);return pinKeys.every(k=>a[k]===snap[k]);}catch{return false;}
 }
+// Private pairing table for read-only presentation of this exact two-count
+// kernel. An object with a run's methods or matching visible IDs is not it.
+// This does not attest native origin, current composer selection or consent.
+type PairMember=Readonly<{id:string;member:TeamMember;assignment:Assignment}>;
+type PairPrivate=Readonly<{root:TeamKernelRoot;members:readonly PairMember[];
+  review:(kind:'plan'|'join',payload:unknown,lease:Lease)=>boolean}>;
+const pairKernels=new WeakMap<object,PairPrivate>();
+export type HeldPairReviewData=Readonly<{kind:'plan';children:readonly Readonly<{slot:'A'|'B';childId:string;title:string;tool:'Utility.wordCount';text:string}>[]}>|
+  Readonly<{kind:'join';children:readonly Readonly<{slot:'A'|'B';childId:string;title:string;phase:Phase;source?:'tool-observed';result?:number}>[]}>;
+const slotOf=(i:number):'A'|'B'=>i===0?'A':'B';
+export function inspectHeldPairReview(run:object,kind:'plan'|'join',payload:unknown,lease:Lease,sessionId:string,runId:string,
+  pins:TeamOwnerPins,endpoint:string):HeldPairReviewData|null{
+  const pair=pairKernels.get(run);
+  const exact=()=>pair?.review(kind,payload,lease)===true&&isTeamPhaseCurrent(lease,sessionId,runId,kind,null,pins,endpoint);
+  if(!pair||!exact())return null;
+  let data:HeldPairReviewData;
+  if(kind==='plan'){
+    // These trusted objects are only read after the exact kernel check.
+    const plan=payload as Plan;
+    if(plan.mode!=='team'||plan.assignments.length!==2||pair.members.length!==2||
+      pair.members.some((m,i)=>m.assignment!==plan.assignments[i]||m.assignment.tool!=='Utility.wordCount'||typeof m.assignment.literal!=='string'))return null;
+    const children=pair.members.map((m,i)=>Object.freeze({slot:slotOf(i),childId:m.id,title:m.assignment.title,
+      tool:'Utility.wordCount' as const,text:m.assignment.literal!}));
+    data=Object.freeze({kind,children:Object.freeze(children)});
+  }else{
+    const rows=payload as readonly Report[];
+    if(rows.length!==2||pair.members.length!==2||rows.some((r,i)=>r.id!==pair.members[i].id||r.title!==pair.members[i].assignment.title||
+      (r.phase==='complete'?r.source!=='tool-observed'||typeof r.output!=='number'||!Number.isSafeInteger(r.output)||r.output<0:
+        !['denied','failed','stopped'].includes(r.phase)||r.source!==undefined||r.output!==undefined)))return null;
+    const children=rows.map((r,i)=>Object.freeze({slot:slotOf(i),childId:r.id,title:r.title,phase:r.phase,
+      ...(r.phase==='complete'?{source:'tool-observed' as const,result:r.output as number}:{})}));
+    data=Object.freeze({kind,children:Object.freeze(children)});
+  }
+  return exact()?data:null;
+}
+// Current member input only. No sibling literal/result, native grant, raw
+// renderer approval or transferable capability is included in this view.
+export function inspectHeldPairWorker(run:object,request:Request,lease:Lease,sessionId:string,runId:string,
+  member:TeamMember|null,pins:TeamOwnerPins,endpoint:string):Readonly<{slot:'A'|'B';preview:TeamWorkerPreview}>|null{
+  const pair=pairKernels.get(run);if(!pair)return null;
+  const id=identifyTeamWorkerRequest(request,lease,sessionId,runId,member,pins,endpoint);
+  if(!id||id.root!==pair.root)return null;
+  const i=pair.members.findIndex(m=>m.member===id.member&&m.id===id.childId&&m.assignment===id.assignment);
+  if(i<0)return null;
+  const preview=inspectTeamWorkerRequest(request,lease,sessionId,runId,member,pins,endpoint);
+  return preview&&preview.childId===id.childId?Object.freeze({slot:slotOf(i),preview}):null;
+}
 function readUtilityOutcome(value:unknown):TeamUtilityOutcome|null{
   try{
     const no=dataRecord(value,['kind']);
@@ -224,7 +273,20 @@ function readSettlement(raw:unknown,lease:Lease):{kind:'ok';value:unknown}|{kind
 }
 const unknown=()=>new Error('Team phase could not be confirmed terminated.');
 const refused=()=>new Error('Team phase retired or failed.');
-export function createTeamRun(s:Scope,rawPlan:string){
+export function createTeamRun(s:Scope,rawPlan:string){return makeTeamRun(s,rawPlan,false);}
+// Separate held scheduling kernel, NOT selected by the composer or by the
+// one-child real presenter. It never accepts a caller-supplied multi-tool
+// plan: two distinct bounded word-count literals, no files or delegation.
+export function createHeldTwoWordCountRun(s:Scope,firstLiteral:string,secondLiteral:string){
+  if(typeof firstLiteral!=='string'||typeof secondLiteral!=='string'||firstLiteral===secondLiteral||
+    firstLiteral.length>1024||secondLiteral.length>1024)throw refused();
+  const assignments=[firstLiteral,secondLiteral].map((literalText,i)=>({
+    title:'Independent word-count helper '+(i===0?'A':'B'),task:'Use the assigned utility on the exact submitted literal and report the observed scalar.',
+    tools:['Utility.wordCount'],literalText
+  }));
+  return makeTeamRun(s,JSON.stringify({mode:'team',assignments}),true);
+}
+function makeTeamRun(s:Scope,rawPlan:string,paired:boolean){
   // Snapshot trusted adapters/IDs exactly once. Never read a replaceable
   // caller property after an await or when approving/executing a member.
   const {sessionId,runId,signal,current,subscribeRetire,reviewPlan,ask,executeUtility,reviewJoin}=s;
@@ -243,7 +305,9 @@ export function createTeamRun(s:Scope,rawPlan:string){
   let retired:'retired'|'stopped'|null=null;
   let deadline=0;
   let unsubscribe:(()=>void)|undefined;
-  let active:Binding|null=null;
+  const active=new Map<TeamMember|null,Binding>();
+  const modelLane=paired?createHeldPhaseLane():null,reviewLane=paired?createHeldPhaseLane():null;
+  let firstReviewEntered=()=>{};
   let heldJoin:Readonly<{receipt:TeamJoinReceipt;rows:readonly Report[]}>|null=null;
   // Views are read-only. Coalesce synchronous transitions so a React
   // subscription cannot re-enter ownership checks or delay a worker phase.
@@ -307,8 +371,24 @@ export function createTeamRun(s:Scope,rawPlan:string){
   }catch{dispose();}
   async function phase<T>(kind:Kind,k:Child|null,call:(l:Lease)=>Promise<PhaseDone<T>>,worker?:WorkerBinding,reviewedInput?:Plan|readonly Report[]):Promise<T>{
     ensure(k??undefined);
-    if(active)throw refused();
-    const phaseDeadline=Math.min(deadline,performance.now()+60_000);
+    const until=Math.min(deadline,performance.now()+60_000);
+    const lane=k&&(kind==='approval'?reviewLane:kind==='propose'||kind==='answer'?modelLane:null);
+    if(!lane||!k)return conduct(kind,k,call,until,worker,reviewedInput);
+    // Queue only a revocable intent. The original deadline includes waiting.
+    // No lease or catalog/generation/approval effect exists before admission.
+    if(lane.occupied())setPhase(k,kind==='approval'?'review-queued':'model-queued');
+    const release=await lane.enter(root.signal,k.c.signal,until,()=>live(k),()=>retire('stopped'));
+    if(!release)throw refused();
+    try{
+      ensure(k);setPhase(k,kind==='approval'?'approval':kind==='answer'?'observed':'asking');
+      return await conduct(kind,k,call,until,worker,reviewedInput);
+    }finally{release();}
+  }
+  async function conduct<T>(kind:Kind,k:Child|null,call:(l:Lease)=>Promise<PhaseDone<T>>,phaseDeadline:number,
+    worker?:WorkerBinding,reviewedInput?:Plan|readonly Report[]):Promise<T>{
+    ensure(k??undefined);
+    const key=k?.member??null;
+    if(k?active.has(null)||active.has(key):active.size>0)throw refused();
     if(performance.now()>=phaseDeadline){retire('stopped');throw refused();}
     const c=new AbortController();
     const halt=()=>c.abort();
@@ -320,10 +400,11 @@ export function createTeamRun(s:Scope,rawPlan:string){
       if(performance.now()<phaseDeadline)return true;
       retire('stopped');return false;
     }
-    const binding:Binding={root:kernelRoot,lease,pins,step:0,worker,reviewedInput,check:()=>active===binding&&!c.signal.aborted&&
-      timely()&&live(k??undefined)&&active===binding&&!c.signal.aborted&&timely(),
-      ...(kind==='approval'&&k?{startExecution:()=>{setPhase(k,'executing');}}:{})};
-    active=binding;bindings.set(lease,binding);
+    const binding:Binding={root:kernelRoot,lease,pins,step:0,worker,reviewedInput,check:()=>active.get(key)===binding&&!c.signal.aborted&&
+      timely()&&live(k??undefined)&&active.get(key)===binding&&!c.signal.aborted&&timely(),
+      ...(kind==='approval'&&k?{startExecution:()=>{setPhase(k,'executing');},
+        ...(paired&&k===kids[0]?{onReview:()=>firstReviewEntered()}:{})}:{})};
+    active.set(key,binding);bindings.set(lease,binding);
     let timer:ReturnType<typeof setTimeout>|undefined;
     let invoked=false,generationSettled=false;
     try{
@@ -386,7 +467,7 @@ export function createTeamRun(s:Scope,rawPlan:string){
       if(binding.generation&&!generationSettled){
         quarantineLocalInference(binding.generation);uncertain=true;retire('stopped');
       }
-      active=null;bindings.delete(lease);clearTimeout(timer);
+      if(active.get(key)===binding)active.delete(key);bindings.delete(lease);clearTimeout(timer);
       root.signal.removeEventListener('abort',halt);
       k?.c.signal.removeEventListener('abort',halt);c.abort();
     }
@@ -422,14 +503,14 @@ export function createTeamRun(s:Scope,rawPlan:string){
     if(!finished||!ownerCurrent()||!samePins(pins,currentPins)||!heldJoin||heldJoin.receipt!==receipt||!ownerCurrent()||!heldJoin||heldJoin.receipt!==receipt)return null;
     const row=heldJoin;heldJoin=null;return row.rows;
   }
-  return Object.freeze({views,dispose,
+  const run=Object.freeze({views,dispose,
     // Read-only identity for this exact one-child plan or immutable report
     // object. A current lease belonging to another kernel or a copied
     // payload is not reviewable here. This never approves a phase.
     reviewIdentity(kind:'plan'|'join',payload:unknown,lease:TeamWorkerLease){
-      const b=active;
+      const b=active.get(null);
       if(kids.length!==1||!b||b.lease!==lease||b.root!==kernelRoot||b.lease.kind!==kind||
-        b.lease.member!==null||b.reviewedInput!==payload||!b.reviewedInput||!b.check()||active!==b)return null;
+        b.lease.member!==null||b.reviewedInput!==payload||!b.reviewedInput||!b.check()||active.get(null)!==b)return null;
       return Object.freeze({root:kernelRoot,member:kids[0].member,childId:kids[0].id});
     },
     subscribe(listener:()=>void):()=>void{
@@ -465,7 +546,19 @@ export function createTeamRun(s:Scope,rawPlan:string){
         reviewedPlan=true;changed();
         // One actual local request at a time. Each member has private state
         // and an exact independent conversation; no sibling transcript copy.
-        for(const k of kids){ensure();if(!k.c.signal.aborted)await work(k);}
+        if(!paired){for(const k of kids){ensure();if(!k.c.signal.aborted)await work(k);}}
+        else{
+          // A must settle its proposal before B can start. Once A actually
+          // claims its exact review effect, B may use the now-idle generation
+          // lane while A awaits consent. An early A failure/denial also ends
+          // the wait; genuine unknown retires the root and prevents B.
+          const reviewEntered=new Promise<void>(resolve=>{firstReviewEntered=resolve;});
+          const first=work(kids[0]);await Promise.race([first,reviewEntered]);
+          firstReviewEntered=()=>{};
+          const second=live()&&!kids[1].c.signal.aborted?work(kids[1]):Promise.resolve();
+          // Never join or report root completion with a child phase unsettled.
+          await Promise.all([first,second]);
+        }
         ensure();const rows=Object.freeze(kids.map(report));
         const publish=await phase('join',null,l=>reviewJoin(rows,l),undefined,rows);ensure();
         if(publish!==true){if(publish!==false)throw refused();return outcome('withheld');}
@@ -475,4 +568,13 @@ export function createTeamRun(s:Scope,rawPlan:string){
       finally{finished=true;for(const k of kids)stopChild(k);}
     }
   });
+  if(paired){
+    const members=Object.freeze(kids.map(k=>Object.freeze({id:k.id,member:k.member,assignment:k.a})));
+    pairKernels.set(run,Object.freeze({root:kernelRoot,members,review(kind,payload,lease){
+      const b=active.get(null);
+      return !!b&&b.root===kernelRoot&&b.lease===lease&&b.lease.kind===kind&&b.reviewedInput!==undefined&&b.reviewedInput===payload&&
+        b.check()&&active.get(null)===b;
+    }}));
+  }
+  return run;
 }

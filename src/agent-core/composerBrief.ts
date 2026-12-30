@@ -102,6 +102,10 @@ export function composerBriefHasCanonicalAssignedContext(payload:string,profileL
 // after the caller established a history-isolated, verified composer queue.
 // The actual selected, current built-in profile is checked again by the owner.
 const assignedAutoProfile='Agent profile: Auto Pilot - Choose the best strategy. Keep edits scoped, explain decisions briefly, and verify with the strongest available checks.';
+function boundedAssignedQuotedText(s:unknown):s is string{
+  return typeof s==='string'&&!!s.trim()&&s.length<=1024&&new TextEncoder().encode(s).length<=1024&&
+    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(s);
+}
 export function composerQuotedWordCount(payload:string):string|undefined{
   if(!composerBriefHasCanonicalAssignedContext(payload,assignedAutoProfile))return;
   const brief=decodeComposerBrief(payload);
@@ -110,9 +114,21 @@ export function composerQuotedWordCount(payload:string):string|undefined{
   if(!match)return;
   try{
     const text:unknown=JSON.parse(match[1]);
-    if(typeof text==='string'&&text.trim()&&text.length<=1024&&new TextEncoder().encode(text).length<=1024&&
-      !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text))return text;
+    if(boundedAssignedQuotedText(text))return text;
   }catch{/* An ambiguous or malformed literal never starts an assigned worker. */}
+}
+
+// Data-only two-member intent for a future distinct native plan mode. This
+// is not a selected root, queue provenance, consent, or a second provider.
+export function composerQuotedWordCountPair(payload:string):readonly [string,string]|undefined{
+  if(!composerBriefHasCanonicalAssignedContext(payload,assignedAutoProfile))return;
+  const brief=decodeComposerBrief(payload);if(!brief)return;
+  const match=/^(?:please[ \t]+)?count[ \t]+the[ \t]+words[ \t]+separately[ \t]+in[ \t]+("(?:[^"\\\x00-\x1f]|\\.)*")[ \t]+and[ \t]+("(?:[^"\\\x00-\x1f]|\\.)*")[.]?$/i.exec(brief.objective.trim());
+  if(!match)return;
+  try{
+    const a:unknown=JSON.parse(match[1]),b:unknown=JSON.parse(match[2]);
+    if(boundedAssignedQuotedText(a)&&boundedAssignedQuotedText(b)&&a!==b)return Object.freeze([a,b]) as readonly [string,string];
+  }catch{/* Never guess or repair a second assignment. */}
 }
 
 // Only the verified queued composer envelope is trusted to describe selected

@@ -33,7 +33,8 @@ export function AssignedReviewDialog({view}:{view:ReviewView}){
     <p ref={action} className="mt-2 text-sm">{view.action}</p>
     <p ref={recipient} className="mt-2 break-all text-xs">{view.recipient}</p>
     <textarea ref={field} value={view.details} readOnly aria-label="Exact worker review details" spellCheck={false}
-      className="mt-3 block h-32 w-full resize-none rounded border border-border-subtle bg-bg-secondary p-2 font-mono text-xs"/>
+      className={'mt-3 block w-full resize-none rounded border border-border-subtle bg-bg-secondary p-2 font-mono text-xs '+
+        (view.layout==='pair'?'h-[min(18rem,35vh)]':'h-32')}/>
     <div className="mt-4 flex flex-wrap justify-end gap-2">
       <button type="button" autoFocus className="rounded border border-border-subtle px-3 py-1 text-sm"
         onClick={()=>declineAssignedReview(view)}>Decline</button>

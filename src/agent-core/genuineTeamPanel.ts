@@ -2,8 +2,8 @@
 // for a genuinely bound composer root. No workers are inferred from chat.
 // This factory is not chosen by default chat while native admission and
 // exact provider termination are unavailable.
-import type {HeldAssignedRoot} from './heldAssignedRoot';
-import type {createTeamRun,TeamMember,TeamWorkerLease,PhaseDone} from './genuineTeamRuntime';
+import type {HeldAssignedRoot,HeldCountPairSource} from './heldAssignedRoot';
+import type {createTeamRun,TeamMember,TeamWorkerLease,PhaseDone,HeldPairReviewData} from './genuineTeamRuntime';
 import type {Plan} from './genuineTeamContracts';
 import {reviewClickExposed,sameReviewControls,type ReviewControls,type ReviewView} from './genuineTeamReviewControls';
 import type {RunScope} from './runScope';
@@ -65,11 +65,32 @@ export function requestAssignedPanelStop(row:AssignedPanelRow):boolean{
   return stopRequests.get(row)?.()===true;
 }
 const labels:Readonly<Record<Phase,string>>=Object.freeze({
-  planned:'Queued',asking:'Preparing proposal',approval:'Waiting for approval',executing:'Running approved utility',
+  planned:'Queued','model-queued':'Waiting for model','review-queued':'Waiting for review slot',asking:'Preparing proposal',approval:'Waiting for approval',executing:'Running approved utility',
   observed:'Checking result',complete:'Result received',denied:'Permission denied',stopped:'Stop requested',failed:'Failed',
 });
 const terminal=(phase:Phase)=>phase==='complete'||phase==='denied'||phase==='stopped'||phase==='failed';
 
+// Only exact local assembly closures call this helper. No unbound UI setter,
+// data-to-permission constructor or externally supplied decision is exposed.
+function requestReviewView(entry:Entry,view:ReviewView,lease:TeamWorkerLease,signal:AbortSignal,actual:()=>boolean,
+  claim:(effect:'review'|'decision')=>boolean):Promise<PhaseDone<boolean>>{
+  return new Promise(resolve=>{
+    let finished=false;
+    const current=()=>!finished&&entry.pending===view&&actual()&&!finished&&entry.pending===view;
+    const finish=(outcome:PhaseDone<boolean>)=>{
+      if(finished)return;finished=true;pending.delete(view);if(entry.pending===view)delete entry.pending;
+      lease.signal.removeEventListener('abort',cancel);signal.removeEventListener('abort',cancel);resolve(outcome);publish();
+    };
+    const cancel=()=>finish(Object.freeze({receipt:lease.receipt,kind:'ended'}));
+    const item:Pending={current,ended:cancel,decide(allow,exposed){
+      if(!current()||allow&&!exposed?.()){cancel();return false;}
+      if(!claim('decision')||!current()||allow&&!exposed?.()){cancel();return false;}
+      finish(Object.freeze({receipt:lease.receipt,kind:'ok',value:allow}));return true;
+    }};
+    entry.pending=view;pending.set(view,item);lease.signal.addEventListener('abort',cancel,{once:true});signal.addEventListener('abort',cancel,{once:true});
+    if(!current()){cancel();return;}publish();
+  });
+}
 // Held app-facing assembly: renderer plan/join decisions are made by the
 // actual modal, not a model or injected approval callback. The remaining
 // two adapters REQUIRE real native admission and the genuine registry.
@@ -130,22 +151,7 @@ export async function createReviewedVisibleHeldTeamRun(route:HeldAssignedRoot,sc
       action:kind==='plan'?'Send this assignment to the selected local model. Running its tool requires separate approval.':
         'Return only this report to the current chat. No file or workspace write is approved.',
       allow:kind==='plan'?'Allow assignment once':'Return report once'});
-    return new Promise(resolve=>{
-      let finished=false;
-      const current=()=>!finished&&entry.pending===view&&actual()&&!finished&&entry.pending===view;
-      const finish=(outcome:PhaseDone<boolean>)=>{
-        if(finished)return;finished=true;pending.delete(view);if(entry.pending===view)delete entry.pending;
-        lease.signal.removeEventListener('abort',cancel);signal.removeEventListener('abort',cancel);resolve(outcome);publish();
-      };
-      const cancel=()=>finish(ended());
-      const item:Pending={current,ended:cancel,decide(allow,exposed){
-        if(!current()||allow&&!exposed?.()){cancel();return false;}
-        if(!claim('decision')||!current()||allow&&!exposed?.()){cancel();return false;}
-        finish(Object.freeze({receipt:lease.receipt,kind:'ok',value:allow}));return true;
-      }};
-      entry.pending=view;pending.set(view,item);lease.signal.addEventListener('abort',cancel,{once:true});signal.addEventListener('abort',cancel,{once:true});
-      if(!current()){cancel();return;}publish();
-    });
+    return requestReviewView(entry,view,lease,signal,actual,claim);
   }
   function refresh(){
     if(closed)return;
@@ -181,4 +187,75 @@ export async function createReviewedVisibleHeldTeamRun(route:HeldAssignedRoot,sc
   refresh();
   if(closed){run.dispose();return null;}
   return Object.freeze({...run,dispose(){close();run.dispose();}});
+}
+
+type PreviewResult='plan-reviewed-only'|'declined'|'report-reviewed-locally'|'report-withheld'|'ended'|'already-used';
+const usedPairSources=new WeakSet<HeldCountPairSource>();
+// No caller-provided kernel/adapters or observed rows. The source is verified
+// by private identity; the exact local two-slot review ledger is created here.
+// The real ledger STOPS on affirmative plan review. Its model/tool path is
+// unavailable. No roster rows, native permissions or chat output are emitted.
+export async function prepareSelectedPairReview(source:HeldCountPairSource,scope:RunScope,signal:AbortSignal,
+  lifetime:OwnedRunLifetime,runner:OwnedRunnerController){
+  const [{heldCountPairSourceCurrent},{claimTeamPhaseEffect,inspectHeldPairReview},{createHeldPairReviewLedger}]=await Promise.all([
+    import('./heldAssignedRoot'),import('./genuineTeamRuntime'),import('./genuineTeamPairReviewLedger')]);
+  if(!heldCountPairSourceCurrent(source,scope,signal,lifetime,runner)||usedPairSources.has(source)||entries.has(scope.sessionId))return null;
+  usedPairSources.add(source);
+  const owner=Object.freeze({...scope}),{pins,data}=source,{recipient,literals}=data,endpoint=recipient.endpoint;
+  const live=()=>heldCountPairSourceCurrent(source,owner,signal,lifetime,runner);
+  let ledger:ReturnType<typeof createHeldPairReviewLedger>,closed=false,started=false,off=()=>{};
+  let accepted:Extract<HeldPairReviewData,{kind:'plan'}>|null=null;
+  const entry:Entry={snapshot:emptyAssignedPanel};
+  async function present(kind:'plan'|'join',payload:unknown,lease:TeamWorkerLease):Promise<PhaseDone<boolean>>{
+    const end=():PhaseDone<boolean>=>Object.freeze({kind:'ended',receipt:lease.receipt});
+    const inspect=()=>!closed&&!signal.aborted&&!lease.signal.aborted&&entries.get(owner.sessionId)===entry&&live()?
+      inspectHeldPairReview(ledger.run,kind,payload,lease,owner.sessionId,owner.runId,pins,endpoint):null;
+    const projection=inspect();
+    if(!projection||entry.pending||projection.kind!==kind)return end();
+    if(projection.kind==='plan'){
+      if(accepted||projection.children.length!==2||projection.children.some((c,i)=>c.text!==literals[i]))return end();
+    }else{
+      const plan=accepted;
+      if(!plan||projection.children.length!==2||projection.children.some((c,i)=>{
+        const p=plan.children[i];return c.slot!==p.slot||c.childId!==p.childId||c.title!==p.title;
+      }))return end();
+    }
+    const actual=()=>!!inspect();
+    const claim=(effect:'review'|'decision')=>claimTeamPhaseEffect(lease,owner.sessionId,owner.runId,kind,null,pins,endpoint,effect);
+    if(!actual()||!claim('review')||!actual())return end();
+    const children=projection.kind==='plan'?projection.children:projection.children.map((c,i)=>({...c,text:literals[i]}));
+    const view:ReviewView=Object.freeze({title:kind==='plan'?'Review proposed worker pair':'Review paired worker report',
+      action:kind==='plan'?'Preview only. These are local plan IDs. No worker starts and neither tool is approved.':
+        'Review these two terminal statuses in plan order. This review does not send a chat message or write a file.',
+      recipient:recipient.provider+'/'+recipient.model+' ('+endpoint+')',layout:'pair',details:'[\n'+children.map(c=>'  '+JSON.stringify(c)).join(',\n')+'\n]',
+      allow:kind==='plan'?'Acknowledge plan once':'Acknowledge report once'});
+    const answer=await requestReviewView(entry,view,lease,signal,actual,claim);
+    if(answer.kind==='ok'&&answer.value===true&&projection.kind==='plan'&&actual())accepted=projection;
+    return answer;
+  }
+  function close(){
+    if(closed)return;closed=true;if(entry.pending)pending.get(entry.pending)?.ended();off();
+    accepted=null;if(entries.get(owner.sessionId)===entry){entries.delete(owner.sessionId);publish();}
+  }
+  try{
+    ledger=createHeldPairReviewLedger({sessionId:owner.sessionId,runId:owner.runId,endpoint,pins,signal,
+      current:p=>p.owner===pins.owner&&p.recipient===pins.recipient&&p.queue===pins.queue&&p.storage===pins.storage&&live(),
+      subscribeRetire:source.subscribeRetire,reviewPlan:(p,l)=>present('plan',p,l),reviewJoin:(r,l)=>present('join',r,l)},literals);
+    if(!live()){ledger.run.dispose();return null;}
+    entries.set(owner.sessionId,entry);off=source.subscribeRetire(pins,close);
+    if(closed||!live()){off();close();ledger.run.dispose();return null;}
+  }catch{close();return null;}
+  return Object.freeze({async review():Promise<PreviewResult>{
+    if(started)return 'already-used';started=true;
+    try{
+      if(closed||!live())return 'ended';
+      const result=await ledger.run.run();
+      if(closed||!live())return 'ended';
+      if(ledger.previewAccepted()&&accepted)return 'plan-reviewed-only';
+      if(result.status==='denied')return 'declined';
+      if(result.status==='withheld')return 'report-withheld';
+      if(result.status==='reviewed'&&accepted&&ledger.run.takeReviewed(result.receipt,pins)&&live())return 'report-reviewed-locally';
+      return 'ended';
+    }finally{close();ledger.run.dispose();}
+  },cancel(){close();ledger.run.dispose();}});
 }
