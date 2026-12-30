@@ -4,6 +4,8 @@
 const APP_COMMANDS: &[&str] = &[
     "capture_native_window_preview",
     "native_window_preview_state",
+    "review_native_window_control",
+    "retire_native_window_control",
     "get_system_memory",
     "get_app_version",
     "open_external_url",
