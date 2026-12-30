@@ -5,6 +5,7 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::WindowsAndMessaging::{DialogBoxIndirectParamW, EndDialog, GetDlgItem, SendMessageW,
         LB_ADDSTRING, LB_GETCOUNT, LB_GETCURSEL, LB_GETITEMDATA, LB_SETCURSEL, LB_SETITEMDATA,
+        LB_SETHORIZONTALEXTENT, LB_GETHORIZONTALEXTENT,
         WM_CLOSE, WM_COMMAND, WM_INITDIALOG},
 };
 
@@ -17,6 +18,7 @@ struct UiState {
     labels: Option<Vec<Vec<u16>>>,
     row_count: usize,
     ready: bool,
+    control: bool,
 }
 
 thread_local! {
@@ -26,11 +28,20 @@ thread_local! {
 }
 
 pub(crate) fn choose_index(owner: HWND, labels: &[String]) -> PickerResult {
+    choose_index_with_template(owner, labels, DialogTemplate::new(), false)
+}
+
+pub(crate) fn choose_control_index(owner: HWND, labels: &[String]) -> PickerResult {
+    choose_index_with_template(owner, labels, DialogTemplate::control_review(), true)
+}
+
+fn choose_index_with_template(owner: HWND, labels: &[String], template: DialogTemplate, control: bool) -> PickerResult {
     if !(1..=MAX_CHOICES).contains(&labels.len()) { return PickerResult::Failed(PickerFailure::State); }
     let pending = UiState {
         labels: Some(labels.iter().map(|s| s.encode_utf16().chain([0]).collect()).collect()),
         row_count: labels.len(),
         ready: false,
+        control,
     };
     if !STATE.with(|state| {
         let mut state = state.borrow_mut();
@@ -38,7 +49,6 @@ pub(crate) fn choose_index(owner: HWND, labels: &[String]) -> PickerResult {
         *state = Some(pending);
         true
     }) { return PickerResult::Failed(PickerFailure::State); }
-    let template = DialogTemplate::new();
     // SAFETY: standard DWORD-aligned template remains live until the modal
     // exits; only the exact caller-verified foreground Manus HWND owns it.
     let result = unsafe {
@@ -55,8 +65,10 @@ fn list_message(list: HWND, message: u32, w: usize, l: isize) -> isize {
 }
 
 fn initialize(dialog: HWND) -> Result<(), isize> {
-    let labels = STATE.with(|state| state.borrow_mut().as_mut()?.labels.take())
-        .ok_or(DIALOG_STATE_FAILED)?;
+    let (labels, control) = STATE.with(|state| {
+        let mut state = state.borrow_mut(); let s = state.as_mut()?;
+        Some((s.labels.take()?, s.control))
+    }).ok_or(DIALOG_STATE_FAILED)?;
     let list = unsafe { GetDlgItem(Some(dialog), i32::from(LIST_ID)) }
         .map_err(|_| DIALOG_LIST_FAILED)?;
     for (row, label) in labels.iter().enumerate() {
@@ -69,6 +81,12 @@ fn initialize(dialog: HWND) -> Result<(), isize> {
     }
     if list_message(list, LB_GETCOUNT, 0, 0) != labels.len() as isize {
         return Err(DIALOG_APPEND_FAILED);
+    }
+    if control {
+        // Action labels are short, never truncated, and horizontally
+        // scrollable even when a host's display scaling clips the list.
+        list_message(list, LB_SETHORIZONTALEXTENT, 4096, 0);
+        if list_message(list, LB_GETHORIZONTALEXTENT, 0, 0) != 4096 { return Err(DIALOG_LIST_FAILED); }
     }
     list_message(list, LB_SETCURSEL, usize::MAX, 0);
     if !list_error(list_message(list, LB_GETCURSEL, 0, 0)) { return Err(DIALOG_DEFAULT_FAILED); }

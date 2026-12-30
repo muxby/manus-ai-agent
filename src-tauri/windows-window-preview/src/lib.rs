@@ -5,8 +5,8 @@
 use std::{
     convert::Infallible,
     ffi::c_void,
-    sync::mpsc::{self, SyncSender},
-    time::Duration,
+    sync::{Arc, mpsc::{self, SyncSender}},
+    time::{Duration, Instant},
 };
 use windows::{
     core::HSTRING,
@@ -35,7 +35,7 @@ use windows_capture::{
 mod freefall_mapping;
 mod freefall_sample;
 mod selected_process;
-use selected_process::{with_live_process_birth, WindowProcessOwner};
+use selected_process::{with_live_process_birth, RetainedProcess, WindowProcessOwner};
 
 const MAX_SOURCE_PIXELS: usize = 16_000_000;
 const MAX_SOURCE_SIDE: u32 = 8192;
@@ -48,6 +48,9 @@ const NO_FRAME: &str = "Windows did not provide a usable frame for the selected 
 mod gate;
 mod picker;
 mod picker_layout;
+mod control_review;
+pub use control_review::{ControlCancellation, ControlReview, ApprovedControl, ControlCompletion, ControlOutcome,
+    prepare_control_review, choose_control, invoke_approved_control};
 use gate::{CaptureGate, RESTART_MESSAGE};
 pub use gate::Reservation;
 
@@ -167,6 +170,50 @@ fn observed_metadata(
     })
 }
 
+fn exact_owner(selected: &WindowIdentity) -> Option<WindowProcessOwner> {
+    WindowProcessOwner::new(selected.process_id, selected.thread_id)
+}
+
+// Post-selection checks use only the retained original process and expected
+// P/T. In particular, a reused HWND must not open a newly discovered PID or
+// collect its title/class/geometry before the scalar owner check.
+fn selected_identity(window: Window, selected: &WindowIdentity, process: &RetainedProcess) -> Option<WindowIdentity> {
+    let hwnd = HWND(window.as_raw_hwnd());
+    if hwnd.0 as isize != selected.hwnd { return None; }
+    let expected = exact_owner(selected)?;
+    if window_owner(hwnd) != Some(expected) { return None; }
+    process.observe(expected, || {
+        if window_owner(hwnd) != Some(expected) { return None; }
+        eligible_window(window)?;
+        window_owner(hwnd)
+    }, |birth| {
+        if birth != selected.process_started || window_owner(hwnd) != Some(expected) { return None; }
+        observed_metadata(window, hwnd, expected, birth)
+    })
+}
+
+/// Opaque, expiring, single-use capability retained only by the native
+/// control-review opt-in. It carries no public HWND, title or coordinates.
+pub struct PreviewTarget {
+    selected: WindowIdentity,
+    process: Arc<RetainedProcess>,
+    expires: Instant,
+}
+
+impl PreviewTarget {
+    fn current(&self) -> bool {
+        Instant::now() < self.expires && selected_identity(
+            Window::from_raw_hwnd(self.selected.hwnd as *mut c_void),
+            &self.selected, &self.process).as_ref() == Some(&self.selected)
+    }
+}
+
+/// The native facade keeps the target, never serializes it to the renderer.
+pub struct PreviewWithTarget {
+    pub png: Vec<u8>,
+    pub target: Option<PreviewTarget>,
+}
+
 /// Opaque, consumed selection; constructible only by the native modal.
 pub struct Selection(WindowIdentity);
 
@@ -227,18 +274,18 @@ pub fn choose_once(owner: isize, _: &Reservation<'_>) -> Result<Option<Selection
 // This conversion runs on the WinRT capture thread immediately before
 // creating the session. A stale HWND must not be accepted merely because
 // it was valid when the consent dialog opened.
-struct CaptureTarget(WindowIdentity);
+struct CaptureTarget(WindowIdentity, Arc<RetainedProcess>);
 
 impl TryInto<GraphicsCaptureItemType> for CaptureTarget {
     type Error = &'static str;
 
     fn try_into(self) -> Result<GraphicsCaptureItemType, Self::Error> {
         let window = Window::from_raw_hwnd(self.0.hwnd as *mut c_void);
-        if identity(window).as_ref() != Some(&self.0) {
+        if selected_identity(window, &self.0, &self.1).as_ref() != Some(&self.0) {
             return Err(CHANGED);
         }
         let target: GraphicsCaptureItemType = window.try_into().map_err(|_| NO_FRAME)?;
-        if identity(window).as_ref() != Some(&self.0) || !matches!(target, GraphicsCaptureItemType::Window(_)) {
+        if selected_identity(window, &self.0, &self.1).as_ref() != Some(&self.0) || !matches!(target, GraphicsCaptureItemType::Window(_)) {
             return Err(CHANGED);
         }
         Ok(target)
@@ -248,6 +295,7 @@ impl TryInto<GraphicsCaptureItemType> for CaptureTarget {
 type FrameResult = Result<Vec<u8>, &'static str>;
 struct SnapshotJob {
     selected: WindowIdentity,
+    process: Arc<RetainedProcess>,
     sender: SyncSender<FrameResult>,
 }
 struct FirstFrame(SnapshotJob);
@@ -262,7 +310,7 @@ impl GraphicsCaptureApiHandler for FirstFrame {
 
     fn on_frame_arrived(&mut self, frame: &mut Frame, controls: InternalCaptureControl) -> Result<(), Self::Error> {
         let window = Window::from_raw_hwnd(self.0.selected.hwnd as *mut c_void);
-        let result = if identity(window).as_ref() == Some(&self.0.selected) {
+        let result = if selected_identity(window, &self.0.selected, &self.0.process).as_ref() == Some(&self.0.selected) {
             encode_frame(frame)
         } else {
             Err(CHANGED)
@@ -325,7 +373,7 @@ fn encode_frame(frame: &mut Frame) -> FrameResult {
     Ok(png)
 }
 
-fn discard_frame(result: FrameResult, reason: &'static str) -> FrameResult {
+fn discard_frame<T>(result: FrameResult, reason: &'static str) -> Result<T, &'static str> {
     // Do not keep a captured result on refusal. Clearing this owned buffer
     // is best effort; OS/allocator/decoder copies are not claimed to be erased.
     if let Ok(mut png) = result {
@@ -337,21 +385,36 @@ fn discard_frame(result: FrameResult, reason: &'static str) -> FrameResult {
 /// Blocking, single-use. Always requests the OS border. Does not capture a
 /// monitor or try to restore, activate or manipulate the selected application.
 pub fn capture_once(selection: Selection, reservation: Reservation<'_>) -> FrameResult {
+    capture_selected(selection, reservation, false).map(|result| result.png)
+}
+
+/// Same real one-window WGC path; only a separate native opt-in keeps the
+/// selected target for one later, separately confirmed semantic control.
+pub fn capture_once_with_target(selection: Selection, reservation: Reservation<'_>)
+    -> Result<PreviewWithTarget, &'static str> {
+    capture_selected(selection, reservation, true)
+}
+
+fn capture_selected(selection: Selection, reservation: Reservation<'_>, keep_target: bool)
+    -> Result<PreviewWithTarget, &'static str> {
     let selected = selection.0;
     let window = Window::from_raw_hwnd(selected.hwnd as *mut c_void);
-    if identity(window).as_ref() != Some(&selected) {
+    let hwnd = HWND(window.as_raw_hwnd());
+    let process = Arc::new(RetainedProcess::bind(exact_owner(&selected).ok_or(CHANGED)?,
+        selected.process_started, || window_owner(hwnd)).ok_or(CHANGED)?);
+    if selected_identity(window, &selected, &process).as_ref() != Some(&selected) {
         return Err(CHANGED);
     }
     let (sender, receiver) = mpsc::sync_channel(1);
     let settings = Settings::new(
-        CaptureTarget(selected.clone()),
+        CaptureTarget(selected.clone(), Arc::clone(&process)),
         CursorCaptureSettings::WithoutCursor,
         DrawBorderSettings::WithBorder,
         SecondaryWindowSettings::Exclude,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
         ColorFormat::Rgba8,
-        SnapshotJob { selected: selected.clone(), sender },
+        SnapshotJob { selected: selected.clone(), process: Arc::clone(&process), sender },
     );
     let capture = FirstFrame::start_free_threaded(settings).map_err(|_| NO_FRAME)?;
     let result = receiver.recv_timeout(Duration::from_secs(4)).unwrap_or(Err(NO_FRAME));
@@ -361,10 +424,13 @@ pub fn capture_once(selection: Selection, reservation: Reservation<'_>) -> Frame
         reservation.shutdown_unconfirmed();
         return discard_frame(result, RESTART_MESSAGE);
     }
-    if identity(window).as_ref() != Some(&selected) {
+    if selected_identity(window, &selected, &process).as_ref() != Some(&selected) {
         return discard_frame(result, CHANGED);
     }
-    result
+    let png = result?;
+    let target = if keep_target { Instant::now().checked_add(Duration::from_secs(90)).map(|expires|
+        PreviewTarget { selected, process, expires }) } else { None };
+    Ok(PreviewWithTarget { png, target })
 }
 
 #[cfg(test)]
