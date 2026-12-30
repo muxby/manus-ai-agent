@@ -48,10 +48,9 @@ impl WorkspaceOutputState {
         // operation. The dialog itself is deliberately outside these locks.
         let runs = agent.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
         let selected = self.0.selection.lock().map_err(|_| "Output folder unavailable.")?;
-        let selection = selected.as_ref();
-        scope.check(&runs, selection.map(|value| (value.id.as_str(), value.session_id.as_str())),
-            self.0.generation.load(Ordering::SeqCst))?;
-        operation(&selection.ok_or("Output folder access was revoked.")?.directory)
+        let directory = scope.checked_capability(&runs, selected.as_ref().map(|s|
+            (s.id.as_str(), s.session_id.as_str(), &s.directory)), self.0.generation.load(Ordering::SeqCst))?;
+        operation(directory)
     }
 
     pub fn reset_window(&self) {
@@ -164,18 +163,17 @@ pub async fn workspace_create_new_text(
     check_main(&window)?;
     let p = Proposal::validate(name, text)?;
     let generation = state.0.generation.load(Ordering::SeqCst);
-    {
+    let root = {
         let agent = window.state::<AgentState>();
         let runs = agent.runs.lock().map_err(|_| "Agent run state is unavailable.")?;
-        if !runs.matches_session(&run_id, &session_id) {
-            return Err("There is no running agent task for this selection.".into());
-        }
-    }
+        runs.workspace_witness(&run_id, &session_id)
+            .ok_or("There is no running agent task for this selection.")?
+    };
     let state = WorkspaceOutputState::clone(state.inner());
     let dialog = state.dialog()?;
     tauri::async_runtime::spawn_blocking(move || -> Result<NewTextReceipt, String> {
         let _dialog = dialog;
-        let scope = WorkspaceWriteScope { run_id: &run_id, session_id: &session_id, selection_id: &id, generation };
+        let scope = WorkspaceWriteScope { root: &root, run_id: &run_id, session_id: &session_id, selection_id: &id, generation };
         let agent = window.state::<AgentState>();
 
         // Defense in depth: in addition to the composer's full preview and
@@ -184,13 +182,16 @@ pub async fn workspace_create_new_text(
         let excerpt: String = chars.by_ref().take(600).collect();
         let suffix = if chars.next().is_some() { "\n[More text shown in Manus]" } else { "" };
         check_prompt_window(&window)?;
-        let description = state.with_live_selection(&agent, &scope, |directory| {
+        let (description, reservation) = state.with_live_selection(&agent, &scope, |directory| {
             let destination = directory.display_path().join(p.name());
             let destination = consent_path(&destination)?;
-            Ok(format!(
+            let description = format!(
                 "Create the new file below? Existing files cannot be overwritten.\n\n{destination}\n\n{} UTF-8 bytes\n\n{excerpt}{suffix}",
                 p.text().len()
-            ))
+            );
+            let reservation = directory.reserve_new(p)
+                .map_err(|_| "This new file already has a pending request. Try again after it finishes.")?;
+            Ok((description, reservation))
         })?;
         let answer = rfd::MessageDialog::new()
             .set_title("Confirm new text file in Manus")
@@ -210,11 +211,13 @@ pub async fn workspace_create_new_text(
         // Even if the already-open dialog remained after Stop, its Yes cannot
         // authorize a replacement run or race a completed disconnect/reload.
         let bytes = state.with_live_selection(&agent, &scope, |directory| {
-            directory.create_new(&p).map_err(|err| {
+            directory.create_reserved(reservation).map_err(|err| {
                 if err.kind() == std::io::ErrorKind::AlreadyExists {
                     "A file already exists with that name. It was not overwritten.".into()
                 } else if err.kind() == std::io::ErrorKind::Interrupted {
                     "The selected output folder moved or is no longer available. Choose it again.".into()
+                } else if cfg!(target_os = "linux") {
+                    "Could not confirm atomic file creation. Check the selected folder before retrying. No existing file was overwritten.".into()
                 } else {
                     "Could not create the file. No existing file was overwritten; a new file may be incomplete.".into()
                 }

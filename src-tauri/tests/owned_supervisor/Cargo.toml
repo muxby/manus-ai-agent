@@ -1,0 +1,10 @@
+[package]
+name = "manus-owned-subtree-fixture"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[dependencies]
+libc = "=0.2.186"
+
+[workspace]

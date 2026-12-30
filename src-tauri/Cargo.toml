@@ -31,6 +31,10 @@ cap-std = "=4.0.3"
 same-file = "=1.0.6"
 rfd = { version = "=0.15.4", default-features = false, features = ["gtk3"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Exact already-locked libc for held native Linux no-follow/flock/fsync store.
+libc = "=0.2.186"
+
 [target.'cfg(windows)'.dependencies]
 manus-windows-window-preview = { path = "windows-window-preview" }
 

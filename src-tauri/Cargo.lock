@@ -2669,6 +2669,7 @@ dependencies = [
  "futures",
  "http 0.2.12",
  "keyring",
+ "libc",
  "manus-windows-window-preview",
  "md5",
  "open",

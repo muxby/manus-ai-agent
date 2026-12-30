@@ -1,5 +1,5 @@
 //! Small policy helpers shared by the pre-confirmation and commit gates.
-use crate::agent_lifecycle::RunGate;
+use crate::agent_lifecycle::{RunGate, WorkspaceRunWitness};
 use std::path::Path;
 
 // The renderer counts UTF-16 code units. Reserve one separator and the
@@ -15,6 +15,7 @@ pub fn consent_folder_path(path: &Path) -> Result<&str, &'static str> {
 }
 
 pub struct WorkspaceWriteScope<'a> {
+    pub(crate) root: &'a WorkspaceRunWitness,
     pub run_id: &'a str,
     pub session_id: &'a str,
     pub selection_id: &'a str,
@@ -22,13 +23,26 @@ pub struct WorkspaceWriteScope<'a> {
 }
 
 impl WorkspaceWriteScope<'_> {
+    // Called with both native run and selection locks held, immediately
+    // before preparing consent and again before publishing. This generic
+    // borrow neither stores the folder nor mints a new access grant.
+    pub(crate) fn checked_capability<'a, T>(
+        &self,
+        runs: &RunGate,
+        selected: Option<(&str, &str, &'a T)>,
+        generation: u64,
+    ) -> Result<&'a T, &'static str> {
+        self.check(runs, selected.map(|(id, session, _)| (id, session)), generation)?;
+        selected.map(|(_, _, capability)| capability).ok_or("Output folder access was revoked.")
+    }
+
     pub fn check(
         &self,
         runs: &RunGate,
         selection: Option<(&str, &str)>,
         current_generation: u64,
     ) -> Result<(), &'static str> {
-        if !runs.matches_session(self.run_id, self.session_id) {
+        if !runs.workspace_witness_current(self.root) || !runs.matches_session(self.run_id, self.session_id) {
             return Err("The task was cancelled before the file was created.");
         }
         if self.generation != current_generation || selection != Some((self.selection_id, self.session_id)) {
@@ -61,8 +75,9 @@ mod tests {
     fn a_late_dialog_or_commit_cannot_use_a_cancelled_or_replaced_run() {
         let mut runs = RunGate::default();
         runs.start("original".into(), "session".into()).unwrap();
+        let root = runs.workspace_witness("original", "session").unwrap();
         let scope = WorkspaceWriteScope {
-            run_id: "original", session_id: "session", selection_id: "chosen", generation: 2,
+            root: &root, run_id: "original", session_id: "session", selection_id: "chosen", generation: 2,
         };
         let selection = Some(("chosen", "session"));
         assert!(scope.check(&runs, selection, 2).is_ok());
@@ -76,8 +91,9 @@ mod tests {
     fn an_unrelated_run_session_output_selection_or_document_generation_cannot_pass() {
         let mut runs = RunGate::default();
         runs.start("current".into(), "session".into()).unwrap();
+        let root = runs.workspace_witness("current", "session").unwrap();
         let scope = WorkspaceWriteScope {
-            run_id: "current", session_id: "session", selection_id: "chosen", generation: 2,
+            root: &root, run_id: "current", session_id: "session", selection_id: "chosen", generation: 2,
         };
         assert!(scope.check(&runs, Some(("chosen", "session")), 2).is_ok());
         assert!(scope.check(&runs, Some(("other", "session")), 2).is_err());
@@ -86,6 +102,26 @@ mod tests {
         assert!(scope.check(&runs, None, 2).is_err());
         let other_session = WorkspaceWriteScope { session_id: "different-session", ..scope };
         assert!(other_session.check(&runs, Some(("chosen", "different-session")), 2).is_err());
+    }
+
+    #[test]
+    fn reusing_run_and_session_labels_cannot_consume_an_older_workspace_approval() {
+        let mut runs = RunGate::default();
+        runs.start("r".into(), "s".into()).unwrap();
+        assert!(runs.workspace_witness("r", "other").is_none());
+        let witness = runs.workspace_witness("r", "s").unwrap();
+        let approved = WorkspaceWriteScope {
+            root: &witness, run_id: "r", session_id: "s", selection_id: "picked", generation: 4,
+        };
+        let selection = Some(("picked", "s"));
+        assert!(approved.check(&runs, selection, 4).is_ok());
+        runs.finish("r").unwrap();
+        runs.start("r".into(), "s".into()).unwrap();
+        assert!(runs.matches_session("r", "s"));
+        assert!(approved.check(&runs, selection, 4).is_err());
+        let replacement = runs.workspace_witness("r", "s").unwrap();
+        assert!(WorkspaceWriteScope { root: &replacement, ..approved }
+            .check(&runs, selection, 4).is_ok());
     }
 
     #[test]
