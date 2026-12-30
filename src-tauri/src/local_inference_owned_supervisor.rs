@@ -1,6 +1,6 @@
 //! HELD Linux child-subreaper primitive. Not part of app startup, IPC, the
-//! inference gate or the provider. Its only current caller is a standalone
-//! disposable single-threaded native fixture. No public PID, shell, provider
+//! inference gate or the provider. Its current callers are standalone
+//! disposable single-threaded native fixtures. No public PID, shell, provider
 //! endpoint, model or data path can be supplied. Never run in the desktop
 //! process. A drained tree is NOT a VerifiedGenerationTerminal: an app must
 //! separately authenticate the selected request, provider and non-delegation.
@@ -11,6 +11,9 @@
 use std::{
     fs, io, mem::MaybeUninit, process::{Child, ChildStdin, ChildStdout, ExitStatus}, ptr,
 };
+
+#[path = "local_inference_owned_loopback.rs"]
+mod owned_loopback;
 
 const MAX_REAPS_PER_POLL: usize = 64;
 
@@ -102,8 +105,8 @@ impl FreshSupervisor {
     // one reviewable fixed launch. The enclosing standalone binary must
     // supply exactly one non-callback, no-argument spawn_fixed_owned_root
     // implementation. No command object, filename, PID or closure may be
-    // supplied to this interface. The only current target self-spawns a
-    // fixed fixture role, not a provider or a user-selected executable.
+    // supplied to this interface. The fixture targets each use a fixed
+    // implementation; neither accepts a command or a user-selected executable.
     pub(super) fn start_fixed_root(self) -> io::Result<(OwnedSubtree, Option<ChildStdin>, Option<ChildStdout>)> {
         if self.pid != std::process::id() || !is_subreaper()? { return Err(fail("Replaced supervisor.")); }
         one_native_thread()?;
@@ -139,6 +142,27 @@ impl OwnedSubtree {
             // try_wait and kill, it remains our unreaped child (no PID reuse).
             self.root.kill()?;
         }
+        Ok(())
+    }
+
+    // Ask only the still-owned direct worker to shut down its own runners.
+    // A real provider may need this step before an eventual exact drain.
+    // A successful SIGTERM is not evidence it accepted, exited, or settled.
+    pub(super) fn request_graceful_stop_root(&mut self) -> io::Result<()> {
+        if self.settled || self.supervisor_pid != std::process::id() || !is_subreaper()? {
+            return Err(fail("Inactive supervisor."));
+        }
+        one_native_thread()?;
+        ordinary_sigchld()?;
+        if self.root_exit.is_none() { self.root_exit = self.root.try_wait()?; }
+        if self.root_exit.is_some() { return Err(fail("Owned root already exited; no graceful signal sent.")); }
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, self.root.id(), 0) };
+        if raw < 0 { return Err(io::Error::last_os_error()); }
+        let handle = unsafe { OwnedFd::from_raw_fd(raw as libc::c_int) };
+        let result = unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle.as_raw_fd(),
+            libc::SIGTERM, std::ptr::null::<libc::siginfo_t>(), 0) };
+        if result < 0 { return Err(io::Error::last_os_error()); }
         Ok(())
     }
 

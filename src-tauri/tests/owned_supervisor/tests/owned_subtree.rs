@@ -26,3 +26,15 @@ fn auto_reaping_disposition_disallows_admission() {
 fn existing_additional_thread_disallows_admission() {
     assert!(run("extra-thread-reject").contains("shared process rejected"));
 }
+#[test]
+fn matching_owned_accepted_tcp_peer_required_before_any_fixture_exchange() {
+    assert!(run("verify-owned-peer").contains("unrelated listener never contacted; accepted peer pinned"));
+}
+#[test]
+fn graceful_stop_of_exact_root_still_waits_for_the_adopted_leaf() {
+    assert!(run("verify-graceful").contains("owned root killed, no release; live adopted leaf held"));
+}
+#[test]
+fn same_port_after_owner_exit_does_not_inherit_peer_trust() {
+    assert!(run("verify-rebound-port").contains("same numeric port after owner exit rejected"));
+}

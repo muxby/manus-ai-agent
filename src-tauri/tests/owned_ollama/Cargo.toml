@@ -1,0 +1,16 @@
+[package]
+name = "manus-owned-ollama-qa"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libc = "=0.2.186"
+serde_json = "=1.0.149"
+sha2 = "=0.10.9"
+uuid = { version = "=1.23.1", features = ["v4"] }
+
+[workspace]
+
+[profile.release]
+debug = false
