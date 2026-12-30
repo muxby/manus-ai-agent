@@ -235,6 +235,26 @@ impl DialogTemplate {
         t
     }
 
+    pub(crate) fn control_review() -> Self {
+        let mut t = Self { bytes: [0; 1024], used: 0 };
+        t.dword(0x8000_0000 | 0x00c0_0000 | 0x0008_0000 | 0x0800 | 0x0080 | 0x0040);
+        t.dword(0);
+        t.word(6);
+        for v in [0, 0, 348, 194] { t.word(v); }
+        t.word(0); t.word(0);
+        t.text("Manus · Review one control");
+        t.word(9); t.text("Segoe UI");
+        t.control(BUTTON, CANCEL_ID, [288, 167, 48, 16], WS_TABSTOP | BS_DEFPUSHBUTTON, "Cancel");
+        t.control(STATIC, 0xffff, [11, 9, 326, 12], 0, "Choose one button in the selected window");
+        t.control(STATIC, 0xffff, [11, 25, 326, 33], 0,
+            "Invoke once may change that app. Only this control, no mouse or keyboard fallback. Review expires after 30 seconds.");
+        t.control(STATIC, 0xffff, [11, 60, 326, 10], 0, "Eligible &buttons (window and control)");
+        t.control(LISTBOX, LIST_ID, [11, 73, 326, 85],
+            WS_TABSTOP | WS_BORDER | WS_VSCROLL | 0x0010_0000 | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, "");
+        t.control(BUTTON, SNAPSHOT_ID, [205, 167, 77, 16], WS_TABSTOP, "Invoke once");
+        t
+    }
+
     pub(crate) fn as_ptr(&self) -> *const u8 { self.bytes.as_ptr() }
 }
 

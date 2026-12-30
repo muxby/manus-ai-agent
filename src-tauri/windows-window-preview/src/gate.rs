@@ -25,6 +25,10 @@ impl CaptureGate {
         }
     }
 
+    pub(crate) fn shutdown_unconfirmed(&self) {
+        self.0.store(RESTART_REQUIRED, Ordering::Release);
+    }
+
     pub(crate) fn reserve(&self) -> Result<Reservation<'_>, &'static str> {
         self.0
             .compare_exchange(READY, ACTIVE, Ordering::AcqRel, Ordering::Acquire)
@@ -38,8 +42,7 @@ pub struct Reservation<'a>(&'a CaptureGate);
 
 impl Reservation<'_> {
     pub(crate) fn shutdown_unconfirmed(&self) {
-        let gate = self.0;
-        gate.0.store(RESTART_REQUIRED, Ordering::Release);
+        self.0.shutdown_unconfirmed();
     }
 }
 
