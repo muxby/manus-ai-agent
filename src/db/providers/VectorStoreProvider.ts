@@ -6,6 +6,8 @@
 import { configManager } from '../../config/ConfigManager';
 import { VectorStoreProviderConfig } from '../../config/types';
 
+const recordKey=(value:unknown):value is string=>typeof value==='string' && /^[A-Za-z0-9:_-]{1,160}$/.test(value);
+
 export interface VectorRecord {
   id: string;
   session_id: string;
@@ -63,12 +65,9 @@ class LanceDBProvider implements VectorStoreProvider {
   }
 
   async search(embedding: number[], limit: number, filter?: string): Promise<VectorRecord[]> {
-    if (!this.table) return [];
-    let query = this.table.vectorSearch(embedding).limit(limit);
-    if (filter) {
-      query = query.filter(filter);
-    }
-    const results = await query.toArray();
+    if (!this.table || !recordKey(filter) || !Number.isSafeInteger(limit) || limit < 1) return [];
+    // filter is the exact session identifier, never caller-authored SQL.
+    const results = await this.table.vectorSearch(embedding).where(`session_id = '${filter}'`).limit(Math.min(limit,100)).toArray();
     return results.map((r: any) => ({
       id: r.id,
       session_id: r.session_id,
@@ -81,12 +80,14 @@ class LanceDBProvider implements VectorStoreProvider {
   }
 
   async deleteBySession(sessionId: string): Promise<void> {
-    if (!this.table) return;
+    if (!recordKey(sessionId)) throw Error('Invalid session identifier.');
+    if (!this.table) throw Error('Vector store unavailable; deletion was not verified.');
     await this.table.delete(`session_id = '${sessionId}'`);
   }
 
   async deleteById(id: string): Promise<void> {
-    if (!this.table) return;
+    if (!recordKey(id)) throw Error('Invalid record identifier.');
+    if (!this.table) throw Error('Vector store unavailable; deletion was not verified.');
     await this.table.delete(`id = '${id}'`);
   }
 
@@ -113,8 +114,9 @@ class InMemoryVectorProvider implements VectorStoreProvider {
   }
 
   async search(embedding: number[], limit: number, filter?: string): Promise<VectorRecord[]> {
+    if (!recordKey(filter) || !Number.isSafeInteger(limit) || limit<1) return [];
     const scored = this.records
-      .filter((r) => (filter ? r.session_id === filter : true))
+      .filter(r=>r.session_id === filter && r.embedding.length===embedding.length)
       .map((r) => ({
         ...r,
         score: this.cosineSimilarity(embedding, r.embedding),

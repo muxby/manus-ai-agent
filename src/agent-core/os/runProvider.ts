@@ -17,16 +17,24 @@ export function createRunProvider(
   onFailure: (index: number) => Promise<void>,
   assertRequestScope: () => void = () => {},
   onCompletedUsage?: (usage: ProviderTokenUsage, candidateIndex: number) => void | Promise<void>,
+  beforeSend?: (candidateIndex: number) => void,
 ): ModelProvider {
   let selected: ModelProvider | undefined;
   let selectedLabel: string | undefined;
   let selectedIndex: number | undefined;
+  let dispatchRefusal: Error | undefined;
 
   async function* read(provider: ModelProvider, candidateIndex: number, messages: Message[], signal: AbortSignal, options?: ChatOptions): AsyncGenerator<StreamChunk> {
     // Preparation and status delivery can await native IPC. Check the live
     // data grant at dispatch, not only before those asynchronous operations.
     signal.throwIfAborted();
     assertRequestScope();
+    // A revoked selected history/data scope is terminal, not provider outage.
+    if (dispatchRefusal) throw dispatchRefusal;
+    try { beforeSend?.(candidateIndex); } catch {
+      dispatchRefusal = new Error('Session recall or request scope changed before model dispatch. Submit the task again.');
+      throw dispatchRefusal;
+    }
     let hasText = false, usageSeen=false, duplicateUsage=false;
     let usage:ProviderTokenUsage|undefined;
     for await (const chunk of provider.chat(messages, { ...options, signal })) {
@@ -65,12 +73,14 @@ export function createRunProvider(
       const signal = options?.signal && options.signal !== runSignal
         ? AbortSignal.any([runSignal, options.signal]) : runSignal;
       signal.throwIfAborted();
+      if (dispatchRefusal) throw dispatchRefusal;
       assertRequestScope();
       if (selected && selectedIndex!==undefined) {
         try {
           yield* read(selected, selectedIndex, messages, signal, options);
         } catch {
           signal.throwIfAborted();
+          if (dispatchRefusal) throw dispatchRefusal;
           assertRequestScope();
           throw new Error(`${selectedLabel} stopped responding. The task was not restarted.`);
         }
@@ -95,6 +105,7 @@ export function createRunProvider(
           return;
         } catch {
           signal.throwIfAborted();
+          if (dispatchRefusal) throw dispatchRefusal;
           // A revoked grant is terminal, not a provider outage eligible for
           // a different recipient or a misleading fallback diagnostic.
           assertRequestScope();

@@ -3,7 +3,7 @@ import { listen, agentIPC } from '../lib/tauri';
 import { getApiKey } from '../store/useSettingsStore';
 import { useTaskQueueStore } from '../store/useTaskQueueStore';
 import { useTranscriptStore } from '../store/useTranscriptStore';
-import { collectSessionContext, conversationScope, decodeQueuedRun } from '../agent-core/sessionHistory';
+import { collectSessionContext, conversationScope, decodeQueuedRun, type SessionHistoryContext } from '../agent-core/sessionHistory';
 import { matchingRunningTask } from '../agent-core/queueDispatch';
 import { Agent } from '../agent-core/agent';
 import { ProviderFactory } from '../agent-core/os';
@@ -387,6 +387,7 @@ export function useAgentRunner() {
               || memoryNoteRecipient(notePublishScope)!==expectedNoteRecipient))throw Error(memoryNoteUnavailable);
         };
         let usageSequence=0;
+        let verifyDigest:SessionHistoryContext['assertDigestCurrent'];
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
           const { provider, model, baseUrl } = candidateConfigs[index];
           try {
@@ -434,19 +435,25 @@ export function useAgentRunner() {
           // session/run and the already-pinned provider attempt.
           await emitIfCurrent({type:'token_usage',prompt:usage.prompt,completion:usage.completion,
             total:usage.total,usageSource:usage.source,usageAttempt:index+1,usageSequence:++usageSequence},assertPrivateCurrent);
-        });
+        }, index => verifyDigest?.(useTranscriptStore.getState().messagesBySession, conversationScope([candidateConfigs[index]])));
         assertQueuedChoice();
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
+        // Positive eligibility only for this baseline's verified ordinary
+        // single local provider; never infer it from an unmarked old record.
+        const ordinaryLocalChat = !!queued && !!queuedIdentity && !!queueItem && !!scope &&
+          candidateConfigs.length === 1 && candidateConfigs[0] === checkedLocal && checkedLocal?.provider === 'ollama' &&
+          !attachmentTaskId && !noteTaskId && !countRequest && !plan.reviewers.length && !utilityInputReview;
         // Only this accepted task's inbound automatic history is disabled.
         // Do not even inspect earlier transcript messages for that choice.
         // Its own ordinary final turn may inform later ordinary tasks.
         // The accepted queue badge is the private-note confirmation; do not
         // add a generic status whose message would be redacted by that path.
-        const historyContext = queuedIdentity?.historyIsolated===true
+        const historyContext:SessionHistoryContext = queuedIdentity?.historyIsolated===true
           ? {messages:[],notice:noteTaskId?undefined:'Earlier chat was excluded for this task and its retries. Later ordinary tasks may still use eligible conversation history.'}
           : queued && !attachmentTaskId && !noteTaskId && !countRequest ? collectSessionContext(
-            useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
+            useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope, ordinaryLocalChat,
           ) : {messages:[],notice:undefined};
+        verifyDigest=historyContext.assertDigestCurrent;
         const history = historyContext.messages;
         if (historyContext.notice) {
           // App-owned, visible run status only. Do not inject this notice
@@ -454,10 +461,11 @@ export function useAgentRunner() {
           await emitIfCurrent({type:'status_change',status:'thinking',message:historyContext.notice,historyContextNotice:true});
           if (!isCurrent()) return;
         }
-        const finalContext = (usedTools: boolean) => ({
+        const finalContext = (usedTools: boolean, verifiedSpecialAnswer = false) => ({
           taskId: queued?.taskId,
           // Don't replay even the final summary if it can include tool-derived content.
-          conversationScope: usedTools || attachmentTaskId || noteTaskId ? undefined : scope,
+          conversationScope: usedTools || attachmentTaskId || noteTaskId || countRequest ? undefined : scope,
+          digestSource: ordinaryLocalChat && !usedTools && !fileScopedRun && !verifiedSpecialAnswer ? 'ordinary-chat/v1' as const : undefined,
         });
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
@@ -486,7 +494,7 @@ export function useAgentRunner() {
           }
           if (event.type === 'final_answer') {
             // A queue item must not finish until all reviews are finished.
-            const final = { ...event, ...finalContext(usedTools) };
+            const final = { ...event, ...finalContext(usedTools, event.answerSource !== undefined || !!event.privateFileTask || !!event.privateNoteTask) };
             if (noteTaskId) heldNoteRecipient = memoryNoteRecipient(notePublishScope);
             heldFinal = final;
           } else if (event.type === 'error') {

@@ -105,7 +105,7 @@ export function PrivacySettings({searchQuery,onOpenCategory}: {
       isMatch={matches.has('credential')} searchQuery={searchQuery}>
       <button type="button" className={button} onClick={()=>onOpenCategory('apikeys')}><Key size={14}/>Manage API keys</button>
     </SettingRow>
-    <SettingRow title="Local saved content" description="Chats, session metadata, preferences and manual notes are saved in this app or browser profile, not encrypted by this application. Activity Log is limited to the current run and omits paths and payloads. Deleting saved content is not secure erasure."
+    <SettingRow title="Local saved content" description="Chats, session metadata, preferences and manual notes are saved in this app or browser profile, not encrypted by this application. Current-run Activity Log omits paths and payloads. Optional seven-day retained activity contains bounded metadata only; optional session recall stores eligible local excerpts. Deleting saved content is not secure erasure."
       isMatch={matches.has('local-data')} searchQuery={searchQuery}>
       <div className="w-full space-y-2">
         <button type="button" className={button} onClick={()=>onOpenCategory('storage')}><Database size={14}/>Manage memory notes</button>

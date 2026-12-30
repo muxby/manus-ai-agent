@@ -1,5 +1,6 @@
 import type { AuditLog } from '../../db/schema';
 import { EventEmitter } from 'eventemitter3';
+import { recordDurableAudit } from '../memory/durableAudit';
 
 export const auditLimit = 1000;
 const eventNames = new Set(['tool_execution_start','tool_execution_end','network:blocked','fs:blocked']);
@@ -63,6 +64,8 @@ export class AuditService extends EventEmitter {
     const log=Object.freeze({...metadata(entry),id:crypto.randomUUID(),timestamp:Date.now()});
     if(this.logs.length>=auditLimit) this.logs.shift();
     this.logs.push(log);
+    // Optional durable retention must not make a genuine tool result fail.
+    if (this === auditService) { try { recordDurableAudit(log); } catch { /* unavailable storage */ } }
     this.emit('new_log',log);
     return log;
   }

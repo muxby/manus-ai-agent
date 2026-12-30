@@ -1,3 +1,4 @@
+import { forgetAllSessionDigests, forgetSessionDigest } from '../agent-core/memory/digestEnrollment';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { AgentEvent } from '../agent-core/types';
@@ -16,6 +17,8 @@ export interface TranscriptMessage {
   source?: 'composer' | 'agent' | 'diagnostic' | 'verified-note-lookup';
   taskId?: string;
   conversationScope?: string;
+  /** Positive ordinary-chat provenance. Never infer or migrate an old record. */
+  digestSource?: 'ordinary-chat/v1';
   privateNoteTask?: true;
   privateFileTask?: true;
   htmlVerbatimReport?: true;
@@ -270,17 +273,20 @@ export const useTranscriptStore = create<TranscriptState>()(
         })),
       clearSessionTranscript: (sessionId) =>
         set((state) => {
+          forgetSessionDigest(sessionId);
           const { [sessionId]: _messages, ...messagesBySession } = state.messagesBySession;
           const { [sessionId]: _events, ...eventsBySession } = state.eventsBySession;
           const { [sessionId]: _summary, ...summariesBySession } = state.summariesBySession;
           return { messagesBySession, eventsBySession, summariesBySession };
         }),
-      clearAllTranscripts: () =>
+      clearAllTranscripts: () => {
+        forgetAllSessionDigests();
         set({
           messagesBySession: {},
           eventsBySession: {},
           summariesBySession: {},
-        }),
+        });
+      },
     }),
     {
       name: 'manus-transcript-store',

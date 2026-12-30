@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { SessionDigestSettings } from './SessionDigestSettings';
 import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
 import { MAX_MEMORY_NOTES, MAX_MEMORY_NOTE_BYTES, MAX_MEMORY_TITLE_BYTES, memoryTextBytes, useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
 import { eligibleMemoryNote } from '../../tools/memoryNotes';
@@ -9,6 +10,7 @@ const button = 'rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2 
 export const MemoryStorageSettings: React.FC<{ searchQuery: string }> = ({ searchQuery }) => {
   const matches = useSettingsFilter([
     {id:'storage', text:'Local memory storage notes bytes profile search index disk usage database vector'},
+    {id:'recall', text:'Session recall local digest older chat retention delete latent semantic memory'},
     {id:'notes', text:'Manual memory notes add edit delete remove saved local text'}
   ], searchQuery);
   const {documents,saveMemoryNote,removeMemoryNote} = useWorkspaceIndexStore();
@@ -38,14 +40,15 @@ export const MemoryStorageSettings: React.FC<{ searchQuery: string }> = ({ searc
       </SettingRow>
       {matches.has('storage') && <p className="rounded-lg border border-border-subtle p-3 text-xs text-text-tertiary">
         Physical disk, vector databases, model caches and artifacts are not measured or managed here.
-        No vector search or automatic model memory retrieval is enabled by this page.
+        Manual memory notes remain separate from session recall.
       </p>}
+      {matches.has('recall') && <SessionDigestSettings />}
       {matches.has('notes') && <div role="group" aria-label="Manage manual memory notes" className="space-y-3 rounded-lg border border-border-subtle p-4">
         <h3 className="font-semibold text-sm text-text-primary">Manual memory notes</h3>
         <p className="text-xs text-text-tertiary leading-relaxed">
           Notes are stored in this local app or browser profile, shared across its sessions, and searchable in Operations Center.
           They are not encrypted here or included in saved chat exports unless you share their text in a task.
-          Attach an eligible note explicitly from the composer to make it available to a selected local Ollama model after one-time approval. No automatic retrieval is enabled.
+          Attach an eligible note explicitly from the composer to make it available to a selected local Ollama model after one-time approval. Session recall never automatically reads these manual notes.
           A locally saved note may not meet attachment rules: the title and text must be nonempty, within the byte limits below, and free of disallowed control or formatting characters and invalid Unicode.
           Do not put passwords or other secrets here. Removing a note is not secure erasure.
         </p>

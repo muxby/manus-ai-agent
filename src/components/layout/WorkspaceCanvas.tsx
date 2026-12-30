@@ -770,6 +770,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     ? 'verified-note-lookup' : 'agent'),
                 taskId: event.taskId,
                 conversationScope: event.conversationScope,
+                digestSource: !event.privateNoteTask && !event.privateFileTask && event.conversationScope && event.digestSource === 'ordinary-chat/v1' ? 'ordinary-chat/v1' : undefined,
                 privateNoteTask: event.privateNoteTask,
                 privateFileTask: event.privateFileTask,
                 htmlVerbatimReport: showHtmlVerbatimPlainText('assistant',

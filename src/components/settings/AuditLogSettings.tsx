@@ -3,6 +3,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { auditService, auditLimit, auditSummary } from '../../agent-core/security/audit';
+import { RetainedAuditSettings } from './RetainedAuditSettings';
 import { AuditLog } from '../../db/schema';
 import { ShieldAlert, Download, FileText, Globe, Code, FileLock, CheckCircle2, XCircle, Search } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -90,6 +91,8 @@ export const AuditLogSettings: React.FC<{ searchQuery: string }> = ({ searchQuer
            </button>
         </div>
       </div>
+
+      <RetainedAuditSettings />
 
       <div className="bg-bg-secondary border border-border-subtle rounded-2xl overflow-hidden flex flex-col h-[500px]">
         <div className="p-3 border-b border-border-subtle bg-bg-primary/50 flex gap-2">
