@@ -2,6 +2,7 @@ import { selectTeam, type TeamPlan } from './reviewTeam';
 import { MAX_ATTACHMENT_FILES } from '../tools/attachments';
 import { ATTACHMENT_COMPOSER_NOTICE } from '../tools/loopbackReadDisclosure';
 import { decodeTextOnly } from './textOnly';
+import { parseUnambiguousLocalJson } from '../lib/unambiguousLocalJson';
 
 const BRIEF_FAMILY = 'Manus composer payload: agent-brief/';
 const BRIEF_V1 = BRIEF_FAMILY + 'v1\n';
@@ -56,6 +57,62 @@ function decodeComposerBrief(payload: string): ComposerBrief | undefined {
     throw Error('Invalid composer brief. Please submit the task again.');
   }
   return data as ComposerBrief;
+}
+
+// Held assigned route accepts only the actual fixed Auto/Review composer
+// context lines currently rendered by WorkspaceCanvas, in its canonical
+// option order. No profile additions, selected file/folder/note text,
+// arbitrary context or old/raw queued payload crosses the worker boundary.
+// If these existing UI strings change, this narrow route refuses until
+// reviewed; ordinary composer behavior is unchanged.
+const assignedModes=Object.freeze({
+  auto:'Mode: Auto - Choose the best execution strategy for the task.',
+  review:'Mode: Review - Prioritize correctness risks, UX issues, maintainability, and missing tests.',
+});
+const assignedContextLines:readonly string[]=Object.freeze([
+  '- Workspace: Use only files selected for this session. Workspace reads follow their approval rules; a separate desktop output folder allows new text files only after both confirmations.',
+  '- Web guidance: Reason from web material supplied with the task. This context does not search or browse the web.',
+  '- Code review: Review supplied code or text read from a selected workspace and suggest changes. This context does not edit source files.',
+  '- Command guidance: Explain or draft commands for the user without running them.',
+  '- Visual review: Reason from the visual details provided in the task. This context does not inspect the screen, browser, or console.',
+]);
+export function composerBriefHasCanonicalAssignedContext(payload:string,profileLine:string):boolean{
+  try{
+    if(typeof payload!=='string'||payload.length>16_384||new TextEncoder().encode(payload).length>16_384||!payload.startsWith(BRIEF_V1))return false;
+    // Preserve legacy ordinary parsing, but never accept a duplicated objective
+    // or mode on the independently assigned lane.
+    parseUnambiguousLocalJson(payload.slice(BRIEF_V1.length),()=>new Error('Ambiguous assigned brief.'));
+    const brief=decodeComposerBrief(payload);if(!brief||brief.attachmentCount!==undefined||
+      Object.keys(brief).some(key=>!['objective','context','reviewMode'].includes(key)))return false;
+    const lines=brief.context.split('\n');
+    if(lines[0]!=='Manus command brief'||lines[1]!==profileLine||lines[3]!=='Enabled context:'||
+      lines.length<5||lines.filter(line=>line.startsWith('Agent profile: ')).length!==1||
+      !(lines[2]===assignedModes.auto&&brief.reviewMode===undefined||lines[2]===assignedModes.review&&brief.reviewMode==='Review'))return false;
+    let previous=-1;
+    for(const line of lines.slice(4)){
+      const next=assignedContextLines.indexOf(line);
+      if(next<=previous)return false;previous=next;
+    }
+    return true;
+  }catch{return false;}
+}
+
+// A single ordinary, quoted word-count request needs no slash command. This
+// parser has no tools, model, approvals or runtime effects. It is used only
+// after the caller established a history-isolated, verified composer queue.
+// The actual selected, current built-in profile is checked again by the owner.
+const assignedAutoProfile='Agent profile: Auto Pilot - Choose the best strategy. Keep edits scoped, explain decisions briefly, and verify with the strongest available checks.';
+export function composerQuotedWordCount(payload:string):string|undefined{
+  if(!composerBriefHasCanonicalAssignedContext(payload,assignedAutoProfile))return;
+  const brief=decodeComposerBrief(payload);
+  if(!brief)return;
+  const match=/^(?:please[ \t]+)?(?:count[ \t]+the[ \t]+words[ \t]+in|how[ \t]+many[ \t]+words[ \t]+are[ \t]+in)[ \t]+("(?:[^"\\\x00-\x1f]|\\.)*")[.?]?$/i.exec(brief.objective.trim());
+  if(!match)return;
+  try{
+    const text:unknown=JSON.parse(match[1]);
+    if(typeof text==='string'&&text.trim()&&text.length<=1024&&new TextEncoder().encode(text).length<=1024&&
+      !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text))return text;
+  }catch{/* An ambiguous or malformed literal never starts an assigned worker. */}
 }
 
 // Only the verified queued composer envelope is trusted to describe selected

@@ -4,6 +4,7 @@
 import React, { useMemo, useEffect, useState, useRef } from 'react';
 import * as d3 from 'd3-hierarchy';
 import { motion, AnimatePresence } from 'motion/react';
+import { AssignedWorkersPanel } from './AssignedWorkersPanel';
 import type { ScopedAgentEvent } from '../../agent-core/runScope';
 import { coordinationPresentation, type AgentNode } from './coordinationPresentation';
 
@@ -91,7 +92,9 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
   }, [treeData, dimensions]);
 
   return (
-    <div role="region" aria-label="Agent coordination" className="w-full h-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden relative" ref={resizeRef}>
+    <div role="region" aria-label="Agent coordination" className="flex w-full h-full flex-col bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-lg overflow-hidden relative">
+      <AssignedWorkersPanel/>
+      <div ref={resizeRef} className="relative min-h-0 min-w-0 flex-1">
       {layout ? <svg width="100%" height="100%" data-coordination-layout="graph">
         <g transform="translate(50, 50)">
           {/* Render Links */}
@@ -187,6 +190,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
           </AnimatePresence>
         </g>
       </svg> : <CompactCoordinationRoster tree={treeData} />}
+      </div>
     </div>
   );
 }

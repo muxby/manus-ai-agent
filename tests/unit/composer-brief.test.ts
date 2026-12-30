@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composerAttachmentCount, composerDirectiveObjectiveRequired, composerDirectiveProblem, encodeComposerBrief, planAgentTask, renderComposerBrief } from '../../src/agent-core/composerBrief';
+import { composerAttachmentCount, composerBriefHasCanonicalAssignedContext, composerDirectiveObjectiveRequired, composerDirectiveProblem, encodeComposerBrief, planAgentTask, renderComposerBrief } from '../../src/agent-core/composerBrief';
 import { encodeQueuedRun, decodeQueuedRun } from '../../src/agent-core/sessionHistory';
 import { composerTextOnly, decodeTextOnly } from '../../src/agent-core/textOnly';
 import { ATTACHMENT_COMPOSER_NOTICE } from '../../src/tools/loopbackReadDisclosure';
@@ -106,5 +106,30 @@ describe('composer refuses only an objective emptied by the existing directive n
   it('does not show a directive warning for a genuinely empty draft, which is already disabled',()=>{
     expect(composerDirectiveProblem('',undefined)).toBeUndefined();
     expect(composerDirectiveProblem('  \n',undefined)).toBeUndefined();
+  });
+});
+
+describe('held first assigned route canonical existing composer context',()=>{
+  const profile='Agent profile: Auto Pilot - Choose the best strategy. Keep edits scoped, explain decisions briefly, and verify with the strongest available checks.';
+  const autoMode='Mode: Auto - Choose the best execution strategy for the task.';
+  const reviewMode='Mode: Review - Prioritize correctness risks, UX issues, maintainability, and missing tests.';
+  const workspace='- Workspace: Use only files selected for this session. Workspace reads follow their approval rules; a separate desktop output folder allows new text files only after both confirmations.';
+  const code='- Code review: Review supplied code or text read from a selected workspace and suggest changes. This context does not edit source files.';
+  const objective='/review Use Utility.wordCount with arguments: {"text":"red fox"}';
+  const context=(mode=autoMode,lines=[workspace,code])=>['Manus command brief',profile,mode,'Enabled context:',...lines].join('\n');
+  it('accepts the actual fixed Auto context or explicit Review mode with canonical option order only',()=>{
+    expect(composerBriefHasCanonicalAssignedContext(encodeComposerBrief({objective,context:context()}),profile)).toBe(true);
+    expect(composerBriefHasCanonicalAssignedContext(encodeComposerBrief({objective,context:context(reviewMode,[code]),reviewMode:'Review'}),profile)).toBe(true);
+  });
+  it.each([
+    () => objective,
+    () => encodeComposerBrief({objective,context:context(autoMode,[code,workspace])}),
+    () => encodeComposerBrief({objective,context:context(autoMode,[workspace,workspace])}),
+    () => encodeComposerBrief({objective,context:context(autoMode,[workspace,'A selected private folder or note'])}),
+    () => encodeComposerBrief({objective,context:context().replace(profile,'Agent profile: Custom - arbitrary private context')}),
+    () => encodeComposerBrief({objective,context:context(autoMode),reviewMode:'Review'}),
+    () => encodeComposerBrief({objective,context:context(),attachmentCount:1}),
+  ])('refuses legacy, reordered, added, duplicate, custom, mismatched mode or attached context',make=>{
+    expect(composerBriefHasCanonicalAssignedContext(make(),profile)).toBe(false);
   });
 });
