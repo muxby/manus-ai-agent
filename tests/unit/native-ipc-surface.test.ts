@@ -5,6 +5,7 @@ import { nativeAppCommands } from '../../src/ipclib/BackendAdapter';
 const source = readFileSync(new URL('../../src-tauri/src/main.rs', import.meta.url), 'utf8');
 const expected = [
   'capture_native_window_preview', 'native_window_preview_state',
+  'review_native_window_control', 'retire_native_window_control',
   'get_system_memory', 'get_app_version', 'open_external_url',
   'workspace_pick_output', 'workspace_revoke_output', 'workspace_create_new_text',
   'agent_start', 'agent_abort', 'is_agent_running', 'emit_agent_event',

@@ -9,6 +9,7 @@ import { configManager } from '../config/ConfigManager';
 // not this renderer-side diagnostic, prevents direct invocation of legacy IPC.
 export const nativeAppCommands = Object.freeze([
   'capture_native_window_preview', 'native_window_preview_state',
+  'review_native_window_control', 'retire_native_window_control',
   'get_system_memory', 'get_app_version', 'open_external_url',
   'workspace_pick_output', 'workspace_revoke_output', 'workspace_create_new_text',
   'agent_start', 'agent_abort', 'is_agent_running', 'emit_agent_event',

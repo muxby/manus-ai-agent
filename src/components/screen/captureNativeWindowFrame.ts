@@ -31,38 +31,117 @@ export function nativePreviewNotice(state: NativePreviewState) {
   }
 }
 
-export async function takeNativeWindowPreview(signal: AbortSignal): ReturnType<typeof takeWindowPreview> {
+export type NativeControlResult = 'cancelled' | 'refused' | 'request-returned' | 'request-uncertain';
+export type NativeWindowFrame = Awaited<ReturnType<typeof takeWindowPreview>> & { controlLease?: string };
+const CONTROL_HEADER = 32;
+const controlMagic = [77, 78, 83, 67, 85, 73, 65, 49]; // MNSCUIA1
+
+export function isNativeControlToken(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value) &&
+    value[12] === '4' && /^[89ab]$/.test(value[16]);
+}
+
+// Read only the fixed opaque token from a recognized envelope. Even an
+// invalid PNG/late reply can then retire its exact native lease. No token
+// in a normal raw PNG can be interpreted as an action capability.
+function controlToken(bytes: ArrayBuffer): string | null {
+  if (bytes.byteLength < CONTROL_HEADER) return null;
+  const header = new Uint8Array(bytes, 0, CONTROL_HEADER);
+  if (!controlMagic.every((value, i) => header[i] === value)) return null;
+  const token = Array.from(header.subarray(8, 24), value => value.toString(16).padStart(2, '0')).join('');
+  return isNativeControlToken(token) ? token : null;
+}
+
+function controlPayload(bytes: ArrayBuffer): ArrayBuffer | null {
+  if (!controlToken(bytes) || bytes.byteLength > 3_000_000 + CONTROL_HEADER) return null;
+  const header = new DataView(bytes, 0, CONTROL_HEADER);
+  const length = header.getUint32(24, true);
+  if (!length || length > 3_000_000 || header.getUint32(28, true) !== 0 ||
+      bytes.byteLength !== CONTROL_HEADER + length) return null;
+  return bytes.slice(CONTROL_HEADER);
+}
+
+export async function retireNativeWindowControl(token: string): Promise<void> {
+  if (!isWindowsNativePreviewHost() || !isNativeControlToken(token)) return;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    // Revocation reduces authority only and is exact/idempotent.
+    await invoke('retire_native_window_control', { token });
+  } catch { /* native expiry/current owner and another native consent still gate */ }
+}
+
+export async function reviewNativeWindowControl(token: string, signal: AbortSignal): Promise<NativeControlResult> {
+  if (!isWindowsNativePreviewHost() || !isNativeControlToken(token)) return 'refused';
+  let retired = false;
+  const retire = () => {
+    if (retired) return;
+    retired = true;
+    void retireNativeWindowControl(token);
+  };
+  if (signal.aborted) { retire(); signal.throwIfAborted(); }
+  signal.addEventListener('abort', retire, { once: true });
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    signal.throwIfAborted();
+    // This is only a request to open the native confirmation path. The
+    // renderer provides no point, element label, index, or action.
+    const result = await invoke<unknown>('review_native_window_control', { token });
+    signal.throwIfAborted();
+    return result === 'cancelled' || result === 'refused' ||
+      result === 'request-returned' || result === 'request-uncertain'
+      ? result : 'request-uncertain';
+  } catch {
+    signal.throwIfAborted();
+    // An interrupted IPC reply cannot prove that a provider did not act.
+    return 'request-uncertain';
+  } finally {
+    signal.removeEventListener('abort', retire);
+    retire(); // One opportunity only, including refusal/cancellation.
+  }
+}
+
+export async function takeNativeWindowPreview(signal: AbortSignal, controlReview = false): Promise<NativeWindowFrame> {
   if (!isWindowsNativePreviewHost()) throw new PreviewError('Native window capture is unavailable on this host.');
   signal.throwIfAborted();
   const release = claimWindowPreviewSlot();
   let bytes: ArrayBuffer | undefined;
-  // Best effort disposal of the mutable IPC buffer only. This is not a
-  // claim to erase copies held by the host OS, decoder or JS allocator.
+  let payload: ArrayBuffer | undefined;
+  let lease: string | null = null;
+  let published = false;
+  // Best effort disposal of mutable IPC/copied payload bytes only. This
+  // does not claim to erase OS, decoder or allocator copies.
   function discardBytes() {
-    if (bytes instanceof ArrayBuffer) {
-      try { new Uint8Array(bytes).fill(0); } catch { /* already detached */ }
+    for (const buffer of new Set([bytes, payload])) {
+      if (buffer instanceof ArrayBuffer) {
+        try { new Uint8Array(buffer).fill(0); } catch { /* already detached */ }
+      }
     }
-    bytes = undefined;
+    bytes = payload = undefined;
   }
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     signal.throwIfAborted();
     try {
-      // The native picker has no caller-controlled coordinates, titles or HWNDs.
-      bytes = await invoke<ArrayBuffer>('capture_native_window_preview');
+      // Default snapshot remains the original raw PNG/no-parameter wire.
+      // Explicit control review only asks for a single local lease, not action.
+      bytes = controlReview
+        ? await invoke<ArrayBuffer>('capture_native_window_preview', { controlReview: true })
+        : await invoke<ArrayBuffer>('capture_native_window_preview');
     } catch (error) {
       throw new PreviewError(typeof error === 'string' ? error : 'The native window picker could not open.');
     }
+    if (controlReview && bytes instanceof ArrayBuffer) lease = controlToken(bytes);
     signal.throwIfAborted();
-    if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > 3_000_000) {
+    if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > 3_000_000 + (controlReview ? CONTROL_HEADER : 0)) {
       throw new PreviewError('The host returned an invalid snapshot.');
     }
     if (!bytes.byteLength) throw new PreviewError('Window selection cancelled. Nothing was captured.');
-    const declared = nativePreviewPngSize(bytes);
+    payload = controlReview ? controlPayload(bytes) ?? undefined : bytes;
+    if (!payload || controlReview && !lease) throw new PreviewError('The host returned an invalid control snapshot.');
+    const declared = nativePreviewPngSize(payload);
     if (!declared) throw new PreviewError('The host returned an invalid snapshot.');
-    // Blob construction copies the bytes. Release the mutable IPC buffer
-    // immediately, including while asynchronous decoding is still pending.
-    const imageBlob = new Blob([bytes], { type: 'image/png' });
+    signal.throwIfAborted();
+    const imageBlob = new Blob([payload], { type: 'image/png' });
     discardBytes();
     const image = await createImageBitmap(imageBlob);
     let canvas: HTMLCanvasElement | null = null;
@@ -77,15 +156,27 @@ export async function takeNativeWindowPreview(signal: AbortSignal): ReturnType<t
       if (!ctx) throw new PreviewError('This host cannot display a preview.');
       ctx.drawImage(image, 0, 0);
       signal.throwIfAborted();
-      return { canvas, width, height };
     } catch (error) {
       if (canvas) { canvas.width = 0; canvas.height = 0; }
       throw error;
     } finally {
-      image.close();
+      try { image.close(); }
+      catch (error) {
+        if (canvas) { canvas.width = 0; canvas.height = 0; }
+        throw error;
+      }
     }
+    if (!canvas || signal.aborted || canvas.width !== declared.width || canvas.height !== declared.height) {
+      if (canvas) { canvas.width = 0; canvas.height = 0; }
+      signal.throwIfAborted();
+      throw new PreviewError('The host returned an invalid snapshot size.');
+    }
+    published = true;
+    return lease ? { canvas, width: declared.width, height: declared.height, controlLease: lease }
+      : { canvas, width: declared.width, height: declared.height };
   } finally {
     discardBytes();
+    if (lease && !published) void retireNativeWindowControl(lease);
     release();
   }
 }
