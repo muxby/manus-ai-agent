@@ -16,10 +16,13 @@ import { claimNativePreviewStatus, finishNativePreviewStatus, type NativePreview
 import { useAgentStore } from '../../store/useAgentStore';
 import {
   CAPTURE_RESTART_MESSAGE, isWindowsNativePreviewHost, nativePreviewNotice,
-  readNativeWindowPreviewState, takeNativeWindowPreview, type NativePreviewState,
+  readNativeWindowPreviewState, takeNativeWindowPreview, reviewNativeWindowControl, retireNativeWindowControl,
+  type NativePreviewState, type NativeWindowFrame, type NativeControlResult,
 } from './captureNativeWindowFrame';
 
-type Frame = Awaited<ReturnType<typeof takeWindowPreview>> & { source: WindowSnapshotSource; guideSerial: number; guideScope: ComposerDraftScope };
+type Frame = Awaited<ReturnType<typeof takeWindowPreview>> & { source: WindowSnapshotSource; guideSerial: number; guideScope: ComposerDraftScope; controlReview: boolean };
+type ControlLease = Readonly<{ token: string; frame: Frame; review: symbol }>;
+type ControlAttempt = { readonly lease: ControlLease; readonly controller: AbortController; started: boolean };
 type LocalReadReceipt = LocalOcrDraftSource & Readonly<{ frame: Frame; review: symbol; scope: ComposerDraftScope }>;
 type LocalDraftAttempt = Readonly<{
   receipt: LocalReadReceipt; input: HTMLTextAreaElement; selection: LocalOcrDraftSelection;
@@ -67,6 +70,10 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const retryNativeStatusButton = useRef<HTMLButtonElement>(null);
   const restoreNativeStatusFocus = useRef<NativeStatusFocusRestore | null>(null);
   const [busy, setBusy] = useState(false);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [controlNotice, setControlNotice] = useState('');
+  const controlLease = useRef<ControlLease | null>(null);
+  const activeControl = useRef<ControlAttempt | null>(null);
   const [status, setStatus] = useState('');
   const [reading, setReading] = useState(false);
   const [windowText, setWindowText] = useState<WindowOcrText | null>(null);
@@ -101,6 +108,9 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
   const launchButton = useRef<HTMLButtonElement>(null);
   const browserPickerButton = useRef<HTMLButtonElement>(null);
   const nativePickerButton = useRef<HTMLButtonElement>(null);
+  const controlPickerButton = useRef<HTMLButtonElement>(null);
+  const reviewControlButton = useRef<HTMLButtonElement>(null);
+  const cancelControlButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const readButton = useRef<HTMLButtonElement>(null);
   const cancelReadButton = useRef<HTMLButtonElement>(null);
@@ -141,14 +151,25 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     }
     setWindowRegions(null);
   }, [clearGuidePick]);
+  const retireControl = useCallback(() => {
+    // Break renderer authority first: no reentrant/late callback may own
+    // this exact lease or action after a retirement.
+    const old = controlLease.current, active = activeControl.current;
+    controlLease.current = null; activeControl.current = null;
+    setControlBusy(false);
+    if (active) active.controller.abort(); // adapter also revokes its exact token
+    if (old) void retireNativeWindowControl(old.token);
+    if (active && !active.started) void retireNativeWindowControl(active.lease.token);
+  }, []);
   const clear = useCallback(() => {
+    retireControl();
     restoreReadFocus.current = null;
     clearGuidePick(); retireRegions();
     retireLocalRead();
     lineRegionChoice.current = null;
     try { retireVision.current?.(); }
     finally { discardWindowSnapshot({ request, extraction, frame, host }); }
-  }, [retireLocalRead, clearGuidePick, retireRegions]);
+  }, [retireLocalRead, clearGuidePick, retireRegions, retireControl]);
   const close = useCallback(() => {
     previewActive.current = null;
     nativeStatusAttempt.current = null;
@@ -156,7 +177,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     setRetryingNativeStatus(false);
     clear();
     dialog.current?.close();
-    setPoint(null); setStatus(''); setBusy(false); setOpened(null);
+    setPoint(null); setStatus(''); setBusy(false); setOpened(null); setControlNotice('');
     setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null);
     setDraftReview(null); setDraftNotice('');
   }, [clear]);
@@ -165,6 +186,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     setPoint(null); setReading(false); setWindowText(null); setWindowRegions(null); setLineRegionFrame(null);
     setDraftReview(null); setDraftNotice('');
     setStatus('Snapshot and recognized text discarded. No new window was requested.');
+    setControlNotice('');
     // The discard button disappears with the snapshot. Move focus to a
     // stable control inside the same dialog, never to an OS picker.
     closeButton.current?.focus();
@@ -182,6 +204,13 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     });
     const offDraft = composerDrafts.subscribe(() => {
       if (frame.current && !composerDrafts.isCurrent(frame.current.guideScope)) {
+        if (frame.current.controlReview) {
+          const wasReviewing = activeControl.current !== null;
+          retireControl();
+          setControlNotice(wasReviewing
+            ? 'The composer changed. Control review cancelled; an already issued request cannot be undone.'
+            : 'The control review expired when the composer changed. Choose a new window.');
+        }
         if (dialog.current?.contains(document.activeElement) && document.activeElement?.closest('[data-freefall-guide]')) {
           closeButton.current?.focus({preventScroll:true});
         }
@@ -201,7 +230,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       off(); offDraft(); previewActive.current = null; nativeStatusAttempt.current = null;
       restoreNativeStatusFocus.current = null; clear();
     };
-  }, [close, clear, retireLocalRead, clearGuidePick, ownerSessionId]);
+  }, [close, clear, retireLocalRead, clearGuidePick, retireControl, ownerSessionId]);
   useEffect(() => {
     const hidden = () => { if (document.hidden) close(); };
     document.addEventListener('visibilitychange', hidden);
@@ -285,11 +314,11 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     setNativeState('checking'); setRetryingNativeStatus(false); setOpened(review);
   }
 
-  async function capture(event: MouseEvent<HTMLButtonElement>, native = false) {
+  async function capture(event: MouseEvent<HTMLButtonElement>, native = false, controlReview = false) {
     const review = opened, root = dialog.current, target = host.current, control = event.currentTarget;
-    if (!event.nativeEvent.isTrusted || !review || !root || !target) return;
+    if (!event.nativeEvent.isTrusted || !review || !root || !target || controlReview && !native) return;
     const reviewRefs = () => previewActive.current === review && dialog.current === root && host.current === target;
-    const controlRef = () => control === (native ? nativePickerButton.current : browserPickerButton.current);
+    const controlRef = () => control === (controlReview ? controlPickerButton.current : native ? nativePickerButton.current : browserPickerButton.current);
     const exactReview = () => reviewRefs() && openModal(root) && target.isConnected &&
       root.contains(target) && !document.hidden && reviewRefs();
     const exactChoice = () => controlRef() && control.isConnected && root.contains(control) &&
@@ -314,7 +343,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     };
     const nativeReady = () => !nativeWindows || !blocked && liveNativeState.current === 'ready';
     const canPick = () => ownsChoice() && nativeReady() && reviewRefs() && controlRef();
-    if (!canPick() || control.disabled || busy || request.current) return;
+    if (!canPick() || control.disabled || busy || request.current || activeControl.current) return;
     // Retiring previous local data can notify other owners synchronously.
     // Recheck the exact review/button before using the original gesture.
     try { clear(); }
@@ -322,7 +351,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       if (ownsReview()) setStatus('Could not retire the previous local review. Close and reopen the preview before trying again.');
       return;
     }
-    if (!canPick() || control.disabled || busy || request.current) return;
+    if (!canPick() || control.disabled || busy || request.current || activeControl.current) return;
     const controller = new AbortController();
     request.current = controller;
     const ownsAttempt = () => isCurrentWindowWork(request, controller) && canPick() &&
@@ -330,21 +359,26 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
     // Bind the guide to the owner at the actual picker request, not a later
     // same-ID generation that might exist when the picker returns.
     const guideScope = composerDrafts.getScope();
-    let result: Awaited<ReturnType<typeof takeWindowPreview>> | undefined;
+    let result: NativeWindowFrame | undefined;
     let published = false;
     try {
       setGuideRevoked(false); clearGuidePick(); setReading(false); setWindowText(null);
       setWindowRegions(null); setLineRegionFrame(null); setDraftReview(null); setDraftNotice('');
-      setPoint(null);
+      setPoint(null); setControlNotice('');
       if (!ownsAttempt() || control.disabled) return;
       setBusy(true); // the exact accepted button may now be disabled by our busy state
-      setStatus('Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
+      setStatus(controlReview
+        ? 'Choose one Windows window for a local snapshot and control review. A later native confirmation is still required.'
+        : 'Choose one application window in the system picker. To stop before choosing, cancel the picker itself.');
       // Stay in the trusted event's synchronous stack until handing off to
       // the existing adapter. The native OS picker still asks for its own
       // selection and confirmation; this local gesture is not that consent.
       if (!ownsAttempt()) return;
-      result = await (native ? takeNativeWindowPreview : takeWindowPreview)(controller.signal);
+      result = native ? await takeNativeWindowPreview(controller.signal, controlReview)
+        : await takeWindowPreview(controller.signal);
+      if (Boolean(result.controlLease) !== controlReview) throw new PreviewError('The native control snapshot was unavailable.');
       if (!ownsAttempt()) return;
+      if (controlReview && !composerDrafts.isCurrent(guideScope)) throw new PreviewError('The composer changed. No control review was kept.');
       result.canvas.className = 'block max-h-[46vh] max-w-full';
       result.canvas.setAttribute('role', 'img');
       result.canvas.setAttribute('aria-label', 'Local snapshot of the chosen window');
@@ -352,11 +386,15 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       target.replaceChildren(result.canvas);
       if (!target.contains(result.canvas)) throw new PreviewError('No preview: the local review changed before the still could be displayed.');
       if (!ownsAttempt()) return;
-      frame.current = { canvas: result.canvas, width: result.width, height: result.height,
-        guideSerial: ++guideSerial.current, guideScope,
+      const currentFrame: Frame = { canvas: result.canvas, width: result.width, height: result.height,
+        guideSerial: ++guideSerial.current, guideScope, controlReview,
         source: native ? 'windows-native' : 'browser-webview' };
+      frame.current = currentFrame;
+      if (result.controlLease) controlLease.current = Object.freeze({ token: result.controlLease, frame: currentFrame, review });
       published = true;
-      setStatus('Snapshot ready. Sharing stopped. Click the image to inspect a frame coordinate.');
+      setStatus(controlReview
+        ? 'Snapshot ready. Sharing stopped. Review one supported control in the same window, or discard the snapshot.'
+        : 'Snapshot ready. Sharing stopped. Click the image to inspect a frame coordinate.');
     } catch (err) {
       if (ownsAttempt()) {
         if (native && err instanceof PreviewError && err.message === CAPTURE_RESTART_MESSAGE) {
@@ -372,6 +410,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
       try {
         // Remove and zero only this unpublished result, never a newer frame.
         if (result && !published) {
+          if (result.controlLease) void retireNativeWindowControl(result.controlLease);
           result.canvas.width = 0; result.canvas.height = 0; result.canvas.remove();
         }
       } finally {
@@ -389,6 +428,75 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         }
       }
     }
+  }
+
+  // One trusted gesture opens a second native consent path. No picture
+  // coordinate, model command or control selector crosses IPC.
+  async function reviewControl(event: MouseEvent<HTMLButtonElement>) {
+    const lease = controlLease.current, root = dialog.current, wrapper = host.current;
+    const control = event.currentTarget;
+    if (!lease || !root || !wrapper || !event.nativeEvent.isTrusted || !nativeWindows) return;
+    const sameFrame = () => previewActive.current === lease.review && dialog.current === root &&
+      host.current === wrapper && frame.current === lease.frame && lease.frame.controlReview &&
+      lease.frame.source === 'windows-native' && lease.frame.canvas.isConnected &&
+      wrapper.isConnected && wrapper.contains(lease.frame.canvas) && root.contains(wrapper) && !document.hidden;
+    const exact = () => {
+      try { return sameFrame() && openModal(root) && ownerCurrent(ownerSessionId) &&
+        composerDrafts.isCurrent(lease.frame.guideScope) && sameFrame(); }
+      catch { return false; }
+    };
+    if (!exact() || controlLease.current !== lease || control !== reviewControlButton.current ||
+        control.disabled || !control.isConnected || !root.contains(control) || busy || request.current ||
+        reading || extraction.current || activeControl.current || liveNativeState.current !== 'ready') return;
+    const controller = new AbortController();
+    const attempt: ControlAttempt = { lease, controller, started: false };
+    controlLease.current = null; // one opportunity, even cancel/failure
+    activeControl.current = attempt;
+    const owns = () => activeControl.current === attempt && !controller.signal.aborted && exact() &&
+      activeControl.current === attempt;
+    const finish = (outcome: NativeControlResult) => {
+      activeControl.current = null;
+      discard(); // never leave the old potentially stale frame actionable
+      setControlNotice(outcome === 'request-returned'
+        ? 'One approved control request returned. The app change is not verified. Choose a fresh snapshot to inspect it.'
+        : outcome === 'cancelled' ? 'Control review cancelled. No control action was confirmed.'
+        : outcome === 'refused' ? 'No control action was confirmed. Choose a new window to review again.'
+        : 'The control request result is uncertain. An issued request cannot be undone. Do not retry automatically.');
+      // One read-only state check, not another capture or provider retry.
+      liveNativeState.current = 'checking'; setNativeState('checking');
+      void checkNativeStatus(lease.review, ownerSessionId, false);
+    };
+    setControlBusy(true); setControlNotice('');
+    setStatus('Choose the control and confirm Invoke once in the native Windows dialog. No pointer movement.');
+    try {
+      if (!owns()) return;
+      attempt.started = true;
+      const outcome = await reviewNativeWindowControl(lease.token, controller.signal);
+      if (owns()) finish(outcome);
+    } catch {
+      if (owns()) finish('request-uncertain');
+    } finally {
+      if (activeControl.current === attempt) {
+        // A retired chooser/owner may have returned late. Revoke exact
+        // token before dropping this generation, never a newer attempt.
+        activeControl.current = null; controller.abort();
+        if (!attempt.started) void retireNativeWindowControl(lease.token);
+        setControlBusy(false);
+      }
+    }
+  }
+
+  function cancelControlReview(event: MouseEvent<HTMLButtonElement>) {
+    const attempt = activeControl.current, root = dialog.current, control = event.currentTarget;
+    if (!attempt || !root || control !== cancelControlButton.current || !control.isConnected ||
+        !root.contains(control) || !event.nativeEvent.isTrusted || previewActive.current !== attempt.lease.review ||
+        frame.current !== attempt.lease.frame || !openModal(root) || !ownerCurrent(ownerSessionId) ||
+        activeControl.current !== attempt) return;
+    const review = attempt.lease.review;
+    discard(); // cancels the exact token before releasing renderer references
+    setControlNotice('Cancellation requested. Dismiss the native dialog if it is open. An already issued request cannot be undone.');
+    liveNativeState.current = 'checking'; setNativeState('checking');
+    void checkNativeStatus(review, ownerSessionId, false);
   }
 
   function cancelRead() {
@@ -415,7 +523,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
 
   async function readText() {
     const currentFrame = frame.current;
-    if (!currentFrame || reading || extraction.current) return;
+    if (!currentFrame || currentFrame.controlReview || reading || extraction.current) return;
     const readReview = previewActive.current;
     retireLocalRead(); setDraftReview(null); setDraftNotice('');
     const controller = new AbortController();
@@ -700,15 +808,23 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         <button type="button" ref={closeButton} className={button} onClick={close}>Close preview</button></div>
       <p className="mb-3 text-sm text-text-secondary">Take one still image of a window you choose. It stays local by default, is never sent to the agent, and cannot control your mouse. The optional FreeAPI analysis sends a still only after a separate review and confirmation. Discarding the snapshot or closing this preview clears local data.</p>
       <div className="flex flex-wrap gap-2">
-        {nativeWindows && <button type="button" ref={nativePickerButton} className={button} onClick={event => void capture(event, true)} disabled={busy || blocked}
+        {nativeWindows && <button type="button" ref={nativePickerButton} className={button} onClick={event => void capture(event, true)} disabled={busy || blocked || controlBusy}
           aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>
           Choose a Windows window (11 24H2+)
         </button>}
-        {supported && <button type="button" ref={browserPickerButton} className={button} onClick={event => void capture(event)} disabled={busy || blocked}
+        {nativeWindows && <button type="button" ref={controlPickerButton} className={button}
+          onClick={event => void capture(event, true, true)} disabled={busy || blocked || controlBusy}>
+          Choose a window for one control review
+        </button>}
+        {supported && <button type="button" ref={browserPickerButton} className={button} onClick={event => void capture(event)} disabled={busy || blocked || controlBusy}
           aria-describedby={browserOffer.notice ? 'window-preview-picker-note' : undefined}>{browserOffer.label}</button>}
       </div>
       {browserOffer.notice && <p id="window-preview-picker-note" className="mt-2 text-sm text-text-secondary">{browserOffer.notice}</p>}
-      <p role="status" id="window-preview-status" className="my-2 text-sm text-text-secondary">{blocked ? nativePreviewNotice(retryingNativeStatus ? 'checking' : nativeState) : status}</p>
+      <p role="status" id="window-preview-status" className="my-2 text-sm text-text-secondary">{blocked
+        ? nativeState === 'restart-required' && controlNotice
+          ? 'Windows did not confirm the native capture or control review stopped. Close and reopen Manus before another native request.'
+          : nativePreviewNotice(retryingNativeStatus ? 'checking' : nativeState)
+        : status}</p>
       {nativeWindows && nativeState === 'active' && <button type="button" ref={retryNativeStatusButton}
         className={button + ' aria-disabled:opacity-50'} aria-disabled={retryingNativeStatus || undefined}
         aria-describedby="window-preview-status" onClick={event => {
@@ -725,7 +841,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
           // The captured canvas has no border, padding or transform. An exact
           // canvas-target native offset is already in the local rendered image;
           // it avoids subtracting a fractional viewport position from clientX/Y.
-          if (!f || event.target !== f.canvas || event.nativeEvent.target !== f.canvas ||
+          if (!f || f.controlReview || event.target !== f.canvas || event.nativeEvent.target !== f.canvas ||
               !opened || previewActive.current !== opened || !dialog.current?.open || !host.current?.contains(f.canvas)) return;
           const stillHere = () => frame.current === f && previewActive.current === opened &&
             dialog.current?.open === true && !document.hidden && f.canvas.isConnected && host.current?.contains(f.canvas);
@@ -768,11 +884,22 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
             fill="none" stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />)}
         </svg>}
       </div>
-      {snapshot && regionHost.current && guideIsCurrent() && <FreefallGuide key={snapshot.guideSerial + ':' + guideVersion}
+      {snapshot && !snapshot.controlReview && regionHost.current && guideIsCurrent() && <FreefallGuide key={snapshot.guideSerial + ':' + guideVersion}
         canvas={snapshot.canvas} host={regionHost.current} current={guideIsCurrent} retireRef={retireGuideAssist}
         picked={guidePick?.frame === snapshot ? guidePick : null} ocrOffer={ocrGuideOffer} ocrChoices={ocrChoices} />}
       {snapshotDetails && <p className="mt-2 text-sm text-text-secondary">{snapshotDetails}</p>}
-      {snapshot && <label className="mt-2 flex items-start gap-2 text-sm text-text-secondary">
+      {snapshot?.controlReview && <section className="mt-3 space-y-2 rounded border border-border-subtle p-2" aria-label="One native control review">
+        <p className="text-sm text-text-secondary">Review one supported button in the exact selected Windows window. The native dialog shows the actual control and asks you to confirm. No global mouse, keyboard, coordinate, model, or network action is enabled.</p>
+        <div className="flex flex-wrap gap-2">
+          {controlLease.current?.frame === snapshot && <button type="button" ref={reviewControlButton} className={button}
+            disabled={controlBusy || blocked || busy} onClick={event => void reviewControl(event)}>Review one control in this window</button>}
+          {controlBusy && <button type="button" ref={cancelControlButton} className={button}
+            onClick={cancelControlReview}>Cancel control review</button>}
+          {!controlBusy && <button type="button" className={button} onClick={discard}>Discard snapshot</button>}
+        </div>
+      </section>}
+      {controlNotice && <p role="status" className="mt-2 text-sm text-text-secondary">{controlNotice}</p>}
+      {snapshot && !snapshot.controlReview && <label className="mt-2 flex items-start gap-2 text-sm text-text-secondary">
         <input type="checkbox" checked={lineRegionFrame === snapshot} disabled={reading}
           onChange={event => {
             if (frame.current !== snapshot || previewActive.current !== opened || extraction.current) return;
@@ -782,7 +909,7 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
           }} />
         Highlight recognized lines during the next local read
       </label>}
-      {frame.current && <div className="mt-3 flex flex-wrap gap-2">
+      {frame.current && !frame.current.controlReview && <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" ref={readButton} className={button} onClick={readText} disabled={reading}>
           {reading ? 'Reading text…' : 'Read English text locally'}
         </button>
@@ -817,8 +944,8 @@ export function WindowPreview({ ownerSessionId }: { ownerSessionId: string | nul
         ? 'Text read locally; recognized line positions are unavailable for this snapshot.'
         : (localRegions.status === 'limited' ? 'Showing only the first ' : 'Showing ') + localRegions.rectangles.length
           + ' approximate recognized line ' + (localRegions.rectangles.length === 1 ? 'region' : 'regions') + ' in the local snapshot. No desktop input.'}</p>}
-      {point && <p className="mt-2 text-sm text-text-secondary">Frame position: {point.x}, {point.y} · not a desktop click</p>}
-      {snapshot && <FreeApiVisionPanel canvas={snapshot.canvas} retireRef={retireVision} isCurrent={() => {
+      {point && !snapshot?.controlReview && <p className="mt-2 text-sm text-text-secondary">Frame position: {point.x}, {point.y} · not a desktop click</p>}
+      {snapshot && !snapshot.controlReview && <FreeApiVisionPanel canvas={snapshot.canvas} retireRef={retireVision} isCurrent={() => {
         const scope = statusScope(previewActive.current);
         return Boolean(opened && scope.review === opened && scope.workspace && scope.sessionId === ownerSessionId &&
           frame.current === snapshot && dialog.current?.open && !document.hidden);
