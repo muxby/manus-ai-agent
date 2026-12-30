@@ -70,20 +70,11 @@ const labels:Readonly<Record<Phase,string>>=Object.freeze({
 });
 const terminal=(phase:Phase)=>phase==='complete'||phase==='denied'||phase==='stopped'||phase==='failed';
 
-export function createVisibleHeldTeamRun(route:HeldAssignedRoot,scope:RunScope,signal:AbortSignal,
-  lifetime:OwnedRunLifetime,runner:OwnedRunnerController,adapters:Adapters):Promise<Run|null>{
-  return makeVisibleRun(route,scope,signal,lifetime,runner,adapters,adapters);
-}
 // Held app-facing assembly: renderer plan/join decisions are made by the
 // actual modal, not a model or injected approval callback. The remaining
 // two adapters REQUIRE real native admission and the genuine registry.
-export function createReviewedVisibleHeldTeamRun(route:HeldAssignedRoot,scope:RunScope,signal:AbortSignal,
+export async function createReviewedVisibleHeldTeamRun(route:HeldAssignedRoot,scope:RunScope,signal:AbortSignal,
   lifetime:OwnedRunLifetime,runner:OwnedRunnerController,adapters:Pick<Adapters,'ask'|'executeUtility'>):Promise<Run|null>{
-  return makeVisibleRun(route,scope,signal,lifetime,runner,adapters,null);
-}
-async function makeVisibleRun(route:HeldAssignedRoot,scope:RunScope,signal:AbortSignal,
-  lifetime:OwnedRunLifetime,runner:OwnedRunnerController,adapters:Pick<Adapters,'ask'|'executeUtility'>,
-  reviews:Pick<Adapters,'reviewPlan'|'reviewJoin'>|null):Promise<Run|null>{
   // Reading an empty dashboard must not initialize the permission registry,
   // load a model, or import the actual runner at app startup.
   const [{heldAssignedRootCurrent},{createTeamRun,claimTeamPhaseEffect}]=await Promise.all([import('./heldAssignedRoot'),import('./genuineTeamRuntime')]);
@@ -94,8 +85,8 @@ async function makeVisibleRun(route:HeldAssignedRoot,scope:RunScope,signal:Abort
   const owner=Object.freeze({...scope});
   const live=()=>heldAssignedRootCurrent(route,owner,signal,lifetime,runner);
   const {ask,executeUtility}=adapters;
-  const reviewPlan=reviews?.reviewPlan??((p:Plan,l:TeamWorkerLease)=>present('plan',p,l));
-  const reviewJoin=reviews?.reviewJoin??((r:Parameters<Adapters['reviewJoin']>[0],l:TeamWorkerLease)=>present('join',r,l));
+  const reviewPlan=(p:Plan,l:TeamWorkerLease)=>present('plan',p,l);
+  const reviewJoin=(r:Parameters<Adapters['reviewJoin']>[0],l:TeamWorkerLease)=>present('join',r,l);
   let run:Run;
   try{
     run=createTeamRun({sessionId:owner.sessionId,runId:owner.runId,endpoint:route.candidate.recipient.endpoint,
