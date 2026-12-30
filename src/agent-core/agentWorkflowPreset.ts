@@ -8,13 +8,13 @@ import {loadPresetInventory,openWorkflowPreset,validatePresetName,WORKFLOW_PRESE
 import type {WorkflowGraph} from '../components/workflows/workflowDraft';
 import {previewTextWorkflow,startTextWorkflow,validateTextWorkflow} from './workflows/WorkflowRunner';
 import {getWorkflowTextTool,prepareWorkflowTextInput} from '../tools/workflowTextTools';
-import {globalRegistry} from '../tools/registry';
+import {globalRegistry,isAgentWorkflowStepDenial} from '../tools/registry';
 import {permissionManager} from './security/permissions';
 import {auditService} from './security/audit';
 import {requireFlatJsonText} from '../lib/localFlatJsonSchema';
 import {parseReactStepWithProtocol} from './reactStep';
 import {createPresetResultLedger} from './workflows/presetResultReceipt';
-import {executeSelectedDiamond} from '../components/workflows/selectedDiamondRunner';
+import {executeSelectedWorkerBatch} from '../components/workflows/selectedTextWorkerBatch';
 import {selectedTextTopology, type SelectedTextTopology} from './workflows/selectedTextTopology';
 
 import {presetToolName,workflowPresetUnavailable,workflowPresetInvalid,workflowPresetStopped} from './agentWorkflowPresetTool';
@@ -216,6 +216,7 @@ export async function executeAgentWorkflowPreset(input:unknown,context:ToolConte
     const run=context.agentWorkflowRun,b=run&&bindings.get(run),args=ownStrings(input,['name']);
     if(!run||!b||!args||args.name!==run.name||b.grant.used||!agentPresetContextCurrent(run,context))return refuse();
     b.grant.used=true;
+    let operationNotGranted=false;
     const current=()=>agentPresetContextCurrent(run,context);
     await auditService.writeLog({session_id:run.sessionId,event_type:'tool_execution_start',actor:'agent',tool_name:presetToolName});
     let result:ToolResult=refuse(workflowPresetStopped);
@@ -227,25 +228,28 @@ export async function executeAgentWorkflowPreset(input:unknown,context:ToolConte
       const approved=await permissionManager.checkPermission(presetToolName,'agent-workflow:plan',
         'review this exact selected local text preset, ordered operations and input. Every operation requires separate approval. The text and graph are not sent to the model.',
         signal,true,Object.freeze({kind:'agent-workflow',owner:run.sessionId,content}));
-      if(!approved||!current())return refuse(approved?workflowPresetUnavailable:'Permission not granted for this preset. No workflow step ran.');
+      if(!current())return refuse();
+      if(!approved){result=presetResults.deny(run,'plan');return result;}
       const handle=startTextWorkflow(selection.graph,selection.request.text,
         progress=>context.onProgress('Review preset step '+progress.step+' / '+progress.total),undefined,{
           signal,current,
-          invokeDiamond:(diamond,text,positions)=>executeSelectedDiamond(diamond,text,positions,{
+          invokeWorkers:(batch,inputs,positions)=>executeSelectedWorkerBatch(batch,inputs,positions,{
             signal,current,
             review:async step=>{
               if(!current()||signal.aborted)return false;
               const content=display({preset:run.name,step:step.position,operation:step.name,input:step.input});
               if(content.length>8192)return false;
               context.onProgress('Review parallel preset operation '+step.position+' / '+selection.plan.length);
-              return current()&&await permissionManager.checkPermission(step.name,'agent-workflow:step',
-                'review this exact local worker branch or ordered join. Both branch approvals are needed before either worker starts; the join requires its own approval.',
-                signal,true,Object.freeze({kind:'agent-workflow',owner:run.sessionId,content}))&&current();
+              if(!current())return false;
+              const granted=await permissionManager.checkPermission(step.name,'agent-workflow:step',
+                'review this exact local worker branch. Both displayed branch inputs need independent approval before either worker starts; each downstream operation still requires review.',
+                signal,true,Object.freeze({kind:'agent-workflow',owner:run.sessionId,content}));
+              const live=current();if(!granted&&live)operationNotGranted=true;return granted&&live;
             },
             reviewRetry:async checkpoint=>{
               if(!current())return false;
               const content=display({preset:run.name,retry:'one clean worker timeout',attempt:2,operations:checkpoint.positions,
-                input:checkpoint.text,first:checkpoint.diamond.firstKind,second:checkpoint.diamond.secondKind});
+                inputs:checkpoint.inputs,first:checkpoint.batch.firstKind,second:checkpoint.batch.secondKind});
               if(content.length>8192)return false;
               return await permissionManager.checkPermission(presetToolName,'agent-workflow:plan',
                 'both workers stopped after a timeout. Retry this exact checkpoint once without rerunning previous steps? Both worker inputs and the join still require fresh separate approvals.',
@@ -261,15 +265,19 @@ export async function executeAgentWorkflowPreset(input:unknown,context:ToolConte
             if(preview.length>8192)return refuse(workflowPresetStopped);
             const exact=Object.freeze({run,signal,name,position,input:stepInput,preview});
             stepScopes.add(exact);
-            try{return await globalRegistry.execute(name,stepInput,{
+            try{const outcome=await globalRegistry.execute(name,stepInput,{
               sessionId:run.sessionId,runId:run.runId,signal,workingDirectory:'',onProgress:()=>{},agentWorkflowRun:run,agentWorkflowStep:exact,
-            },'agent-text-workflow-step');}finally{stepScopes.delete(exact);}
+            },'agent-text-workflow-step');
+              if(current()&&isAgentWorkflowStepDenial(outcome,exact))operationNotGranted=true;
+              return outcome;
+            }finally{stepScopes.delete(exact);}
           },
         });
       const outcome=await handle.outcome;
       if(!current()||signal.aborted)return refuse(workflowPresetStopped);
       if(outcome.status==='text')result=presetResults.mint(run,{kind:'text',text:outcome.output});
       else if(outcome.status==='done')result=presetResults.mint(run,{kind:'word-count',words:outcome.words});
+      else if(outcome.status==='failed'&&operationNotGranted)result=presetResults.deny(run,'step');
     }finally{
       await auditService.writeLog({session_id:run.sessionId,event_type:'tool_execution_end',actor:'agent',tool_name:presetToolName,success:result.success});
     }
@@ -311,4 +319,9 @@ export function formatAgentPresetResult(result:ToolResult,run:AgentWorkflowRun):
   }
   if(value.kind==='word-count'&&Number.isSafeInteger(value.words)&&value.words>=0&&value.words<=8192)
     return 'Actual approved local workflow word count (not model-generated): '+value.words;
+}
+
+export function formatAgentPresetDenial(result:ToolResult,run:AgentWorkflowRun):string|undefined{
+  const denied=presetResults.denial(result,run);
+  return denied&&agentPresetCurrent(run)?denied:undefined;
 }

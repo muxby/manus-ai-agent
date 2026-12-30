@@ -37,6 +37,11 @@ import {RunAgentPresetTool,workflowPresetStopped} from '../agent-core/agentWorkf
 
 export { MAX_WORKFLOW_INPUT };
 
+// A failed result shape is not evidence of an actual reviewed step denial.
+const workflowDenials=new WeakMap<object,object>();
+export function isAgentWorkflowStepDenial(value:unknown,step:object):boolean{
+  return !!value&&typeof value==='object'&&!!step&&typeof step==='object'&&workflowDenials.get(value)===step;
+}
 export class PermissionDeniedError extends Error {
   constructor(message: string) {
     super(message);
@@ -313,6 +318,7 @@ export class ToolRegistry {
       tool_name: tool.name,
     });
 
+    let exactStepNotGranted=false;
     try {
       // The start audit may yield to a changed folder or recipient. Do not
       // open a stale workspace permission prompt after that boundary.
@@ -389,6 +395,7 @@ export class ToolRegistry {
       if (workspaceChanged()) throw new Error('Workspace selection or model destination changed. Request access again.');
       if(outputChanged())throw Error('Output folder, run or model destination changed. Request access again.');
       if (!isGranted) {
+        exactStepNotGranted=!!workflow&&!!agentStep&&!agentStepChanged();
         throw new PermissionDeniedError(`Permission denied for ${tool.name}`);
       }
     } catch (e: any) {
@@ -401,13 +408,15 @@ export class ToolRegistry {
         success: false,
         details: { reason: context.signal.aborted ? 'cancelled' : 'permission_not_granted' },
       });
-      return context.signal.aborted ? cancelled : {
-        success: false,
-        output: null,
-        error: e.message,
-        errorCode: e instanceof PermissionDeniedError ? 'permission_denied' : undefined,
-        duration_ms: 0,
+      if(context.signal.aborted)return cancelled;
+      const failed:ToolResult={
+        success:false,output:null,error:e.message,
+        errorCode:e instanceof PermissionDeniedError?'permission_denied':undefined,duration_ms:0,
       };
+      if(exactStepNotGranted&&agentStep&&!agentStepChanged()){
+        Object.freeze(failed);workflowDenials.set(failed,agentStep);
+      }
+      return failed;
     }
 
     const startTime = Date.now();

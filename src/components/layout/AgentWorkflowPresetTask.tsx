@@ -9,8 +9,9 @@ export function AgentWorkflowPresetTask({scope,ready,onPrepared}:{scope:Composer
   const [inventory,setInventory]=useState<PresetInventory>();
   const [opened,setOpened]=useState(false),[name,setName]=useState(''),[text,setText]=useState(''),[notice,setNotice]=useState('');
   const host=useRef<HTMLDivElement>(null),picker=useRef<HTMLSelectElement>(null),input=useRef<HTMLTextAreaElement>(null),apply=useRef<HTMLButtonElement>(null);
-  const current=()=>ready&&composerDrafts.isCurrent(scope)&&scope.owner===useAgentStore.getState().currentSessionId&&
-    useAgentStore.getState().view==='workspace'&&!document.hidden&&composerDrafts.snapshot(scope).text==='';
+  const ownerCurrent=()=>composerDrafts.isCurrent(scope)&&scope.owner===useAgentStore.getState().currentSessionId&&
+    useAgentStore.getState().view==='workspace'&&!document.hidden&&document.visibilityState==='visible';
+  const current=()=>ready&&ownerCurrent()&&composerDrafts.snapshot(scope).text==='';
   useLayoutEffect(()=>{setOpened(false);setInventory(undefined);setName('');setText('');setNotice('');},[scope]);
   const open=(event:MouseEvent<HTMLButtonElement>)=>{
     if(!event.nativeEvent.isTrusted||!current())return;
@@ -52,7 +53,7 @@ export function AgentWorkflowPresetTask({scope,ready,onPrepared}:{scope:Composer
           <button type="button" onClick={()=>{setOpened(false);setInventory(undefined);setName('');setText('');setNotice('');}}>Close workflow task form</button>
         </div>
       </div>}
-    {!opened&&<WorkflowSchedulePanel ready={ready} current={current} onChoose={(library,preset)=>{
+    {!opened&&<WorkflowSchedulePanel ready={ready} current={ownerCurrent} canPrepare={current} onChoose={(library,preset)=>{
       setInventory(library);setName(preset);setText('');setOpened(true);setNotice('Enter the exact input, then prepare and send if you choose. No workflow has started.');
     }}/>}
     {notice&&<p role="status">{notice}</p>}

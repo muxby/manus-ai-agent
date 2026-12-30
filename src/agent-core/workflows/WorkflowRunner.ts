@@ -13,8 +13,9 @@ import { compileParallelPair, hasParallelPair, previewParallelPair, validParalle
 import { executeParallelTextPair, type ParallelRunOwner } from '../../components/workflows/parallelTextPairRunner';
 import { compileLineIteration,hasLineIteration,planLineIterationInput,previewLineIteration,LINE_ITERATION_INPUT_PROBLEM } from '../../components/workflows/workflowLineIteration';
 import { executeLineIteration } from '../../components/workflows/lineIterationRunner';
-import {findTextDiamonds,type TextDiamond} from './selectedTextTopology';
-import type {DiamondOutcome} from '../../components/workflows/selectedDiamondRunner';
+import {findTextDiamonds} from './selectedTextTopology';
+import {readyTextFrontier,type TextWorkerBatch} from './readyTextFrontier';
+import type {BatchOutcome,WorkerInputs,WorkerPositions} from '../../components/workflows/selectedTextWorkerBatch';
 
 export { MAX_WORKFLOW_INPUT };
 export const MAX_WORKFLOW_STEPS = MAX_SUBWORKFLOW_OPERATIONS;
@@ -259,24 +260,6 @@ function compileTextWorkflow(graph:WorkflowGraph):Plan {
     ?{...step,label:'Sub-Workflow '+JSON.stringify(owners.get(step.id))+' · '+step.label}:step),expanded:true};
 }
 
-/** For a sealed worker island only, present the actual pending approvals in
- * First / Second / Join order at its first ready branch. All other steps
- * retain their existing stable topological order. No side-effects are moved:
- * these isolated branches have only the join as a downstream consumer. */
-function selectedStepOrder(steps:readonly Step[],islands:readonly TextDiamond[]):readonly Step[]{
-  if(!islands.length)return steps;
-  const byId=new Map(steps.map(step=>[step.id,step])),seen=new Set<string>(),out:Step[]=[];
-  for(const step of steps){
-    if(seen.has(step.id))continue;
-    const pair=islands.find(p=>p.first===step.id||p.second===step.id);
-    for(const id of pair?[pair.first,pair.second,pair.join]:[step.id]){
-      const item=byId.get(id);
-      if(item&&!seen.has(id)){seen.add(id);out.push(item);}
-    }
-  }
-  return out;
-}
-
 /** Exact bounded list from the same compiler used by Run. Each actual
  * repeat append and both conditional alternatives are visible beforehand. */
 export function previewTextWorkflow(graph:WorkflowGraph,text?:string,selected=false):readonly string[] {
@@ -289,10 +272,11 @@ export function previewTextWorkflow(graph:WorkflowGraph,text?:string,selected=fa
     return 'pair' in parallel?previewParallelPair(parallel.pair):[];
   }
   const plan=compileTextWorkflow(graph);if(!('root' in plan))return [];
-  const islands=selected?findTextDiamonds(graph):[];
-  return selectedStepOrder(plan.steps,islands).flatMap(step=>{
-    const pair=islands.find(p=>p.first===step.id||p.second===step.id||p.join===step.id);
-    const workerPrefix=!pair?'':pair.join===step.id?'Ordered worker join · ':pair.first===step.id?'First worker (requires both reviews) · ':'Second worker (requires both reviews) · ';
+  const schedule=selected?readyTextFrontier(plan.root,plan.steps,findTextDiamonds(graph)):undefined;
+  if(selected&&!schedule)return [];
+  return (schedule?.steps??plan.steps).flatMap(step=>{
+    const pair=schedule?.batches.find(p=>p.first===step.id||p.second===step.id);
+    const workerPrefix=!pair?'':pair.first===step.id?'First ready worker (requires both reviews) · ':'Second ready worker (requires both reviews) · ';
     const prefix=workerPrefix+(step.when==='match'?'Match only · ':step.when==='otherwise'?'Otherwise only · ':'');
     if(step.repeatCount!==undefined)return Array.from({length:step.repeatCount-1},(_,i)=>prefix+step.label+': copy '+(i+2)+' of '+step.repeatCount);
     return [prefix+step.label+(step.literal!==undefined?' · literal '+JSON.stringify(step.literal):'')];
@@ -332,7 +316,7 @@ export function startTextWorkflow(
   graph: WorkflowGraph, text: string, onStep: (progress: StepProgress) => void = () => {},
   parallelOwner?:ParallelRunOwner,
   agentOwner?:Readonly<{signal:AbortSignal;current:()=>boolean;invoke:(name:string,input:unknown,position:number)=>Promise<ToolResult>;
-    invokeDiamond?:(diamond:TextDiamond,input:string,positions:Readonly<{first:number;second:number;join:number}>)=>Promise<DiamondOutcome>}>,
+    invokeWorkers?:(batch:TextWorkerBatch,input:WorkerInputs,positions:WorkerPositions)=>Promise<BatchOutcome>}>,
 ) {
   const controller = new AbortController();
   if(agentOwner&&(hasLineIteration(graph)||hasParallelPair(graph)))return {stop:()=>controller.abort(),
@@ -410,8 +394,11 @@ export function startTextWorkflow(
   const signal=agentOwner?.signal??controller.signal;
   const cancelled=()=>controller.signal.aborted||signal.aborted||!!agentOwner&&!agentOwner.current();
   const { root, leaves, conditional, operationCount, hasRepeat, expanded } = plan;
-  const islands=agentOwner?.invokeDiamond?findTextDiamonds(graph):[];
-  const steps=selectedStepOrder(plan.steps,islands);
+  const schedule=agentOwner?.invokeWorkers?readyTextFrontier(root,plan.steps,findTextDiamonds(graph)):undefined;
+  if(agentOwner?.invokeWorkers&&!schedule)return {stop:()=>controller.abort(),outcome:Promise.resolve<Outcome>({
+    status:'failed',message:'The bounded worker dependencies could not be scheduled.'})};
+  const steps=schedule?.steps??plan.steps;
+  const byId=new Map(steps.map(step=>[step.id,step]));
   const ordinal=new Map<string,number>();
   let offset=1;
   for(const step of steps){ordinal.set(step.id,offset);offset+=step.repeatCount===undefined?1:step.repeatCount-1;}
@@ -454,25 +441,28 @@ export function startTextWorkflow(
       return { result };
     }
     try {
-      const completedIslands=new Set<string>();
+      const completedWorkers=new Set<string>();
       for (const [index, step] of steps.entries()) {
         if (cancelled()) return { status: 'cancelled' };
         const operationStart = operationOffset + 1;
         operationOffset += step.repeatCount === undefined ? 1 : step.repeatCount - 1;
-        if(completedIslands.has(step.id))continue;
-        const island=islands.find(pair=>pair.first===step.id||pair.second===step.id);
-        if(island && agentOwner?.invokeDiamond){
-          const input=values.get(island.source);
-          if(!input||input.status!=='text')return {status:'failed',message:'The worker branches have no approved text input.'};
-          const positions={first:ordinal.get(island.first)!,second:ordinal.get(island.second)!,join:ordinal.get(island.join)!};
-          const joined=await agentOwner.invokeDiamond(island,input.output,positions);
-          if(joined.status==='failed'&&joined.stopUnconfirmed)return joined;
+        if(completedWorkers.has(step.id))continue;
+        const batch=schedule?.batches.find(pair=>pair.first===step.id);
+        if(batch && agentOwner?.invokeWorkers){
+          const first=byId.get(batch.first)!,second=byId.get(batch.second)!;
+          const a=resolveParent(first.parents[0]),b=resolveParent(second.parents[0]);
+          if(!a||a.status!=='text'||!b||b.status!=='text')return {status:'failed',message:'A ready worker lacks an approved parent value.'};
+          const result=await agentOwner.invokeWorkers(batch,{first:a.output,second:b.output},
+            {first:ordinal.get(first.id)!,second:ordinal.get(second.id)!});
+          if(result.status==='failed'&&result.stopUnconfirmed)return result;
           if(cancelled())return {status:'cancelled'};
-          if(joined.status!=='text')return joined;
-          if(typeof joined.output!=='string'||joined.output.length>MAX_WORKFLOW_INPUT)return {status:'failed',message:'Invalid worker join.'};
-          values.set(island.join,joined);
-          for(const node of [island.first,island.second,island.join])completedIslands.add(node);
-          if(leaves.includes(island.join)){leafValue=joined;outputs.push({step:positions.join,label:'Join text',...joined});}
+          if(result.status!=='texts')return result;
+          for(const [op,output] of [[first,result.first],[second,result.second]] as const){
+            if(typeof output!=='string'||output.length>MAX_WORKFLOW_INPUT)return {status:'failed',message:'Invalid worker output.'};
+            const value:Value={status:'text',output};
+            values.set(op.id,value);completedWorkers.add(op.id);
+            if(leaves.includes(op.id)){leafValue=value;outputs.push({step:ordinal.get(op.id)!,label:op.label,...value});}
+          }
           continue;
         }
         if (step.when !== undefined) {

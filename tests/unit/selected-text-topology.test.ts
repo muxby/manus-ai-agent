@@ -27,16 +27,17 @@ describe('selected bounded graph in a normal workflow task',()=>{
     expect(r.topology.mode).toBe('control-flow');
     expect(findTextDiamonds(g)).toEqual([{source:'r',first:'z',second:'a',join:'join',firstKind:'TrimNonblankLines',secondKind:'NormalizeWhitespace'}]);
     expect(r.topology.links).toContainEqual({from:'z',to:'join',input:'first'});
-    const patch=vi.fn(async(..._args:unknown[])=>({status:'text' as const,output:'first value\nsecond value'}));
-    expect(await startTextWorkflow(r.graph,r.request.text,()=>{},undefined,{...opts,invokeDiamond:patch}).outcome).toEqual({status:'done',words:4});
+    const patch=vi.fn(async(..._args:unknown[])=>({status:'texts' as const,first:'first value',second:'second value'}));
+    expect(await startTextWorkflow(r.graph,r.request.text,()=>{},undefined,{...opts,invokeWorkers:patch}).outcome).toEqual({status:'done',words:4});
     expect(patch).toHaveBeenCalledOnce();
-    expect(patch.mock.calls[0]).toEqual([findTextDiamonds(g)[0],r.request.text,{first:1,second:2,join:3}]);
-    expect(opts.invoke.mock.calls.map(c=>c[0])).toEqual(['Utility.wordCount']);
+    expect(patch.mock.calls[0]).toEqual([{first:'z',second:'a',firstKind:'TrimNonblankLines',secondKind:'NormalizeWhitespace'},
+      {first:r.request.text,second:r.request.text},{first:1,second:2}]);
+    expect(opts.invoke.mock.calls.map(c=>c[0])).toEqual(['Workflow.joinText','Utility.wordCount']);
     expect(()=>prepare({...g,edges:g.edges.filter(e=>e.source!=='z')})).toThrow();
   });
   it('does not produce a downstream result on failed or retired worker island',async()=>{
     const r=prepare(diamond()),opts=options();
-    expect(await startTextWorkflow(r.graph,r.request.text,()=>{},undefined,{...opts,invokeDiamond:async()=>({status:'cancelled'})}).outcome)
+    expect(await startTextWorkflow(r.graph,r.request.text,()=>{},undefined,{...opts,invokeWorkers:async()=>({status:'cancelled'})}).outcome)
       .toEqual({status:'cancelled'});
     expect(opts.invoke).not.toHaveBeenCalled();
   });

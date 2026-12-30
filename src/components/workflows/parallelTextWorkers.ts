@@ -37,6 +37,14 @@ function newParallelWorker(branch:ParallelBranch):Worker {
 export function runParallelWorkers(
   pair:ParallelPair,text:string,signal:AbortSignal,isCurrent:()=>boolean,onJointStart:()=>void,
 ):Promise<ParallelWorkerOutcome> {
+  return runParallelWorkerInputs(pair,{first:text,second:text},signal,isCurrent,onJointStart);
+}
+export function runParallelWorkerInputs(
+  pair:ParallelPair,input:Readonly<{first:string;second:string}>,signal:AbortSignal,isCurrent:()=>boolean,onJointStart:()=>void,
+):Promise<ParallelWorkerOutcome>{
+  // Immutable per-port strings. Preparing one worker never transfers its
+  // sibling's input. Each delivery is validated against its own port/nonce.
+  const texts=Object.freeze({first:input.first,second:input.second});
   return new Promise(resolve=>{
     const slots:Slot[]=[];
     let phase:'preparing'|'running'='preparing';
@@ -106,7 +114,7 @@ export function runParallelWorkers(
         return;
       }
       if(phase!=='running'||!slots.every(entry=>entry.started)||slot.output!==undefined||
-        result.output.length>text.length){fail();return;}
+        result.output.length>texts[slot.identity.branch].length){fail();return;}
       slot.output=result.output;
       if(slots.length===2&&slots.every(entry=>entry.output!==undefined)){
         if(!withinDeadline())return;
@@ -118,7 +126,7 @@ export function runParallelWorkers(
     };
     if(!current()){cancel();return;}
     if(cleanupUnconfirmed){finish({status:'failed',message:cleanupProblem,stopUnconfirmed:true});return;}
-    if(!validParallelWorkerText(text)||typeof Worker!=='function'){fail();return;}
+    if(!validParallelWorkerText(texts.first)||!validParallelWorkerText(texts.second)||typeof Worker!=='function'){fail();return;}
     signal.addEventListener('abort',cancel,{once:true});
     try{
       const now=performance.now();
@@ -146,7 +154,7 @@ export function runParallelWorkers(
       for(const slot of slots){
         if(!withinDeadline())return;
         slot.prepared=true;
-        slot.worker.postMessage({...slot.identity,kind:'prepare',text});
+        slot.worker.postMessage({...slot.identity,kind:'prepare',text:texts[slot.identity.branch]});
       }
     }catch{fail();}
   });

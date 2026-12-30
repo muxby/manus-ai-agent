@@ -5,7 +5,7 @@
 
 import { ToolRegistry, globalRegistry } from '../tools/registry';
 import {RunAgentPresetTool,workflowPresetUnavailable,workflowPresetStopped} from './agentWorkflowPresetTool';
-import {attachAgentPresetExecution,agentPresetContextCurrent,proposeAgentPreset,formatAgentPresetResult,requestsAgentWorkflowPreset} from './agentWorkflowPreset';
+import {attachAgentPresetExecution,agentPresetContextCurrent,proposeAgentPreset,formatAgentPresetResult,formatAgentPresetDenial,requestsAgentWorkflowPreset} from './agentWorkflowPreset';
 import { ToolContext, ToolResult } from '../tools/types';
 import { buildSystemPrompt } from './prompts/system';
 import { WorkingMemory } from './memory/working';
@@ -135,12 +135,16 @@ export class Agent {
       if(!current())throw Error(workflowPresetUnavailable);
       this.emit({type:'tool_call',toolName:RunAgentPresetTool.name,input:{selectedPreset:true},iteration:0});
       if(!current())throw Error(workflowPresetUnavailable);
+      const started=performance.now();
       const result=await this.registry.execute(RunAgentPresetTool.name,input,exact);
       if(!current())throw Error(workflowPresetUnavailable);
-      const observed=result.output,success=result.success,content=formatAgentPresetResult(result,run);
-      this.emit({type:'tool_result',toolName:RunAgentPresetTool.name,output:content?'Approved local preset completed. See the exact conversation result.':'Preset did not complete.',success:!!content,durationMs:result.duration_ms,iteration:0});
-      if(!current()||observed!==result.output||success!==result.success||content!==formatAgentPresetResult(result,run))throw Error(workflowPresetUnavailable);
-      if(!content)throw Error(result.error==='Permission not granted for this preset. No workflow step ran.'?result.error:workflowPresetStopped);
+      const elapsed=performance.now()-started;
+      const durationMs=Number.isFinite(elapsed)?Math.max(0,Math.trunc(elapsed)):0;
+      // Unknown/copied values never have any of their fields read here.
+      const content=formatAgentPresetResult(result,run),denial=formatAgentPresetDenial(result,run);
+      this.emit({type:'tool_result',toolName:RunAgentPresetTool.name,output:content?'Approved local preset completed. See the exact conversation result.':'Preset did not complete.',success:!!content,durationMs,iteration:0});
+      if(!current()||content!==formatAgentPresetResult(result,run)||denial!==formatAgentPresetDenial(result,run))throw Error(workflowPresetUnavailable);
+      if(!content)throw Error(denial??workflowPresetStopped);
       this.emit({type:'final_answer',content,iteration:0});return content;
     }finally{if(this._abortCtrl?.controller===controller)this._abortCtrl=null;}
   }

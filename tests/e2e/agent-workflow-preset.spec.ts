@@ -33,14 +33,14 @@ async function setup(page:Page,reply='Action: Workflow.runTextPreset\nAction Inp
   const composer=page.getByPlaceholder('Describe your next objective...');
   const allow=()=>prompt.getByRole('button',{name:/^Allow once/}).click();
   const deny=()=>prompt.getByRole('button',{name:/^Deny/}).click();
-  async function begin(){
+  async function begin(chosenInput=input){
     await page.getByRole('button',{name:'Use saved text workflow',exact:true}).click();
     const form=page.getByRole('group',{name:'Prepare a saved text workflow task'});
     await form.getByLabel('Saved text workflow preset').selectOption(preset);
-    await form.getByLabel('Exact workflow task input').fill(input);
+    await form.getByLabel('Exact workflow task input').fill(chosenInput);
     const before=posts.length;
     await form.getByRole('button',{name:'Prepare workflow task'}).click();
-    await expect(composer).toHaveValue('Use Workflow.runTextPreset with arguments: '+JSON.stringify({name:preset,text:input}));
+    await expect(composer).toHaveValue('Use Workflow.runTextPreset with arguments: '+JSON.stringify({name:preset,text:chosenInput}));
     expect(posts).toHaveLength(before);
     await expect(prompt).toBeHidden();
     await composer.press('Enter');
@@ -78,6 +78,7 @@ test('a denied later preset step ends the normal task without a guessed answer o
   await expect(t.prompt.getByText('Workflow.trimNonblankLines',{exact:true})).toBeVisible();await t.allow();
   await expect(t.prompt.getByText('Workflow.deduplicateLines',{exact:true})).toBeVisible();await t.deny();
   await expect(page.getByText(/The approved text preset stopped without a final result/).first()).toBeVisible();
+  await expect(page.getByText(/Permission was not granted for a workflow step/).first()).toBeVisible();
   await expect(t.prompt).toBeHidden();
   await expect(page.getByText(/Actual approved local workflow word count/)).toHaveCount(0);
   expect(t.posts).toHaveLength(1);expect(t.outside).toEqual([]);
@@ -87,6 +88,7 @@ test('Stop task during the first actual preset operation grants nothing and cann
   await expect(t.prompt.getByText('Workflow.trimNonblankLines',{exact:true})).toBeVisible();
   await t.prompt.getByRole('button',{name:/^Stop task/}).click();await expect(t.prompt).toBeHidden();
   await expect(page.getByText(/Actual approved local workflow word count/)).toHaveCount(0);
+  await expect(page.getByText(/Permission was not granted for a workflow step/)).toHaveCount(0);
   expect(t.posts).toHaveLength(1);expect(t.outside).toEqual([]);
 });
 test('the exact selected preset is retired on observed raw replacement during plan review',async({page})=>{
@@ -276,4 +278,43 @@ test('selected condition executes only its matched subworkflow, reviews the actu
   expect(JSON.parse(await field.inputValue()).input).toEqual({text:input+'\n'+input});await t.allow();
   await expect(page.getByText('Actual approved local workflow word count (not model-generated): 10',{exact:true}).first()).toBeVisible();
   expect(t.posts).toHaveLength(1);expect(t.outside).toEqual([]);
+});
+test('ready frontier gives two actual workers distinct upstream port values before a later dependency and join',async({page})=>{
+  const names=[['r','UserMessage'],['s','SplitFirstLine'],['a','NormalizeWhitespace'],['b','DeduplicateLines'],
+    ['c','TrimNonblankLines'],['j','JoinText'],['z','ToolCall']];
+  const edge=(source:string,target:string,sourceHandle?:string,targetHandle?:string)=>({id:source+target,source,target,sourceHandle,targetHandle});
+  const diagram={version:1,nodes:names.map(([id,type],i)=>({id,type,position:{x:20,y:i*80},data:{label:type}})),
+    edges:[edge('r','s'),edge('s','a','first-line'),edge('s','b','rest'),edge('a','c'),edge('c','j',undefined,'first'),edge('b','j',undefined,'second'),edge('j','z')]};
+  const lib=JSON.stringify({version:1,entries:[{name:preset,diagram:JSON.stringify(diagram)}]});
+  const workers:string[]=[];page.on('worker',w=>workers.push(w.url()));
+  const t=await setup(page,undefined,lib);await t.begin();
+  const tool=(n:string)=>t.prompt.getByText(n,{exact:true}),field=t.prompt.getByLabel('Exact local preset review');
+  await expect(tool('Workflow.runTextPreset')).toBeVisible();await t.allow();await expect(tool('Workflow.splitFirstLine')).toBeVisible();
+  await t.allow();await expect(tool('Workflow.normalizeWhitespace')).toBeVisible();
+  const first=input.split('\n')[0],rest=input.slice(first.length+1),initial=workers.length;
+  expect(JSON.parse(await field.inputValue()).input).toEqual({text:first});await t.allow();
+  await expect(tool('Workflow.deduplicateLines')).toBeVisible();expect(JSON.parse(await field.inputValue()).input).toEqual({text:rest});
+  expect(workers).toHaveLength(initial);await t.allow();
+  await expect(tool('Workflow.trimNonblankLines')).toBeVisible();
+  expect(JSON.parse(await field.inputValue()).input).toEqual({text:first.trim().replace(/\s+/g,' ')});
+  expect(workers.slice(initial)).toHaveLength(2);for(const url of workers.slice(initial))expect(url).toContain('parallelTextWorker');
+  await t.allow();await expect(tool('Workflow.joinText')).toBeVisible();expect(JSON.parse(await field.inputValue()).input).toEqual({first:first.trim(),second:rest});
+  await t.allow();await expect(tool('Utility.wordCount')).toBeVisible();await t.allow();
+  await expect(page.getByText('Actual approved local workflow word count (not model-generated): 5',{exact:true}).first()).toBeVisible();
+  expect(t.posts).toHaveLength(1);expect(JSON.stringify(t.posts)).not.toMatch(/PRIVATE_LOCAL_PRESET_CANARY/);expect(t.outside).toEqual([]);
+});
+test('a selected text result stays exact inert text in chat rather than becoming an active link or another request',async({page})=>{
+  const diagram={version:1,nodes:['UserMessage','ReviewText'].map((type,i)=>({id:'n'+i,type,position:{x:50,y:i*80},data:{label:type}})),
+    edges:[{id:'edge',source:'n0',target:'n1'}]};
+  const lib=JSON.stringify({version:1,entries:[{name:preset,diagram:JSON.stringify(diagram)}]});
+  const literal='Review [example](https://example.invalid/fixture) and **bold** with _underscores_.';
+  const t=await setup(page,undefined,lib);await t.begin(literal);
+  await expect(t.prompt.getByText('Workflow.runTextPreset',{exact:true})).toBeVisible();await t.allow();
+  await expect(t.prompt.getByText('Workflow.reviewText',{exact:true})).toBeVisible();await t.allow();
+  const prefix='Actual approved local workflow result (not model-generated): ';
+  const final=page.getByText(/^Actual approved local workflow result \(not model-generated\): /).first();
+  await expect(final).toBeVisible();
+  expect(JSON.parse((await final.innerText()).slice(prefix.length))).toBe(literal);
+  await expect(final.getByRole('link')).toHaveCount(0);expect(t.posts).toHaveLength(1);
+  expect(JSON.stringify(t.posts)).not.toMatch(/example\.invalid/);expect(t.outside).toEqual([]);
 });
