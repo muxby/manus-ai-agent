@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { nativePreviewNotice, readNativeWindowPreviewState, takeNativeWindowPreview } from '../../src/components/screen/captureNativeWindowFrame';
+import { nativePreviewNotice, readNativeWindowPreviewState, takeNativeWindowPreview, reviewNativeWindowControl, retireNativeWindowControl, isNativeControlToken } from '../../src/components/screen/captureNativeWindowFrame';
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
@@ -161,5 +161,131 @@ describe('native preview renderer retention (isolated IPC/canvas fixture)', () =
       expect(canvas.height).toBe(0);
     }
     expect(bitmap.close).toHaveBeenCalledTimes(2);
+  });
+});
+
+const controlToken = '0102030405064708890a0b0c0d0e0f10';
+function controlEnvelope() {
+  const png = new Uint8Array(sample());
+  const bytes = new Uint8Array(32 + png.length);
+  bytes.set([77,78,83,67,85,73,65,49]);
+  for (let i=0;i<16;i++) bytes[8+i] = Number.parseInt(controlToken.slice(2*i,2*i+2),16);
+  new DataView(bytes.buffer).setUint32(24,png.length,true);
+  bytes.set(png,32);
+  return bytes.buffer;
+}
+
+describe('one optional native control-review lease (isolated IPC fixture)', () => {
+  it('accepts only the exact opt-in envelope and keeps raw token out of the PNG', async () => {
+    const bytes = controlEnvelope();
+    invoke.mockResolvedValueOnce(bytes);
+    decode.mockImplementationOnce(async (blob: Blob) => {
+      expect(cleared(bytes)).toBe(true);
+      expect(Array.from(new Uint8Array(await blob.arrayBuffer()))).toEqual(Array.from(new Uint8Array(sample())));
+      return bitmap;
+    });
+    const frame = await takeNativeWindowPreview(signal(), true);
+    expect(frame.controlLease).toBe(controlToken);
+    expect(invoke.mock.calls).toEqual([['capture_native_window_preview', {controlReview:true}]]);
+    expect(cleared(bytes)).toBe(true);
+  });
+
+  it('revokes a recognizable token on malformed envelope or invalid PNG before decode', async () => {
+    for (const mutate of [
+      (b: ArrayBuffer) => new DataView(b).setUint32(24,1,true),
+      (b: ArrayBuffer) => new DataView(b).setUint32(28,1,true),
+      (b: ArrayBuffer) => { new Uint8Array(b)[32+15]=0; },
+    ]) {
+      invoke.mockReset();
+      const bytes = controlEnvelope(); mutate(bytes);
+      invoke.mockResolvedValueOnce(bytes);
+      await expect(takeNativeWindowPreview(signal(),true)).rejects.toThrow('invalid');
+      await vi.waitFor(() => expect(invoke.mock.calls).toEqual([
+        ['capture_native_window_preview',{controlReview:true}],
+        ['retire_native_window_control',{token:controlToken}],
+      ]));
+      expect(cleared(bytes)).toBe(true);
+    }
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a noncanonical token or ordinary PNG as a control lease', async () => {
+    const bytes=controlEnvelope();new Uint8Array(bytes)[14]=0;
+    invoke.mockResolvedValueOnce(bytes);
+    await expect(takeNativeWindowPreview(signal(),true)).rejects.toThrow('invalid');
+    expect(cleared(bytes)).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    invoke.mockResolvedValueOnce(sample());
+    await expect(takeNativeWindowPreview(signal(),true)).rejects.toThrow('invalid');
+    expect(decode).not.toHaveBeenCalled();
+    expect(isNativeControlToken(controlToken)).toBe(true);
+    expect(isNativeControlToken(controlToken.toUpperCase())).toBe(false);
+    expect(isNativeControlToken('00000000000000000000000000000000')).toBe(false);
+  });
+
+  it('revokes a late opt-in reply without decoding or keeping its pixels', async () => {
+    const pending=deferred<ArrayBuffer>(), abort=new AbortController(), bytes=controlEnvelope();
+    invoke.mockReturnValueOnce(pending.promise);
+    const capture=takeNativeWindowPreview(abort.signal,true);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith('capture_native_window_preview',{controlReview:true}));
+    abort.abort();pending.resolve(bytes);
+    await expect(capture).rejects.toMatchObject({name:'AbortError'});
+    await vi.waitFor(() => expect(invoke.mock.calls).toEqual([
+      ['capture_native_window_preview',{controlReview:true}],
+      ['retire_native_window_control',{token:controlToken}],
+    ]));
+    expect(cleared(bytes)).toBe(true);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it('revokes even after successful envelope decoding fails its size/bitmap check', async () => {
+    const bytes=controlEnvelope();
+    invoke.mockResolvedValueOnce(bytes);
+    bitmap.width=99;
+    await expect(takeNativeWindowPreview(signal(),true)).rejects.toThrow('invalid snapshot size');
+    await vi.waitFor(() => expect(invoke.mock.calls).toEqual([
+      ['capture_native_window_preview',{controlReview:true}],
+      ['retire_native_window_control',{token:controlToken}],
+    ]));
+    expect(cleared(bytes)).toBe(true);
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('only requests a native review with an opaque token and returns closed outcomes', async () => {
+    for (const [reply, expected] of [
+      ['cancelled','cancelled'], ['refused','refused'], ['request-returned','request-returned'],
+      ['request-uncertain','request-uncertain'], [{success:true},'request-uncertain'],
+    ] as const) {
+      invoke.mockReset();invoke.mockResolvedValueOnce(reply);
+      await expect(reviewNativeWindowControl(controlToken,signal())).resolves.toBe(expected);
+      await vi.waitFor(() => expect(invoke.mock.calls).toEqual([
+        ['review_native_window_control',{token:controlToken}],
+        ['retire_native_window_control',{token:controlToken}],
+      ]));
+    }
+  });
+
+  it('revokes once on cancellation before a pending response resolves and discards late result', async () => {
+    const pending=deferred<unknown>(), abort=new AbortController();
+    invoke.mockReturnValueOnce(pending.promise);
+    const review=reviewNativeWindowControl(controlToken,abort.signal);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledExactlyOnceWith('review_native_window_control',{token:controlToken}));
+    abort.abort();
+    await vi.waitFor(() => expect(invoke.mock.calls).toEqual([
+      ['review_native_window_control',{token:controlToken}],
+      ['retire_native_window_control',{token:controlToken}],
+    ]));
+    pending.resolve('request-returned');
+    await expect(review).rejects.toMatchObject({name:'AbortError'});
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses invalid token or non-Windows host without a native control command', async () => {
+    await expect(reviewNativeWindowControl('bad',signal())).resolves.toBe('refused');
+    await retireNativeWindowControl('bad');
+    vi.stubGlobal('navigator',{ userAgent:'Linux synthetic' });
+    await expect(reviewNativeWindowControl(controlToken,signal())).resolves.toBe('refused');
+    await retireNativeWindowControl(controlToken);
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

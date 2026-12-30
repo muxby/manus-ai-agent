@@ -69,3 +69,41 @@ retired guide. Nothing paints onto the underlying bitmap, moves the system
 pointer, invokes a click, captures a new frame, sends a request, or changes
 permissions. This is a local visual demonstration, not Freefall’s OS overlay
 or desktop-driving client.
+
+## One explicit native button review (Windows only)
+
+The separate **Choose a window for one control review** path is an opt-in
+Windows 11 24H2+ feature. The ordinary native preview, browser/WebView
+preview, selected-image guide and model-assisted guide remain read-only.
+The opt-in uses the same one-window picker and one-frame capture with the OS
+border, cursor and secondary-window exclusion, and confirmed stop. No other
+window or desktop is captured. Its short-lived opaque lease stays local,
+is consumed by one review, and is retired by discard, replacement, owner or
+document change, cancellation or expiry. This lease is not permission to act.
+
+Use **Review one control in this window**, then select a supported enabled
+button with its exact bounded label in the real native Windows modal. Choose
+**Invoke once** separately to confirm that action. No default selection,
+keyboard text entry, editable/password controls, pointer movement, coordinate
+click, general command, automatic retry, model or external provider is used.
+The native worker rechecks the exact selected window, current control identity,
+ancestry, visible and enabled state, consent, expiry and owner immediately
+before the single semantic invocation. If the provider is unavailable,
+the review is refused. A returned request is not proof of the receiving
+application's effect. An uncertain or already issued request cannot be undone
+by cancellation; close/restart if the native operation remains unresolved
+rather than retry. After each review the existing local still is discarded;
+choose a fresh snapshot explicitly to inspect the result.
+
+The direct native UI Automation InvokePattern source is adapted from pinned
+MIT Freefall [clients/windows/src/win/ax.rs L307-309](https://github.com/walidboulanouar/freefall/blob/9c899c04a16f013cac4e5ec325580dcf4c4253e4/clients/windows/src/win/ax.rs#L307-L309)
+(blob `a1cb6a69d19c2ece8afa464e5fa929fb5ab1c8a8`) and its CUIAutomation8
+timeout setup from [clients/windows/src/win/input.rs L459-475](https://github.com/walidboulanouar/freefall/blob/9c899c04a16f013cac4e5ec325580dcf4c4253e4/clients/windows/src/win/input.rs#L459-L475)
+(blob `aaaa1526b9f5de187509720bf9480f264cd1f24b`). Manus restricts the
+scope further to the exact picked HWND rather than all windows of a process.
+The complete pinned MIT notice remains in `licenses/freefall-mit.txt`.
+Enigo remains in the app's stack; its global pointer/keyboard functions are
+not exposed to this selected-window action. This is not autonomous desktop
+control, full Freefall Drive, native macOS/Linux capture, or a claim of
+installed Windows verification. The actual product acceptance must exercise
+real owned windows and the native picker/consent/capture/action path.
