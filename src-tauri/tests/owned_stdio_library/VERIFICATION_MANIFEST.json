@@ -1,0 +1,284 @@
+{
+  "state": "Actual single approved locked synthetic native-library QA completed; fixed liveness positive, genuine valid refusal functional assignment nonpass. No tool/answer, retries, provider substitution, production route or durable/native authority.",
+  "source": {
+    "commit": "96c0417100dbf86cb761ff31eda290d8cfc9cd83",
+    "tree": "d893c03c2729ba6af4afb8aec0788a0a3adc0b43",
+    "parent": "2276e7b5b5c5b874852c2e55ed29ea6e750e7685",
+    "files": {
+      "src-tauri/tests/owned_stdio_library/.gitignore": {
+        "size": 9,
+        "sha256": "306fd52e74fca6746e12acc750f232de15e71da917756a1270d74c91f5eb7368"
+      },
+      "src-tauri/tests/owned_stdio_library/Cargo.lock": {
+        "size": 4915,
+        "sha256": "f033333f86670411a0a42106849723f9e31c11b614965deeaf579974fd952dac"
+      },
+      "src-tauri/tests/owned_stdio_library/Cargo.toml": {
+        "size": 242,
+        "sha256": "f8ddc7210b06c9536225db32b5401b1f35dec7611e965b47898210e325b416c5"
+      },
+      "src-tauri/tests/owned_stdio_library/README.md": {
+        "size": 9231,
+        "sha256": "36106716ba524443e9baf5a2155bd80e01840f888b76f2cebf050c975cf27b26"
+      },
+      "src-tauri/tests/owned_stdio_library/pinned-inputs.json": {
+        "size": 4302,
+        "sha256": "da5c05cf9d14383eece1a51290474968e2b42c570dafcc4fd65261b36bf004ab"
+      },
+      "src-tauri/tests/owned_stdio_library/prepare.py": {
+        "size": 4120,
+        "sha256": "3c7b3619682d2158fdcf22d163817601651307938e5665396629d53d70f72a57"
+      },
+      "src-tauri/tests/owned_stdio_library/run_fixed.py": {
+        "size": 8739,
+        "sha256": "7804f794482ba9afc4d637c4da7b508a908af014a6c32c2ba91bd46dc9812a5e"
+      },
+      "src-tauri/tests/owned_stdio_library/src/main.rs": {
+        "size": 16023,
+        "sha256": "0331c19422d5b4349b34ef5b4d431e37af0a3106a180deb9807e23e0e36a53eb"
+      },
+      "src-tauri/tests/owned_stdio_library/src/protocol.rs": {
+        "size": 8134,
+        "sha256": "f3c17f9e58ef6d968f812c3a07758d64ff346163fe1bd7cb3d0200e4f648e544"
+      },
+      "src-tauri/tests/owned_stdio_library/worker.cpp": {
+        "size": 9142,
+        "sha256": "b2631591fc5e105d4dbcc55dc889eaf9bbf1bbce4b8079accfb080b7bcd4a123"
+      }
+    }
+  },
+  "unchanged_supervisor_used": {
+    "local_inference_owned_supervisor.rs": {
+      "size": 9825,
+      "sha256": "3b594a7ee288135e2547ecec911494be39b6c0145600718393bd3b9661183d8f"
+    },
+    "local_inference_owned_loopback.rs": {
+      "size": 6891,
+      "sha256": "8fb83444ec741cdfd8feaf033075ac0dcb8720611387fa8e592d27eecff6820c"
+    }
+  },
+  "pinned_inputs": {
+    "tag": "b13368",
+    "commit": "7b923e60af99239b876f33c192b736623ab573cf",
+    "tree": "a9bae5759585c4ddb18a0978dbae7bb74018ecb4",
+    "headers": {
+      "include/llama.h": {
+        "sha256": "e2659bfcc2b84af14beba0839be386cac364756e106273a0390de6c27d84c9b8",
+        "git_blob": "3fb2bb3cc31e3d45f008cf008f741ba77521e65b",
+        "size": 92235
+      },
+      "ggml/include/ggml.h": {
+        "sha256": "f885ea05c6da8c85586a59a9754b92e8fc606d7fa7fd7686311e1380cbf4cac7",
+        "git_blob": "fd988ce1773b5f5e6997f3df880b76dd6e39fcb2",
+        "size": 115837
+      },
+      "ggml/include/ggml-cpu.h": {
+        "sha256": "316279e004cdeb8e6ef78599acb602bf79a8abdf897fed9fd1914808c1518c6e",
+        "git_blob": "dc6453c6eaa16667f720f987659ad42d03a403a2",
+        "size": 7753
+      },
+      "ggml/include/ggml-backend.h": {
+        "sha256": "b0068c964884b3dbbb39f9101dfaca0a1397cca78c993794b959462c9d5ac73a",
+        "git_blob": "359314f12e655b7efb99971817b91eeb7e74953f",
+        "size": 30777
+      },
+      "ggml/include/ggml-opt.h": {
+        "sha256": "3586de1bc8a934b5c72339e2b6937b0641e8f149b512231e666f67de0736eea2",
+        "git_blob": "1c2ed79b77420e74fd3b81b83367109164380853",
+        "size": 14040
+      },
+      "ggml/include/ggml-alloc.h": {
+        "sha256": "d759012aa9a7ec0bc9b23a690d17bb42d56d839b2131d7ac3e65d45f764eac84",
+        "git_blob": "00278f04aa310b80553b06170b89d51027af26ea",
+        "size": 4278
+      },
+      "ggml/include/gguf.h": {
+        "sha256": "108cb431b4e2c04e1ff1f1f21a8588a019da7d1f24ceca610d0d1ff0e24769fa",
+        "git_blob": "7423d3fcce66e066d52c949ae90493572d72bd99",
+        "size": 11428
+      }
+    },
+    "official_cpu_archive": {
+      "filename": "official-cpu.tar.gz",
+      "size": 24501903,
+      "sha256": "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83"
+    },
+    "vendor_runtime": {
+      "libggml-base.so": {
+        "link": "libggml-base.so.1"
+      },
+      "libggml-base.so.1": {
+        "link": "libggml-base.so.1.3.0"
+      },
+      "libggml-base.so.1.3.0": {
+        "size": 969144,
+        "sha256": "7fa0705384a118153ba04a9d8a4c46dc340b3acf18a562fa846df1e0853c2157"
+      },
+      "libggml-cpu-x64.so": {
+        "size": 1031856,
+        "sha256": "a7320e83f7d55bd3b7cc105c94350ff0fb5f02a7b42a02d94da5954f8e13443b"
+      },
+      "libggml.so": {
+        "link": "libggml.so.1"
+      },
+      "libggml.so.1": {
+        "link": "libggml.so.1.3.0"
+      },
+      "libggml.so.1.3.0": {
+        "size": 51040,
+        "sha256": "cfe565e41d23150d9ca766e40f915d1d6e0d8c45bce154ca53a2028dd39c8583"
+      },
+      "libllama.so": {
+        "link": "libllama.so.1"
+      },
+      "libllama.so.1": {
+        "link": "libllama.so.1.2.0"
+      },
+      "libllama.so.1.2.0": {
+        "size": 6223760,
+        "sha256": "464b1b49f8748b8408ac7500cce82712629c05467082b50f0c5fce991db1f33c"
+      }
+    },
+    "system_runtime": {
+      "ld-linux-x86-64.so.2": {
+        "resolved_name": "ld-linux-x86-64.so.2",
+        "size": 225672,
+        "sha256": "b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+      },
+      "libc.so.6": {
+        "resolved_name": "libc.so.6",
+        "size": 1995216,
+        "sha256": "c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+      },
+      "libgcc_s.so.1": {
+        "resolved_name": "libgcc_s.so.1",
+        "size": 182856,
+        "sha256": "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+      },
+      "libstdc++.so.6": {
+        "resolved_name": "libstdc++.so.6.0.33",
+        "size": 2497768,
+        "sha256": "972bb2a18b71140dab0240f8a1f68ab3fb1d56bcd4c4f824a91b70888faf5a00"
+      },
+      "libm.so.6": {
+        "resolved_name": "libm.so.6",
+        "size": 977112,
+        "sha256": "6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+      },
+      "libgomp.so.1": {
+        "resolved_name": "libgomp.so.1.0.0",
+        "size": 348056,
+        "sha256": "6456b504ac347bd50c419667440b691f6966ad8aff5309d2f06c977fe2f9debe"
+      }
+    },
+    "model": {
+      "size": 986048512,
+      "sha256": "183715c435899236895da3869489cc30ac241476b4971a20285b1a462818a5b4",
+      "description": "Qwen2.5 1.5B Instruct Q4_K_M GGUF3",
+      "chat_template_size": 2509,
+      "chat_template_sha256": "d5495a1e5db0611132a97e46a65dbb64a642a499421228b9c8b93229097fa9a4",
+      "source_manifest_sha256": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b",
+      "license_sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+    }
+  },
+  "actual_stage": "Observed offline prepare verified exact full archive, 7 official blobs/SHA256, 10 vendor leaves, 6 pin system libs, whole exact copied GGUF. This read-only review rehashed the archive/headers/library leaves, confirmed current model exact size; model full SHA will be reverified by the actual native supervisor only on approved run.",
+  "earlier_evidence": {
+    "native-library-prepare.log": "5d79bc2a33222324a606a6e09ef9da0a36d7cec2036a6b9782c84835f459eccc",
+    "native-library-cpp-build.log": "414b1f3d335bcddc6c890a8c5f472842eb663a034d4ed531d415c86d15acfa67",
+    "native-library-parser-test.failed-tagged.log": "d559ca39ff8cfd5a1451baba2caea3488412d8a21521f5bc5a11c77fae84f94d",
+    "native-library-parser-test.struct-only-pass.log": "3033936f85d74398da171c7fde1559fbb4b10ad9a2bfbf275eb19a8938d10cab",
+    "native-library-parser-test.object-final.log": "d4c1a3b70b4df43c89147e7adb11e8292871b51884ed7f142e65e55b3d6a6d92",
+    "native-library-rust-build.object-final.log": "4737f0497993aad57f777e4d27e32a061dba654918f1062dae5be4181fc4a50e"
+  },
+  "history": "Initial exact source C++ search linker failure. Exact-versioned same library ELF link succeeded, tagged unit refusal parser negative failed. Separate strict struct parser passed initial 17 negatives but independent source review found sequence representation gap; fixed object-only protocol at 96c0417. No actual model launched in any of these.",
+  "worker_binary": {
+    "size": 28888,
+    "sha256": "1f67a390a81cfc8480246af470cb8beacd7cde115b3967b0dbab72ced94edfc4"
+  },
+  "worker_elf": [
+    "[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libllama.so.1]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libggml.so.1]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libggml-base.so.1]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]",
+    "0x000000000000001d (RUNPATH)            Library runpath: [$ORIGIN]"
+  ],
+  "expected_mount_policy": "New no-network namespace with no usable external interface; no sockets via prior reviewed seccomp, private user/PID/mount, exact fixed read-only vendor bundle, six pinned system leaves, exact model/probe, minimal proc/dev/tmp, zero caps, no extra FDs. Must be rechecked inside actual native probe before launch and actual namespace identity compared by parent. Source only; prior command/CLI isolation proofs not new worker receipts.",
+  "allowed_single_trial": "First harmless own wrong-worker prelaunch negative; at most one 24-byte phase1 fixed digit-liveness request, then only on exact raw 7 + positive tokens + actual clean root/ECHILD, one fixed Tool.wordCount proposal. Model generates exact literal use or valid refusal; no tools, answer or automatic retry. Frame <=4128 bytes, generated \u226484 tokens, context512, two CPU threads, own exact ECHILD+EOF, model hash and actual distinct namespace. Unknown/failure denies and stops.",
+  "final_probe_binary": {
+    "size": 749624,
+    "sha256": "c4758495642b467e8d8a733723fb5fd6c0f15ef600f864edd476c18aa26fb8a1"
+  },
+  "probe_elf": [
+    "[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]",
+    "0x0000000000000001 (NEEDED)             Shared library: [ld-linux-x86-64.so.2]"
+  ],
+  "final_protocol_tests": "3/3 passed, 25 named semantic/duplicate/null/array/primitive/escaped-key negatives, exact binary frame length/phase/correlation/UTF8+token caps, pinned serde actual sequence behavior independently exercised and explicit object fence refuses it. 0 failures; no model or namespace launch in parser tests.",
+  "runtime_independent_review": "Runtime independently read exact C API/protocol/launcher source, rehashed pinned vendor/system/model and worker/probe, verified ELF dependency inventory, expected worker hash and new object fence in compiled binary. Trusted stage scope only. No model or production receipt.",
+  "actual_run": {
+    "authorized_once": true,
+    "paired_qwen_runs": 2,
+    "platform": "unprivileged supported Linux disposable no-network private namespace",
+    "source_commit": "96c0417100dbf86cb761ff31eda290d8cfc9cd83",
+    "source_tree": "d893c03c2729ba6af4afb8aec0788a0a3adc0b43",
+    "prelaunch_negative": {
+      "label": "benign wrong worker",
+      "required_result": "refused-before-child-launch",
+      "observed": true,
+      "root_worker_launched": false,
+      "outer_exit": 1
+    },
+    "liveness": {
+      "passed_liveness_only": true,
+      "raw_exact_given_digit": "7",
+      "sampled_tokens": 1,
+      "actual_worker_root_exit": 0,
+      "kernel_echild": true,
+      "additional_reaped": 0,
+      "outer_exit": 0,
+      "separate_verified_no_network_namespace": true
+    },
+    "conditional_proposal": {
+      "protocol_disposition": "valid explicit model refusal",
+      "functional_assignment_pass": false,
+      "sampled_tokens": 6,
+      "actual_worker_root_exit": 0,
+      "kernel_echild": true,
+      "additional_reaped": 0,
+      "outer_exit": 2,
+      "separate_verified_no_network_namespace": true,
+      "tool_or_answer_phase": false
+    },
+    "independent_namespace_pair_distinct": true,
+    "complete_outer_fixture_exit": 0,
+    "bounded_observation": "Actual nested worker received strict private frame, returned bounded generated bytes; supervisor verified complete frame and exact own root success/ECHILD/EOF independently then decoded. Raw model wire/nonce not persisted, only strict disposition/token count or failure and real process observations. No claim of raw response artifact or actual app-native terminal/marker/consent.",
+    "file_evidence_digests": {
+      "liveness.log": {
+        "size": 269,
+        "sha256": "8a35ca557ab8acac4e7296e3f98130df21222245015e6ad97c107ef55d67e810"
+      },
+      "negative-mismatched-fixed-worker.log": {
+        "size": 133,
+        "sha256": "4372e3ec4d645b9ee7e8d8113c9be57e737b0f4229dba69555d13df1e45d513d"
+      },
+      "proposal.log": {
+        "size": 294,
+        "sha256": "41ec5e7dde852882b673483d1154e8aa6c3e064c276ab63d5b1b6892e4f78794"
+      }
+    },
+    "aggregate_log": {
+      "size": 978,
+      "sha256": "ba932d415f3ec7f32a8602ad9e33a2ef586c6f5d3445b04d3afa2037f42fbd80"
+    },
+    "actual_seccomp_filter": {
+      "size": 280,
+      "sha256": "c6304fe0150fa208275f3be133e95ce586c8bd36282bc6ec7d473b72badec3a5"
+    }
+  },
+  "limits": "Initial negative passes explicit pre-launch; only one liveness and one conditional proposal. 512 context, max84 sampled output tokens and 4096 raw output bytes, 24-byte request/32-byte response header, two CPU threads configured, supervisor stop after 100s and bounded cleanup, private namespace root/FD/cap/mount/socket checks and pinned artifact verification before actual child. Actual sample counts 1 and 6. No real durable marker/native receipt.",
+  "proof_limits": "Verified real synthetic model inference and separate root/cohort drain in this trusted same-account disposable Linux environment, not actual production global six-purpose broker/consent/assigned worker or supported durable filesystem/clear. Valid refusal is not a completed tool loop. No independent signature on custom linked executable or hostile same-UID immutable path protection."
+}

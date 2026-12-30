@@ -1,0 +1,40 @@
+{
+  "scope": "Pure format and negative classification; no real storage/lock/admission/terminal/clear or product authority.",
+  "tested_source_commit": "949fff40ca2a319fa93a24d9c1ef73e09376e51e",
+  "tested_source_tree": "33aa14fbe9f21b4697ef4aec5f56e6761094a217",
+  "fixture_source": {
+    ".gitignore": {
+      "size": 9,
+      "sha256": "306fd52e74fca6746e12acc750f232de15e71da917756a1270d74c91f5eb7368"
+    },
+    "Cargo.lock": {
+      "size": 2416,
+      "sha256": "80ddbd0c23b67f65e3acc6084fcb9fe72fc3592a082ca1312bd0a644587c8eeb"
+    },
+    "Cargo.toml": {
+      "size": 150,
+      "sha256": "5f659e0853e2f8df8b71bd419ddbc63bcb7657a5b29b9565a6c62ed88f1409fd"
+    },
+    "README.md": {
+      "size": 7670,
+      "sha256": "da83cd11ce3f8d30de49d12c6daf7886c66e0f23f6021901efa0f781bed94c52"
+    },
+    "src/lib.rs": {
+      "size": 10665,
+      "sha256": "07eaf26eb23c15c0cd76296e2b5d90c7d5d6b21a40696924e35b80484244dfb1"
+    }
+  },
+  "unchanged_legacy_codec": {
+    "size": 12516,
+    "sha256": "02f3eb099ee5a5a94c29f20649e4d461d087194ad56b6eee9bf8d2914b32a643"
+  },
+  "actual_tests": {
+    "v1_actual_unchanged_pure_format": 9,
+    "v2_new_pure_format_and_negative_classification": 4,
+    "passed": 13,
+    "failed": 0,
+    "ignored": 0,
+    "log_sha256": "0dc186b7889d2707df44d5260912e4178b15975b31a0b59a333818c1ae3f7c28"
+  },
+  "review": "Runtime independently reviewed exact same singleton filename/lock, typed no-port identity, all unresolved/unknown globally held, claimed absence unverified. No actual old/new installer or supported durable store proof."
+}

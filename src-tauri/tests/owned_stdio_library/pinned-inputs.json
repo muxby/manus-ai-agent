@@ -1,0 +1,124 @@
+{
+  "tag": "b13368",
+  "commit": "7b923e60af99239b876f33c192b736623ab573cf",
+  "tree": "a9bae5759585c4ddb18a0978dbae7bb74018ecb4",
+  "headers": {
+    "include/llama.h": {
+      "sha256": "e2659bfcc2b84af14beba0839be386cac364756e106273a0390de6c27d84c9b8",
+      "git_blob": "3fb2bb3cc31e3d45f008cf008f741ba77521e65b",
+      "size": 92235
+    },
+    "ggml/include/ggml.h": {
+      "sha256": "f885ea05c6da8c85586a59a9754b92e8fc606d7fa7fd7686311e1380cbf4cac7",
+      "git_blob": "fd988ce1773b5f5e6997f3df880b76dd6e39fcb2",
+      "size": 115837
+    },
+    "ggml/include/ggml-cpu.h": {
+      "sha256": "316279e004cdeb8e6ef78599acb602bf79a8abdf897fed9fd1914808c1518c6e",
+      "git_blob": "dc6453c6eaa16667f720f987659ad42d03a403a2",
+      "size": 7753
+    },
+    "ggml/include/ggml-backend.h": {
+      "sha256": "b0068c964884b3dbbb39f9101dfaca0a1397cca78c993794b959462c9d5ac73a",
+      "git_blob": "359314f12e655b7efb99971817b91eeb7e74953f",
+      "size": 30777
+    },
+    "ggml/include/ggml-opt.h": {
+      "sha256": "3586de1bc8a934b5c72339e2b6937b0641e8f149b512231e666f67de0736eea2",
+      "git_blob": "1c2ed79b77420e74fd3b81b83367109164380853",
+      "size": 14040
+    },
+    "ggml/include/ggml-alloc.h": {
+      "sha256": "d759012aa9a7ec0bc9b23a690d17bb42d56d839b2131d7ac3e65d45f764eac84",
+      "git_blob": "00278f04aa310b80553b06170b89d51027af26ea",
+      "size": 4278
+    },
+    "ggml/include/gguf.h": {
+      "sha256": "108cb431b4e2c04e1ff1f1f21a8588a019da7d1f24ceca610d0d1ff0e24769fa",
+      "git_blob": "7423d3fcce66e066d52c949ae90493572d72bd99",
+      "size": 11428
+    }
+  },
+  "official_cpu_archive": {
+    "filename": "official-cpu.tar.gz",
+    "size": 24501903,
+    "sha256": "20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83"
+  },
+  "vendor_runtime": {
+    "libggml-base.so": {
+      "link": "libggml-base.so.1"
+    },
+    "libggml-base.so.1": {
+      "link": "libggml-base.so.1.3.0"
+    },
+    "libggml-base.so.1.3.0": {
+      "size": 969144,
+      "sha256": "7fa0705384a118153ba04a9d8a4c46dc340b3acf18a562fa846df1e0853c2157"
+    },
+    "libggml-cpu-x64.so": {
+      "size": 1031856,
+      "sha256": "a7320e83f7d55bd3b7cc105c94350ff0fb5f02a7b42a02d94da5954f8e13443b"
+    },
+    "libggml.so": {
+      "link": "libggml.so.1"
+    },
+    "libggml.so.1": {
+      "link": "libggml.so.1.3.0"
+    },
+    "libggml.so.1.3.0": {
+      "size": 51040,
+      "sha256": "cfe565e41d23150d9ca766e40f915d1d6e0d8c45bce154ca53a2028dd39c8583"
+    },
+    "libllama.so": {
+      "link": "libllama.so.1"
+    },
+    "libllama.so.1": {
+      "link": "libllama.so.1.2.0"
+    },
+    "libllama.so.1.2.0": {
+      "size": 6223760,
+      "sha256": "464b1b49f8748b8408ac7500cce82712629c05467082b50f0c5fce991db1f33c"
+    }
+  },
+  "system_runtime": {
+    "ld-linux-x86-64.so.2": {
+      "resolved_name": "ld-linux-x86-64.so.2",
+      "size": 225672,
+      "sha256": "b2df024c2ba0a5885e975534a53531a4af5294a1427deb5518ceea2280e8fdd5"
+    },
+    "libc.so.6": {
+      "resolved_name": "libc.so.6",
+      "size": 1995216,
+      "sha256": "c66a84daaeb6dc9e981282f22685037ba36914860f749c45dff6ab4273f4ffde"
+    },
+    "libgcc_s.so.1": {
+      "resolved_name": "libgcc_s.so.1",
+      "size": 182856,
+      "sha256": "30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+    },
+    "libstdc++.so.6": {
+      "resolved_name": "libstdc++.so.6.0.33",
+      "size": 2497768,
+      "sha256": "972bb2a18b71140dab0240f8a1f68ab3fb1d56bcd4c4f824a91b70888faf5a00"
+    },
+    "libm.so.6": {
+      "resolved_name": "libm.so.6",
+      "size": 977112,
+      "sha256": "6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+    },
+    "libgomp.so.1": {
+      "resolved_name": "libgomp.so.1.0.0",
+      "size": 348056,
+      "sha256": "6456b504ac347bd50c419667440b691f6966ad8aff5309d2f06c977fe2f9debe"
+    }
+  },
+  "model": {
+    "size": 986048512,
+    "sha256": "183715c435899236895da3869489cc30ac241476b4971a20285b1a462818a5b4",
+    "description": "Qwen2.5 1.5B Instruct Q4_K_M GGUF3",
+    "chat_template_size": 2509,
+    "chat_template_sha256": "d5495a1e5db0611132a97e46a65dbb64a642a499421228b9c8b93229097fa9a4",
+    "source_manifest_sha256": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b",
+    "license_sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e"
+  }
+}
