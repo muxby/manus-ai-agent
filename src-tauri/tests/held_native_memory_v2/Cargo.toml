@@ -1,0 +1,9 @@
+[package]
+name="native-memory-v2-recovered-harness"
+version="0.0.0"
+edition="2021"
+[dependencies]
+rusqlite={version="=0.31.0",features=["bundled"]}
+uuid={version="=1.23.1",features=["v4","serde"]}
+regex="=1.12.3"
+sha2="=0.10.9"

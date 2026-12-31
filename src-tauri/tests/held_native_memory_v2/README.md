@@ -1,0 +1,23 @@
+# Held native session memory v2 (standalone synthetic proof)
+
+This module is **unregistered**. It is not a change to production recall, the renderer, native commands, permissions, provider transport, or the app's ordinary history. No migration from existing browser/localStorage memory or old native schema. It needs separate reviewed application integration and native consent/producer/transport proof before activation.
+
+## What this source establishes
+
+- Fixed SQLite schema v2, exact table definitions/cascade checks; no arbitrary SQL or caller-selected path command. A future host must supply a dedicated app-owned connection. Unknown/previous/malformed schema refuses rather than being recreated or implicitly migrated.
+- Default off. Exact session, configured ASCII literal loopback Ollama origin and model tag; seven-day enrollment, source age, generation/revision compare-and-set and bounded one-use intents. The literal origin check is intentionally narrower than a generic URL parser; it does not resolve DNS or contact a model. A loopback service may relay traffic. Native user confirmation and actual document/run ownership are still separate requirements.
+- Bounded derivative Q/A source rows: up to 16 complete immutable pairs, each at most 220 UTF-16 units and 880 UTF-8 bytes, no Unicode control/format characters; exact source metadata, scope, producer binding, origin and consistency checksum. Conflicting content/IDs are refused, identical duplicate idempotent. Positive renderer attestation is **not** native independent provenance; actual tests use explicit test-only `fixture-ordinary/v1` origin and synthetic text. Non-test read does not recognize fixture origin. Full transcripts, embeddings and credentials are not stored; policy/claim/exclusion rows contain no Q/A text. SHA-256 consistency is not authenticity against local DB rewriting.
+- Immediate SQLite transactions make same-generation exclusions and source alias deletion indivisible; actual row deletion with expiry/revoke/forget. Pending old generation or revision cannot reinsert or claim, absent/changed source bytes refuse. Actual one-use claim uniquely binds accepted task/run **metadata**, not network dispatch. Existing browser memory and runtime remain independent; a future native sender must prove same-authority actual possible-send and revocation ordering, not merely call this preflight before a separate renderer fetch.
+- Logical DB deletion is not encrypted storage or secure physical media erasure. No OS tamper-proof/on-device inference/no-egress assertion.
+
+## Standalone test crate
+
+The application does not import the module and the nested test crate is not an application dependency. Its manifest only references existing product-pinned dependencies; `Cargo.lock` resolves the exact product versions/checksums. `locked-linux-active-pins.tsv` records the verified Linux closure of this fixture. Use an appropriately provisioned verified Cargo cache, and own isolated temporary directory; no user DB, live service or network is needed for the tests. For an explicitly prepared offline environment:
+
+```sh
+cargo test --manifest-path src-tauri/tests/held_native_memory_v2/Cargo.toml --offline --locked -- --test-threads=1
+```
+
+Tests create only marked synthetic SQLite fixtures in `TMPDIR` (platform temp directory), and normally clean them when done. For a controlled evidence review, setting `MANUS_NATIVE_MEMORY_KEEP_FIXTURES=1` intentionally preserves only those test-created synthetic fixtures for read-only review; remove only the identified owned fixture dirs afterward. Do not point the fixture at a real datastore, and do not confuse the subprocess test worker with a standalone product capability. The ignored worker is invoked only by the parent concurrency test.
+
+The identical module bytes and dependency lock were exercised in a held standalone recovered source harness, with independent read-only QA inspection of actual receipts: 19 ordinary tests passed, 0 failed, 1 helper ignored in normal discovery and actually invoked ten times across five paired independent-process SQLite races. Independent read-only synthetic aggregate confirmed both same-generation suppressions, one duplicate claim, one concurrent publish, and no surviving source after publish-vs-suppress or publish-vs-revoke; two active sessions sharing synthetic IDs remained isolated. Also tested exact source bytes/provenance/reopen, corruption, schema refusal, expiry, clock, trigger rollback and bounded caps/deletion. This is **module/harness** evidence, not a full build/test of this branch's product or a real native model/request/UI proof. Keep the fixture held and app command registry unchanged.

@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "status": "held-unregistered-synthetic-module",
+  "baseCommit": "e6c961ac7fbef714050e15138d34bec3e8595e92",
+  "baseTree": "9149b2892ad6b7a977a96fc23c4ad0404b198411",
+  "modulePath": "src-tauri/src/session_memory_authority.rs",
+  "moduleSha256": "13f6f1ca772e69b0dc07a49aaf9522caa736d21bdc9ca721ffb3461bea7ed0c8",
+  "fixtureLockSha256": "9867beea37e4e982dd6f09574af073727e57c1450fd6d5f96364b8ecd7167536",
+  "verifiedLinuxClosureSha256": "8af3d87751b5a4d22c8e250a5f7e965ee02e0b493e2aaca77783cfa41415dfa3",
+  "exactExistingProductLockTuples": 77,
+  "activeLinuxPins": 34,
+  "testedIdenticalModuleSourceCommit": "c4ae7598a1aa9e069656164d0f2e7c391381da6b",
+  "actualStandaloneModuleTests": {
+    "passed": 19,
+    "failed": 0,
+    "ignoredWorkerEntry": 1,
+    "actualWorkerInvocations": 10
+  },
+  "claims": "actual standalone synthetic SQLite transactions only; not application integration, native consent/producer, actual provider send or native platform certification"
+}
