@@ -1,0 +1,1450 @@
+diff --git a/src/agent-core/security/permissions.ts b/src/agent-core/security/permissions.ts
+index 3e119e6d46e5a9754c450decfa5a1c98ec3307da..adcc18631e1190c418c1866662680502799a7d1c 100644
+--- a/src/agent-core/security/permissions.ts
++++ b/src/agent-core/security/permissions.ts
+@@ -12,7 +12,7 @@ export interface PermissionRequest {
+   actionDescription: string;
+   signal?: AbortSignal;
+   onceOnly?: boolean;
+-  preview?: { kind?: 'file'; owner?:string; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string } | { kind: 'workspace-literal-search'; owner: string; content: string };
++  preview?: { kind?: 'file'; owner?:string; target: string; content: string; followup: string } | { kind: 'utility'; content: string } | { kind: 'note'; content: string } | { kind: 'attachment'; content: string } | { kind: 'workflow-review'; content: string } | { kind: 'workflow-split'; content: string } | { kind: 'workflow-parallel'; phase: 'first' | 'second' | 'join'; content: string } | { kind: 'workflow-line-iteration'; phase: 'line' | 'join'; content: string } | { kind: 'workspace-literal-search'; owner: string; content: string } | {kind:'agent-workflow';owner:string;content:string} | {kind:'agent-mcp';owner:string;content:string} | {kind:'agent-document';owner:string;content:string}|{kind:'agent-plugin';owner:string;content:string};
+ }
+ 
+ export type PermissionResponse = {
+@@ -63,6 +63,29 @@ function exactLiteralPermissionRequest(toolName:string,category:string,actionDes
+   }catch{return;}
+ }
+ 
++// The explicit agent preset route always carries an immutable exact plan
++// or current step review. It is not a reusable manual/tool approval.
++const agentWorkflowStepNames=new Set(['Workflow.normalizeWhitespace','Workflow.trimNonblankLines','Workflow.deduplicateLines',
++  'Workflow.reviewText','Workflow.filterLines','Utility.slugify','Utility.wordCount',
++  'Workflow.containsLiteral','Workflow.appendRepeatCopy','Workflow.splitFirstLine','Workflow.joinText']);
++function exactAgentWorkflowRequest(toolName:string,category:string,actionDescription:string,signal:AbortSignal|undefined,
++  onceOnly:boolean,preview:PermissionRequest['preview']):PermissionRequest|undefined{
++  try{
++    const mcp=toolName==='MCP.callSelectedLocal'&&(category==='agent-mcp:call'||category==='agent-mcp:transfer');
++    const documentRead=toolName==='Browser.readSelectedDocument'&&(category==='agent-document:read'||category==='agent-document:transfer');
++    const plugin=toolName==='Plugin.runSelectedRecipe'&&category==='agent-plugin:run';
++    if(!(mcp||documentRead||plugin||category==='agent-workflow:plan'&&toolName==='Workflow.runTextPreset'||category==='agent-workflow:step'&&agentWorkflowStepNames.has(toolName))||
++      onceOnly!==true||!(signal instanceof AbortSignal)||signal.aborted||typeof actionDescription!=='string'||!actionDescription||actionDescription.length>512||
++      !preview||![Object.prototype,null].includes(Object.getPrototypeOf(preview))||Reflect.ownKeys(preview).length!==3)return;
++    const read=(key:string)=>{const d=Object.getOwnPropertyDescriptor(preview,key);return d?.enumerable&&Object.hasOwn(d,'value')?d.value:undefined;};
++    const kind=read('kind'),owner=read('owner'),content=read('content');
++    if(kind!==(mcp?'agent-mcp':documentRead?'agent-document':plugin?'agent-plugin':'agent-workflow')||typeof owner!=='string'||!owner||owner.length>256||/[\p{Cc}\p{Cf}\u2028\u2029\uD800-\uDFFF]/u.test(owner)||
++      typeof content!=='string'||!content||content.length>(mcp||documentRead||plugin?16384:8192)||signal.aborted)return;
++    if(kind!=='agent-workflow'&&kind!=='agent-mcp'&&kind!=='agent-document'&&kind!=='agent-plugin')return;
++    return Object.freeze({toolName,category,actionDescription,signal,onceOnly:true,preview:Object.freeze({kind,owner,content})});
++  }catch{return;}
++}
++
+ // Native creation has an independent Yes barrier. Its first approval
+ // still must be for the exact target and whole text the renderer reviewed.
+ function exactFilePermissionRequest(toolName:string,category:string,actionDescription:string,signal:AbortSignal|undefined,
+@@ -114,6 +137,9 @@ export class PermissionManager extends EventEmitter {
+     const literalLane=toolName==='Workspace.findLiteralLines'||category==='workspace:find-literal-lines';
+     const exactLiteralRequest=literalLane?exactLiteralPermissionRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
+     if(literalLane&&!exactLiteralRequest)return false;
++    const agentWorkflowLane=toolName==='Workflow.runTextPreset'||category.startsWith('agent-workflow:')||preview?.kind==='agent-workflow'||toolName==='MCP.callSelectedLocal'||category.startsWith('agent-mcp:')||preview?.kind==='agent-mcp'||toolName==='Browser.readSelectedDocument'||category.startsWith('agent-document:')||preview?.kind==='agent-document'||toolName==='Plugin.runSelectedRecipe'||category.startsWith('agent-plugin:')||preview?.kind==='agent-plugin';
++    const exactAgentWorkflow=agentWorkflowLane?exactAgentWorkflowRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
++    if(agentWorkflowLane&&!exactAgentWorkflow)return false;
+     const fileLane=toolName==='Workspace.createText'||category==='workspace:new-text';
+     const exactFileRequest=fileLane?exactFilePermissionRequest(toolName,category,actionDescription,signal,onceOnly,preview):undefined;
+     if(fileLane&&!exactFileRequest)return false;
+@@ -198,7 +224,7 @@ export class PermissionManager extends EventEmitter {
+         // This new fixed manual operation carries a literal immutable review.
+         // Do not let a listener replace its preview after the operation is
+         // planned. Keep all prior permission request shapes unchanged.
+-        const request:PermissionRequest=exactLiteralRequest??exactFileRequest??(preview?.kind==='workflow-line-iteration'
++        const request:PermissionRequest=exactLiteralRequest??exactFileRequest??exactAgentWorkflow??(preview?.kind==='workflow-line-iteration'
+           ?Object.freeze({toolName,category,actionDescription,signal,onceOnly,preview:Object.freeze({...preview})})
+           :{toolName,category,actionDescription,signal,onceOnly,preview});
+         presented = this.emit('request',request,respond);
+diff --git a/src/agent-core/selectedActionProposal.ts b/src/agent-core/selectedActionProposal.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1651cb76f7174a5d726781b94dd2514b6a78add
+--- /dev/null
++++ b/src/agent-core/selectedActionProposal.ts
+@@ -0,0 +1,32 @@
++/** A fixed generic grammar for explicitly selected action proposals only.
++ * It supplies shape, never the expected action, reference, result or answer.
++ * The host's live selected task binding remains the authorization boundary. */
++import {parseUnambiguousLocalJson} from '../lib/unambiguousLocalJson';
++const encoder=new TextEncoder();
++const bad=()=>Error('The model did not return an exact supported selected action proposal.');
++const plain=/[\p{Cc}\p{Cf}\u2028\u2029\uD800-\uDFFF]/u;
++export type SelectedActionProposal=Readonly<{kind:'invoke';action:string;reference:string}>|Readonly<{kind:'refuse'}>;
++
++export function selectedActionProposalSchema(){
++  return {type:'object',additionalProperties:false,required:['kind','action','reference'],
++    properties:{kind:{type:'string',enum:['invoke','refuse']},action:{type:'string',maxLength:64},
++      reference:{type:'string',maxLength:128}}};
++}
++export const selectedActionProposalInstruction='Return a JSON object with kind, action and reference. If you can copy both exact strings from the selection, kind is invoke. If you cannot or choose not to propose it, kind is refuse, with empty action and reference strings. Refusal is valid. Do not run tools, invent results, add fields or include other text.';
++export function selectedActionProposalMessages(action:string,reference:string){
++  return [{role:'system' as const,content:selectedActionProposalInstruction},
++    {role:'user' as const,content:JSON.stringify({action,reference})}];
++}
++export function parseSelectedActionProposal(raw:string,expectedAction:string,expectedReference:string):SelectedActionProposal{
++  if(typeof raw!=='string'||raw.length>4096||encoder.encode(raw).length>4096)throw bad();
++  const value=parseUnambiguousLocalJson(raw,bad);
++  if(!value||typeof value!=='object'||Array.isArray(value))throw bad();
++  const row=value as Record<string,unknown>;
++  if(Object.keys(row).sort().join(',')!=='action,kind,reference')throw bad();
++  const {kind,action,reference}=row;
++  if(kind==='refuse'&&action===''&&reference==='')return Object.freeze({kind});
++  if(kind!=='invoke'||typeof action!=='string'||!action.length||action.length>64||plain.test(action)||
++    typeof reference!=='string'||!reference.length||reference.length>128||plain.test(reference)||
++    action!==expectedAction||reference!==expectedReference)throw bad();
++  return Object.freeze({kind,action,reference});
++}
+diff --git a/src/agent-core/sessionHistory.ts b/src/agent-core/sessionHistory.ts
+index 201d975c451971df1026e3dafc4bc895cccf94a2..e4e20eb1eb6af60856221dcd191898fc1d716b5c 100644
+--- a/src/agent-core/sessionHistory.ts
++++ b/src/agent-core/sessionHistory.ts
+@@ -1,3 +1,4 @@
++import { digestEnabled, digestExcerpt, recallSessionDigest, type DigestSource } from './memory/sessionDigest';
+ import type { ModelConfig } from './types';
+ import type { TranscriptMessage } from '../store/useTranscriptStore';
+ 
+@@ -69,7 +70,11 @@ function isExactConversationScope(value: unknown): value is string {
+   } catch { return false; }
+ }
+ 
++type SessionTranscripts=Readonly<Record<string, readonly TranscriptMessage[]>>;
++export const staleSessionDigest='Session recall changed before the model request. Submit this task again to use current history.';
+ export interface SessionHistoryContext {
++  /** Synchronous, run-local last check. This is not a persistable task grant. */
++  assertDigestCurrent?:(live:SessionTranscripts, recipient:string|undefined)=>void;
+   messages: PriorConversationMessage[];
+   notice?: string;
+ }
+@@ -94,10 +99,15 @@ export function collectSessionContext(
+   sessionId: string,
+   taskId: string,
+   scope: string | undefined,
++  // Only the normal runner can affirm its positively verified ordinary lane.
++  withDigest = false,
+ ): SessionHistoryContext {
+-  if (!Object.hasOwn(messagesBySession, sessionId)) return {messages:[]};
++  if (!messagesBySession || typeof messagesBySession !== 'object' || Array.isArray(messagesBySession)
++    || typeof sessionId !== 'string' || !sessionId || typeof taskId !== 'string' || !taskId
++    || !Object.hasOwn(messagesBySession, sessionId)) return {messages:[]};
+   const exactScope = isExactConversationScope(scope);
+   const transcript = messagesBySession[sessionId];
++  if (!Array.isArray(transcript) || transcript.length > 200 || transcript.some(m => !m || typeof m !== 'object')) return {messages:[]};
+   const current = transcript.findIndex(message => message.role === 'user'
+     && message.source === 'composer' && message.taskId === taskId);
+   if (current < 0 || transcript[current].privateNoteTask || transcript[current].privateFileTask) return {messages:[]};
+@@ -106,11 +116,23 @@ export function collectSessionContext(
+   // transcript before the preceding assistant answer. Pair by exact task ID,
+   // not adjacency or ordering of assistant messages.
+   const completed = new Map<string, TranscriptMessage>();
++  const asked = new Set<string>(), ambiguous = new Set<string>(), messageIds = new Set<string>(), repeatedIds = new Set<string>();
++  for (const m of transcript) {
++    if (messageIds.has(m.id)) repeatedIds.add(m.id);
++    messageIds.add(m.id);
++    if (m.role === 'user' && m.source === 'composer' && m.taskId) {
++      if (asked.has(m.taskId)) ambiguous.add(m.taskId);
++      asked.add(m.taskId);
++    }
++  }
+   for (const message of transcript) {
+     if (message.role === 'assistant' && message.source === 'agent' && message.taskId) {
++      if (completed.has(message.taskId)) ambiguous.add(message.taskId);
+       completed.set(message.taskId, message);
+     }
+   }
++  if (ambiguous.has(taskId)) return {messages:[]};
++  const recent = new Set<string>();
+   const result: PriorConversationMessage[] = [];
+   let bytes = 0;
+   let older = false, different = false, noExactRecipient = false;
+@@ -118,7 +140,7 @@ export function collectSessionContext(
+     const message = transcript[i];
+     if (message.role !== 'user' || message.source !== 'composer' || !message.taskId || message.privateNoteTask || message.privateFileTask) continue;
+     const reply = completed.get(message.taskId);
+-    if (!reply || reply.privateNoteTask || reply.privateFileTask
++    if (ambiguous.has(message.taskId) || !reply || reply.privateNoteTask || reply.privateFileTask
+       || typeof reply.content !== 'string' || !reply.content.trim()
+       || typeof message.content !== 'string' || !message.content.trim()) continue;
+     // Missing scope covers tool-derived and otherwise ineligible results.
+@@ -132,16 +154,77 @@ export function collectSessionContext(
+     const nextBytes = question.bytes + answer.bytes;
+     if (bytes + nextBytes > MAX_HISTORY_BYTES) break;
+     result.unshift({ role: 'user', content: question.content }, { role: 'assistant', content: answer.content });
++    recent.add(message.taskId);
+     bytes += nextBytes;
+   }
++  let digestNotice: string | undefined;
++  let assertDigestCurrent:SessionHistoryContext['assertDigestCurrent'];
++  if (withDigest && exactScope && digestEnabled(sessionId) && !repeatedIds.has(transcript[current].id)
++    && typeof transcript[current].content === 'string') {
++    const candidates: DigestSource[] = [];
++    for (let i = current - 1; i >= 0; i--) {
++      const q = transcript[i];
++      if (q.role !== 'user' || q.source !== 'composer' || !q.taskId || recent.has(q.taskId)
++        || ambiguous.has(q.taskId) || repeatedIds.has(q.id) || q.privateNoteTask || q.privateFileTask) continue;
++      const a = completed.get(q.taskId);
++      if (!a || a.digestSource !== 'ordinary-chat/v1' || a.conversationScope !== scope || repeatedIds.has(a.id) || a.privateNoteTask || a.privateFileTask
++        || typeof q.content !== 'string' || typeof a.content !== 'string') continue;
++      candidates.push({task:q.taskId,questionId:q.id,answerId:a.id,asked:q.timestamp,answered:a.timestamp,
++        question:digestExcerpt(q.content),answer:digestExcerpt(a.content)});
++    }
++    const digest = recallSessionDigest(sessionId, scope!, transcript[current].content, candidates);
++    if (digest) {
++      // Preserve at least the newest complete raw pair; never exceed the
++      // existing history budget. Use the original roles, not a system message.
++      const extra: PriorConversationMessage[] = [], used:DigestSource[]=[];
++      for (const src of digest.sources) {
++        const q = '[Earlier question, excerpt] ' + src.question, a = '[Earlier answer, excerpt] ' + src.answer;
++        const cost = encoder.encode(q).length + encoder.encode(a).length;
++        while (result.length > 2 && (bytes + cost > MAX_HISTORY_BYTES || extra.length + result.length + 2 > MAX_TURNS * 2)) {
++          bytes -= encoder.encode(result.shift()!.content).length + encoder.encode(result.shift()!.content).length;
++        }
++        if (bytes + cost > MAX_HISTORY_BYTES || extra.length + result.length + 2 > MAX_TURNS * 2) continue;
++        extra.unshift({role:'user',content:q},{role:'assistant',content:a}); used.push(src);bytes += cost;
++      }
++      if (extra.length) {
++        result.unshift(...extra);
++        const owner=transcript[current],qid=owner.id,objective=owner.content,submitted=owner.timestamp;
++        // Pin the exact full source bytes in memory, not in the digest. An edit
++        // outside the shortened excerpt also retires the lease before dispatch.
++        const pinned=used.map(r=>({r,q:transcript.find(m=>m.id===r.questionId)!.content,a:completed.get(r.task)!.content}));
++        assertDigestCurrent=(live,recipient)=>{
++          const fail=()=>{throw Error(staleSessionDigest);};
++          if(recipient!==scope || !live || !Object.hasOwn(live,sessionId) || !digest.current())fail();
++          const rows=live[sessionId];
++          if(!Array.isArray(rows)||rows.length>200||rows.some(m=>!m||typeof m!=='object'))fail();
++          const currentQuestions=rows.filter(m=>m.taskId===taskId && m.role==='user' && m.source==='composer');
++          const currentOwner=currentQuestions[0];
++          if(currentQuestions.length!==1 || currentOwner.id!==qid || currentOwner.content!==objective ||
++            currentOwner.timestamp!==submitted || currentOwner.privateNoteTask || currentOwner.privateFileTask ||
++            rows.filter(m=>m.id===qid).length!==1)fail();
++          const currentIndex=rows.indexOf(currentOwner);
++          for(const {r,q,a} of pinned){
++            const questions=rows.filter(m=>m.role==='user'&&m.source==='composer'&&m.taskId===r.task);
++            const answers=rows.filter(m=>m.role==='assistant'&&m.source==='agent'&&m.taskId===r.task);
++            const question=questions[0],answer=answers[0];
++            if(questions.length!==1||answers.length!==1||rows.indexOf(question)>=currentIndex||
++              question.id!==r.questionId||answer.id!==r.answerId||question.content!==q||answer.content!==a||
++              question.timestamp!==r.asked||answer.timestamp!==r.answered||answer.conversationScope!==scope||
++              answer.digestSource!=='ordinary-chat/v1'||question.privateNoteTask||question.privateFileTask||answer.privateNoteTask||answer.privateFileTask||
++              rows.filter(m=>m.id===r.questionId||m.id===r.answerId).length!==2)fail();
++          }
++        };
++        digestNotice='Used '+extra.length/2+' relevant older turn(s) from this session’s local digest (revision '+digest.revision+').';
++      }
++    }
++  }
+   const reasons = [
+     older ? 'older chat has no recorded exact model identity' : '',
+     different ? 'the configured provider, model, or endpoint differs' : '',
+     noExactRecipient ? 'this task does not have one exact configured recipient' : '',
+   ].filter(Boolean);
+-  return { messages:result, ...(reasons.length ? {
+-    notice: 'Earlier chat context was limited: '+reasons.join('; ')+'. Omitted messages remain visible in this session and were not sent with this task.',
+-  } : {}) };
++  const notice=[digestNotice, reasons.length ? 'Earlier chat context was limited: '+reasons.join('; ')+'. Omitted messages remain visible in this session and were not sent with this task.' : undefined].filter(Boolean).join(' ');
++  return {messages:result,...(notice ? {notice} : {}),...(assertDigestCurrent?{assertDigestCurrent}:{})};
+ }
+ 
+ export function collectSessionHistory(
+@@ -150,7 +233,9 @@ export function collectSessionHistory(
+   taskId: string,
+   scope: string | undefined,
+ ): PriorConversationMessage[] {
+-  return collectSessionContext(messagesBySession,sessionId,taskId,scope).messages;
++  // Legacy callers cannot carry a pre-dispatch revocation lease. Never give
++  // them opt-in digest text; retain only the previous ordinary short history.
++  return collectSessionContext(messagesBySession,sessionId,taskId,scope,false).messages;
+ }
+ 
+ export const PRIOR_CONVERSATION_NOTICE =
+diff --git a/src/agent-core/types.ts b/src/agent-core/types.ts
+index a824ca39ea795196f57368dd60118ea395d28651..03f56ea98ea838effa512a10cc09d4dd67d4bbeb 100644
+--- a/src/agent-core/types.ts
++++ b/src/agent-core/types.ts
+@@ -17,7 +17,7 @@ export type AgentEvent =
+   | { type: 'thought'; content: string; timestamp?: number; iteration?: number }
+   | { type: 'tool_call'; toolName: string; input: any; timestamp?: number; iteration?: number }
+   | { type: 'tool_result'; toolName: string; output: string; success: boolean; durationMs: number; timestamp?: number; iteration?: number }
+-  | { type: 'final_answer'; content: string; timestamp?: number; iteration?: number; taskId?: string; conversationScope?: string; privateNoteTask?: true; privateFileTask?: true; htmlVerbatimReport?: true; textVerbatimReport?: true; answerSource?: 'verified-note-lookup' | 'approved-local-utility-result' }
++  | { type: 'final_answer'; content: string; timestamp?: number; iteration?: number; taskId?: string; conversationScope?: string; digestSource?: 'ordinary-chat/v1'; privateNoteTask?: true; privateFileTask?: true; htmlVerbatimReport?: true; textVerbatimReport?: true; answerSource?: 'verified-note-lookup' | 'approved-local-utility-result' }
+   | { type: 'error'; message: string; code?: 'permission_denied'; recoverable?: boolean; timestamp?: number; iteration?: number }
+   | { type: 'stream_text'; text: string; timestamp?: number; iteration?: number }
+   | { type: 'self_correction'; originalError: string; timestamp?: number; iteration?: number }
+@@ -85,6 +85,9 @@ export interface WorkspaceDestination {
+ }
+ 
+ export interface ToolContext {
++  selectedMcpRun?: import('./agentSelectedMcp').SelectedMcpRun;
++  agentWorkflowRun?: import('./agentWorkflowPreset').AgentWorkflowRun;
++  agentWorkflowStep?: import('./agentWorkflowPreset').AgentWorkflowStepScope;
+   sessionId: string;
+   runId?: string;
+   attachmentTaskId?: string;
+diff --git a/src/agent-core/utilityReport.ts b/src/agent-core/utilityReport.ts
+index 3995fb972088810ded3923bdfb4ebe431e8383f8..4206586a97aec549287934ff743925c7d8b83a42 100644
+--- a/src/agent-core/utilityReport.ts
++++ b/src/agent-core/utilityReport.ts
+@@ -38,6 +38,9 @@ export function reportMessages(report: ReportValue, objective: string): Message[
+   return [
+     {role:'system',content:'You are reporting the result of a tool the user requested. The tool has already succeeded. '+
+       'The action-proposal protocol was for the previous step, before the tool ran. Do not repeat those instructions or produce another action. ' +
++      (report.tool==='Utility.wordCount'&&report.type==='integer'
++        ? 'For a request simply to count the words in supplied text, the successful count IS the requested result. Return the count by itself, even if the user did not spell out a response format. Missing format instructions are not unfinished work. '
++        : '')+
+       'If the observed value completes the latest user objective, reply with that exact JSON '+report.type+
+       ' only. Copy it without rounding, labels, explanations, or Markdown. '+
+       'If there is more work to do, more context is needed, or the user wants a different format, reply null to continue. '+
+diff --git a/src/agent-core/workflows/WorkflowRunner.ts b/src/agent-core/workflows/WorkflowRunner.ts
+index fcb3655bd18b122732b323784cc92ad455298a0d..6cc530dbdc9dd63f3cbe6edb51ff88c444826d25 100644
+--- a/src/agent-core/workflows/WorkflowRunner.ts
++++ b/src/agent-core/workflows/WorkflowRunner.ts
+@@ -1,64 +1,584 @@
++// Single execution path for the manual editor and selected chat tasks. The
++// saved grammar is inert data. Only bounded compiler-selected local tools can
++// run, and every actual operation retains its original approval boundary.
++import { globalRegistry } from '../../tools/registry';
++import { getWorkflowTextTool, MAX_WORKFLOW_INPUT } from '../../tools/workflowTextTools';
++import type { WorkflowGraph } from '../../components/workflows/workflowDraft';
++import { keepWorkflowMatchingLines, MAX_WORKFLOW_LITERAL, validWorkflowLiteral } from '../../lib/workflowLiteral';
++import { MIN_WORKFLOW_COPIES, MAX_WORKFLOW_COPIES, validWorkflowCopies, repeatedTextLength } from '../../lib/workflowRepeat';
++import { validateWorkflowSplitOutput, type WorkflowSplitPort, type WorkflowSplitParts } from '../../lib/workflowSplit';
++import type { ToolResult } from '../../tools/types';
++import { readSubworkflow, MAX_SUBWORKFLOW_OPERATIONS } from '../../components/workflows/workflowSubworkflow';
++import { compileParallelPair, hasParallelPair, previewParallelPair, validParallelInput, PARALLEL_INPUT_PROBLEM } from '../../components/workflows/workflowParallelPair';
++import { executeParallelTextPair, type ParallelRunOwner } from '../../components/workflows/parallelTextPairRunner';
++import { compileLineIteration,hasLineIteration,planLineIterationInput,previewLineIteration,LINE_ITERATION_INPUT_PROBLEM } from '../../components/workflows/workflowLineIteration';
++import { executeLineIteration } from '../../components/workflows/lineIterationRunner';
++import {findTextDiamonds} from './selectedTextTopology';
++import {readyTextFrontier,type TextWorkerBatch} from './readyTextFrontier';
++import type {BatchOutcome,WorkerInputs,WorkerPositions} from '../../components/workflows/selectedTextWorkerBatch';
+ 
++export { MAX_WORKFLOW_INPUT };
++export const MAX_WORKFLOW_STEPS = MAX_SUBWORKFLOW_OPERATIONS;
+ 
++const toolNames = {
++  NormalizeWhitespace: 'Workflow.normalizeWhitespace',
++  TrimNonblankLines: 'Workflow.trimNonblankLines',
++  DeduplicateLines: 'Workflow.deduplicateLines',
++  ReviewText: 'Workflow.reviewText',
++  SplitFirstLine: 'Workflow.splitFirstLine',
++  FilterLines: 'Workflow.filterLines',
++  Condition: 'Workflow.containsLiteral',
++  CreateSlug: 'Utility.slugify',
++  ToolCall: 'Utility.wordCount',
++  JoinText: 'Workflow.joinText',
++  Loop: 'Workflow.appendRepeatCopy',
++} as const;
+ 
+-import { WorkflowDefinition, WorkflowStep } from './types';
++type TransformKind = keyof typeof toolNames;
++type ConditionPath = 'match' | 'otherwise';
++type ParentRef = Readonly<{ nodeId: string; output: 'text' | WorkflowSplitPort }>;
++type Step = { id: string; parents: readonly ParentRef[]; name: (typeof toolNames)[TransformKind]; label: string; literal?: string; repeatCount?: number; when?: ConditionPath };
++type Plan = { root: string; steps: readonly Step[]; leaves: readonly string[]; conditional: boolean; operationCount: number; hasRepeat: boolean; expanded?: boolean; problem?: never }
++  | { steps?: never; problem: string };
+ 
+-export class WorkflowRunner {
+-  private def: WorkflowDefinition;
+-  private variables: Record<string, any> = {};
+-  private currentStepId: string | undefined;
++function isTransform(kind: unknown): kind is TransformKind {
++  return typeof kind === 'string' && Object.hasOwn(toolNames, kind);
++}
++
++const wiringProblem = 'Connect every step from Text input: exactly one parent per ordinary step, one arrow per input, and no cycles. Join text needs distinct First and Second parents.';
++const conditionWiringProblem = 'If text contains needs one Match output and one Otherwise output, connected to distinct steps.';
++const splitWiringProblem = 'Split first line needs one First line output and one Rest output, connected to distinct steps. Use a separate visible step before joining them.';
+ 
+-  constructor(def: WorkflowDefinition, initialVariables?: Record<string, any>) {
+-    this.def = def;
+-    // initialize defaults
+-    def.variables.forEach(v => {
+-      this.variables[v.name] = v.defaultValue;
+-    });
+-    if (initialVariables) {
+-      Object.assign(this.variables, initialVariables);
++function compileOrdinaryTextWorkflow(graph: WorkflowGraph): Plan {
++  if (graph.nodes.length > MAX_WORKFLOW_STEPS + 1) {
++    return { problem: 'Use at most ' + MAX_WORKFLOW_STEPS + ' steps after Text input.' };
++  }
++  if (graph.nodes.some(node => node.type !== 'UserMessage' && !isTransform(node.type))) {
++    return { problem: 'Remove unsupported steps. Only Text input, Normalize whitespace, Trim nonblank lines, Remove duplicate lines, Review text, Split first line, Keep matching lines, If text contains, Repeat text (fixed count), Create slug, Join text, and Word count can run.' };
++  }
++  if (graph.nodes.some(node => node.type !== 'FilterLines' && node.data && Object.hasOwn(node.data, 'filterLiteral'))) {
++    return { problem: 'A matching literal belongs only to a Keep matching lines step.' };
++  }
++  if (graph.nodes.some(node => node.type === 'FilterLines' && !validWorkflowLiteral(node.data?.filterLiteral))) {
++    return { problem: `Configure each Keep matching lines step with a nonempty single-line literal of at most ${MAX_WORKFLOW_LITERAL} characters.` };
++  }
++  if (graph.nodes.some(node => node.type !== 'Condition' && node.data && Object.hasOwn(node.data, 'conditionLiteral'))) {
++    return { problem: 'A condition literal belongs only to an If text contains step.' };
++  }
++  const conditions = graph.nodes.filter(node => node.type === 'Condition');
++  if (conditions.length > 1) return { problem: 'Use at most one If text contains step in a workflow.' };
++  if (conditions.length && !validWorkflowLiteral(conditions[0].data?.conditionLiteral)) {
++    return { problem: `Configure If text contains with a nonempty single-line literal of at most ${MAX_WORKFLOW_LITERAL} characters.` };
++  }
++  const conditionId = conditions[0]?.id;
++  const splits = graph.nodes.filter(node => node.type === 'SplitFirstLine');
++  if (splits.length > 1) return { problem: 'Use at most one Split first line step in a workflow.' };
++  const splitId = splits[0]?.id;
++  if (splits.length && conditions.length) return { problem: 'Split first line cannot be combined with If text contains. Use separate workflows.' };
++  if (graph.nodes.some(node => node.type !== 'Loop' && node.data && Object.hasOwn(node.data, 'repeatCount'))) {
++    return { problem: 'A copy count belongs only to a Repeat text (fixed count) step.' };
++  }
++  const repeats = graph.nodes.filter(node => node.type === 'Loop');
++  if (repeats.some(node => !validWorkflowCopies(node.data?.repeatCount))) {
++    return { problem: `Configure each Repeat text (fixed count) step with ${MIN_WORKFLOW_COPIES}–${MAX_WORKFLOW_COPIES} total copies.` };
++  }
++  // Count each real append separately, including all conditional alternatives.
++  // This conservative bound does not depend on evaluating a predicate first.
++  const operationCount = graph.nodes.reduce((total, node) => total + (node.type === 'UserMessage' ? 0 :
++    node.type === 'Loop' ? node.data.repeatCount! - 1 : 1), 0);
++  if (operationCount > MAX_WORKFLOW_STEPS) {
++    return { problem: `Use at most ${MAX_WORKFLOW_STEPS} planned local operations, including every repeat append and both conditional alternatives.` };
++  }
++  const starts = graph.nodes.filter(node => node.type === 'UserMessage');
++  if (starts.length !== 1 || graph.nodes.length < 2) return { problem: 'Use exactly one Text input and at least one text step.' };
++  const start = starts[0];
++  if (graph.nodes.some(node => typeof node.id !== 'string' || !node.id || node.id.length > 128)) {
++    return { problem: 'Every step needs a valid ID.' };
++  }
++  const byId = new Map(graph.nodes.map(node => [node.id, node]));
++  const joinCount = graph.nodes.filter(node => node.type === 'JoinText').length;
++  if (conditionId && joinCount) return { problem: 'Conditional workflows cannot include Join text. Use exclusive branches or a separate Join-only workflow.' };
++  if (byId.size !== graph.nodes.length || graph.edges.length !== graph.nodes.length - 1 + joinCount)
++    return { problem: splitId ? wiringProblem + ' ' + splitWiringProblem : wiringProblem };
++  const parents = new Map<string, Map<string, ParentRef>>();
++  const children = new Map<string, string[]>();
++  const edgeIds = new Set<string>();
++  const conditionOutputs = new Map<ConditionPath, string>();
++  const splitOutputs = new Map<WorkflowSplitPort, string>();
++  for (const edge of graph.edges) {
++    if (typeof edge.id !== 'string' || !edge.id || edge.id.length > 128 || edgeIds.has(edge.id) ||
++        !byId.has(edge.source) || !byId.has(edge.target) || edge.target === start.id ||
++        edge.source === edge.target) return { problem: wiringProblem };
++    let parentOutput: ParentRef['output'] = 'text';
++    if (byId.get(edge.source)?.type === 'Condition') {
++      const branch = edge.sourceHandle;
++      if ((branch !== 'match' && branch !== 'otherwise') || conditionOutputs.has(branch) ||
++          [...conditionOutputs.values()].includes(edge.target)) return { problem: conditionWiringProblem };
++      conditionOutputs.set(branch, edge.target);
++    } else if (byId.get(edge.source)?.type === 'SplitFirstLine') {
++      const port = edge.sourceHandle;
++      if ((port !== 'first-line' && port !== 'rest') || splitOutputs.has(port) ||
++          [...splitOutputs.values()].includes(edge.target)) return { problem: splitWiringProblem };
++      splitOutputs.set(port, edge.target);
++      parentOutput = port;
++    } else if (edge.sourceHandle != null) return { problem: wiringProblem };
++    if (byId.get(edge.source)?.type === 'ToolCall') return { problem: 'Word count must be the last step of its branch.' };
++    const joining = byId.get(edge.target)?.type === 'JoinText';
++    if (joining ? edge.targetHandle !== 'first' && edge.targetHandle !== 'second' : edge.targetHandle != null) {
++      return { problem: wiringProblem };
+     }
++    const port = joining ? edge.targetHandle! : 'input';
++    const inputPorts = parents.get(edge.target) ?? new Map<string, ParentRef>();
++    if (inputPorts.has(port) || [...inputPorts.values()].some(parent => parent.nodeId === edge.source)) return { problem: wiringProblem };
++    edgeIds.add(edge.id);
++    inputPorts.set(port, Object.freeze({ nodeId: edge.source, output: parentOutput }));
++    parents.set(edge.target, inputPorts);
++    const list = children.get(edge.source) ?? [];
++    list.push(edge.target);
++    children.set(edge.source, list);
+   }
+ 
+-  public async run(): Promise<void> {
+-    console.log(`[WorkflowRunner] Starting workflow: ${this.def.name}`);
+-    // Find initial step (assuming the first step in the array is the root)
+-    if (this.def.steps.length === 0) return;
+-    this.currentStepId = this.def.steps[0].id; // Simple approach. Or lookup a 'start' node
+-
+-    while (this.currentStepId) {
+-      const step = this.def.steps.find(s => s.id === this.currentStepId);
+-      if (!step) {
+-         console.warn(`[WorkflowRunner] Step not found: ${this.currentStepId}`);
+-         break;
+-      }
++  if (conditionId && (!conditionOutputs.has('match') || !conditionOutputs.has('otherwise'))) return { problem: conditionWiringProblem };
++  if (splitId && (!splitOutputs.has('first-line') || !splitOutputs.has('rest'))) return { problem: splitWiringProblem };
+ 
+-      await this.executeStep(step);
++  // Each port is required before any operation is offered for approval.
++  // Explicit port order is data order, not drawing or execution order.
++  const orderedParents = new Map<string, readonly ParentRef[]>();
++  for (const node of graph.nodes) {
++    if (node.id === start.id) continue;
++    const inputs = parents.get(node.id);
++    const wanted = node.type === 'JoinText' ? ['first', 'second'] : ['input'];
++    if (!inputs || inputs.size !== wanted.length || wanted.some(port => !inputs.has(port))) return { problem: wiringProblem };
++    orderedParents.set(node.id, Object.freeze(wanted.map(port => inputs.get(port)!)));
++  }
+ 
+-      // Determine next step
+-      if (step.type === 'Condition' && step.branches) {
+-         // Evaluate condition config, pick branch
+-         const branch = evaluateCondition(step.config, this.variables) ? 'true' : 'false';
+-         this.currentStepId = step.branches[branch];
+-      } else {
+-         this.currentStepId = step.next;
++  // Sequential Kahn traversal; ready steps sort by stable ID. Joining
++  // becomes ready only after *both* distinct upstream steps complete.
++  const pending = new Map([...orderedParents].map(([id, list]) => [id, list.length]));
++  const visited = new Set<string>();
++  const ready = [start.id];
++  const steps: Step[] = [];
++  const leaves: string[] = [];
++  const guards = new Map<string, ConditionPath>();
++  // Display provenance by visible port, never by run content. A merge of
++  // split paths or a separate ordinary fork is explicitly mixed, not mislabeled.
++  const provenance = new Map<string, number>([[start.id, 4]]);
++  while (ready.length) {
++    const id = ready.shift()!;
++    if (visited.has(id) || (id !== start.id && pending.get(id) !== 0)) return { problem: wiringProblem };
++    visited.add(id);
++    const next = children.get(id) ?? [];
++    const when = guards.get(id);
++    if (id !== start.id) {
++      const inputs = orderedParents.get(id)!;
++      if (inputs.some(parent => !visited.has(parent.nodeId))) return { problem: wiringProblem };
++      const kind = byId.get(id)?.type;
++      if (!isTransform(kind)) return { problem: wiringProblem };
++      const name = toolNames[kind];
++      const tool = getWorkflowTextTool(name);
++      if (!tool) return { problem: 'This build does not include one of the workflow tools.' };
++      const literal = kind === 'FilterLines' ? byId.get(id)!.data.filterLiteral
++        : kind === 'Condition' ? byId.get(id)!.data.conditionLiteral : undefined;
++      const repeatCount = kind === 'Loop' ? byId.get(id)!.data.repeatCount : undefined;
++      const origin = inputs.reduce((mask, parent) => mask | (parent.output === 'first-line' ? 1
++        : parent.output === 'rest' ? 2 : provenance.get(parent.nodeId) ?? 4), 0);
++      provenance.set(id, origin);
++      const prefix = !splitId || origin === 4 ? '' : origin === 1 ? 'First line · '
++        : origin === 2 ? 'Rest · ' : 'Mixed inputs · ';
++      steps.push({ id, parents: inputs, name, label: prefix + tool.label, ...(literal !== undefined ? { literal } : {}),
++        ...(repeatCount !== undefined ? { repeatCount } : {}), ...(when !== undefined ? { when } : {}) });
++      if (!next.length) leaves.push(id);
++    }
++    for (const child of next) {
++      // Each descendant of the exclusive condition inherits exactly one guard.
++      // Conditional plans prohibit joins, so no skipped value can feed a merge.
++      const childGuard = conditionId === id
++        ? conditionOutputs.get('match') === child ? 'match' : 'otherwise'
++        : when;
++      if (childGuard !== undefined) {
++        if (guards.has(child) && guards.get(child) !== childGuard) return { problem: conditionWiringProblem };
++        guards.set(child, childGuard);
+       }
++      const remaining = pending.get(child);
++      if (!remaining || visited.has(child)) return { problem: wiringProblem };
++      pending.set(child, remaining - 1);
++      if (remaining === 1) ready.push(child);
+     }
++    ready.sort();
++  }
++  return visited.size === graph.nodes.length
++    ? { root: start.id, steps, leaves, conditional: conditionId !== undefined, operationCount, hasRepeat: repeats.length > 0 }
++    : { problem: wiringProblem };
++}
++/** Compile the named one-input/one-output local snapshot once before Run.
++ * The visible diagram remains one composite node. Child operations pass
++ * through the same ordinary validator and fresh consent path. */
++function compileTextWorkflow(graph:WorkflowGraph):Plan {
++  if(graph.nodes.some(n=>n.type!=='SubWorkflow'&&n.data&&Object.hasOwn(n.data,'subworkflow')))
++    return {problem:'A named snapshot belongs only to a Sub-Workflow step.'};
++  const subflows=graph.nodes.filter(n=>n.type==='SubWorkflow');
++  if(!subflows.length)return compileOrdinaryTextWorkflow(graph);
++  if(graph.nodes.some(n=>n.type==='SplitFirstLine'))return {problem:'Split first line must remain in a visible ordinary workflow without a named Sub-Workflow.'};
++  if(graph.nodes.length>MAX_WORKFLOW_STEPS+1)return {problem:'Use at most '+MAX_WORKFLOW_STEPS+' steps after Text input.'};
++  if(new Set(graph.nodes.map(n=>n.id)).size!==graph.nodes.length||
++    graph.nodes.some(n=>typeof n.id!=='string'||!n.id||n.id.length>128))return {problem:wiringProblem};
++  const usedNodes=new Set(graph.nodes.map(n=>n.id)),usedEdges=new Set(graph.edges.map(e=>e.id));
++  let ordinal=0,edgeOrdinal=0;
++  const nextNode=()=>{let id:string;do{id='subflow_expanded_'+(++ordinal);}while(usedNodes.has(id));usedNodes.add(id);return id;};
++  const nextEdge=()=>{let id:string;do{id='subflow_edge_'+(++edgeOrdinal);}while(usedEdges.has(id));usedEdges.add(id);return id;};
++  const nodes:WorkflowGraph['nodes']=[],internalEdges:WorkflowGraph['edges']=[];
++  const entries=new Map<string,{first:string;last:string}>();
++  const owners=new Map<string,string>();
++  // Stable allocation independent of graph array order or canvas position.
++  for(const node of [...graph.nodes].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)){
++    if(node.type!=='SubWorkflow'){nodes.push(node);entries.set(node.id,{first:node.id,last:node.id});continue;}
++    if(!node.data||typeof node.data!=='object'||Array.isArray(node.data)||Object.keys(node.data).some(key=>key!=='label'&&key!=='subworkflow'))
++      return {problem:'Configure Sub-Workflow using only its named local text snapshot.'};
++    const snapshot=readSubworkflow(node.data.subworkflow);
++    if(!snapshot)return {problem:'Remove unsupported steps or configure each Sub-Workflow from a valid named text preset.'};
++    let first='',previous='';
++    for(const step of snapshot.steps){
++      const id=nextNode();if(!first)first=id;
++      nodes.push({id,type:step.kind,position:{...node.position},data:{label:step.kind,
++        ...(step.kind==='FilterLines'?{filterLiteral:step.literal}:{}),
++        ...(step.kind==='Loop'?{repeatCount:step.copies}:{})}});
++      owners.set(id,snapshot.name);
++      if(previous)internalEdges.push({id:nextEdge(),source:previous,target:id});
++      previous=id;
++    }
++    entries.set(node.id,{first,last:previous});
++  }
++  for(const edge of graph.edges){
++    if(!entries.has(edge.source)||!entries.has(edge.target)||edge.source===edge.target||
++      (subflows.some(n=>n.id===edge.source)&&edge.sourceHandle!=null)||
++      (subflows.some(n=>n.id===edge.target)&&edge.targetHandle!=null))return {problem:wiringProblem};
++  }
++  const edges=graph.edges.map(edge=>({...edge,source:entries.get(edge.source)!.last,target:entries.get(edge.target)!.first}));
++  const compiled=compileOrdinaryTextWorkflow({nodes,edges:[...edges,...internalEdges]});
++  if(!('root' in compiled))return compiled;
++  return {...compiled,steps:compiled.steps.map(step=>owners.has(step.id)
++    ?{...step,label:'Sub-Workflow '+JSON.stringify(owners.get(step.id))+' · '+step.label}:step),expanded:true};
++}
+ 
+-    console.log(`[WorkflowRunner] Finished workflow: ${this.def.name}`);
++/** Exact bounded list from the same compiler used by Run. Each actual
++ * repeat append and both conditional alternatives are visible beforehand. */
++export function previewTextWorkflow(graph:WorkflowGraph,text?:string,selected=false):readonly string[] {
++  if(hasLineIteration(graph)){
++    const iteration=compileLineIteration(graph),lines=planLineIterationInput(text);
++    return 'config' in iteration&&lines?previewLineIteration(lines.length):[];
+   }
++  if(hasParallelPair(graph)){
++    const parallel=compileParallelPair(graph);
++    return 'pair' in parallel?previewParallelPair(parallel.pair):[];
++  }
++  const plan=compileTextWorkflow(graph);if(!('root' in plan))return [];
++  const schedule=selected?readyTextFrontier(plan.root,plan.steps,findTextDiamonds(graph)):undefined;
++  if(selected&&!schedule)return [];
++  return (schedule?.steps??plan.steps).flatMap(step=>{
++    const pair=schedule?.batches.find(p=>p.first===step.id||p.second===step.id);
++    const workerPrefix=!pair?'':pair.first===step.id?'First ready worker (requires both reviews) · ':'Second ready worker (requires both reviews) · ';
++    const prefix=workerPrefix+(step.when==='match'?'Match only · ':step.when==='otherwise'?'Otherwise only · ':'');
++    if(step.repeatCount!==undefined)return Array.from({length:step.repeatCount-1},(_,i)=>prefix+step.label+': copy '+(i+2)+' of '+step.repeatCount);
++    return [prefix+step.label+(step.literal!==undefined?' · literal '+JSON.stringify(step.literal):'')];
++  });
++}
++
++export function validateTextWorkflow(graph: WorkflowGraph): string | null {
++  return (hasLineIteration(graph)?compileLineIteration(graph):hasParallelPair(graph)?compileParallelPair(graph):compileTextWorkflow(graph)).problem ?? null;
++}
+ 
+-  private async executeStep(step: WorkflowStep) {
+-    console.log(`[WorkflowRunner] Executing step [${step.type}]: ${step.label}`);
+-    // Simulated delay for execution
+-    await new Promise(r => setTimeout(r, 500));
++type Value = { status: 'done'; words: number } | { status: 'text'; output: string };
++type BranchOutput = { step: number; label: string } & Value;
++type ConditionSummary = { selected: ConditionPath; skippedSteps: number };
++type Completed = (Value | { status: 'branches'; outputs: readonly BranchOutput[] }) & { condition?: ConditionSummary };
++export type TextWorkflowOutcome =
++  | Completed
++  | { status: 'failed'; message: string; stopUnconfirmed?:true }
++  | { status: 'cancelled' };
++export type StepProgress = { step: number; total: number; label: string; conditional?: boolean; expanded?: boolean };
++type Outcome=TextWorkflowOutcome;
++type OperationFailure = Extract<Outcome, { status: 'failed' | 'cancelled' }>;
+ 
+-    // In a real implementation we would substitute variables here
+-    // Ex: replace {{varName}} in step.config strings
+-  }
++const activeRuns = new Map<AbortSignal, AbortController>();
++
++export function canStopTextWorkflow(signal?: AbortSignal): boolean {
++  return Boolean(signal && !signal.aborted && activeRuns.has(signal));
+ }
+ 
+-function evaluateCondition(config: any, variables: Record<string, any>): boolean {
+-  // Mock condition
++export function stopTextWorkflow(signal?: AbortSignal): boolean {
++  const active = signal && activeRuns.get(signal);
++  if (!active) return false;
++  active.abort();
+   return true;
+ }
+ 
++export function startTextWorkflow(
++  graph: WorkflowGraph, text: string, onStep: (progress: StepProgress) => void = () => {},
++  parallelOwner?:ParallelRunOwner,
++  agentOwner?:Readonly<{signal:AbortSignal;current:()=>boolean;invoke:(name:string,input:unknown,position:number)=>Promise<ToolResult>;
++    invokeWorkers?:(batch:TextWorkerBatch,input:WorkerInputs,positions:WorkerPositions)=>Promise<BatchOutcome>}>,
++) {
++  const controller = new AbortController();
++  if(agentOwner&&(hasLineIteration(graph)||hasParallelPair(graph)))return {stop:()=>controller.abort(),
++    outcome:Promise.resolve<Outcome>({status:'failed',message:'The configured Parallel Form and For each line use their separate manual editor approvals. Choose an ordinary bounded text graph in chat.'})};
++  if(hasLineIteration(graph)){
++    const iteration=compileLineIteration(graph);
++    if(!('config' in iteration)||!planLineIterationInput(text)||!parallelOwner){
++      return {stop:()=>controller.abort(),outcome:Promise.resolve<Outcome>({status:'failed',
++        message:iteration.problem||(!planLineIterationInput(text)?LINE_ITERATION_INPUT_PROBLEM:'Open the fixed line iteration in the manual workflow editor.')})};
++    }
++    const signal=controller.signal;
++    activeRuns.set(signal,controller);
++    const outcome=(async():Promise<Outcome>=>{
++      let release:(()=>void)|undefined;
++      let result:Outcome={status:'cancelled'};
++      try{
++        // Same structural owner contract as the terminal pair, but this
++        // separate bounded renderer-local iteration never starts workers.
++        release=parallelOwner.subscribeRetirement(()=>controller.abort());
++        if(!parallelOwner.current())controller.abort();
++        result=await executeLineIteration(iteration.config,text,signal,()=>parallelOwner.current(),onStep);
++      }catch{
++        controller.abort();
++      }finally{
++        try{release?.();}catch{controller.abort();result={status:'failed',message:'The local line iteration could not finish cleanly.'};}
++        activeRuns.delete(signal);
++      }
++      let owned=false;
++      try{owned=parallelOwner.current();}catch{/* Fail closed. */}
++      return signal.aborted||!owned?{status:'cancelled'}:result;
++    })();
++    return {stop:()=>controller.abort(),outcome};
++  }
++  if(hasParallelPair(graph)){
++    const parallel=compileParallelPair(graph);
++    if(!('pair' in parallel)||!validParallelInput(text)||!parallelOwner){
++      return {stop:()=>controller.abort(),outcome:Promise.resolve<Outcome>({status:'failed',
++        message:parallel.problem||(!validParallelInput(text)?PARALLEL_INPUT_PROBLEM:'Open the configured pair in the manual workflow editor.')})};
++    }
++    const signal=controller.signal;
++    activeRuns.set(signal,controller);
++    const outcome=(async():Promise<Outcome>=>{
++      let release:(()=>void)|undefined;
++      let result:Outcome={status:'cancelled'};
++      try{
++        // Register exact view/lifetime retirement before asking for consent.
++        release=parallelOwner.subscribeRetirement(()=>controller.abort());
++        if(!parallelOwner.current())controller.abort();
++        result=await executeParallelTextPair(parallel.pair,text,signal,()=>parallelOwner.current(),onStep);
++      }catch{
++        controller.abort();
++      }finally{
++        try{release?.();}catch{controller.abort();result={status:'failed',message:'The parallel run could not finish cleanly.'};}
++        activeRuns.delete(signal);
++      }
++      let owned=false;
++      try{owned=parallelOwner.current();}catch{/* Fail closed. */}
++      return result.status==='text'&&(signal.aborted||!owned)?{status:'cancelled'}:result;
++    })();
++    return {stop:()=>controller.abort(),outcome};
++  }
++  // Work from the bounded, compiled copy. Edits or malformed imports can't
++  // insert an unexpected operation once the user has started a run.
++  const plan = compileTextWorkflow(graph);
++  if (!('root' in plan) || typeof text !== 'string' || text.length > MAX_WORKFLOW_INPUT || !text.trim()) {
++    return {
++      stop: () => controller.abort(),
++      outcome: Promise.resolve<Outcome>({
++        status: 'failed',
++        message: plan.problem || `Enter non-blank text of at most ${MAX_WORKFLOW_INPUT.toLocaleString()} characters.`,
++      }),
++    };
++  }
++
++  const signal=agentOwner?.signal??controller.signal;
++  const cancelled=()=>controller.signal.aborted||signal.aborted||!!agentOwner&&!agentOwner.current();
++  const { root, leaves, conditional, operationCount, hasRepeat, expanded } = plan;
++  const schedule=agentOwner?.invokeWorkers?readyTextFrontier(root,plan.steps,findTextDiamonds(graph)):undefined;
++  if(agentOwner?.invokeWorkers&&!schedule)return {stop:()=>controller.abort(),outcome:Promise.resolve<Outcome>({
++    status:'failed',message:'The bounded worker dependencies could not be scheduled.'})};
++  const steps=schedule?.steps??plan.steps;
++  const byId=new Map(steps.map(step=>[step.id,step]));
++  const ordinal=new Map<string,number>();
++  let offset=1;
++  for(const step of steps){ordinal.set(step.id,offset);offset+=step.repeatCount===undefined?1:step.repeatCount-1;}
++
++  if(!agentOwner)activeRuns.set(signal, controller);
++  async function execute(): Promise<Outcome> {
++    const values = new Map<string, Value>([[root, { status: 'text', output: text }]]);
++    const splitValues = new Map<string, WorkflowSplitParts>();
++    const resolveParent = (parent: ParentRef): Value | undefined => {
++      if (parent.output === 'text') return values.get(parent.nodeId);
++      const parts = splitValues.get(parent.nodeId);
++      if (!parts) return undefined;
++      if (parent.output === 'first-line') return { status: 'text', output: parts.firstLine };
++      if (parent.output === 'rest') return { status: 'text', output: parts.rest };
++      return undefined;
++    };
++    const outputs: BranchOutput[] = [];
++    let leafValue: Value | undefined;
++    let decision: boolean | undefined;
++    let skippedSteps = 0;
++    let operationOffset = 0;
++    const unit = hasRepeat || expanded ? 'Operation' : 'Step';
++    async function invoke(name: Step['name'], input: unknown, position: number, label: string): Promise<{ result: ToolResult } | { outcome: OperationFailure }> {
++      if (cancelled()) return { outcome: { status: 'cancelled' } };
++      onStep({ step: position, total: operationCount, label, ...(conditional ? { conditional: true } : {}),
++        ...(hasRepeat || expanded ? { expanded: true } : {}) });
++      if(cancelled())return {outcome:{status:'cancelled'}};
++      const result = agentOwner?await agentOwner.invoke(name,input,position):await globalRegistry.execute(name, input, {
++        sessionId: 'local-text-workflow',
++        workingDirectory: '',
++        onProgress: () => {},
++        signal,
++      }, 'interactive-text-workflow');
++      if (cancelled()) return { outcome: { status: 'cancelled' } };
++      if (result.errorCode === 'permission_denied') {
++        return { outcome: { status: 'failed', message: position === 1 ? 'Permission denied. Nothing was run.'
++          : `${unit} ${position} (${label}) was denied. The workflow stopped without a final result.` } };
++      }
++      if (!result.success) return { outcome: { status: 'failed', message: `${unit} ${position} (${label}) did not complete.` } };
++      return { result };
++    }
++    try {
++      const completedWorkers=new Set<string>();
++      for (const [index, step] of steps.entries()) {
++        if (cancelled()) return { status: 'cancelled' };
++        const operationStart = operationOffset + 1;
++        operationOffset += step.repeatCount === undefined ? 1 : step.repeatCount - 1;
++        if(completedWorkers.has(step.id))continue;
++        const batch=schedule?.batches.find(pair=>pair.first===step.id);
++        if(batch && agentOwner?.invokeWorkers){
++          const first=byId.get(batch.first)!,second=byId.get(batch.second)!;
++          const a=resolveParent(first.parents[0]),b=resolveParent(second.parents[0]);
++          if(!a||a.status!=='text'||!b||b.status!=='text')return {status:'failed',message:'A ready worker lacks an approved parent value.'};
++          const result=await agentOwner.invokeWorkers(batch,{first:a.output,second:b.output},
++            {first:ordinal.get(first.id)!,second:ordinal.get(second.id)!});
++          if(result.status==='failed'&&result.stopUnconfirmed)return result;
++          if(cancelled())return {status:'cancelled'};
++          if(result.status!=='texts')return result;
++          for(const [op,output] of [[first,result.first],[second,result.second]] as const){
++            if(typeof output!=='string'||output.length>MAX_WORKFLOW_INPUT)return {status:'failed',message:'Invalid worker output.'};
++            const value:Value={status:'text',output};
++            values.set(op.id,value);completedWorkers.add(op.id);
++            if(leaves.includes(op.id)){leafValue=value;outputs.push({step:ordinal.get(op.id)!,label:op.label,...value});}
++          }
++          continue;
++        }
++        if (step.when !== undefined) {
++          if (decision === undefined) return { status: 'failed', message: 'A branch condition has no approved decision.' };
++          if ((decision ? 'match' : 'otherwise') !== step.when) {
++            skippedSteps++;
++            continue;
++          }
++        }
++        const first = resolveParent(step.parents[0]);
++        if (!first || first.status !== 'text') return { status: 'failed', message: 'A branch dependency is missing text.' };
++        let value: Value;
++        if (step.name === 'Workflow.appendRepeatCopy') {
++          const totalCopies = step.repeatCount;
++          if (step.parents.length !== 1 || !validWorkflowCopies(totalCopies)) {
++            return { status: 'failed', message: 'The configured copy count is invalid.' };
++          }
++          const original = first.output;
++          // Do not request even the first append if the full configured output
++          // could exceed the workflow cap. No partial repeat is ever published.
++          if (repeatedTextLength(original, totalCopies) > MAX_WORKFLOW_INPUT) {
++            return { status: 'failed', message: 'Repeat text would exceed the workflow text limit.' };
++          }
++          let accumulated = original;
++          for (let copy = MIN_WORKFLOW_COPIES; copy <= totalCopies; copy++) {
++            const label = `${step.label}: copy ${copy} of ${totalCopies}`;
++            const expected = accumulated + '\n' + original;
++            const executed = await invoke(step.name, { original, accumulated, copy, totalCopies },
++              operationStart + copy - MIN_WORKFLOW_COPIES, label);
++            if ('outcome' in executed) return executed.outcome;
++            if (executed.result.output !== expected) {
++              return { status: 'failed', message: 'Repeat text returned an unexpected copy.' };
++            }
++            accumulated = expected;
++          }
++          value = { status: 'text', output: accumulated };
++        } else {
++          let input: { text: string } | { text: string; literal: string } | { first: string; second: string };
++          if (step.name === 'Workflow.joinText') {
++            const second = step.parents.length === 2 ? resolveParent(step.parents[1]) : undefined;
++            if (step.parents.length !== 2 || !second || second.status !== 'text') {
++              return { status: 'failed', message: 'Join text needs both approved text dependencies.' };
++            }
++            if (first.output.length + 1 + second.output.length > MAX_WORKFLOW_INPUT) {
++              return { status: 'failed', message: 'Join text would exceed the workflow text limit.' };
++            }
++            input = { first: first.output, second: second.output };
++          } else {
++            if (step.parents.length !== 1) return { status: 'failed', message: 'A text step needs exactly one parent.' };
++            if (step.name === 'Workflow.filterLines' || step.name === 'Workflow.containsLiteral') {
++              if (!validWorkflowLiteral(step.literal)) return { status: 'failed', message: 'The configured literal is invalid.' };
++              input = { text: first.output, literal: step.literal };
++            } else input = { text: first.output };
++          }
++          const executed = await invoke(step.name, input, operationStart, step.label);
++          if ('outcome' in executed) return executed.outcome;
++          const { result } = executed;
++          if (step.name === 'Workflow.splitFirstLine') {
++            const parts = validateWorkflowSplitOutput(result.output, first.output);
++            if (signal.aborted) return { status: 'cancelled' };
++            if (!parts || leaves.includes(step.id)) return { status: 'failed', message: 'Split first line returned unexpected parts. The workflow stopped without a final result.' };
++            splitValues.set(step.id, parts);
++            continue; // Only exact named ports can receive either approved part.
++          } else if (step.name === 'Workflow.containsLiteral') {
++            if (!('literal' in input) || decision !== undefined || typeof result.output !== 'boolean' ||
++                result.output !== input.text.includes(input.literal)) {
++              return { status: 'failed', message: 'The condition returned an invalid decision.' };
++            }
++            decision = result.output;
++            // Only the selected path receives the original text, never the Boolean.
++            value = { status: 'text', output: first.output };
++          } else if (step.name === 'Utility.wordCount') {
++            if (typeof result.output !== 'number' || !Number.isSafeInteger(result.output) ||
++                result.output < 0 || result.output > first.output.length) {
++              return { status: 'failed', message: 'Word count returned an invalid result.' };
++            }
++            value = { status: 'done', words: result.output };
++          } else {
++            if (typeof result.output !== 'string' || result.output.length > MAX_WORKFLOW_INPUT) {
++              return { status: 'failed', message: `${unit} ${operationStart} (${step.label}) returned invalid or oversized text.` };
++            }
++            if (step.name === 'Workflow.reviewText' && result.output !== first.output) {
++              return { status:'failed', message:'Review text returned an unexpected change. The workflow stopped without a final result.' };
++            }
++            if ('first' in input && result.output !== input.first + '\n' + input.second) {
++              return { status: 'failed', message: 'Join text returned an unexpected ordered result.' };
++            }
++            if ('literal' in input && result.output !== keepWorkflowMatchingLines(input.text, input.literal)) {
++              return { status: 'failed', message: 'Keep matching lines returned an unexpected result.' };
++            }
++            value = { status: 'text', output: result.output };
++          }
++        }
++        values.set(step.id, value);
++        if (leaves.includes(step.id)) {
++          leafValue = value;
++          outputs.push({ step: index + 1, label: step.label, ...value });
++        }
++      }
++      if (cancelled()) return { status: 'cancelled' };
++      // A skipped branch may own the first graph leaf. Only executed leaf
++      // values can become final results, never an unchosen branch's placeholder.
++      if (!outputs.length || !leafValue || (conditional && decision === undefined)) {
++        return { status: 'failed', message: 'The workflow produced no approved final result.' };
++      }
++      const completed: Completed = outputs.length === 1 ? leafValue : { status: 'branches', outputs };
++      return conditional
++        ? { ...completed, condition: { selected: decision ? 'match' : 'otherwise', skippedSteps } }
++        : completed;
++    } catch {
++      return cancelled()
++        ? { status: 'cancelled' }
++        : { status: 'failed', message: 'The workflow could not be completed.' };
++    } finally {
++      if(!agentOwner)activeRuns.delete(signal);
++    }
++  }
++  return { stop: () => controller.abort(), outcome: execute() };
++}
+diff --git a/src/agent-core/workflows/presetResultReceipt.ts b/src/agent-core/workflows/presetResultReceipt.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..519f59aa66fe352fa3e7d04880daaa484bf67c64
+--- /dev/null
++++ b/src/agent-core/workflows/presetResultReceipt.ts
+@@ -0,0 +1,34 @@
++import type {ToolResult} from '../types';
++
++export type PresetValue=Readonly<{kind:'text';text:string}|{kind:'word-count';words:number}>;
++
++/** Each instance is a separate capability domain. The runtime singleton is
++ * module-private; constructing another ledger cannot mint for that runtime.
++ * No payload/credential reaches storage, and no object property is read from
++ * a counterfeited result before its exact WeakMap identity is established. */
++export function createPresetResultLedger<Run extends object>(){
++  const messages=Object.freeze({
++    plan:'Permission not granted for this preset. No workflow step ran.',
++    step:'The approved text preset stopped without a final result. Permission was not granted for a workflow step; earlier approved steps may have completed.',
++  });
++  const denials=new WeakMap<ToolResult,Readonly<{run:Run;kind:keyof typeof messages}>>();
++  const deny=(run:Run,kind:keyof typeof messages):ToolResult=>{
++    const failed:ToolResult=Object.freeze({success:false,output:null,error:messages[kind],duration_ms:0});
++    denials.set(failed,Object.freeze({run,kind}));return failed;
++  };
++  const denial=(result:ToolResult,run:Run):string|undefined=>{
++    const receipt=denials.get(result);return receipt&&receipt.run===run?messages[receipt.kind]:undefined;
++  };
++  const receipts=new WeakMap<ToolResult,Readonly<{run:Run;value:PresetValue}>>();
++  const mint=(run:Run,source:PresetValue):ToolResult=>{
++    const value:PresetValue=source.kind==='text'?Object.freeze({kind:'text',text:source.text}):
++      Object.freeze({kind:'word-count',words:source.words});
++    const result:ToolResult=Object.freeze({success:true,output:value,duration_ms:0});
++    receipts.set(result,Object.freeze({run,value}));return result;
++  };
++  const read=(result:ToolResult,run:Run):PresetValue|undefined=>{
++    const receipt=receipts.get(result);
++    return receipt&&receipt.run===run&&receipt.value===result.output?receipt.value:undefined;
++  };
++  return Object.freeze({mint,read,deny,denial});
++}
+diff --git a/src/agent-core/workflows/readyTextFrontier.ts b/src/agent-core/workflows/readyTextFrontier.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2aabed6eb00c86533c971a34d894040f17dfa966
+--- /dev/null
++++ b/src/agent-core/workflows/readyTextFrontier.ts
+@@ -0,0 +1,38 @@
++import type {ParallelTextKind} from '../../lib/workflowPureText';
++import type {TextDiamond} from './selectedTextTopology';
++
++type Op=Readonly<{id:string;name:string;parents:readonly Readonly<{nodeId:string}>[];when?:string}>;
++export type TextWorkerBatch=Readonly<{first:string;second:string;firstKind:ParallelTextKind;secondKind:ParallelTextKind}>;
++const names=new Map<string,ParallelTextKind>([['Workflow.normalizeWhitespace','NormalizeWhitespace'],
++  ['Workflow.trimNonblankLines','TrimNonblankLines'],['Workflow.deduplicateLines','DeduplicateLines']]);
++function pure(op:Op){return !op.when&&op.parents.length===1?names.get(op.name):undefined;}
++
++/** The ordinary compiler is authoritative for graph validity/limits. Schedule
++ * only its emitted primitive operations. Every group reads earlier published
++ * dependants; no speculative effect, unchosen arm or arbitrary worker code.
++ * One bounded group at a time, at most two ready local pure transforms per
++ * group. Non-worker steps keep their own registry execution and fresh review.
++ */
++export function readyTextFrontier<T extends Op>(root:string,ops:readonly T[],diamonds:readonly TextDiamond[]):
++ Readonly<{steps:readonly T[];batches:readonly TextWorkerBatch[]}>|undefined{
++  if(!root||ops.length>6)return;
++  const pending=new Map(ops.map(op=>[op.id,op])),done=new Set([root]),steps:T[]=[],batches:TextWorkerBatch[]=[];
++  if(pending.size!==ops.length||pending.has(root))return;
++  while(pending.size){
++    const ready=[...pending.values()].filter(op=>op.parents.length&&op.parents.every(p=>done.has(p.nodeId)));
++    const anchor=ready[0];if(!anchor)return;
++    let first=anchor,second:T|undefined;
++    const kind=pure(anchor);
++    if(kind){
++      // Preserve an explicit First/Second port preference for an immediate
++      // visible diamond; otherwise use compiler order (stable node IDs).
++      const d=diamonds.find(d=>d.first===anchor.id||d.second===anchor.id);
++      const a=d&&ready.find(op=>op.id===d.first),b=d&&ready.find(op=>op.id===d.second);
++      if(a&&b&&pure(a)&&pure(b)&&pure(a)!==pure(b)){first=a;second=b;}
++      else second=ready.find(op=>op!==first&&pure(op)&&pure(op)!==kind);
++    }
++    if(second)batches.push(Object.freeze({first:first.id,second:second.id,firstKind:pure(first)!,secondKind:pure(second)!}));
++    for(const op of second?[first,second]:[first]){steps.push(op);pending.delete(op.id);done.add(op.id);}
++  }
++  return Object.freeze({steps:Object.freeze(steps),batches:Object.freeze(batches)});
++}
+diff --git a/src/agent-core/workflows/selectedTextTopology.ts b/src/agent-core/workflows/selectedTextTopology.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf70c1fc1a5796cd142dac7834244605f886a5ce
+--- /dev/null
++++ b/src/agent-core/workflows/selectedTextTopology.ts
+@@ -0,0 +1,68 @@
++import type { WorkflowGraph } from '../../components/workflows/workflowDraft';
++import { isParallelTextKind, type ParallelTextKind } from '../../lib/workflowPureText';
++import { readSubworkflow } from '../../components/workflows/workflowSubworkflow';
++
++/**
++ * Called after the diagram decoder and the ordinary text compiler. This is a
++ * narrower admission boundary for a selected chat task, not a second engine.
++ * A task must have one typed final value on every possible control path.
++ */
++const operations = new Set(['UserMessage', 'NormalizeWhitespace', 'TrimNonblankLines', 'DeduplicateLines',
++  'ReviewText', 'FilterLines', 'CreateSlug', 'ToolCall', 'SplitFirstLine', 'Condition', 'Loop', 'SubWorkflow', 'JoinText']);
++const hidden = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Cf}\u2028\u2029\uD800-\uDFFF]/u;
++
++export type SelectedTextTopology = Readonly<{
++  mode: 'linear' | 'control-flow';
++  // The actual links and named ports are reviewed, not just a flat step list.
++  // Display only normalized graph data; arbitrary user node labels are omitted.
++  nodes: readonly Readonly<{id:string;operation:string}>[];
++  links: readonly Readonly<{from:string;to:string;output?:string;input?:string}>[];
++}>;
++export function selectedTextTopology(graph: WorkflowGraph): SelectedTextTopology | undefined {
++  if (!graph.nodes.length || graph.nodes.length > 7 || graph.edges.length > 12) return;
++  if (graph.nodes.some(node => !node.type || !operations.has(node.type) ||
++    [node.data.filterLiteral, node.data.conditionLiteral].some(literal=>typeof literal==='string' && hidden.test(literal)))) return;
++  for (const node of graph.nodes.filter(n=>n.type==='SubWorkflow')) {
++    const child=readSubworkflow(node.data.subworkflow);
++    if (!child || hidden.test(child.name) || child.steps.some(step=>step.kind==='FilterLines'&&hidden.test(step.literal))) return;
++  }
++  const children=new Map<string,string[]>();
++  for (const {source,target} of graph.edges) children.set(source,[...(children.get(source)??[]),target]);
++  const leaves=graph.nodes.filter(n=>!children.get(n.id)?.length);
++  const condition=graph.nodes.find(n=>n.type==='Condition');
++  if (condition) {
++    // Each of the two mutually exclusive branches must end in one value.
++    // Disallow additional unguarded forks even when both branches look usable.
++    if (leaves.length!==2 || graph.nodes.some(n=>n.id!==condition.id && (children.get(n.id)?.length??0)>1)) return;
++  } else if(leaves.length!==1) return;
++  const extended=graph.nodes.some(n=>['JoinText','Condition','Loop','SplitFirstLine','SubWorkflow'].includes(n.type??''));
++  return Object.freeze({mode:extended?'control-flow':'linear',
++    nodes:Object.freeze(graph.nodes.map(n=>Object.freeze({id:n.id,operation:n.type!}))),
++    links:Object.freeze(graph.edges.map(e=>Object.freeze({from:e.source,to:e.target,...(e.sourceHandle?{output:e.sourceHandle}:{}),
++      ...(e.targetHandle?{input:e.targetHandle}:{})})))});
++}
++
++export type TextDiamond=Readonly<{
++  source:string;first:string;second:string;join:string;firstKind:ParallelTextKind;secondKind:ParallelTextKind
++}>;
++/** Safe worker islands embedded in an ordinary DAG. Both branches must be
++ * distinct fixed pure transforms that share exactly one text input and have
++ * no other consumers. The explicit join port, not array/finish order, wins. */
++export function findTextDiamonds(graph:WorkflowGraph):readonly TextDiamond[]{
++  if(graph.nodes.length>7||graph.edges.length>12)return [];
++  const result:TextDiamond[]=[],byId=new Map(graph.nodes.map(n=>[n.id,n]));
++  for(const join of graph.nodes.filter(n=>n.type==='JoinText')){
++    const edges=graph.edges.filter(e=>e.target===join.id);
++    if(edges.length!==2)continue;
++    const first=byId.get(edges.find(e=>e.targetHandle==='first')?.source??'');
++    const second=byId.get(edges.find(e=>e.targetHandle==='second')?.source??'');
++    if(!first||!second||first.id===second.id||first.type===second.type||
++      !isParallelTextKind(first.type)||!isParallelTextKind(second.type))continue;
++    const a=graph.edges.filter(e=>e.target===first.id),b=graph.edges.filter(e=>e.target===second.id);
++    if(a.length!==1||b.length!==1||a[0].source!==b[0].source||a[0].sourceHandle!=null||b[0].sourceHandle!=null||
++      a[0].targetHandle!=null||b[0].targetHandle!=null||
++      graph.edges.filter(e=>e.source===first.id).length!==1||graph.edges.filter(e=>e.source===second.id).length!==1)continue;
++    result.push(Object.freeze({source:a[0].source,first:first.id,second:second.id,join:join.id,firstKind:first.type,secondKind:second.type}));
++  }
++  return Object.freeze(result);
++}
+diff --git a/src/agent-core/workflows/types.ts b/src/agent-core/workflows/types.ts
+index 41445646df8fa6803357aaa52a55a6724c123eb7..21ba5270530a567074dff121aef7c818489fbd42 100644
+--- a/src/agent-core/workflows/types.ts
++++ b/src/agent-core/workflows/types.ts
+@@ -1,58 +1,5 @@
+-
+-
+-
+-export type ToolCategory = 'FileSystem' | 'Browser' | 'Code' | 'Knowledge' | 'System';
+-
+-export interface Artifact {
+-  id: string;
+-  name: string;
+-  type: string;
+-  data: string | Uint8Array;
+-}
+-
+-export interface ToolResult {
+-  success: boolean;
+-  output: unknown;
+-  artifacts?: Artifact[];
+-  error?: string;
+-  duration_ms: number;
+-}
+-
+-export interface ToolContext {
+-  sessionId: string;
+-  workingDirectory: string;
+-  onProgress: (message: string) => void;
+-  signal: AbortSignal;
+-  blackboard?: any;
+-}
+-
+-export interface Tool {
+-  name: string;
+-  description: string;
+-  category: ToolCategory;
+-  schema: Record<string, any>;
+-  execute(input: unknown, context: ToolContext): Promise<ToolResult>;
+-  requiresConfirmation: boolean;
+-  isDestructive: boolean;
+-}
+-
+-export interface WorkflowVariable {
+-  name: string;
+-  defaultValue?: any;
+-}
+-
+-export interface WorkflowStep {
+-  id: string;
+-  label: string;
+-  type: 'Action' | 'Condition' | 'Wait' | 'End';
+-  config?: any;
+-  next?: string;
+-  branches?: Record<string, string>;
+-}
+-
+-export interface WorkflowDefinition {
+-  name: string;
+-  steps: WorkflowStep[];
+-  variables: WorkflowVariable[];
+-}
+-
++// Workflows use the ordinary editor's versioned diagram format and the actual
++// registry's tool contracts, not an unvalidated action/config object.
++export type { WorkflowGraph as WorkflowDefinition, WorkflowNodeKind } from '../../components/workflows/workflowDraft';
++export type { TextWorkflowOutcome, StepProgress } from './WorkflowRunner';
++export type { Tool, ToolCategory, ToolContext, ToolResult } from '../types';
+diff --git a/src/agent-core/workflows/workflowSchedule.ts b/src/agent-core/workflows/workflowSchedule.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..199e75aea76ad20b1246f75194a68c3e8200f150
+--- /dev/null
++++ b/src/agent-core/workflows/workflowSchedule.ts
+@@ -0,0 +1,95 @@
++/** Durable *review reminders*, never execution grants. Time is evaluated from
++ * the persisted instant on each read: an inactive/restarted app sees a missed
++ * reminder as due. No background thread, payload, auth or automatic run. */
++export const WORKFLOW_SCHEDULE_KEY='manus-workflow-review-schedules-v1';
++export const WORKFLOW_SCHEDULE_LOCK='manus-workflow-review-schedules-v1:commit';
++const MAX_MUTATION_AGE_MS=2000;
++const stale='Reminder controls changed. Nothing was saved. Review the current reminders again.';
++const conflict='Review schedules changed in another window. Refresh and review again.';
++export const MAX_REVIEW_SCHEDULES=8;
++export const MAX_REVIEW_DELAY_MS=31*24*60*60*1000;
++const cap=8192;
++const id=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
++const digest=/^[0-9a-f]{64}$/;
++const validName=(v:unknown):v is string=>typeof v==='string'&&!!v&&v===v.trim()&&v.length<=60&&!/[\p{Cc}\p{Cf}\u2028\u2029\uD800-\uDFFF]/u.test(v);
++const record=(v:unknown,keys:string[]):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
++const instant=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=8.64e15;
++export type ReviewSchedule=Readonly<{id:string;preset:string;diagramDigest:string;createdAt:number;due:number}>;
++export type ScheduleSnapshot=Readonly<{raw:string|null;entries:readonly ReviewSchedule[]}>;
++type StoragePort=Pick<Storage,'getItem'|'setItem'>;
++function validated(raw:string|null):ScheduleSnapshot{
++  if(raw===null)return Object.freeze({raw:null,entries:Object.freeze([])});
++  let value:unknown;
++  try{if(raw.length>cap)throw Error();value=JSON.parse(raw);}catch{throw Error('Unreadable review schedules. Nothing was changed.');}
++  const invalid=()=>{throw Error('Unrecognized review schedules. Existing storage was not changed.');};
++  if(!record(value,['version','entries'])||value.version!==1||!Array.isArray(value.entries)||value.entries.length>MAX_REVIEW_SCHEDULES)return invalid();
++  const ids=new Set<string>(),entries:ReviewSchedule[]=[];
++  for(const row of value.entries){
++    if(!record(row,['id','preset','diagramDigest','createdAt','due'])||typeof row.id!=='string'||!id.test(row.id)||ids.has(row.id)||
++       !validName(row.preset)||typeof row.diagramDigest!=='string'||!digest.test(row.diagramDigest)||
++       !instant(row.createdAt)||!instant(row.due)||row.due<=row.createdAt||row.due-row.createdAt>MAX_REVIEW_DELAY_MS)return invalid();
++    ids.add(row.id);entries.push(Object.freeze({id:row.id,preset:row.preset,diagramDigest:row.diagramDigest,createdAt:row.createdAt,due:row.due}));
++  }
++  return Object.freeze({raw,entries:Object.freeze(entries)});
++}
++export function loadReviewSchedules(storage:Pick<Storage,'getItem'>):ScheduleSnapshot{return validated(storage.getItem(WORKFLOW_SCHEDULE_KEY));}
++export function reviewScheduleState(schedule:ReviewSchedule,now:number):'upcoming'|'due'{
++  if(!instant(now))throw Error('A valid local clock is required.');
++  return now>=schedule.due?'due':'upcoming';
++}
++function reminderLocks():LockManager|undefined {
++  try{const locks=globalThis.navigator?.locks;return typeof locks?.request==='function'?locks:undefined;}
++  catch{return undefined;}
++}
++export function reminderMutationAvailable():boolean {return !!reminderLocks();}
++type ReviewMutation=Readonly<{current:()=>boolean;now:()=>number}>;
++/** localStorage compare + write is not an atomic cross-tab operation by
++ * itself. All current-version editors take the same exclusive origin lock.
++ * If busy, reject immediately (never queue a delayed invisible write).
++ * The reviewed v1 storage format and existing reminders need no migration.
++ */
++async function mutate(storage:StoragePort,observed:ScheduleSnapshot,context:ReviewMutation,
++ change:(prior:ScheduleSnapshot)=>readonly ReviewSchedule[]):Promise<ScheduleSnapshot>{
++  const expected=observed.raw,locks=reminderLocks(),began=performance.now();
++  const live=()=>{const age=performance.now()-began;
++    return Number.isFinite(age)&&age>=0&&age<MAX_MUTATION_AGE_MS&&context.current();};
++  if(!locks)throw Error('This runtime cannot safely edit reminders across windows. Existing reminders were not changed. Reopen the same storage profile in a supported runtime.');
++  if(!live())throw Error(stale);
++  return await locks.request(WORKFLOW_SCHEDULE_LOCK,{mode:'exclusive',ifAvailable:true},lock=>{
++    if(!lock)throw Error('Another window is editing review reminders. Nothing was saved. Try again.');
++    // Nothing awaited between current-control/storage checks and setItem.
++    // Re-read AFTER acquiring the real cross-window lock, not before.
++    if(!live())throw Error(stale);
++    const prior=loadReviewSchedules(storage);
++    if(prior.raw!==expected)throw Error(conflict);
++    const raw=JSON.stringify({version:1,entries:change(prior)}),next=validated(raw);
++    if(!live())throw Error(stale);
++    if(storage.getItem(WORKFLOW_SCHEDULE_KEY)!==prior.raw)throw Error(conflict);
++    storage.setItem(WORKFLOW_SCHEDULE_KEY,raw);
++    return next;
++  });
++}
++export async function enableReviewSchedule(storage:StoragePort,observed:ScheduleSnapshot,schedule:ReviewSchedule,
++ context:ReviewMutation):Promise<ScheduleSnapshot>{
++  // Pin the actual reviewed schedule, not an array/object later modified by a
++  // caller during the asynchronous lock grant.
++  const wanted=validated(JSON.stringify({version:1,entries:[schedule]})).entries[0];
++  return mutate(storage,observed,context,prior=>{
++    const now=context.now();
++    if(!instant(now)||wanted.createdAt>now||wanted.due<=now)throw Error('Choose a future review time within 31 days.');
++    if(prior.entries.length>=MAX_REVIEW_SCHEDULES)throw Error('Remove an existing reminder before adding another.');
++    return [...prior.entries,wanted];
++  });
++}
++export async function revokeReviewSchedule(storage:StoragePort,observed:ScheduleSnapshot,scheduleId:string,
++ context:ReviewMutation):Promise<ScheduleSnapshot>{
++  return mutate(storage,observed,context,prior=>{
++    if(!prior.entries.some(row=>row.id===scheduleId))throw Error('That reminder is no longer available.');
++    return prior.entries.filter(row=>row.id!==scheduleId);
++  });
++}
++export async function digestPresetDiagram(diagram:string):Promise<string>{
++  if(typeof diagram!=='string'||diagram.length>256*1024)throw Error('Preset diagram is too large.');
++  const result=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(diagram));
++  return Array.from(new Uint8Array(result),n=>n.toString(16).padStart(2,'0')).join('');
++}
+diff --git a/src/components/Browser/BrowserPanel.tsx b/src/components/Browser/BrowserPanel.tsx
+index af6e9f47de94e9f89b2619c39e3ee30bb76f1d2c..a3ca979f035ac0b6a5eb19e0cbd1d1a26eb93dd2 100644
+--- a/src/components/Browser/BrowserPanel.tsx
++++ b/src/components/Browser/BrowserPanel.tsx
+@@ -1,5 +1,6 @@
+ import React,{useLayoutEffect,useRef,useState} from 'react';
+ import { ArrowLeft, ArrowRight, ExternalLink, Globe, ImagePlus, Trash2 } from 'lucide-react';
++import {SelectedDocumentReaderPanel} from './SelectedDocumentReaderPanel';
+ import { BrowserHistoryTimeline,type HistoryItem } from './BrowserHistoryTimeline';
+ import { MAX_REFERENCE_FILES,MAX_REFERENCE_TOTAL_BYTES,MAX_REFERENCE_TOTAL_PIXELS,REFERENCE_LABEL_LIMIT,prepareLocalReference,referenceError,referenceSourceLabel } from './localReferenceImage';
+ import { canonicalManualBrowserAddress,INVALID_MANUAL_ADDRESS,MAX_MANUAL_BROWSER_ADDRESS_BYTES,requestSystemBrowserOpen,systemBrowserAvailable } from '../../lib/manualBrowser';
+@@ -165,6 +166,7 @@ export const BrowserPanel:React.FC<{tabCurrent:()=>boolean;retireOcrRef:React.Re
+         <p className="text-xs leading-5 text-text-tertiary">
+           Live in-app browsing and agent browser control are unavailable. Open addresses manually in the desktop system browser or review screenshots locally. References and address drafts clear when you leave this panel or workspace, or change sessions. A system browser request already issued cannot be recalled.
+         </p>
++        <SelectedDocumentReaderPanel key={reviewEpoch} owns={()=>current()&&tabCurrent()}/>
+         <div className="space-y-1">
+           <label htmlFor="manual-web-address" className="text-xs font-medium text-text-secondary">Web address (system browser)</label>
+           <div className="flex items-center gap-1.5">
+diff --git a/src/components/Browser/SelectedDocumentReaderPanel.tsx b/src/components/Browser/SelectedDocumentReaderPanel.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..36a573fb4b18f741c75accc96f1cea19703c1d9a
+--- /dev/null
++++ b/src/components/Browser/SelectedDocumentReaderPanel.tsx
+@@ -0,0 +1,59 @@
++import {trustedIntegrationClick} from '../../lib/integrationConfirmation';
++import {useEffect,useRef,useState} from 'react';
++import {handoffSelectedDocument} from '../../agent-core/agentSelectedMcp';
++import {bundledDocuments,SelectedDocumentReader,type DocumentChoice,type ReadEvidence,type ReadReview} from '../../tools/browser/SelectedDocumentReader';
++const button='rounded-lg border border-border-subtle px-3 py-1.5 text-xs hover:bg-bg-tertiary disabled:opacity-40';
++export function SelectedDocumentReaderPanel({owns}:{owns:()=>boolean}){
++  const host=useRef<HTMLElement>(null),allowButton=useRef<HTMLButtonElement>(null),stageButton=useRef<HTMLButtonElement>(null);
++  const latest=useRef(owns);latest.current=owns;
++  const [reader]=useState(()=>new SelectedDocumentReader(()=>window.location.href,()=>!document.hidden&&latest.current()));
++  const [source,setSource]=useState('getting-started'),[number,setNumber]=useState('8259'),[review,setReview]=useState<ReadReview>();
++  const [evidence,setEvidence]=useState<ReadEvidence>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
++  const version=useRef(0),exactUrl=useRef<HTMLElement>(null),questionEl=useRef<HTMLTextAreaElement>(null);
++  const [question,setQuestion]=useState(''),[notice,setNotice]=useState('');
++  const reset=()=>{version.current++;reader.cancel();setQuestion('');setNotice('');setReview(undefined);setEvidence(undefined);setError('');setBusy(false);};
++  useEffect(()=>{
++    const hide=()=>{if(document.hidden)reset();};const leave=()=>reset();
++    document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',leave);
++    return ()=>{version.current++;reader.cancel();document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',leave);};
++  },[reader]);
++  const choose=()=>{reset();try{
++    const choice:DocumentChoice=source==='rfc'?{kind:'rfc',number}:{kind:'bundled',id:source as keyof typeof bundledDocuments};
++    setReview(reader.prepare(choice));
++  }catch(e){setError(e instanceof Error?e.message:'Unsupported document.');}};
++  const stage=()=>{
++    if(!review||busy||!owns()||document.hidden)return;
++    const stamp=version.current;
++    const valid=()=>stamp===version.current&&owns()&&!document.hidden&&exactUrl.current?.textContent===review.url&&questionEl.current?.value===question;
++    if(!valid())return;
++    const choice:DocumentChoice=source==='rfc'?{kind:'rfc',number}:{kind:'bundled',id:source as keyof typeof bundledDocuments};
++    try{
++      handoffSelectedDocument(choice,review,question,new AbortController().signal,valid);
++      reset();setNotice('Document task added to the composer. Send it when ready. No document or model request was made.');
++    }catch{setError('Could not prepare this document task. Check that the composer is empty, the question is plain text of at most 1 KiB and the selected local Ollama model and access point are saved.');}
++  };
++  const read=async()=>{if(!review||busy)return;const stamp=version.current;setReview(undefined);setBusy(true);
++    try{const actual=await reader.read(review);if(stamp===version.current&&owns()&&!document.hidden)setEvidence(actual);}
++    catch(e){if(stamp===version.current&&owns())setError(e instanceof Error?e.message:'Read failed.');}
++    finally{if(stamp===version.current)setBusy(false);}
++  };
++  return <section ref={host} aria-label="Selected text document reader" className="space-y-2 rounded-lg border border-border-subtle p-3">
++    <h3 className="text-sm font-semibold">Read a text document</h3><p className="text-xs text-text-secondary">Read one guide or public RFC. Each read needs a fresh approval. A page cannot trigger actions. An agent task also needs separate permission to send a text excerpt to the selected local model.</p>
++    <label className="block text-xs">Document <select aria-label="Document" className="rounded bg-bg-primary p-1" value={source} onChange={e=>{reset();setSource(e.target.value);}}>
++      {Object.entries(bundledDocuments).map(([id,name])=><option key={id} value={id}>{name}</option>)}<option value="rfc">Public RFC by number</option></select></label>
++    {source==='rfc'&&<label className="block text-xs">RFC number <input className="rounded bg-bg-primary p-1" maxLength={5} value={number} onChange={e=>{reset();setNumber(e.target.value);}}/></label>}
++    <button type="button" className={button} disabled={busy||!!review} onClick={choose}>Review document address</button>
++    {review&&<div aria-label="Document read permission" className="space-y-2 text-xs"><p>Allow one credential-free GET to exactly:</p><code ref={exactUrl} className="break-all">{review.url}</code>
++      <p>No cookies, redirects, scripts, linked pages or model transfer. Limit 128 KiB.</p><div className="flex gap-2">
++      <button type="button" className={button} ref={allowButton} onClick={e=>{if(trustedIntegrationClick(e,allowButton.current,host.current,owns)&&host.current?.contains(exactUrl.current)&&exactUrl.current?.textContent===review.url)void read();}}>Allow one read</button><button type="button" className={button} onClick={reset}>Deny read</button></div>
++      <label className="block">Question for the local document model <textarea ref={questionEl} value={question} maxLength={1024}
++        className="block w-full rounded bg-bg-primary p-2" onChange={e=>setQuestion(e.target.value)}/></label>
++      <button type="button" className={button} disabled={!question.trim()} ref={stageButton} onClick={e=>{if(trustedIntegrationClick(e,stageButton.current,host.current,owns))stage();}}>Add selected document task to composer</button>
++      <p>Send the opaque reference from the composer. The read and the exact local model transfer will be reviewed separately.</p></div>}
++    {busy&&<button type="button" className={button} onClick={reset}>Stop document read</button>}
++    {evidence&&<div aria-label="Untrusted document" className="space-y-1 text-xs"><p>Untrusted source text · {evidence.bytes} bytes</p><code className="break-all">{evidence.source}</code>
++      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-bg-primary p-2">{evidence.text}</pre></div>}
++    {notice&&<p role="status" className="text-xs">{notice}</p>}
++    {error&&<p role="alert" className="text-xs">{error}</p>}
++  </section>;
++}
+diff --git a/src/components/ExecutionGraph/recordedExecution.ts b/src/components/ExecutionGraph/recordedExecution.ts
+index 569010aa94ec948fbd3c3c5a390f019df79f7456..0d0342958f45ce167d8410861d719041198a5513 100644
+--- a/src/components/ExecutionGraph/recordedExecution.ts
++++ b/src/components/ExecutionGraph/recordedExecution.ts
+@@ -11,7 +11,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{1
+ const knownTools = new Set<string>([
+   ...RECORDED_UTILITY_RESULT_LABELS.map(label => label.slice('Result: '.length)),
+   'Workspace.listFiles', 'Workspace.readText', 'Workspace.readLines',
+-  'Workspace.createText', 'Attachments.readText', 'Memory.readNote',
++  'Workspace.createText', 'Attachments.readText', 'Memory.readNote','Workflow.runTextPreset','MCP.callSelectedLocal','Browser.readSelectedDocument','Plugin.runSelectedRecipe',
+ ]);
+ const knownStates = new Set(['idle', 'thinking', 'acting', 'waiting', 'failed', 'completed']);
+ const EMPTY_RECORDS: readonly unknown[] = Object.freeze([]);
+diff --git a/src/components/agent/AgentToolCatalog.tsx b/src/components/agent/AgentToolCatalog.tsx
+index 905acacbc605722a3cbbfbbf3ce3768d28786744..96b46e046d787e9c2b8e2f1e2a983bafc6770625 100644
+--- a/src/components/agent/AgentToolCatalog.tsx
++++ b/src/components/agent/AgentToolCatalog.tsx
+@@ -10,6 +10,22 @@ import { LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
+ import type { Tool } from '../../tools/types';
+ 
+ function describeAccess(tool: Tool, hasWorkspace: boolean, hasOutput: boolean, isLocalModel: boolean) {
++  if(tool.name==='Plugin.runSelectedRecipe')return {
++    state:isLocalModel?'Explicit selected local text recipe':'Choose local Ollama for recipe tasks',
++    detail:'Enable a data-only text recipe in Plugins, preview the input, and stage it from there. Run only after a one-time approval. No files, network, or plugin results to a model.'
++  };
++  if(tool.name==='Browser.readSelectedDocument')return {
++    state:isLocalModel?'Explicit selected document task':'Choose local Ollama for document tasks',
++    detail:'Review a bundled guide or numeric public RFC in Browser and stage one exact reference. Reading and sending an excerpt to the local model require separate one-use approvals.'
++  };
++  if(tool.name==='MCP.callSelectedLocal')return {
++    state:isLocalModel?'Explicit selected local MCP task':'Choose local Ollama for MCP tasks',
++    detail:'Discover one supported local MCP tool in Settings, validate its arguments, and prepare a task. Send an opaque reference. The exact selected call and eligible result transfer require separate one-time reviews. No automatically exposed server tools, credentials, remote endpoints or retry.',ready:false,
++  };
++  if(tool.name==='Workflow.runTextPreset')return {
++    state:isLocalModel?'Explicit saved text preset task':'Choose local Ollama for presets',
++    detail:'Use saved text workflow in the composer. One selected bounded text preset, exact input, one plan review and fresh review for each local operation. Supports literal conditions, bounded repeats, named snapshots and ordered joins. Eligible two-branch text transforms use dedicated workers. No input or diagram goes to the model.',ready:false,
++  };
+   if (tool.name === 'Memory.readNote') return {
+     state: isLocalModel ? 'Explicit task note only' : 'Select local Ollama for notes',
+     detail: 'Select one note in the composer. Exact text and recipient require one-time approval; edits or revocation end access. For model reporting: ' + LOOPBACK_READ_DISCLOSURE + ' The separate explicit local lookup does not send the note text back to the model.',
+diff --git a/src/components/layout/AgentWorkflowPresetTask.tsx b/src/components/layout/AgentWorkflowPresetTask.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..545f78dc798aae91197e7cd5334f9db4cd7822b5
+--- /dev/null
++++ b/src/components/layout/AgentWorkflowPresetTask.tsx
+@@ -0,0 +1,61 @@
++import {useLayoutEffect,useRef,useState,type MouseEvent} from 'react';
++import {loadPresetInventory,WORKFLOW_PRESETS_KEY,type PresetInventory} from '../workflows/workflowPresets';
++import {WorkflowSchedulePanel} from '../workflows/WorkflowSchedulePanel';
++import {composerDrafts,type ComposerDraftScope} from '../../lib/composerDrafts';
++import {useAgentStore} from '../../store/useAgentStore';
++import {parseAgentWorkflowRequest,presetTaskObjective,prepareAgentPreset,workflowPresetInvalid,type PreparedAgentPreset} from '../../agent-core/agentWorkflowPreset';
++
++export function AgentWorkflowPresetTask({scope,ready,onPrepared}:{scope:ComposerDraftScope;ready:boolean;onPrepared:(selection:PreparedAgentPreset,command:string)=>void}){
++  const [inventory,setInventory]=useState<PresetInventory>();
++  const [opened,setOpened]=useState(false),[name,setName]=useState(''),[text,setText]=useState(''),[notice,setNotice]=useState('');
++  const host=useRef<HTMLDivElement>(null),picker=useRef<HTMLSelectElement>(null),input=useRef<HTMLTextAreaElement>(null),apply=useRef<HTMLButtonElement>(null);
++  const ownerCurrent=()=>composerDrafts.isCurrent(scope)&&scope.owner===useAgentStore.getState().currentSessionId&&
++    useAgentStore.getState().view==='workspace'&&!document.hidden&&document.visibilityState==='visible';
++  const current=()=>ready&&ownerCurrent()&&composerDrafts.snapshot(scope).text==='';
++  useLayoutEffect(()=>{setOpened(false);setInventory(undefined);setName('');setText('');setNotice('');},[scope]);
++  const open=(event:MouseEvent<HTMLButtonElement>)=>{
++    if(!event.nativeEvent.isTrusted||!current())return;
++    try{setInventory(loadPresetInventory(localStorage));setOpened(true);setName('');setText('');setNotice('');}
++    catch{setNotice('Saved presets could not be read. Review them in Workflows.');}
++  };
++  const submit=(event:MouseEvent<HTMLButtonElement>)=>{
++    const button=event.currentTarget,group=host.current,selected=picker.current,field=input.current;
++    if(!event.nativeEvent.isTrusted||button!==apply.current||!group?.isConnected||!group.contains(button)||
++      !selected?.isConnected||!field?.isConnected||!group.contains(selected)||!group.contains(field)||
++      !current()||!inventory||selected.value!==name||field.value!==text||button.disabled)return;
++    try{
++      const command=presetTaskObjective(name,text),request=parseAgentWorkflowRequest(command)!;
++      const exact=prepareAgentPreset(request);
++      if(exact.raw!==inventory.raw)throw Error('Saved presets changed. Close this form and choose again.');
++      const expected=composerDrafts.snapshot(scope);
++      const live=()=>current()&&apply.current===button&&host.current===group&&picker.current===selected&&input.current===field&&
++        selected.value===name&&field.value===text&&localStorage.getItem(WORKFLOW_PRESETS_KEY)===inventory.raw&&current();
++      const outcome=composerDrafts.appendReviewed(scope,expected,command,new AbortController().signal,live);
++      if(outcome!=='applied'){setNotice('The current draft changed. Nothing was submitted.');return;}
++      setOpened(false);setInventory(undefined);setName('');setText('');setNotice('Prepared only. Review the composer and Send the task to request approvals.');onPrepared(exact,command);
++    }catch(error){setNotice(error instanceof Error?error.message:workflowPresetInvalid);}
++  };
++  return <div ref={host} className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
++    {!opened?<button type="button" disabled={!ready} onClick={open}
++      className="rounded border border-border-subtle px-2 py-1 hover:text-text-primary disabled:opacity-40">Use saved text workflow</button>:
++      <div role="group" aria-label="Prepare a saved text workflow task" className="w-full space-y-2 rounded-lg border border-border-subtle p-2">
++        <p>Choose a saved bounded text preset. The normal task asks the configured local model to propose only its name, then shows the exact plan and each local step for approval. No workflow input is sent to the model. No task or approval is started here.</p>
++        <select ref={picker} aria-label="Saved text workflow preset" className="w-full rounded border border-border-subtle bg-bg-primary px-2 py-1"
++          value={name} onChange={event=>{setName(event.currentTarget.value);setNotice('');}}>
++          <option value="">Choose a preset</option>{inventory?.entries.map(entry=><option key={entry.name} value={entry.name}>{entry.name}</option>)}
++        </select>
++        {!inventory?.entries.length&&<p>Save a supported bounded text preset in Workflows first.</p>}
++        <textarea ref={input} aria-label="Exact workflow task input" rows={3} maxLength={2048} value={text}
++          onChange={event=>setText(event.currentTarget.value)} className="w-full rounded border border-border-subtle bg-bg-primary p-2"/>
++        <div className="flex gap-2">
++          <button ref={apply} type="button" disabled={!ready||!name||!text.trim()} onClick={submit}
++            className="rounded border border-border-subtle px-2 py-1 disabled:opacity-40">Prepare workflow task</button>
++          <button type="button" onClick={()=>{setOpened(false);setInventory(undefined);setName('');setText('');setNotice('');}}>Close workflow task form</button>
++        </div>
++      </div>}
++    {!opened&&<WorkflowSchedulePanel ready={ready} current={ownerCurrent} canPrepare={current} onChoose={(library,preset)=>{
++      setInventory(library);setName(preset);setText('');setOpened(true);setNotice('Enter the exact input, then prepare and send if you choose. No workflow has started.');
++    }}/>}
++    {notice&&<p role="status">{notice}</p>}
++  </div>;
++}

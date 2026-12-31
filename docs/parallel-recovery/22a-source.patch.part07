@@ -1,0 +1,1335 @@
+diff --git a/tests/e2e/session-digest-two-tab.spec.ts b/tests/e2e/session-digest-two-tab.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..7411e47f7c9d8c68e5b34a5d9efb2930430e5c2e
+--- /dev/null
++++ b/tests/e2e/session-digest-two-tab.spec.ts
+@@ -0,0 +1,131 @@
++import {test,expect,type Page} from '@playwright/test';
++
++/** Real shared browser storage and trusted UI clicks; only the local model
++ * transport uses controlled fixtures. DevTools pauses the first tab at its
++ * storage-write boundary so the second tab can commit first. */
++const enabled=process.env.MANUS_TWO_TAB_DIGEST_TEST==='1';
++test.skip(!enabled,'Opt-in two-tab Chromium storage interleaving proof.');
++test.use({serviceWorkers:'block'});
++test('confirmed independent older-turn suppressions across two real tabs survive reload and next ordinary request',async({page:a,context,browserName},info)=>{
++  test.skip(browserName!=='chromium','Uses Chromium DevTools to freeze one renderer.');
++  test.setTimeout(100_000);
++  const app=new URL(process.env.MANUS_TEST_BASE_URL||'http://127.0.0.1:3195');
++  if(!['127.0.0.1','localhost','[::1]'].includes(app.hostname)||app.username||app.password||app.search||app.hash)throw Error('Use an isolated local build.');
++  const endpoint='http://127.0.0.1:11995',model='two-tab-digest-wire-fixture',session='session_two_tab_digest';
++  const prefix='manus-session-digest/v1/suppressed/'+session;
++  const wire:Array<{role:string;content:string}[]> = [],outside:string[]=[];
++  const checks={bothSourcesInitiallyOnWire:false,pausedAtFirstWrite:false,secondConfirmedBeforeFirstResumed:false,bothConfirmed:false,bothTombstonesPersisted:false,subsequentWireExcludedBoth:false,disabledAndDeleted:false};
++  await context.route('**/*',route=>{
++    const req=route.request(),u=new URL(req.url());
++    if(u.origin===app.origin&&['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(u.pathname))return route.continue();
++    if(u.origin===endpoint){
++      const headers={'access-control-allow-origin':app.origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
++      if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
++      if(u.pathname==='/api/tags'&&req.method()==='GET')return route.fulfill({headers,json:{models:[{name:model}]}});
++      if(u.pathname==='/api/chat'&&req.method()==='POST'){
++        const body=req.postDataJSON();expect(body.model).toBe(model);wire.push(body.messages);
++        return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
++          JSON.stringify({done:false,message:{role:'assistant',content:'Final Answer: Fixture completed.'}})+'\n'+JSON.stringify({done:true})+'\n'});
++      }
++    }
++    outside.push(req.method()+' '+u.origin+u.pathname);return route.abort();
++  });
++  await context.addInitScript(({endpoint,model,session})=>{
++    if(localStorage.getItem('two-tab-seeded'))return;
++    const now=Date.now()-30000,scope=JSON.stringify(['manus-recipient-v2','ollama',model,endpoint,'']);
++    const seed=(k:string,state:object)=>localStorage.setItem(k,JSON.stringify({state,version:0}));
++    seed('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
++      modelConfig:{provider:'ollama',model,baseUrl:endpoint,maxTokens:128,temperature:0},providerAccessPoints:{ollama:endpoint}});
++    seed('manus-agent-store',{sessions:[{id:session,title:'Shared tab synthetic fixture',status:'completed',timestamp:now}],currentSessionId:session});
++    const turns=[['Where is telescope north?','Telescope north code ALPHA-241.'],['Where is telescope south?','Telescope south code BETA-782.'],
++      ...['cloud','book','train','garden'].map(word=>['Name a '+word+'.','Routine '+word+'.'])];
++    const rows=turns.flatMap(([q,answer],i)=>[
++      {id:'q_'+i,taskId:'turn_'+i,source:'composer',role:'user',content:q,timestamp:now+2*i},
++      {id:'a_'+i,taskId:'turn_'+i,source:'agent',role:'assistant',content:answer,timestamp:now+2*i+1,conversationScope:scope,digestSource:'ordinary-chat/v1'}]);
++    seed('manus-transcript-store',{messagesBySession:{[session]:rows},eventsBySession:{},summariesBySession:{}});
++    localStorage.setItem('two-tab-seeded','1');
++  },{endpoint,model,session});
++  const settings=async(p:Page)=>{await p.getByRole('button',{name:'Application settings',exact:true}).click();await p.getByRole('button',{name:'Memory & Storage',exact:true}).click();};
++  const group=(p:Page)=>p.getByRole('group',{name:'Session recall'});
++  const submit=async(p:Page,objective:string)=>{
++    const count=await p.evaluate(s=>JSON.parse(localStorage.getItem('manus-transcript-store')!).state.messagesBySession[s].filter((m:{role:string;id:string})=>m.role==='assistant'&&m.id.startsWith('msg_')).length,session);
++    const input=p.getByPlaceholder('Describe your next objective...');await input.fill(objective);await input.press('Enter');
++    await expect.poll(()=>p.evaluate(s=>JSON.parse(localStorage.getItem('manus-transcript-store')!).state.messagesBySession[s].filter((m:{role:string;id:string})=>m.role==='assistant'&&m.id.startsWith('msg_')).length,session),{timeout:20000}).toBe(count+1);
++  };
++  const leaves=(p:Page)=>p.evaluate(prefix=>Object.keys(localStorage).filter(k=>k===prefix||k.startsWith(prefix+'/')).sort(),prefix);
++  const b=await context.newPage(),cdp=await context.newCDPSession(a);
++  let paused=false,firstClick:Promise<void>|undefined;
++  try{
++    await a.goto(app.href);await settings(a);
++    await group(a).getByRole('button',{name:'Enable this session’s local digest'}).click();
++    await a.getByRole('button',{name:'Back to workspace'}).click();
++    await submit(a,'Where are telescope north and telescope south? Answer without tools.');
++    expect(wire[0]).toContainEqual({role:'assistant',content:'[Earlier answer, excerpt] Telescope north code ALPHA-241.'});
++    expect(wire[0]).toContainEqual({role:'assistant',content:'[Earlier answer, excerpt] Telescope south code BETA-782.'});
++    checks.bothSourcesInitiallyOnWire=true;
++    // Open a separately navigated top-level tab, same BrowserContext and
++    // origin; never copy StorageState or simulate the second tab in a stub.
++    await b.goto(app.href);
++    await Promise.all([settings(a),settings(b)]);
++    for(const p of [a,b]){
++      await group(p).getByRole('button',{name:'Review retained excerpts'}).click();
++      await expect(group(p).getByText('Answer: Telescope north code ALPHA-241.',{exact:true})).toBeVisible();
++      await expect(group(p).getByText('Answer: Telescope south code BETA-782.',{exact:true})).toBeVisible();
++    }
++    await cdp.send('Debugger.enable');
++    let signalPause!:()=>void;
++    const pauseEvent=new Promise<void>(resolve=>{signalPause=resolve;});
++    cdp.on('Debugger.paused',()=>{paused=true;signalPause();});
++    await a.evaluate(prefix=>{
++      const original=Storage.prototype.setItem;let armed=true;
++      Storage.prototype.setItem=function(key,value){
++        if(armed&&this===localStorage&&(key===prefix||key.startsWith(prefix+'/'))){
++          armed=false;
++          // Pause immediately before the *actual* first tab's native write.
++          // The user's trusted click, consent, source checks and write call
++          // are real. Only the interleaving is controlled.
++          debugger;
++        }
++        return original.call(this,key,value);
++      };
++    },prefix);
++    firstClick=group(a).getByRole('listitem').filter({hasText:'ALPHA-241'}).getByRole('button',{name:'Suppress this older turn'}).click({timeout:18000});
++    // Catch immediately to avoid a rejected action promise racing the pause.
++    void firstClick.catch(()=>{});
++    await Promise.race([pauseEvent,new Promise<never>((_,reject)=>setTimeout(()=>reject(Error('First tab did not reach the controlled storage boundary.')),10000))]);
++    checks.pausedAtFirstWrite=true;
++    try{
++      expect(await leaves(b)).toEqual([]);
++      await group(b).getByRole('listitem').filter({hasText:'BETA-782'}).getByRole('button',{name:'Suppress this older turn'}).click({timeout:12000});
++      await expect(group(b).getByRole('status')).toContainText('Older-turn recall suppressed for this source.');
++      const keys=await leaves(b);expect(keys).toHaveLength(1);
++      expect(await b.evaluate(k=>localStorage.getItem(k),keys[0])).toBeTruthy();
++      checks.secondConfirmedBeforeFirstResumed=true;
++    }finally{
++      if(paused){await cdp.send('Debugger.resume');paused=false;}
++    }
++    await firstClick;
++    await expect(group(a).getByRole('status')).toContainText('Older-turn recall suppressed for this source.');
++    checks.bothConfirmed=true;
++    await Promise.all([a.reload(),b.reload()]);
++    expect(await leaves(a)).toHaveLength(2);expect(await leaves(b)).toEqual(await leaves(a));
++    checks.bothTombstonesPersisted=true;
++    const before=wire.length;
++    await submit(a,'What are the telescope north and telescope south codes? Answer without tools.');
++    expect(wire.length).toBeGreaterThan(before);
++    // Neither code was returned by the fixture model nor in any recent user
++    // question; the exact previously suppressed older sources must disappear.
++    expect(wire.slice(before).flat().some(m=>/ALPHA-241|BETA-782/.test(m.content))).toBe(false);
++    checks.subsequentWireExcludedBoth=true;
++    await settings(a);await group(a).getByRole('button',{name:'Turn off and delete session digest'}).click();
++    expect(await leaves(a)).toEqual([]);expect(await leaves(b)).toEqual([]);
++    checks.disabledAndDeleted=true;
++    expect(outside).toEqual([]);
++  }finally{
++    if(paused)await cdp.send('Debugger.resume').catch(()=>{});
++    await cdp.detach().catch(()=>{});await firstClick?.catch(()=>{});
++    await info.attach('two-tab-suppression-receipt.json',{contentType:'application/json',body:JSON.stringify({
++      synthetic:true,providerMocked:true,checks,requests:wire.map(messages=>messages.filter(m=>m.role!=='system')),unexpectedRequests:outside,
++    },null,2)});
++  }
++});
+diff --git a/tests/e2e/session-digest.spec.ts b/tests/e2e/session-digest.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e0dd45413bb46e6b95e3ca488fe8289fdcd3781
+--- /dev/null
++++ b/tests/e2e/session-digest.spec.ts
+@@ -0,0 +1,122 @@
++import { expect, test } from '@playwright/test';
++import { localOllamaEndpoint } from '../../src/providers/localOllama';
++
++const app=process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
++const origin=new URL(app).origin;
++const real=process.env.MANUS_REAL_DIGEST_TEST==='1';
++if(real && (!process.env.MANUS_REAL_OLLAMA_ENDPOINT || !process.env.MANUS_TEST_BASE_URL ||
++  !['localhost','127.0.0.1','[::1]'].includes(new URL(app).hostname)))
++  throw Error('Real digest acceptance requires explicit isolated loopback app and Ollama endpoints.');
++const endpoint=real?localOllamaEndpoint(process.env.MANUS_REAL_OLLAMA_ENDPOINT):'http://127.0.0.1:11998';
++const model=real?'qwen2.5:1.5b':'session-digest-wire-fixture';
++test.use({serviceWorkers:'block'});
++test('session digest: ordinary composer sends scoped older evidence after enrollment and reload',async({page},info)=>{
++  test.setTimeout(real?180_000:65_000);
++  const wire:Array<Array<{role:string;content:string}>>=[], unexpected:string[]=[];
++  const reply='MINT-7342';
++  const receipts:Promise<{ok:boolean;model?:string;promptTokens?:number;generatedTokens?:number}>[]=[];
++  if(real)page.on('response',response=>{
++    if(response.url()!==endpoint+'/api/chat'||response.request().method()!=='POST')return;
++    receipts.push((async()=>{
++      try{
++        const bytes=await response.body();if(!response.ok()||bytes.length>256*1024)return {ok:false};
++        const terminal=bytes.toString('utf8').trim().split('\n').map(line=>JSON.parse(line)).findLast(row=>row.done===true);
++        if(!terminal || terminal.model!==model)return {ok:false};
++        const count=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0?n:undefined;
++        return {ok:true,model:terminal.model,promptTokens:count(terminal.prompt_eval_count),generatedTokens:count(terminal.eval_count)};
++      }catch{return {ok:false};}
++    })());
++  });
++  await page.context().route('**/*',async route=>{
++    const req=route.request(), url=new URL(req.url());
++    if(url.origin===origin && ['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(url.pathname))return route.continue();
++    if(url.origin===endpoint && ['/api/chat','/api/tags'].includes(url.pathname)){
++      const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'content-type'};
++      if(req.method()==='OPTIONS')return real?route.continue():route.fulfill({headers,status:204});
++      if(req.method()==='GET' && url.pathname==='/api/tags')return real?route.continue():route.fulfill({headers,json:{models:[{name:model}]}});
++      if(req.method()==='POST' && url.pathname==='/api/chat'){
++        const data=req.postDataJSON(); expect(data.model).toBe(model);wire.push(data.messages);
++        return real?route.continue():route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:
++          JSON.stringify({done:false,message:{role:'assistant',content:'Final Answer: '+reply}})+'\n'+JSON.stringify({done:true})+'\n'});
++      }
++    }
++    unexpected.push(url.origin+url.pathname); return route.abort();
++  });
++  await page.addInitScript(({endpoint,model})=>{
++    if(localStorage.getItem('digest-test-seeded'))return;
++    const now=Date.now()-50000;
++    const session='session_digest_demo',other='session_other_demo';
++    const scope=JSON.stringify(['manus-recipient-v2','ollama',model,endpoint,'']);
++    function pair(task:string,q:string,a:string,idx:number,privateFileTask?:true){
++      return [{id:'q_'+task,taskId:task,source:'composer',role:'user',content:q,timestamp:now+idx*2,privateFileTask},
++        {id:'a_'+task,taskId:task,source:'agent',role:'assistant',digestSource:'ordinary-chat/v1',content:a,timestamp:now+idx*2+1,conversationScope:scope,privateFileTask}];
++    }
++    const seed=(key:string,state:object)=>localStorage.setItem(key,JSON.stringify({state,version:0}));
++    seed('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],
++      modelConfig:{provider:'ollama',model,baseUrl:endpoint,maxTokens:256,temperature:0},providerAccessPoints:{ollama:endpoint}});
++    seed('manus-agent-store',{sessions:[{id:session,title:'Astronomy journal',status:'completed',timestamp:now},
++      {id:other,title:'Other journal',status:'completed',timestamp:now+1}],currentSessionId:session});
++    seed('manus-transcript-store',{messagesBySession:{
++      [session]:[...pair('evidence','Where is the telescope locker code recorded?','The telescope locker code is MINT-7342.',0),
++        ...pair('sensitive','Where is the private file?','EXCLUDED-FILE-FIXTURE',1,true),
++        ...['Flowers','Cakes','Shoes','Postcards'].flatMap((label,i)=>pair('recent_'+i,'Discuss '+label+'.','A short reply about '+label+'.',i+2))],
++      [other]:pair('evidence','What is the telescope locker code?','EXCLUDED-OTHER-SESSION',0)
++    },eventsBySession:{},summariesBySession:{}});
++    localStorage.setItem('digest-test-seeded','1');
++  },{endpoint,model});
++  await page.goto(app);
++  const settings=async()=>{
++    await page.getByRole('button',{name:'Application settings',exact:true}).click();
++    await page.getByRole('button',{name:'Memory & Storage',exact:true}).click();
++  };
++  await settings();
++  const panel=page.getByRole('group',{name:'Session recall'});
++  const enroll=panel.getByRole('button',{name:'Enable this session’s local digest'});
++  await enroll.dispatchEvent('click');await expect(panel.getByRole('status')).toContainText('off');
++  await enroll.click();
++  await expect(panel.getByRole('status')).toContainText('on');
++  await page.getByRole('button',{name:'Back to workspace'}).click();
++  await page.reload();
++  const compose=page.getByPlaceholder('Describe your next objective...');
++  await compose.fill('Using the earlier conversation only, what is the telescope locker code? Answer with just the code. Do not call any tools.');
++  await compose.press('Enter');
++  await expect.poll(()=>wire.length,{timeout:real?120000:20000}).toBeGreaterThan(0);
++  expect(wire[0]).toContainEqual({role:'assistant',content:'[Earlier answer, excerpt] The telescope locker code is MINT-7342.'});
++  expect(JSON.stringify(wire)).not.toMatch(/EXCLUDED-FILE|EXCLUDED-OTHER|q_evidence/);
++  await expect.poll(async()=>page.evaluate(()=>{
++    const raw=JSON.parse(localStorage.getItem('manus-transcript-store')!);
++    return raw.state.messagesBySession.session_digest_demo.filter((m:{id:string;role:string})=>m.role==='assistant'&&m.id.startsWith('msg_')).at(-1)?.content ?? '';
++  }),{timeout:real?150000:20000}).toContain(reply);
++  expect(unexpected).toEqual([]);
++  await settings();
++  await expect(panel.getByRole('status')).toContainText('revision 1');
++  const excerpts=panel.getByRole('region',{name:'Retained session excerpts'});
++  await expect(excerpts).toHaveCount(0);
++  await panel.getByRole('button',{name:'Review retained excerpts'}).click();
++  await expect(excerpts.getByText('Answer: The telescope locker code is MINT-7342.',{exact:true})).toBeVisible();
++  await excerpts.getByRole('button',{name:'Suppress this older turn'}).click();
++  await expect(excerpts).toHaveCount(0);
++  await page.getByRole('button',{name:'Back to workspace'}).click();await page.reload();
++  const before=wire.length;
++  await compose.fill('/text Which telescope locker did we discuss?');await compose.press('Enter');
++  await expect.poll(()=>wire.length,{timeout:real?120000:20000}).toBeGreaterThan(before);
++  expect(wire[before].some(m=>m.content==='[Earlier answer, excerpt] The telescope locker code is MINT-7342.')).toBe(false);
++  await expect.poll(async()=>page.evaluate(()=>{
++    const raw=JSON.parse(localStorage.getItem('manus-transcript-store')!);
++    return raw.state.messagesBySession.session_digest_demo.filter((m:{id:string;role:string})=>m.role==='assistant'&&m.id.startsWith('msg_')).length;
++  }),{timeout:real?150000:20000}).toBe(2);
++  await settings();await panel.getByRole('button',{name:'Turn off and delete session digest'}).click();
++  await expect(panel.getByRole('status')).toContainText('off');
++  const leftovers=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('manus-session-digest/')));
++  expect(leftovers).toEqual([]);
++  expect(JSON.stringify(wire)).not.toMatch(/EXCLUDED-FILE|EXCLUDED-OTHER|q_evidence/);
++  expect(unexpected).toEqual([]);
++  if(real){
++    const runs=await Promise.all(receipts);expect(runs.length).toBe(wire.length);expect(runs.every(r=>r.ok)).toBe(true);
++    await info.attach('synthetic-session-recall-actual-provider.json',{contentType:'application/json',body:JSON.stringify({
++      realProviderResponse:true,model,firstWireIncludesVerifiedOlderExcerpt:true,firstAnswerContainsExpectedSyntheticCode:true,
++      laterWireOmitsSuppressedExcerpt:true,noOtherSessionOrPrivateFileData:true,unexpectedNetworkRequests:unexpected.length,
++      remainingStorageKeys:leftovers.length,providerTerminalRecords:runs,
++    },null,2)});
++  }
++});
+diff --git a/tests/e2e/workflow-schedule.spec.ts b/tests/e2e/workflow-schedule.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4d262f5295ee6edb55f2ef267dd7843320bc544
+--- /dev/null
++++ b/tests/e2e/workflow-schedule.spec.ts
+@@ -0,0 +1,218 @@
++import {expect,test,type Page} from '@playwright/test';
++import {createHash} from 'node:crypto';
++const url=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(url).origin;
++const provider='http://127.0.0.1:11987',skey='manus-workflow-review-schedules-v1',pkey='manus-workflow-presets-v1';
++const preset='Review lines',diagram=JSON.stringify({version:1,
++ nodes:['UserMessage','TrimNonblankLines'].map((type,i)=>({id:'n'+i,type,position:{x:25,y:50+i*80},data:{label:type}})),edges:[{id:'edge',source:'n0',target:'n1'}]});
++const inventory=JSON.stringify({version:1,entries:[{name:preset,diagram}]});
++async function setup(page:Page,armed=false,kind:'ollama'|'openai'='ollama'){
++  const posts:string[]=[];
++  await page.route('**/*',r=>{
++    const req=r.request(),u=new URL(req.url());if(u.origin===origin)return r.continue();
++    if(req.method()==='POST')posts.push(u.origin+u.pathname);
++    if(u.origin===provider&&u.pathname==='/api/tags')return r.fulfill({headers:{'access-control-allow-origin':origin},json:{models:[{name:'workflow-fixture'}]}});
++    return r.abort();
++  });
++  const now=Date.now(),initial=armed?JSON.stringify({version:1,entries:[{id:'12345678-1234-4234-8234-123456789abc',preset,
++    diagramDigest:createHash('sha256').update(diagram).digest('hex'),createdAt:now-120000,due:now-60000}]}):null;
++  await page.addInitScript(({skey,pkey,inventory,initial,provider,kind})=>{
++    if(localStorage.getItem('ai-agent-settings')===null)localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{
++      onboarding_complete:true,shownTips:[],fallbackProviderIds:[],modelConfig:{provider:kind,model:'workflow-fixture',baseUrl:provider,maxTokens:256,temperature:0},providerAccessPoints:{ollama:provider}
++    }}));
++    if(localStorage.getItem(pkey)===null)localStorage.setItem(pkey,inventory);
++    if(initial&&localStorage.getItem(skey)===null)localStorage.setItem(skey,initial);
++  },{skey,pkey,inventory,initial,provider,kind});
++  await page.goto(url);return posts;
++}
++test('schedule requires an explicit enable, survives reopening and can only prepare a fresh review form',async({page})=>{
++  const posts=await setup(page);
++  await page.getByRole('button',{name:'Workflow reminders',exact:true}).click();
++  await page.getByLabel('Preset for reminder').selectOption(preset);
++  const choice=await page.evaluate(()=>{
++    const d=new Date(Date.now()+120000);
++    return new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
++  });
++  await page.getByLabel('Local reminder time').fill(choice);
++  await page.getByRole('button',{name:'Review reminder settings'}).click();
++  await expect(page.getByRole('button',{name:'Enable this reminder'})).toBeVisible();
++  expect(await page.evaluate(key=>localStorage.getItem(key),skey)).toBeNull();
++  await page.getByRole('button',{name:'Enable this reminder'}).click();
++  await expect(page.getByText('Review reminder enabled. No workflow was run.')).toBeVisible();
++  const entry=await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!).entries[0],skey);
++  expect(Object.keys(entry).sort()).toEqual(['createdAt','diagramDigest','due','id','preset'].sort());
++  await page.clock.setFixedTime(new Date(entry.due+60_000));await page.reload();
++  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  await expect(page.getByText(/Due for review/)).toBeVisible();
++  await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
++  await page.getByRole('button',{name:'Choose due preset for review'}).click();
++  await expect(page.getByLabel('Saved text workflow preset')).toHaveValue(preset);
++  await expect(page.getByLabel('Exact workflow task input')).toHaveValue('');
++  await expect(page.getByPlaceholder('Describe your next objective...')).toHaveValue('');
++  expect(posts).toEqual([]);
++});
++test('a changed preset is not silently selected; revocation removes a missed reminder across restart',async({page})=>{
++  const posts=await setup(page,true);
++  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  await page.evaluate(({k})=>{const saved=JSON.parse(localStorage.getItem(k)!);
++    const g=JSON.parse(saved.entries[0].diagram);g.nodes[1].type='CreateSlug';saved.entries[0].diagram=JSON.stringify(g);localStorage.setItem(k,JSON.stringify(saved));},{k:pkey});
++  await page.getByRole('button',{name:'Choose due preset for review'}).click();
++  await expect(page.getByText(/scheduled preset changed or was removed/)).toBeVisible();
++  await expect(page.getByRole('group',{name:'Prepare a saved text workflow task'})).toHaveCount(0);
++  await page.getByRole('button',{name:'Remove reminder'}).click();await page.reload();
++  await page.getByRole('button',{name:'Workflow reminders',exact:true}).click();
++  await expect(page.getByRole('button',{name:'Choose due preset for review'})).toHaveCount(0);
++  expect(posts).toEqual([]);
++});
++for(const blocker of ['existing composer draft','non-Ollama provider'] as const)
++test(blocker+' cannot prevent revocation or be overridden by a due preset',async({page})=>{
++  const posts=await setup(page,true,blocker==='non-Ollama provider'?'openai':'ollama');
++  const queue=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'null')?.state?.tasks||[]);
++  const prior=await queue();
++  const composer=page.getByPlaceholder('Describe your next objective...');
++  const draft=blocker==='existing composer draft'?'Keep my existing draft.':'';
++  if(draft)await composer.fill(draft);
++  await expect(page.getByRole('button',{name:'Use saved text workflow',exact:true})).toBeDisabled();
++  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  await expect(page.getByRole('button',{name:'Choose due preset for review'})).toBeDisabled();
++  await page.getByRole('button',{name:'Remove reminder'}).click();
++  await expect(composer).toHaveValue(draft);expect(await queue()).toEqual(prior);
++  expect(await page.evaluate(k=>JSON.parse(localStorage.getItem(k)!).entries,skey)).toEqual([]);
++  await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);expect(posts).toEqual([]);
++});
++
++test('a pending due selection is retired on a transient draft edit and cannot reopen its form',async({page})=>{
++  const posts=await setup(page,true);
++  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  // Delay resolution, not the digest calculation. The browser computes the
++  // real selected preset fingerprint and the application uses its normal UI.
++  await page.evaluate(()=>{
++    const original=crypto.subtle.digest.bind(crypto.subtle);
++    crypto.subtle.digest=async(...args)=>{
++      const actual=await original(...args);
++      await new Promise<void>(resolve=>{(window as any).releaseWorkflowDigest=resolve;});
++      return actual;
++    };
++  });
++  await page.getByRole('button',{name:'Choose due preset for review'}).click();
++  await page.waitForFunction(()=>typeof (window as any).releaseWorkflowDigest==='function');
++  const composer=page.getByPlaceholder('Describe your next objective...');
++  await composer.fill('Transient draft');
++  await expect(page.getByRole('button',{name:'Choose due preset for review'})).toBeDisabled();
++  await composer.fill('');
++  await expect(page.getByRole('button',{name:'Choose due preset for review'})).toBeEnabled();
++  await page.evaluate(async()=>{(window as any).releaseWorkflowDigest();await new Promise(r=>setTimeout(r,0));});
++  await expect(page.getByRole('group',{name:'Prepare a saved text workflow task'})).toHaveCount(0);
++  await page.getByRole('button',{name:'Remove reminder'}).click();
++  await expect(composer).toHaveValue('');expect(posts).toEqual([]);
++});
++
++const reminderLock='manus-workflow-review-schedules-v1:commit';
++async function prepareNewReminder(page:Page){
++  await page.getByLabel('Preset for reminder').selectOption(preset);
++  const local=await page.evaluate(()=>{
++    const future=new Date(Date.now()+300000);
++    return new Date(future.getTime()-future.getTimezoneOffset()*60000).toISOString().slice(0,16);
++  });
++  await page.getByLabel('Local reminder time').fill(local);
++  await page.getByRole('button',{name:'Review reminder settings'}).click();
++  await expect(page.getByRole('button',{name:'Enable this reminder'})).toBeVisible();
++}
++const reminders=(page:Page)=>page.evaluate(k=>JSON.parse(localStorage.getItem(k)??'{"version":1,"entries":[]}').entries,skey);
++async function holdStorageDelivery(page:Page){
++  // Deliberately withhold the old renderer's storage/visibility notifications,
++  // not the actual writes or lock. This makes the pre-existing control's
++  // stale observation deterministic even when delivery is very fast.
++  await page.addInitScript(k=>{
++    window.addEventListener('storage',e=>{if((window as any).holdReminderEvents&&e.key===k)e.stopImmediatePropagation();},true);
++    document.addEventListener('visibilitychange',e=>{if((window as any).holdReminderEvents)e.stopImmediatePropagation();},true);
++  },skey);
++}
++test('a real second window holding the reminder lock cannot silently delay an edit or lose a revocation',async({page,context})=>{
++  const posts=await setup(page,true);
++  const blocker=await context.newPage();const otherPosts=await setup(blocker,true);
++  await blocker.evaluate(key=>{
++    void navigator.locks.request(key,{mode:'exclusive'},()=>new Promise<void>(release=>{(window as any).releaseReminderLock=release;}));
++  },reminderLock);
++  await blocker.waitForFunction(()=>typeof (window as any).releaseReminderLock==='function');
++  await page.bringToFront();
++  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  const before=await reminders(page);
++  await page.getByRole('button',{name:'Remove reminder'}).click();
++  await expect(page.getByText(/Another window is editing review reminders/)).toBeVisible();
++  expect(await reminders(page)).toEqual(before);
++  await blocker.evaluate(()=>{(window as any).releaseReminderLock();});
++  await page.waitForFunction(async key=>!(await navigator.locks.query()).held?.some(l=>l.name===key),reminderLock);
++  expect(await reminders(page)).toEqual(before); // no queued invisible mutation
++  await page.getByRole('button',{name:'Remove reminder'}).click();
++  await expect(page.getByText('Reminder removed.',{exact:true})).toBeVisible();
++  expect(await reminders(blocker)).toEqual([]);
++  expect(posts).toEqual([]);expect(otherPosts).toEqual([]);
++});
++for(const change of ['revoke-then-stale-enable','enable-then-stale-revoke'] as const)
++test(change+' is rejected against fresh storage while both windows use their actual controls',async({page,context})=>{
++  await holdStorageDelivery(page);
++  const posts=await setup(page,true);
++  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  const initial=await reminders(page);
++  if(change==='revoke-then-stale-enable')await prepareNewReminder(page);
++  await page.evaluate(()=>{(window as any).holdReminderEvents=true;});
++  const second=await context.newPage();const otherPosts=await setup(second,true);
++  await second.bringToFront();
++  await second.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  if(change==='revoke-then-stale-enable'){
++    await second.getByRole('button',{name:'Remove reminder'}).click();
++    await expect(second.getByText('Reminder removed.',{exact:true})).toBeVisible();
++  }else{
++    await prepareNewReminder(second);
++    await second.getByRole('button',{name:'Enable this reminder'}).click();
++    await expect(second.getByText('Review reminder enabled. No workflow was run.',{exact:true})).toBeVisible();
++  }
++  const updated=await reminders(second);
++  expect(updated).toHaveLength(change==='revoke-then-stale-enable'?0:2);
++  await page.bringToFront();
++  const old=page.getByRole('button',{name:change==='revoke-then-stale-enable'?'Enable this reminder':'Remove reminder',exact:true});
++  await expect(old).toBeVisible();await old.click();
++  await expect(page.getByText(/Review schedules changed in another window/)).toBeVisible();
++  expect(await reminders(page)).toEqual(updated);expect(await reminders(second)).toEqual(updated);
++  if(change==='revoke-then-stale-enable'){
++    await expect(page.getByRole('button',{name:'Enable this reminder'})).toHaveCount(0);
++    await expect(page.getByRole('button',{name:'Remove reminder'})).toHaveCount(0);
++  }else{
++    // New reviewed presentation, new click. Preserve the other tab's add.
++    const row=page.getByText(/Due for review/).locator('..');
++    await row.getByRole('button',{name:'Remove reminder'}).click();
++    await expect(page.getByText('Reminder removed.',{exact:true})).toBeVisible();
++    expect(await reminders(second)).toEqual(updated.filter((r:any)=>r.id!==initial[0].id));
++  }
++  expect(posts).toEqual([]);expect(otherPosts).toEqual([]);
++});
++test('closing the exact control while a real acquired lock is delivering its callback prevents mutation',async({page})=>{
++  const posts=await setup(page,true);const initial=await reminders(page);
++  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  await page.evaluate(key=>{
++    const original=navigator.locks.request.bind(navigator.locks);
++    navigator.locks.request=((name:string,options:any,callback:any)=>{
++      if(name!==key)return original(name,options,callback);
++      return original(name,options,async lock=>{
++        await new Promise<void>(release=>{(window as any).releaseReminderCallback=release;});
++        return callback(lock);
++      });
++    }) as typeof navigator.locks.request;
++  },reminderLock);
++  await page.getByRole('button',{name:'Remove reminder'}).click();
++  await page.waitForFunction(()=>typeof (window as any).releaseReminderCallback==='function');
++  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  await expect(page.getByRole('button',{name:'Remove reminder'})).toHaveCount(0);
++  await page.evaluate(()=>{(window as any).releaseReminderCallback();});
++  await page.waitForFunction(async key=>!(await navigator.locks.query()).held?.some(l=>l.name===key),reminderLock);
++  expect(await reminders(page)).toEqual(initial);expect(posts).toEqual([]);
++});
++test('a runtime without Web Locks exposes existing review reminders but does not mutate them unsafely',async({page})=>{
++  await page.addInitScript(()=>Object.defineProperty(navigator,'locks',{value:undefined}));
++  const posts=await setup(page,true),initial=await reminders(page);
++  await page.getByRole('button',{name:'Workflow reminders · 1 due'}).click();
++  await expect(page.getByText(/This runtime cannot safely edit reminders across windows/)).toBeVisible();
++  await expect(page.getByRole('button',{name:'Remove reminder'})).toBeDisabled();
++  await expect(page.getByRole('button',{name:'Review reminder settings'})).toBeDisabled();
++  expect(await reminders(page)).toEqual(initial);expect(posts).toEqual([]);
++});
+diff --git a/tests/integrations/selected-mcp-http.mjs b/tests/integrations/selected-mcp-http.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..03330255e9d2f07d1a3d0de0debe550fb360ee01
+--- /dev/null
++++ b/tests/integrations/selected-mcp-http.mjs
+@@ -0,0 +1,84 @@
++// Node 24+ dependency-free wire check. No Playwright routes, fetch stubs or model.
++// Run: node --test tests/integrations/selected-mcp-http.mjs
++import {createServer} from 'node:http';
++import {registerHooks} from 'node:module';
++import assert from 'node:assert/strict';
++import test from 'node:test';
++
++// Product TypeScript uses bundler-relative specifiers; resolve only its two
++// known extensionless edges in this test process. Never used by the app.
++registerHooks({resolve(spec,ctx,next){
++  if(ctx.parentURL?.endsWith('/src/agent-core/mcp/MCPClient.ts')&&
++    ['./ManualToolContract','../../lib/unambiguousLocalJson'].includes(spec))return next(spec+'.ts',ctx);
++  return next(spec,ctx);
++}});
++const {discoverLocalMCP,executeManualMCP,readEligibleManualMcpText}=await import('../../src/agent-core/mcp/MCPClient.ts');
++const {prepareManualProposal}=await import('../../src/agent-core/mcp/ManualToolContract.ts');
++
++async function fixture(t) {
++  const seen=[],calls=[];
++  let schemaMax=40,hold=false,clientClosed=()=>{},arrive=()=>{};
++  const arrival=new Promise(resolve=>{arrive=resolve;});
++  const closed=new Promise(resolve=>{clientClosed=resolve;});
++  const sessions=new Set();
++  const http=createServer(async(req,res)=>{
++    if(req.method!=='POST'||req.url!=='/mcp'||req.headers.authorization||req.headers.cookie){res.writeHead(403).end();return;}
++    const parts=[];for await(const p of req)parts.push(p);
++    const rpc=JSON.parse(Buffer.concat(parts).toString());
++    seen.push(rpc.method);
++    const send=(obj,more={})=>{res.writeHead(200,{'Content-Type':'application/json',...more});res.end(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result:obj}));};
++    if(rpc.method==='initialize'){
++      const sid='loopback-'+(sessions.size+1);sessions.add(sid);
++      send({protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Disposable text tool',version:'1'}},{'MCP-Session-Id':sid});
++    }else if(!sessions.has(req.headers['mcp-session-id'])||req.headers['mcp-protocol-version']!=='2025-11-25'){
++      res.writeHead(400).end();
++    }else if(rpc.method==='notifications/initialized')res.writeHead(202).end();
++    else if(rpc.method==='tools/list')send({tools:[{name:'count_words',description:'Count words in the given text.',
++      annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
++      inputSchema:{type:'object',additionalProperties:false,required:['text'],properties:{text:{type:'string',maxLength:schemaMax}}}}]});
++    else if(rpc.method==='tools/call'){
++      calls.push(rpc.params);arrive();
++      if(hold){res.once('close',clientClosed);return;}
++      const words=rpc.params.arguments.text.trim().split(/\s+/).filter(Boolean);
++      send({content:[{type:'text',text:String(words.length)}],isError:false});
++    }else res.writeHead(400).end();
++  });
++  await new Promise((ok,bad)=>{http.once('error',bad);http.listen(0,'127.0.0.1',ok);});
++  t.after(()=>new Promise(ok=>{http.close(ok);http.closeAllConnections();}));
++  const url='http://127.0.0.1:'+http.address().port+'/mcp';
++  return {url,seen,calls,arrival,closed,changeSchema(){schemaMax=20;},hold(){hold=true;}};
++}
++const methods=['initialize','notifications/initialized','tools/list'];
++async function prepare(f){
++  const d=await discoverLocalMCP(f.url);
++  assert.equal(d.tools[0].name,'count_words');
++  const manifest=d.tools[0].manual;assert.ok(manifest);
++  return prepareManualProposal(manifest,{text:'one two three four'});
++}
++test('real loopback MCP negotiates, lists, revalidates and dispatches one exact read-only tool; only real result is eligible',async t=>{
++  const f=await fixture(t),p=await prepare(f);
++  assert.deepEqual(f.seen,methods);
++  const result=await executeManualMCP(p,new AbortController().signal,()=>true);
++  assert.deepEqual(f.seen,[...methods,...methods,'tools/call']);
++  assert.deepEqual(f.calls,[{name:'count_words',arguments:{text:'one two three four'}}]);
++  assert.equal(readEligibleManualMcpText(p.manifest,result),'4');
++  assert.equal(readEligibleManualMcpText(p.manifest,{...result}),undefined);
++  await assert.rejects(executeManualMCP(p),/already used/);
++  assert.equal(f.calls.length,1);
++});
++test('real loopback MCP refuses changed schema and revoked selection without calling the tool',async t=>{
++  const f=await fixture(t),p=await prepare(f);f.changeSchema();
++  await assert.rejects(executeManualMCP(p,undefined,()=>true),/contract changed/);
++  assert.equal(f.calls.length,0);assert.deepEqual(f.seen,[...methods,...methods]);
++  const next=await prepare(f);
++  await assert.rejects(executeManualMCP(next,undefined,()=>false),/owner changed/);
++  assert.deepEqual(f.seen,[...methods,...methods,...methods]);
++});
++test('cancellation after actual dispatch closes client transport, returns no result and never retries', {timeout:5000}, async t=>{
++  const f=await fixture(t),p=await prepare(f);f.hold();
++  const ctrl=new AbortController();
++  const pending=assert.rejects(executeManualMCP(p,ctrl.signal,()=>true),/server may already have run the call; no retry/);
++  await f.arrival;ctrl.abort();await pending;await f.closed;
++  assert.equal(f.calls.length,1);
++  await assert.rejects(executeManualMCP(p),/already used/);
++});
+diff --git a/tests/unit/agent-preset-queue-lease.test.ts b/tests/unit/agent-preset-queue-lease.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..cc9aac1fa3cb6243cc8f9f8f2aef6fb51ffd03e2
+--- /dev/null
++++ b/tests/unit/agent-preset-queue-lease.test.ts
+@@ -0,0 +1,41 @@
++import {describe,expect,it} from 'vitest';
++import {acceptPresetQueueRecord} from '../../src/agent-core/agentPresetQueueLease';
++import type {TaskQueueItem} from '../../src/store/useTaskQueueStore';
++const queued=():TaskQueueItem=>({id:'task',sessionId:'session',title:'Preset task',payload:'exact accepted task',
++  status:'queued',createdAt:1,updatedAt:1,attempts:0,historyIsolated:true,profileId:'profile',attachmentCount:undefined,requiresLocalNote:undefined});
++const started=(task:TaskQueueItem):TaskQueueItem=>({...task,status:'running',startedAt:2,updatedAt:2,attempts:1,error:undefined});
++describe('exact accepted preset queue record',()=>{
++  it('permits only its one actual observed queued to running record transition',()=>{
++    const task=queued(),lease=acceptPresetQueueRecord(task)!;
++    expect(lease.current([task])).toBe(true);expect(lease.runningRecord()).toBeUndefined();
++    const next=started(task);
++    expect(lease.observe([next],[task])).toBe(true);
++    expect(lease.current([next])).toBe(true);expect(lease.runningRecord()).toBe(next);
++    expect(lease.observe([next],[next])).toBe(true);
++  });
++  it('retires equal-field queued and running object replacements even after restoration',()=>{
++    const task=queued(),q=acceptPresetQueueRecord(task)!;
++    expect(q.observe([{...task}],[task])).toBe(false);expect(q.current([task])).toBe(false);
++    const t=queued(),l=acceptPresetQueueRecord(t)!,r=started(t);
++    expect(l.observe([r],[t])).toBe(true);
++    expect(l.observe([{...r}],[r])).toBe(false);expect(l.current([r])).toBe(false);expect(l.runningRecord()).toBeUndefined();
++  });
++  it('does not silently adopt a running copy at an arbitrary recheck or allow retry',()=>{
++    const t=queued(),lease=acceptPresetQueueRecord(t)!;
++    expect(lease.current([started(t)])).toBe(false);expect(lease.current([t])).toBe(false);
++    expect(acceptPresetQueueRecord({...t,attempts:1})).toBeUndefined();
++  });
++  it('rejects changed history, profile, note/attachment flags and immutable payload even during a nominal start',()=>{
++    for(const change of [{historyIsolated:undefined},{profileId:'other'},{requiresLocalNote:true},{attachmentCount:1},{payload:'substitution'}] as Partial<TaskQueueItem>[]){
++      const t=queued(),l=acceptPresetQueueRecord(t)!;
++      expect(l.observe([{...started(t),...change}],[t])).toBe(false);expect(l.current([t])).toBe(false);
++    }
++  });
++  it('retires in-place changes, duplicates and missing or foreign task records',()=>{
++    const t=queued(),l=acceptPresetQueueRecord(t)!,r=started(t);
++    expect(l.observe([r],[t])).toBe(true);r.profileId='other';
++    expect(l.observe([r],[r])).toBe(false);r.profileId='profile';expect(l.current([r])).toBe(false);
++    const a=queued(),b=acceptPresetQueueRecord(a)!;expect(b.observe([a,{...a}],[a])).toBe(false);
++    const c=queued(),d=acceptPresetQueueRecord(c)!;expect(d.observe([],[c])).toBe(false);
++  });
++});
+diff --git a/tests/unit/agent-selected-document.test.ts b/tests/unit/agent-selected-document.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..11d2afd6a9aaf408dda1f395a15eafabd1771a09
+--- /dev/null
++++ b/tests/unit/agent-selected-document.test.ts
+@@ -0,0 +1,34 @@
++import {it,expect} from 'vitest';
++import {selectedMcpObjective,parseSelectedMcp,parseSelectedMcpAction} from '../../src/agent-core/agentSelectedMcp';
++import {selectedDocumentName,SelectedDocumentTool} from '../../src/agent-core/agentSelectedMcpTool';
++import {prepareDocumentTransfer} from '../../src/tools/browser/DocumentInterpretation';
++import {globalRegistry} from '../../src/tools/registry';
++const id='a2222222-2222-4222-8222-222222222222';
++it('binds explicit selected document proposal to exact tool and ID; arbitrary registry calls fail closed',async()=>{
++ expect(parseSelectedMcp(selectedMcpObjective(id,selectedDocumentName))).toBe(id);
++ const text='Action: Browser.readSelectedDocument\nAction Input: '+JSON.stringify({id});
++ expect(parseSelectedMcpAction(text,id,selectedDocumentName)).toEqual({id});
++ expect(()=>parseSelectedMcpAction(text.replace('Browser.readSelectedDocument','MCP.callSelectedLocal'),id,selectedDocumentName)).toThrow();
++ expect(()=>parseSelectedMcpAction(text+'\nFinal Answer: fake',id,selectedDocumentName)).toThrow();
++ expect(globalRegistry.getByName(selectedDocumentName)).toBe(SelectedDocumentTool);
++ const ctx={sessionId:'s',runId:'r',workingDirectory:'',signal:new AbortController().signal,onProgress:()=>{}};
++ expect((await globalRegistry.execute(selectedDocumentName,{id},ctx)).success).toBe(false);
++ expect(()=>prepareDocumentTransfer({source:'https://example.test',text:'fabricated',bytes:10},'Q',{}, {},{} as never)).toThrow();
++});
++
++import {PermissionManager,type PermissionRequest,type PermissionResponse} from '../../src/agent-core/security/permissions';
++it('document read and document excerpt transfer are distinct exact once-only permission lanes, never a remembered grant',async()=>{
++ const manager=new PermissionManager(),signal=new AbortController().signal,seen:string[]=[];
++ manager.addPermission({id:'remember',scope:'always',tool_category:'agent-document:read',granted:true,granted_at:1});
++ manager.on('request',(request:PermissionRequest,respond:(response:PermissionResponse)=>void)=>{
++   seen.push(request.category);expect(Object.isFrozen(request)).toBe(true);expect(Object.isFrozen(request.preview)).toBe(true);
++   respond({granted:request.category==='agent-document:read',scope:'once'});
++ });
++ const preview={kind:'agent-document' as const,owner:'owned',content:'{"source":"exact"}'};
++ expect(await manager.checkPermission(selectedDocumentName,'agent-document:read','Read exact',signal,true,preview)).toBe(true);
++ expect(await manager.checkPermission(selectedDocumentName,'agent-document:transfer','Transfer exact',signal,true,preview)).toBe(false);
++ expect(await manager.checkPermission(selectedDocumentName,'agent-mcp:call','Wrong lane',signal,true,preview)).toBe(false);
++ expect(await manager.checkPermission(selectedDocumentName,'agent-document:read','Wrong kind',signal,true,{...preview,kind:'agent-mcp'})).toBe(false);
++ expect(await manager.checkPermission(selectedDocumentName,'agent-document:read','Wrong scope',signal,false,preview)).toBe(false);
++ expect(seen).toEqual(['agent-document:read','agent-document:transfer']);
++});
+diff --git a/tests/unit/agent-selected-integration-receipt.test.ts b/tests/unit/agent-selected-integration-receipt.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3bbf600e2de8aa00565048f7c678d598736d19e9
+--- /dev/null
++++ b/tests/unit/agent-selected-integration-receipt.test.ts
+@@ -0,0 +1,19 @@
++import {it,expect,vi} from 'vitest';
++import {createSelectedResultLedger} from '../../src/agent-core/agentSelectedMcpReceipt';
++import {formatSelectedMcpResult,type SelectedMcpRun} from '../../src/agent-core/agentSelectedMcp';
++import type {ToolResult} from '../../src/agent-core/types';
++function run():SelectedMcpRun{return Object.freeze({id:'id',sessionId:'s',taskId:'t',runId:'r',selectedTool:'Plugin.runSelectedRecipe',signal:new AbortController().signal});}
++it('requires the exact immutable wrapper, immutable output and identical run before/after status publication',()=>{
++  const a=run(),b=run(),ledger=createSelectedResultLedger<SelectedMcpRun>(),actual=ledger.mint(a,'3');
++  expect(Object.isFrozen(actual)).toBe(true);expect(Object.isFrozen(actual.output)).toBe(true);
++  expect(ledger.read(actual,a)).toEqual({answer:'3'});expect(ledger.read(actual,a)).toBe(actual.output);
++  expect(ledger.read(actual,b)).toBeUndefined();expect(ledger.read({...actual},a)).toBeUndefined();
++  expect(ledger.read(Object.freeze({...actual,success:false}),a)).toBeUndefined();
++  expect(ledger.read(Object.freeze({...actual,output:Object.freeze({answer:'3'})}),a)).toBeUndefined();
++  expect(formatSelectedMcpResult(actual,a)).toBeUndefined(); // other ledger is not the runtime's ledger
++});
++it('rejects fabricated result accessors before inspecting data or querying any run authority',()=>{
++  const spy=vi.fn(()=>{throw Error('not a genuine result');});
++  const fabricated=Object.freeze(Object.defineProperties({},{success:{enumerable:true,get:spy},output:{enumerable:true,get:spy}})) as ToolResult;
++  expect(formatSelectedMcpResult(fabricated,run())).toBeUndefined();expect(spy).not.toHaveBeenCalled();
++});
+diff --git a/tests/unit/agent-selected-mcp-import-order.test.ts b/tests/unit/agent-selected-mcp-import-order.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b6f1de1f339db5975444b8ca851f8494142e8c30
+--- /dev/null
++++ b/tests/unit/agent-selected-mcp-import-order.test.ts
+@@ -0,0 +1,19 @@
++import {describe,expect,it,vi} from 'vitest';
++describe('selected MCP runtime and fixed registry import order',()=>{
++  it('imports selected MCP runtime before constructing the exact registry descriptor',async()=>{
++    vi.resetModules();
++    const runtime=await import('../../src/agent-core/agentSelectedMcp');
++    const registry=await import('../../src/tools/registry');
++    const descriptor=await import('../../src/agent-core/agentSelectedMcpTool');
++    expect(runtime.selectedMcpName).toBe(descriptor.selectedMcpName);
++    expect(registry.globalRegistry.getByName(descriptor.selectedMcpName)).toBe(descriptor.SelectedMcpTool);
++  });
++  it('imports registry before selected MCP runtime without a partial descriptor',async()=>{
++    vi.resetModules();
++    const registry=await import('../../src/tools/registry');
++    const runtime=await import('../../src/agent-core/agentSelectedMcp');
++    const descriptor=await import('../../src/agent-core/agentSelectedMcpTool');
++    expect(runtime.selectedMcpName).toBe(descriptor.selectedMcpName);
++    expect(registry.globalRegistry.getByName(descriptor.selectedMcpName)).toBe(descriptor.SelectedMcpTool);
++  });
++});
+diff --git a/tests/unit/agent-selected-mcp.test.ts b/tests/unit/agent-selected-mcp.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb93644de29d6721dde56d8fca307e4fb917be6c
+--- /dev/null
++++ b/tests/unit/agent-selected-mcp.test.ts
+@@ -0,0 +1,72 @@
++import {describe,expect,it,vi} from 'vitest';
++import {selectedMcpObjective,handoffSelectedMcp,parseSelectedMcp,parseSelectedMcpAction,selectedMcpQuestion,requestsSelectedMcp,selectedMcpUnavailable} from '../../src/agent-core/agentSelectedMcp';
++import {validMcpResultSummaryQuestion} from '../../src/agent-core/mcp/selectedSummaryQuestion';
++import type {ManualProposal} from '../../src/agent-core/mcp/ManualToolContract';
++import {SelectedMcpTool} from '../../src/agent-core/agentSelectedMcpTool';
++import {globalRegistry} from '../../src/tools/registry';
++import {PermissionManager,type PermissionRequest,type PermissionResponse} from '../../src/agent-core/security/permissions';
++
++const id='a2222222-2222-4222-8222-222222222222';
++describe('explicit selected local MCP task',()=>{
++  it('round trips only the exact typed opaque reference, not a server/tool/argument request',()=>{
++    const command=selectedMcpObjective(id);
++    expect(parseSelectedMcp(command)).toBe(id);
++    expect(parseSelectedMcp(command.replace('Use','RUN'))).toBe(id);
++    expect(parseSelectedMcp('Quoted example: '+command)).toBeUndefined();
++    expect(requestsSelectedMcp(command)).toBe(true);
++    for(const text of [command+' more',command.replace('MCP.callSelectedLocal','mcp.callSelectedLocal'),command.replace(id,'http://127.0.0.1:11111/mcp'),command.replace(id,id.toUpperCase())])
++      expect(()=>parseSelectedMcp(text)).toThrow(selectedMcpUnavailable);
++    expect(selectedMcpQuestion('Explain this result')).toBe(true);
++    expect(selectedMcpQuestion('test\u202e')).toBe(false);
++    expect(selectedMcpQuestion('🍎'.repeat(257))).toBe(false);
++  });
++  it('rejects unsupported post-call summary questions before reading a source, staging or contacting either transport',()=>{
++    const source=vi.fn(()=>{throw Error('Source must not be read');});
++    const proposal=new Proxy({} as ManualProposal,{get(){throw Error('Proposal must not be read');}});
++    const fetch=vi.spyOn(globalThis,'fetch').mockImplementation(async()=>{throw Error('Network must not run');});
++    try{
++      for(const question of ['line\rbreak','\r','question\u202e','question\x0b','é'.repeat(513)]){
++        expect(validMcpResultSummaryQuestion(question)).toBe(false);
++        expect(selectedMcpQuestion(question)).toBe(false);
++        expect(()=>handoffSelectedMcp(proposal,question,new AbortController().signal,source)).toThrow(/supported plain question/);
++      }
++      expect(validMcpResultSummaryQuestion('line 1\nline 2')).toBe(true);
++      expect(selectedMcpQuestion('line 1\nline 2')).toBe(true);
++      expect(source).not.toHaveBeenCalled();expect(fetch).not.toHaveBeenCalled();
++    }finally{fetch.mockRestore();}
++  });
++  it('accepts only the exact one-action proposal and rejects duplicate, substituted and fabricated inputs',()=>{
++    const action='Action: MCP.callSelectedLocal\nAction Input: ';
++    expect(parseSelectedMcpAction(action+JSON.stringify({id}),id)).toEqual({id});
++    for(const reply of ['Final Answer: called',action+JSON.stringify({id:id.replace('a','b')}),
++      action+'{"id":"'+id+'","id":"'+id+'"}',action+JSON.stringify({id,endpoint:'http://127.0.0.1:2222'}),action+JSON.stringify({id})+'\nFinal Answer: fake'])
++      expect(()=>parseSelectedMcpAction(reply,id)).toThrow();
++  });
++  it('registers one fixed tool descriptor and rejects direct registry execution without an actual task receipt',async()=>{
++    expect(globalRegistry.getByName('MCP.callSelectedLocal')).toBe(SelectedMcpTool);
++    const ctx={sessionId:'test',runId:'test-run',workingDirectory:'',signal:new AbortController().signal,onProgress:()=>{}};
++    expect((await SelectedMcpTool.execute({id},ctx)).success).toBe(false);
++    expect((await globalRegistry.execute('MCP.callSelectedLocal',{id},ctx)).success).toBe(false);
++    expect(globalRegistry.getByName('MCP.unknownTool')).toBeUndefined();
++    expect(globalRegistry.getByName('MCP.callSelectedLocal')?.requiresConfirmation).toBe(true);
++  });
++  it('enforces separate one-use exact call and transfer lanes despite remembered broad approval',async()=>{
++    const manager=new PermissionManager(),signal=new AbortController().signal;
++    manager.addPermission({id:'remembered',scope:'always',tool_category:'agent-mcp:call',granted:true,granted_at:1});
++    const seen=vi.fn((req:PermissionRequest,response:(response:PermissionResponse)=>void)=>{
++      expect(Object.isFrozen(req)).toBe(true);expect(Object.isFrozen(req.preview)).toBe(true);
++      response({granted:true,scope:'once'});
++    });
++    manager.on('request',seen);
++    const preview={kind:'agent-mcp' as const,owner:'session',content:'{"endpoint":"127.0.0.1"}'};
++    expect(await manager.checkPermission('MCP.callSelectedLocal','agent-mcp:call','Review',signal,false,preview)).toBe(false);
++    expect(await manager.checkPermission('MCP.callSelectedLocal','agent-mcp:arbitrary','Review',signal,true,preview)).toBe(false);
++    expect(await manager.checkPermission('Utility.wordCount','agent-mcp:call','Review',signal,true,preview)).toBe(false);
++    expect(await manager.checkPermission('MCP.callSelectedLocal','agent-mcp:call','Review',signal,true,{...preview,kind:'agent-workflow'})).toBe(false);
++    expect(await manager.checkPermission('MCP.callSelectedLocal','agent-mcp:transfer','Review',signal,true,{...preview,content:''})).toBe(false);
++    expect(seen).not.toHaveBeenCalled();
++    expect(await manager.checkPermission('MCP.callSelectedLocal','agent-mcp:call','Review',signal,true,preview)).toBe(true);
++    expect(await manager.checkPermission('MCP.callSelectedLocal','agent-mcp:transfer','Review',signal,true,preview)).toBe(true);
++    expect(seen.mock.calls.map(call=>call[0].category)).toEqual(['agent-mcp:call','agent-mcp:transfer']);
++  });
++});
+diff --git a/tests/unit/agent-selected-plugin.test.ts b/tests/unit/agent-selected-plugin.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d42a5ef84c26a5f206922dd524d248a0806373d6
+--- /dev/null
++++ b/tests/unit/agent-selected-plugin.test.ts
+@@ -0,0 +1,22 @@
++import {expect,it} from 'vitest';
++import {LocalTextPluginSession,exampleTextPlugin,useTransferredPluginInput,isTransferredPluginInput} from '../../src/agent-core/plugins/LocalTextPlugin';
++import {selectedMcpObjective,parseSelectedMcp,parseSelectedMcpAction} from '../../src/agent-core/agentSelectedMcp';
++import {selectedPluginName,SelectedPluginTool} from '../../src/agent-core/agentSelectedMcpTool';
++import {globalRegistry} from '../../src/tools/registry';
++const id='a2222222-2222-4222-8222-222222222222';
++it('transfers only an enabled recipe and current exact reviewed input, consumes selection once and rejects fabricated copies',()=>{
++ const session=new LocalTextPluginSession(()=>true),recipe=session.review(exampleTextPlugin);session.enable(recipe);
++ const source=session.prepare(recipe,' one\n\n two ');expect(()=>session.transfer({...source})).toThrow();
++ const selected=session.transfer(source);expect(()=>session.run(source)).toThrow();
++ expect(isTransferredPluginInput({...selected})).toBe(false);expect(()=>useTransferredPluginInput({...selected})).toThrow();
++ session.clear();expect(useTransferredPluginInput(selected)).toBe('2');expect(()=>useTransferredPluginInput(selected)).toThrow();
++});
++it('requires an actual run receipt and rejects tool substitution even if a model quotes a valid opaque ID',async()=>{
++ expect(parseSelectedMcp(selectedMcpObjective(id,selectedPluginName))).toBe(id);
++ const msg='Action: Plugin.runSelectedRecipe\nAction Input: '+JSON.stringify({id});
++ expect(parseSelectedMcpAction(msg,id,selectedPluginName)).toEqual({id});
++ for(const other of ['Browser.readSelectedDocument','MCP.callSelectedLocal'])expect(()=>parseSelectedMcpAction(msg.replace(selectedPluginName,other),id,selectedPluginName)).toThrow();
++ expect(globalRegistry.getByName(selectedPluginName)).toBe(SelectedPluginTool);
++ const ctx={sessionId:'s',runId:'r',workingDirectory:'',signal:new AbortController().signal,onProgress:()=>{}};
++ expect((await globalRegistry.execute(selectedPluginName,{id},ctx)).success).toBe(false);
++});
+diff --git a/tests/unit/agent-workflow-preset-import-order.test.ts b/tests/unit/agent-workflow-preset-import-order.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d42ab5292f22a082d13d03c6910083642531e6d
+--- /dev/null
++++ b/tests/unit/agent-workflow-preset-import-order.test.ts
+@@ -0,0 +1,20 @@
++import {describe,expect,it,vi} from 'vitest';
++
++describe('preset and registry module initialization order',()=>{
++  it('can initialize the actual runtime preset module before constructing its fixed registry',async()=>{
++    vi.resetModules();
++    const preset=await import('../../src/agent-core/agentWorkflowPreset');
++    const registry=await import('../../src/tools/registry');
++    const descriptor=await import('../../src/agent-core/agentWorkflowPresetTool');
++    expect(registry.globalRegistry.getByName(descriptor.presetToolName)).toBe(descriptor.RunAgentPresetTool);
++    expect(preset.RunAgentPresetTool).toBe(descriptor.RunAgentPresetTool);
++  });
++  it('can initialize the actual registry before opening workflow or preset runtime modules',async()=>{
++    vi.resetModules();
++    const registry=await import('../../src/tools/registry');
++    const preset=await import('../../src/agent-core/agentWorkflowPreset');
++    const descriptor=await import('../../src/agent-core/agentWorkflowPresetTool');
++    expect(registry.globalRegistry.getByName(descriptor.presetToolName)).toBe(descriptor.RunAgentPresetTool);
++    expect(preset.RunAgentPresetTool).toBe(descriptor.RunAgentPresetTool);
++  });
++});
+diff --git a/tests/unit/agent-workflow-preset-receipt.test.ts b/tests/unit/agent-workflow-preset-receipt.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3eb3f917e35bc075d2a4f37f9f767b0fa7acee5f
+--- /dev/null
++++ b/tests/unit/agent-workflow-preset-receipt.test.ts
+@@ -0,0 +1,37 @@
++import {describe,expect,it,vi} from 'vitest';
++import type {ToolResult} from '../../src/agent-core/types';
++import {formatAgentPresetResult,formatAgentPresetDenial,type AgentWorkflowRun} from '../../src/agent-core/agentWorkflowPreset';
++import {isAgentWorkflowStepDenial} from '../../src/tools/registry';
++import {createPresetResultLedger} from '../../src/agent-core/workflows/presetResultReceipt';
++const run=():AgentWorkflowRun=>Object.freeze({sessionId:'s',taskId:'t',runId:'r',name:'n',signal:new AbortController().signal});
++describe('run-bound selected preset result receipt',()=>{
++  it('admits only the exact immutable result+payload for the exact originating run',()=>{
++    const ledger=createPresetResultLedger<AgentWorkflowRun>(),a=run(),b=run();
++    const result=ledger.mint(a,{kind:'word-count',words:3});
++    expect(Object.isFrozen(result)).toBe(true);expect(Object.isFrozen(result.output)).toBe(true);
++    expect(ledger.read(result,a)).toEqual({kind:'word-count',words:3});
++    expect(ledger.read(result,b)).toBeUndefined();
++    expect(ledger.read({...result},a)).toBeUndefined();
++    expect(ledger.read(Object.freeze({...result,output:Object.freeze({kind:'word-count',words:3})}),a)).toBeUndefined();
++    expect(ledger.read(result,a)).toBe(result.output); // inspector before and after the UI event
++  });
++  it('binds distinct no-plan and no-step outcomes to the exact result and live run domain',()=>{
++    const a=run(),b=run(),ledger=createPresetResultLedger<AgentWorkflowRun>();
++    const denied=ledger.deny(a,'plan'),step=ledger.deny(a,'step');
++    expect(Object.isFrozen(denied)).toBe(true);expect(ledger.read(denied,a)).toBeUndefined();
++    expect(ledger.denial(denied,a)).toBe('Permission not granted for this preset. No workflow step ran.');
++    expect(ledger.denial(step,a)).toMatch(/earlier approved steps may have completed/);
++    expect(ledger.denial({...denied},a)).toBeUndefined();expect(ledger.denial(denied,b)).toBeUndefined();
++    expect(ledger.denial(Object.freeze({success:false,output:null,error:'Permission not granted for this preset. No workflow step ran.',duration_ms:0}),a)).toBeUndefined();
++    expect(formatAgentPresetDenial(denied,a)).toBeUndefined(); // test ledger is not the production mint
++  });
++  it('refuses fabricated results and another ledger without invoking attacker accessors',()=>{
++    const a=run();const read=vi.fn(()=>{throw Error('should not be inspected');});
++    const fabricated=Object.freeze(Object.defineProperties({},{
++      success:{enumerable:true,get:read},output:{enumerable:true,get:read}})) as ToolResult;
++    expect(formatAgentPresetResult(fabricated,a)).toBeUndefined();expect(formatAgentPresetDenial(fabricated,a)).toBeUndefined();
++    expect(isAgentWorkflowStepDenial(fabricated,{})).toBe(false);expect(read).not.toHaveBeenCalled();
++    const unrelated=createPresetResultLedger<AgentWorkflowRun>().mint(a,{kind:'text',text:'unrelated'});
++    expect(formatAgentPresetResult(unrelated,a)).toBeUndefined();
++  });
++});
+diff --git a/tests/unit/agent-workflow-preset.test.ts b/tests/unit/agent-workflow-preset.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b15ac64a7e617eea5a756833db5a5db37cdf9cd8
+--- /dev/null
++++ b/tests/unit/agent-workflow-preset.test.ts
+@@ -0,0 +1,112 @@
++import {decodeAgentPresetProposal} from '../../src/agent-core/agentWorkflowPreset';
++import {workflowPresetNoProposal,workflowPresetStopped} from '../../src/agent-core/agentWorkflowPresetTool';
++import {describe,expect,it,vi} from 'vitest';
++import {parseAgentWorkflowRequest,presetTaskObjective,prepareAgentPreset,requestsAgentWorkflowPreset,RunAgentPresetTool,workflowPresetInvalid} from '../../src/agent-core/agentWorkflowPreset';
++import {WORKFLOW_PRESETS_KEY} from '../../src/components/workflows/workflowPresets';
++import {globalRegistry} from '../../src/tools/registry';
++import {startTextWorkflow} from '../../src/components/workflows/textWorkflow';
++import {getWorkflowTextTool,prepareWorkflowTextInput} from '../../src/tools/workflowTextTools';
++import {PermissionManager,type PermissionRequest,type PermissionResponse} from '../../src/agent-core/security/permissions';
++import type {WorkflowGraph,WorkflowNodeKind} from '../../src/components/workflows/workflowDraft';
++
++function graph(kinds:WorkflowNodeKind[]=['UserMessage','TrimNonblankLines','DeduplicateLines','ToolCall']):WorkflowGraph{
++  const nodes=kinds.map((type,i)=>({id:'n'+i,type,position:{x:50,y:i*80},data:{label:type}}));
++  return {nodes,edges:nodes.slice(1).map((node,i)=>({id:'e'+i,source:nodes[i].id,target:node.id}))};
++}
++function inventory(g=graph()){
++  const value=JSON.stringify({version:1,entries:[{name:'Clean lines',diagram:JSON.stringify({version:1,...g})}]});
++  return {getItem:(key:string)=>key===WORKFLOW_PRESETS_KEY?value:null};
++}
++const command='Use Workflow.runTextPreset with arguments: {"name":"Clean lines","text":" a  \\n a  \\n two "}';
++describe('explicit saved text preset task',()=>{
++  it('accepts only one complete named task and exact bounded literal input',()=>{
++    expect(parseAgentWorkflowRequest(command)).toEqual({name:'Clean lines',text:' a  \n a  \n two '});
++    expect(presetTaskObjective('Clean lines',' a  \n a  \n two ')).toBe(command);
++    expect(requestsAgentWorkflowPreset('What is Workflow.runTextPreset?')).toBe(false);
++    expect(parseAgentWorkflowRequest('A quoted example: '+command)).toBeUndefined();
++    for(const raw of [
++      '{"name":"Clean lines","name":"Other","text":"a"}',
++      '{"name":"Clean lines","te\\u0078t":"a","text":"b"}',
++      '{"name":"Clean lines","text":"a","extra":"b"}',
++      '{"name":"Clean lines","text":"a"} trailing',
++      '{"name":"Clean lines","text":42}',
++      '{"name":"Clean lines","text":"\\u200Ftext"}',
++      '{"name":"Clean lines","text":"  "}',
++    ])expect(()=>parseAgentWorkflowRequest('Use Workflow.runTextPreset with arguments: '+raw)).toThrow(workflowPresetInvalid);
++    expect(()=>presetTaskObjective('Clean lines','🍎'.repeat(513))).toThrow(workflowPresetInvalid);
++    expect(()=>parseAgentWorkflowRequest('Use Workflow.runTextPreset with the saved preset')).toThrow(workflowPresetInvalid);
++    expect(()=>parseAgentWorkflowRequest(command.replace('Workflow.runTextPreset','workflow.runTextPreset'))).toThrow(workflowPresetInvalid);
++    expect(parseAgentWorkflowRequest(command.replace('Use','RUN'))).toEqual(parseAgentWorkflowRequest(command));
++  });
++  it('binds a frozen exact linear graph and refuses branch, worker, loop and absent choices',()=>{
++    const request=parseAgentWorkflowRequest(command)!;
++    const r=prepareAgentPreset(request,inventory());
++    expect(r.plan).toEqual(['Trim nonblank lines','Remove duplicate lines','Word count']);
++    expect(Object.isFrozen(r.graph.nodes)).toBe(true);
++    expect(Object.isFrozen(r.graph.nodes[1].data)).toBe(true);
++    expect(()=>prepareAgentPreset({...request,name:'Wrong'},inventory())).toThrow(/no longer available/);
++    const fork=graph();fork.edges[2]={id:'fork',source:'n1',target:'n3'};
++    expect(()=>prepareAgentPreset(request,inventory(fork))).toThrow(workflowPresetInvalid);
++    expect(()=>prepareAgentPreset(request,inventory(graph(['UserMessage','Parallel'])))).toThrow();
++    expect(()=>prepareAgentPreset(request,inventory(graph(['UserMessage','Loop'])))).toThrow();
++    expect(()=>prepareAgentPreset(request,inventory(graph(['UserMessage','ToolCall','TrimNonblankLines'])))).toThrow(workflowPresetInvalid);
++  });
++  it('uses the existing text engine operations in order with a closed final count and no extra worker',async()=>{
++    const r=prepareAgentPreset(parseAgentWorkflowRequest(command)!,inventory()),signal=new AbortController().signal;
++    const ctx={sessionId:'test',signal,workingDirectory:'',onProgress:()=>{}};
++    const invoke=vi.fn(async(name:string,input:unknown)=>getWorkflowTextTool(name)!.tool.execute(prepareWorkflowTextInput(name,input),ctx));
++    const result=await startTextWorkflow(r.graph,r.request.text,()=>{},undefined,{signal,current:()=>true,invoke}).outcome;
++    expect(result).toEqual({status:'done',words:2});
++    expect(invoke.mock.calls.map(call=>call[0])).toEqual(['Workflow.trimNonblankLines','Workflow.deduplicateLines','Utility.wordCount']);
++    expect(invoke.mock.calls.map(call=>call[1])).toEqual([{text:' a  \n a  \n two '},{text:'a\na\ntwo'},{text:'a\ntwo'}]);
++  });
++  it('does not proceed to a later exact engine step if ownership retires',async()=>{
++    const r=prepareAgentPreset(parseAgentWorkflowRequest(command)!,inventory()),signal=new AbortController().signal;
++    let owned=true;
++    const invoke=vi.fn(async()=>{owned=false;return {success:true,output:'a\na\ntwo',duration_ms:0};});
++    expect(await startTextWorkflow(r.graph,r.request.text,()=>{},undefined,{signal,current:()=>owned,invoke}).outcome).toEqual({status:'cancelled'});
++    expect(invoke).toHaveBeenCalledTimes(1);
++  });
++  it('registers only the explicit preset bridge and refuses direct or guessed registry execution without its task grant',async()=>{
++    expect(globalRegistry.getByName('Workflow.runTextPreset')).toBe(RunAgentPresetTool);
++    expect(globalRegistry.getByName('Workflow.trimNonblankLines')).toBeUndefined();
++    const ctx={sessionId:'test',runId:'run',signal:new AbortController().signal,workingDirectory:'',onProgress:()=>{}};
++    expect((await RunAgentPresetTool.execute({name:'Clean lines'},ctx)).success).toBe(false);
++    expect((await globalRegistry.execute('Workflow.runTextPreset',{name:'Clean lines'},ctx)).success).toBe(false);
++    expect((await globalRegistry.execute('Workflow.trimNonblankLines',{text:' a '},ctx,'agent-text-workflow-step')).success).toBe(false);
++  });
++  it('requires an exact frozen one-use plan/step permission even with a remembered allow',async()=>{
++    const m=new PermissionManager(),signal=new AbortController().signal;
++    m.addPermission({id:'existing',tool_category:'agent-workflow:plan',scope:'always',granted:true,granted_at:1});
++    const seen=vi.fn((req:PermissionRequest,respond:(response:PermissionResponse)=>void)=>{expect(Object.isFrozen(req)).toBe(true);expect(Object.isFrozen(req.preview)).toBe(true);respond({granted:true,scope:'once'});});
++    m.on('request',seen);
++    const preview={kind:'agent-workflow' as const,owner:'session',content:'{"preset":"Clean lines"}'};
++    expect(await m.checkPermission('Workflow.runTextPreset','agent-workflow:plan','Review',signal,false,preview)).toBe(false);
++    expect(await m.checkPermission('Workflow.runTextPreset','agent-workflow:plan','Review',signal,true,{...preview,content:''})).toBe(false);
++    expect(await m.checkPermission('Code.executeBash','agent-workflow:step','Review',signal,true,preview)).toBe(false);
++    expect(seen).not.toHaveBeenCalled();
++    expect(await m.checkPermission('Workflow.runTextPreset','agent-workflow:plan','Review',signal,true,preview)).toBe(true);
++    expect(await m.checkPermission('Workflow.trimNonblankLines','agent-workflow:step','Review',signal,true,preview)).toBe(true);
++    expect(seen).toHaveBeenCalledTimes(2);
++  });
++});
++
++describe('typed selected workflow proposal is not a workflow grant',()=>{
++  it('maps only an exact returned reference and stops explicit model refusal before any plan',()=>{
++    expect(decodeAgentPresetProposal(JSON.stringify({kind:'invoke',action:'Workflow.runTextPreset',reference:'Clean lines'}),'Clean lines')).toEqual({name:'Clean lines'});
++    expect(()=>decodeAgentPresetProposal(JSON.stringify({kind:'refuse',action:'',reference:''}),'Clean lines')).toThrow(workflowPresetNoProposal);
++  });
++  it('refuses the actual V2 shorthand, legacy textual action, wrong tool/name, extras and duplicate fields without rescue',()=>{
++    const selected='Split training notes',action='Workflow.runTextPreset';
++    const good=JSON.stringify({kind:'invoke',action,reference:selected});
++    for(const raw of [`Workflow.runTextPreset "Split training notes"`,
++      'Action: '+action+'\nAction Input: '+JSON.stringify({name:selected}),
++      JSON.stringify({kind:'invoke',action:'MCP.callSelectedLocal',reference:selected}),
++      JSON.stringify({kind:'invoke',action,reference:selected+' '}),
++      JSON.stringify({kind:'refuse',action:'',reference:selected}),
++      JSON.stringify({kind:'invoke',action,reference:selected,text:'injected'}),
++      good.replace('"reference":','"reference":"another","reference":'),good+' extra']){
++      expect(()=>decodeAgentPresetProposal(raw,selected)).toThrow(workflowPresetStopped);
++    }
++  });
++});
+diff --git a/tests/unit/document-transfer-wire.test.ts b/tests/unit/document-transfer-wire.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..bbeebe5acc2238870ff8e6341d94574c50fcb15e
+--- /dev/null
++++ b/tests/unit/document-transfer-wire.test.ts
+@@ -0,0 +1,41 @@
++import {it,expect} from 'vitest';
++import {createServer} from 'node:http';
++import {once} from 'node:events';
++import {SelectedDocumentReader} from '../../src/tools/browser/SelectedDocumentReader';
++import {discardDocumentTransfer,executeDocumentTransfer,prepareDocumentTransfer} from '../../src/tools/browser/DocumentInterpretation';
++import {mcpSuggestionPrimary} from '../../src/agent-core/mcp/manualMcpModelSuggestion';
++it('actual sockets: only a real document prefix can reach the exact approved local interpretation POST, with no URL/history/tools',async()=>{
++  const requests:string[]=[],posts:string[]=[],source='Untrusted page words. '.repeat(90);
++  let badTag=false;
++  const server=createServer(async(req,res)=>{
++    requests.push(req.method+' '+req.url);
++    if(req.headers.authorization||req.headers.cookie||req.headers.referer){res.writeHead(403).end();return;}
++    if(req.url==='/browser-reader/getting-started.txt'){res.writeHead(200,{'content-type':'text/plain'}).end(source);return;}
++    if(req.url==='/api/tags'){res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({models:[{name:'fixture:local',model:'fixture:local',...(badTag?{remote_host:'not-local.invalid'}:{})}]}));return;}
++    if(req.url==='/api/chat'){const parts:Buffer[]=[];for await(const p of req)parts.push(p);
++      posts.push(Buffer.concat(parts).toString());res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({model:'fixture:local',done:true,message:{role:'assistant',content:JSON.stringify({answer:'Fixture summary.'})}}));return;}
++    res.writeHead(404).end();
++  });
++  server.listen(0,'127.0.0.1');await once(server,'listening');
++  try{
++    const address=server.address();if(!address||typeof address==='string')throw Error('No port');
++    const endpoint='http://127.0.0.1:'+address.port,settings={provider:'ollama',model:'fixture:local',baseUrl:endpoint,maxTokens:128},access={ollama:endpoint};
++    const expected=mcpSuggestionPrimary(settings,access),reader=new SelectedDocumentReader(()=>endpoint,()=>true);
++    const evidence=await reader.read(reader.prepare({kind:'bundled',id:'getting-started'}));
++    const prepare=()=>prepareDocumentTransfer(evidence,'What is this?',settings,access,expected);
++    const review=prepare();expect(review.truncated).toBe(true);expect(new TextEncoder().encode(review.excerpt).length).toBe(1536);
++    expect(requests).toEqual(['GET /browser-reader/getting-started.txt']);
++    const signal=new AbortController().signal;
++    await expect(executeDocumentTransfer({...review},signal,()=>true)).rejects.toThrow();
++    const denied=prepare();discardDocumentTransfer(denied);await expect(executeDocumentTransfer(denied,signal,()=>true)).rejects.toThrow();
++    expect(requests).toHaveLength(1);
++    expect(await executeDocumentTransfer(review,signal,()=>true)).toBe('Fixture summary.');
++    expect(requests).toEqual(['GET /browser-reader/getting-started.txt','GET /api/tags','POST /api/chat']);
++    expect(posts).toEqual([review.body]);const sent=JSON.parse(posts[0]);
++    expect(sent.messages).toHaveLength(2);expect(JSON.parse(sent.messages[1].content)).toEqual({question:review.question,untrustedExcerpt:review.excerpt});
++    expect(sent.tools).toBeUndefined();expect(posts[0]).not.toContain(evidence.source);
++    await expect(executeDocumentTransfer(review,signal,()=>true)).rejects.toThrow();
++    badTag=true;await expect(executeDocumentTransfer(prepare(),signal,()=>true)).rejects.toThrow();
++    expect(requests.at(-1)).toBe('GET /api/tags');expect(posts).toHaveLength(1);
++  }finally{await new Promise<void>(resolve=>{server.close(()=>resolve());server.closeAllConnections();});}
++});
+diff --git a/tests/unit/durable-audit.test.ts b/tests/unit/durable-audit.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..e382f0188fd7285744199e76ed3cfda9555c8cad
+--- /dev/null
++++ b/tests/unit/durable-audit.test.ts
+@@ -0,0 +1,137 @@
++import {beforeEach,afterEach,describe,expect,it,vi} from 'vitest';
++import {readDurableAudit,recordDurableAudit,setDurableAudit} from '../../src/agent-core/memory/durableAudit';
++import {AuditService,auditService} from '../../src/agent-core/security/audit';
++import type {AuditLog} from '../../src/db/schema';
++let entries:Map<string,string>;
++const now=1700000000000;
++beforeEach(()=>{
++  entries=new Map();vi.spyOn(Date,'now').mockReturnValue(now);
++  vi.stubGlobal('localStorage',{get length(){return entries.size;},key:(i:number)=>[...entries.keys()][i]??null,getItem:(k:string)=>entries.get(k)??null,setItem:(k:string,v:string)=>entries.set(k,v),removeItem:(k:string)=>entries.delete(k)});
++});
++afterEach(()=>{vi.unstubAllGlobals();vi.restoreAllMocks();});
++const raw=():AuditLog=>({id:crypto.randomUUID(),timestamp:now,event_type:'tool_execution_end',actor:'agent',success:true,
++  url:'https://private.test/person',tool_name:'Utility.wordCount',session_id:'session_1700000000000',
++  details:{secret:'DO NOT STORE inputs and results'},file_path:'/private/files',input_hash:'private-hash'});
++describe('retained audit projection',()=>{
++  it('starts empty and never persists before opt-in; enables without backfilling fake history',()=>{
++    recordDurableAudit(raw());expect(entries.size).toBe(0);expect(readDurableAudit().rows).toEqual([]);
++    setDurableAudit(true);expect(readDurableAudit()).toEqual({available:true,enabled:true,rows:[]});
++  });
++  it('persists only projected, deduplicated real service writes, never payloads or even origin/session/tool',async()=>{
++    setDurableAudit(true);
++    const event=await new AuditService().writeLog(raw());recordDurableAudit(event);recordDurableAudit(event);
++    expect(readDurableAudit().rows).toEqual([{id:event.id,at:now,event:'tool_execution_end',actor:'agent',result:'ok'}]);
++    expect([...entries.values()].join('')).not.toMatch(/private|Utility|DO NOT|input_hash|session_1700000000000/i);
++    vi.resetModules(); const reloaded=await import('../../src/agent-core/memory/durableAudit');
++    expect(reloaded.readDurableAudit().rows).toHaveLength(1);
++    expect(reloaded.setDurableAudit(false)).toBe(true);expect(entries.size).toBe(0);
++  });
++  it('preserves only confirmed fixed pre-execution reasons on failed tool ends, never free-form diagnostics',()=>{
++    setDurableAudit(true);
++    recordDurableAudit({...raw(),success:false,details:{reason:'permission_not_granted'}});
++    recordDurableAudit({...raw(),success:false,details:{reason:'cancelled'}});
++    recordDurableAudit({...raw(),success:false,details:{reason:'A private user diagnostic'}});
++    recordDurableAudit({...raw(),success:true,details:{reason:'cancelled'}});
++    expect(readDurableAudit().rows.map(e=>e.reason)).toEqual([undefined,undefined,'cancelled','permission_not_granted']);
++    expect([...entries.values()].join('')).not.toContain('private user diagnostic');
++  });
++  it('bounds to 200 actual events, expires by event age, never trusts unknown event types or malformed data',()=>{
++    setDurableAudit(true);
++    const first=raw();recordDurableAudit(first);
++    for(let i=0;i<201;i++)recordDurableAudit(raw());
++    recordDurableAudit({...raw(),event_type:'unvalidated-free-text'});
++    expect(readDurableAudit().rows).toHaveLength(200);expect(readDurableAudit().rows.find(r=>r.id===first.id)).toBeUndefined();
++    vi.spyOn(Date,'now').mockReturnValue(now+7*86400000);
++    expect(readDurableAudit().rows).toHaveLength(0);
++    expect([...entries.keys()].some(k=>k.includes('events'))).toBe(false);
++    const key='manus-local-audit/events-v1';entries.set(key,'not-json');
++    expect(readDurableAudit().rows).toEqual([]);expect(entries.has(key)).toBe(false);
++  });
++  it('keeps independent real singleton audit events when another tab commits during the first write',async()=>{
++    setDurableAudit(true);
++    const original=localStorage.setItem;let interleaved=false,second:Promise<AuditLog>|undefined;
++    localStorage.setItem=(k:string,v:string)=>{
++      if(!interleaved&&k.startsWith('manus-local-audit/events-v')){
++        interleaved=true;second=auditService.writeLog({...raw(),success:false,details:{reason:'cancelled',secret:'DO NOT STORE secondary'}});
++      }
++      original(k,v);
++    };
++    const first=await auditService.writeLog(raw());
++    localStorage.setItem=original;
++    expect(interleaved).toBe(true);const other=await second!;
++    const view=readDurableAudit();
++    expect(new Set(view.rows.map(r=>r.id))).toEqual(new Set([first.id,other.id]));
++    expect(view.rows.find(r=>r.id===other.id)).toMatchObject({event:'tool_execution_end',result:'failed',reason:'cancelled'});
++    expect(view.rows.find(r=>r.id===first.id)).toMatchObject({result:'ok'});
++    expect([...entries.values()].join('')).not.toMatch(/DO NOT|private|Utility|session_170/i);
++    vi.resetModules();const reloaded=await import('../../src/agent-core/memory/durableAudit');
++    expect(reloaded.readDurableAudit().rows).toHaveLength(2);
++    expect(reloaded.setDurableAudit(false)).toBe(true);expect(entries.size).toBe(0);
++  });
++  it('keeps both newest concurrent events at the rolling bound and prunes individual oldest leaves',()=>{
++    setDurableAudit(true);
++    const old=Array.from({length:199},()=>raw());old.forEach(recordDurableAudit);
++    const a=raw(),b=raw(),original=localStorage.setItem;let interleaved=false;
++    localStorage.setItem=(k:string,v:string)=>{
++      if(!interleaved&&k.startsWith('manus-local-audit/events-v')){
++        interleaved=true;recordDurableAudit(b);
++      }
++      original(k,v);
++    };
++    recordDurableAudit(a);localStorage.setItem=original;
++    const view=readDurableAudit(),ids=new Set(view.rows.map(r=>r.id));
++    expect(interleaved).toBe(true);expect(view.rows).toHaveLength(200);
++    expect(ids.has(a.id)&&ids.has(b.id)).toBe(true);expect(ids.has(old[0].id)).toBe(false);
++    expect([...entries.keys()].filter(k=>k.startsWith('manus-local-audit/events-v2/'))).toHaveLength(200);
++  });
++  it('does not restore revoked-generation events across a concurrent disable and re-enable',()=>{
++    setDurableAudit(true);const gen=entries.get('manus-local-audit/enrollment-v1')!;
++    const a=raw(),b=raw(),original=localStorage.setItem;let interleaved=false;
++    localStorage.setItem=(k:string,v:string)=>{
++      if(!interleaved&&k.startsWith('manus-local-audit/events-v')){
++        interleaved=true;expect(setDurableAudit(false)).toBe(true);expect(setDurableAudit(true)).toBe(true);recordDurableAudit(b);
++      }
++      original(k,v);
++    };
++    recordDurableAudit(a);localStorage.setItem=original;
++    expect(interleaved).toBe(true);expect(entries.get('manus-local-audit/enrollment-v1')).not.toBe(gen);
++    expect(readDurableAudit().rows.map(r=>r.id)).toEqual([b.id]);
++    expect([...entries.keys()].some(k=>k.includes(gen))).toBe(false);
++    expect([...entries.values()].join('')).not.toMatch(/DO NOT|private|Utility/);
++  });
++  it('fails closed on altered leaf contents and cleans an abandoned generation without losing valid current records',async()=>{
++    setDurableAudit(true);const a=raw(),b=raw();recordDurableAudit(a);recordDurableAudit(b);
++    const key=[...entries.keys()].find(k=>k.endsWith(a.id))!;
++    entries.set(key,JSON.stringify({...JSON.parse(entries.get(key)!),secret:'DO NOT expose'}));
++    const oldGen=crypto.randomUUID();
++    entries.set('manus-local-audit/events-v2/'+oldGen+'/'+now+'/'+a.id,JSON.stringify({id:a.id,at:now,event:'tool_execution_end',actor:'agent',result:'ok'}));
++    const view=readDurableAudit();
++    expect(view.rows.map(r=>r.id)).toEqual([b.id]);expect(view.partial).toBe(true);
++    expect(entries.has(key)).toBe(false);expect([...entries.keys()].some(k=>k.includes(oldGen))).toBe(false);
++    expect([...entries.values()].join('')).not.toContain('DO NOT expose');
++  });
++  it('migrates a bounded valid legacy snapshot to independent metadata leaves without changing prior event identity',()=>{
++    setDurableAudit(true);const enrollment=entries.get('manus-local-audit/enrollment-v1')!,id=crypto.randomUUID();
++    const legacy='manus-local-audit/events-v1';
++    entries.set(legacy,JSON.stringify({schema:1,enrollment,rows:[{id,at:now,event:'tool_execution_start',actor:'agent',private:'DO NOT STORE'}]}));
++    const event=raw();recordDurableAudit(event);
++    const found=readDurableAudit().rows;
++    expect(found).toHaveLength(2);expect(found).toContainEqual({id,at:now,event:'tool_execution_start',actor:'agent'});
++    expect(found.some(r=>r.id===event.id)).toBe(true);expect(entries.has(legacy)).toBe(false);
++    expect([...entries.values()].join('')).not.toMatch(/DO NOT STORE|private/);
++    expect([...entries.keys()].filter(k=>k.startsWith('manus-local-audit/events-v2/'))).toHaveLength(2);
++  });
++  it('reports a quota gap without retaining failed payloads or inventing successes',()=>{
++    setDurableAudit(true);const original=localStorage.setItem;
++    localStorage.setItem=()=>{throw Error('full');};
++    expect(()=>recordDurableAudit(raw())).not.toThrow();
++    expect(readDurableAudit()).toEqual({enabled:true,available:true,partial:true,rows:[]});
++    expect([...entries.values()].join('')).not.toMatch(/private|DO NOT/i);
++    localStorage.setItem=original;setDurableAudit(false);
++  });
++  it('a blocked storage adapter cannot alter an action result',()=>{
++    vi.stubGlobal('localStorage',{getItem(){throw Error('blocked');}});
++    expect(()=>recordDurableAudit(raw())).not.toThrow();
++    expect(readDurableAudit()).toEqual({enabled:false,available:false,rows:[]});expect(setDurableAudit(true)).toBe(false);
++  });
++});
+diff --git a/tests/unit/legacy-vector-boundary.test.ts b/tests/unit/legacy-vector-boundary.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f3b65cb02b46e61d0d9f77b8ae7d5bde80275a9
+--- /dev/null
++++ b/tests/unit/legacy-vector-boundary.test.ts
+@@ -0,0 +1,23 @@
++import {describe,expect,it,vi} from 'vitest';
++import {VectorMemory} from '../../src/agent-core/memory/vector';
++import {EmbeddingService,type VectorStore} from '../../src/db/vector';
++describe('pre-digest memory compatibility boundary',()=>{
++  it('never opens, searches across sessions, stores raw tasks, or provides legacy context for system prompts',async()=>{
++    const driver={open:vi.fn(),search:vi.fn(),upsert:vi.fn(),deleteBySession:vi.fn()};
++    const legacy=new VectorMemory(driver as unknown as VectorStore);
++    await legacy.init();expect(await legacy.retrieve('private question')).toEqual([]);
++    await expect(legacy.storeMemory('Task and answer',{sessionId:'session_123'})).rejects.toThrow('Unscoped');
++    expect(driver.open).not.toHaveBeenCalled();expect(driver.search).not.toHaveBeenCalled();expect(driver.upsert).not.toHaveBeenCalled();
++    await expect(legacy.deleteBySession('invalid session')).rejects.toThrow();expect(driver.deleteBySession).not.toHaveBeenCalled();
++    await legacy.deleteBySession('session_123');expect(driver.deleteBySession).toHaveBeenCalledWith('session_123');
++  });
++  it('replaces zero-vector stub with explicit isolated local corpus embeddings',async()=>{
++    const service=EmbeddingService.getInstance();await expect(service.embed('x')).rejects.toThrow('fitted');
++    const sky=await service.loadModel(['telescope galaxy','galaxy stars','asteroid telescope']);
++    const food=await service.loadModel(['bake bread','bake cake','simmer sauce']);
++    const a=await service.embed('telescope',sky),b=await service.embed('telescope',food);
++    expect(a.length).toBe(sky.dimension);expect(Array.from(a).every(Number.isFinite)).toBe(true);
++    expect(Math.hypot(...a)).toBeGreaterThan(0);expect(Math.hypot(...b)).toBe(0);
++    await expect(service.loadModel([])).rejects.toThrow();
++  });
++});
+diff --git a/tests/unit/local-text-plugin.test.ts b/tests/unit/local-text-plugin.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..517987e43518ed215d17ea767a826e682c949dd7
+--- /dev/null
++++ b/tests/unit/local-text-plugin.test.ts
+@@ -0,0 +1,37 @@
++import {describe,it,expect} from 'vitest';
++import {LocalTextPluginSession,exampleTextPlugin} from '../../src/agent-core/plugins/LocalTextPlugin';
++describe('explicit local text plugin',()=>{
++  it('loads a reviewed, data-only recipe and runs exactly the approved input once',()=>{
++    const session=new LocalTextPluginSession(()=>true),plugin=session.review(exampleTextPlugin);
++    expect(()=>session.prepare(plugin,'a')).toThrow(/current/);
++    session.enable(plugin);
++    expect(()=>session.enable(plugin)).toThrow(/current/);
++    const input=' a \n\n b \n c ';const request=session.prepare(plugin,input);
++    expect(Object.isFrozen(request.plugin.steps)).toBe(true);expect(request.input).toBe(input);
++    expect(()=>session.run({...request})).toThrow(/current/);
++    expect(session.run(request)).toBe('3');expect(()=>session.run(request)).toThrow(/current/);
++  });
++  it('rejects executable metadata, unknown permissions, duplicate fields and operations outside the closed language',()=>{
++    const s=new LocalTextPluginSession(()=>true);
++    const m=JSON.parse(exampleTextPlugin);
++    for(const data of [JSON.stringify({...m,entry:'main.js'}),JSON.stringify({...m,permissions:['network']}),
++      JSON.stringify({...m,steps:['send-data']}),exampleTextPlugin.replace('"name":','"name":"decoy","name":'),
++      JSON.stringify({...m,steps:[]}),JSON.stringify({...m,name:'bidi\u202e'}),JSON.stringify({...m,steps:Array(5).fill('trim-lines')})]){
++      expect(()=>s.review(data)).toThrow();
++    }
++  });
++  it('rejects oversized or ambiguous input before dispatch; denied or stale reviews grant no access',()=>{
++    let active=true;
++    const s=new LocalTextPluginSession(()=>active),p=s.review(exampleTextPlugin);s.enable(p);
++    expect(()=>s.prepare(p,'🍀'.repeat(1025))).toThrow(/4 KiB/);
++    expect(()=>s.prepare(p,'x\u202ey')).toThrow(/control/);
++    const denied=s.prepare(p,'first');s.cancelRun();expect(()=>s.run(denied)).toThrow();
++    const old=s.prepare(p,'second');active=false;expect(()=>s.run(old)).toThrow();active=true;expect(()=>s.prepare(p,'second')).toThrow();
++  });
++  it('unload and new recipe review retire outstanding inputs/old recipe handles',()=>{
++    const s=new LocalTextPluginSession(()=>true),a=s.review(exampleTextPlugin);s.enable(a);
++    const invocation=s.prepare(a,'private');s.clear();expect(()=>s.run(invocation)).toThrow();
++    const b=s.review(exampleTextPlugin);s.enable(b);expect(()=>s.prepare(a,'test')).toThrow();
++    const one=s.prepare(b,'one');s.prepare(b,'two');expect(()=>s.run(one)).toThrow();
++  });
++});
+diff --git a/tests/unit/ordinary-count-report-guidance.test.ts b/tests/unit/ordinary-count-report-guidance.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8c82b37580e17e1158e93b63a38e3a4bd8cfd3b8
+--- /dev/null
++++ b/tests/unit/ordinary-count-report-guidance.test.ts
+@@ -0,0 +1,23 @@
++import {describe,it,expect} from 'vitest';
++import {checkReport,reportMessages,utilityReport} from '../../src/agent-core/utilityReport';
++import {scalarSchema} from '../../src/agent-core/scalarAnswer';
++import {WordCountTool} from '../../src/tools/utilities';
++
++const objective='Use Utility.wordCount to count words in this text: copper hummingbird flies over seven green hills';
++describe('open versus explicitly closed count-report contract',()=>{
++  it('ordinary count request preserves its open null continuation and exact canonical final; no coercion or prose extraction',()=>{
++    const report=utilityReport(WordCountTool,7,objective)!;expect(report.closed).toBeUndefined();
++    expect(scalarSchema(report.type,report.closed)).toEqual({anyOf:[{type:'integer'},{type:'null'}]});
++    expect(reportMessages(report,objective)[0].content).toContain('Missing format instructions are not unfinished work');
++    expect(checkReport(report,'null')).toEqual({kind:'continue'});
++    for(const bad of ['7.0','seven','"7"','There are 7 words.','8','{"answer":7}'])expect(checkReport(report,bad)).toEqual({kind:'invalid'});
++    expect(checkReport(report,'7')).toEqual({kind:'finish',answer:'7'});
++  });
++  it('when the user explicitly closes the single-observation contract, null is still invalid, not a continuation',()=>{
++    const q=objective+'. Use exactly one action. Wait for the actual observation before the final answer.';
++    const report=utilityReport(WordCountTool,7,q)!;
++    expect(report.closed).toBe(true);expect(scalarSchema(report.type,report.closed)).toEqual({type:'integer'});
++    expect(checkReport(report,'null')).toEqual({kind:'invalid'});
++    expect(checkReport(report,'8')).toEqual({kind:'invalid'});
++  });
++});
+diff --git a/tests/unit/provider-before-send-scope.test.ts b/tests/unit/provider-before-send-scope.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..17885450e67f7d4f2593c5af85a0fdf08a2e48f1
+--- /dev/null
++++ b/tests/unit/provider-before-send-scope.test.ts
+@@ -0,0 +1,29 @@
++import { describe, expect, it, vi } from 'vitest';
++import { createRunProvider } from '../../src/agent-core/os/runProvider';
++import type { ModelProvider } from '../../src/agent-core/os';
++
++const collect=async(provider:ModelProvider)=>{const result=[];for await(const chunk of provider.chat([{role:'user',content:'approved local text'}]))result.push(chunk);return result;};
++const fixed='Session recall or request scope changed before model dispatch.';
++function endpoint(){const chat=vi.fn(async function*(){yield {type:'text' as const,text:'answer'};});return {chat};}
++
++describe('owned pre-dispatch data scope checks',()=>{
++  it('does not contact any recipient or fall back after a pre-send revocation during async preparation',async()=>{
++    const local=endpoint(),backup=endpoint(),attempt=vi.fn(async()=>{}),failure=vi.fn(async()=>{});let revoked=false;
++    const provider=createRunProvider([{label:'local',create:()=>local,prepare:async()=>{revoked=true;}},{label:'backup',create:()=>backup}],
++      new AbortController().signal,attempt,failure,()=>{},undefined,()=>{if(revoked)throw Error('opaque private reason');});
++    await expect(collect(provider)).rejects.toThrow(fixed);
++    await expect(collect(provider)).rejects.toThrow(fixed);
++    expect(local.chat).not.toHaveBeenCalled();expect(backup.chat).not.toHaveBeenCalled();
++    expect(attempt.mock.calls).toHaveLength(1);expect(failure).not.toHaveBeenCalled();
++  });
++  it('checks a pinned recipient again before each new model call and never retries after refusal',async()=>{
++    const local=endpoint(),backup=endpoint(),failure=vi.fn(async()=>{});let allowed=true;
++    const guard=vi.fn((index:number)=>{expect(index).toBe(0);if(!allowed)throw Error('stale scope');});
++    const provider=createRunProvider([{label:'local',create:()=>local},{label:'backup',create:()=>backup}],new AbortController().signal,
++      async()=>{},failure,()=>{},undefined,guard);
++    expect(await collect(provider)).toEqual([{type:'text',text:'answer'}]);allowed=false;
++    await expect(collect(provider)).rejects.toThrow(fixed);allowed=true;
++    await expect(collect(provider)).rejects.toThrow(fixed);
++    expect(guard).toHaveBeenCalledTimes(2);expect(local.chat).toHaveBeenCalledTimes(1);expect(backup.chat).not.toHaveBeenCalled();expect(failure).not.toHaveBeenCalled();
++  });
++});

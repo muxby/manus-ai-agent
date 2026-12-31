@@ -1,0 +1,934 @@
+diff --git a/src/components/layout/PermissionPromptOverlay.tsx b/src/components/layout/PermissionPromptOverlay.tsx
+index 16ac6a3f9f77b91462f86c6dd58be15a39555e6f..366ee9027a0a0638a41b0b195114c3a3e5089741 100644
+--- a/src/components/layout/PermissionPromptOverlay.tsx
++++ b/src/components/layout/PermissionPromptOverlay.tsx
+@@ -25,6 +25,8 @@ interface PendingRequest {
+ type FileAllowReceipt=Readonly<{request:PendingRequest;event:React.MouseEvent<HTMLButtonElement>['nativeEvent'];
+   modal:HTMLDialogElement;button:HTMLButtonElement;field:HTMLTextAreaElement;target:HTMLParagraphElement;followup:HTMLParagraphElement;
+   action:HTMLElement;tool:HTMLSpanElement;title:HTMLSpanElement}>;
++type PresetAllowReceipt=Readonly<{request:PendingRequest;event:MouseEvent;modal:HTMLDialogElement;button:HTMLButtonElement;
++  field:HTMLTextAreaElement;action:HTMLElement;tool:HTMLSpanElement;title:HTMLSpanElement}>;
+ interface PermissionPromptOverlayProps {
+   canStopTask: (signal?: AbortSignal) => boolean;
+   onStopTask: (signal?: AbortSignal) => void;
+@@ -72,11 +74,16 @@ function FileTextPreview({content,requestId,field}:{content:string;requestId:str
+   </>;
+ }
+ 
++function exactAgentReview(kind:string|undefined){return kind==='agent-workflow'||kind==='agent-mcp'||kind==='agent-document'||kind==='agent-plugin';}
+ function visibleLiteralOwner(request:PermissionRequest,scope:ComposerDraftScope|undefined):boolean {
+   try {
+     const preview=request.preview,state=useAgentStore.getState();
+-    return preview?.kind==='workspace-literal-search'&&Object.isFrozen(request)&&Object.isFrozen(preview)&&
+-      request.toolName==='Workspace.findLiteralLines'&&request.category==='workspace:find-literal-lines'&&request.onceOnly===true&&
++    return !!preview&&(preview.kind==='workspace-literal-search'&&request.toolName==='Workspace.findLiteralLines'&&request.category==='workspace:find-literal-lines'||
++      preview.kind==='agent-workflow'&&(request.category==='agent-workflow:plan'||request.category==='agent-workflow:step')||
++      preview.kind==='agent-plugin'&&request.toolName==='Plugin.runSelectedRecipe'&&request.category==='agent-plugin:run'||
++      preview.kind==='agent-document'&&request.toolName==='Browser.readSelectedDocument'&&(request.category==='agent-document:read'||request.category==='agent-document:transfer')||
++      preview.kind==='agent-mcp'&&request.toolName==='MCP.callSelectedLocal'&&(request.category==='agent-mcp:call'||request.category==='agent-mcp:transfer'))&&
++      Object.isFrozen(request)&&Object.isFrozen(preview)&&request.onceOnly===true&&
+       !!request.signal&&!request.signal.aborted&&!!scope&&scope.owner===preview.owner&&composerDrafts.isCurrent(scope)&&
+       state.view==='workspace'&&state.currentSessionId===preview.owner&&uniqueDraftOwner(state.currentSessionId,state.sessions)===preview.owner&&
+       !document.hidden&&document.visibilityState==='visible'&&state===useAgentStore.getState()&&composerDrafts.getScope()===scope;
+@@ -202,6 +209,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
+   const pendingLiteral = useRef(new Map<string,PendingRequest>());
+   const pendingFiles=useRef(new Map<string,PendingRequest>());
+   const fileActivation=useRef<FileAllowReceipt|null>(null);
++  const presetActivation=useRef<PresetAllowReceipt|null>(null);
+   const literalPageHidden = useRef(false);
+   const currentRequest = requests[0];
+   const showing = currentRequest !== undefined;
+@@ -214,7 +222,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
+         callback({ granted: false, scope: 'once' });
+         return;
+       }
+-      const literal = req.preview?.kind==='workspace-literal-search';
++      const literal = req.preview?.kind==='workspace-literal-search'||exactAgentReview(req.preview?.kind);
+       const literalOwner=literal?composerDrafts.getScope():undefined;
+       const file=req.toolName==='Workspace.createText'&&req.category==='workspace:new-text';
+       const fileOwner=file?captureFileOwner(req):undefined;
+@@ -227,6 +235,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
+         if (!pending.current.delete(id)) return;
+         pendingLiteral.current.delete(id);pendingFiles.current.delete(id);
+         if(fileActivation.current?.request.id===id)fileActivation.current=null;
++        if(presetActivation.current?.request.id===id)presetActivation.current=null;
+         req.signal?.removeEventListener('abort', abort);
+         callback(response);
+         setRequests(prev => prev.filter(request => request.id !== id));
+@@ -355,6 +364,39 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
+     request.callback({granted:approved,scope:'once'});
+   };
+ 
++  const presetIdentity=(receipt:PresetAllowReceipt)=>{
++    const {request,modal,button,field,action,tool,title}=receipt;
++    const refs=()=>!literalPageHidden.current&&mountedRequest.current===request&&pending.current.get(request.id)===request.callback&&
++      pendingLiteral.current.get(request.id)===request&&dialog.current===modal&&allowOnce.current===button&&literalPreview.current===field&&
++      actionText.current===action&&toolText.current===tool&&allowOnceTitle.current===title;
++    return refs()&&exactAgentReview(request.req.preview?.kind)&&visibleLiteralOwner(request.req,request.literalOwner)&&refs();
++  };
++  const presetDisplayed=(receipt:PresetAllowReceipt)=>{
++    const {request,modal,button,field,action,tool,title}=receipt,preview=request.req.preview;
++    return !!preview&&('content' in preview)&&exactAgentReview(preview.kind)&&modal.isConnected&&modal.open&&modal.matches(':modal')&&button.type==='button'&&!button.disabled&&
++      field.readOnly&&!field.disabled&&[field,action,tool,title].every(control=>control.childElementCount===0)&&
++      button.children.length===2&&button.children[0]===title&&button.children[1].tagName==='SPAN'&&button.children[1].childElementCount===0&&
++      button.children[1].textContent==='Ask again next time'&&[field,action,tool,title,button].every(control=>fileControlExposed(control,modal))&&
++      field.value===preview.content&&action.textContent===request.req.actionDescription&&tool.textContent===request.req.toolName&&title.textContent==='Allow once';
++  };
++  const capturePresetAllowOnce=(event:React.MouseEvent<HTMLButtonElement>)=>{
++    presetActivation.current=null;
++    const request=currentRequest,modal=dialog.current,button=allowOnce.current,field=literalPreview.current,
++      action=actionText.current,tool=toolText.current,title=allowOnceTitle.current;
++    if(!exactAgentReview(request.req.preview?.kind)||!event.nativeEvent.isTrusted||!modal||!button||!field||!action||!tool||!title||
++      button!==event.currentTarget||!(event.target instanceof Node)||!button.contains(event.target))return;
++    const receipt=Object.freeze({request,event:event.nativeEvent,modal,button,field,action,tool,title});
++    try{if(presetIdentity(receipt)&&presetDisplayed(receipt)&&presetIdentity(receipt))presetActivation.current=receipt;}catch{/* Refuse. */}
++  };
++  const handlePresetAllowOnce=(event:React.MouseEvent<HTMLButtonElement>)=>{
++    const receipt=presetActivation.current; presetActivation.current=null;
++    let approved=false;
++    try{approved=!!receipt&&receipt.request===currentRequest&&receipt.event===event.nativeEvent&&event.nativeEvent.isTrusted&&
++      receipt.button===event.currentTarget&&presetIdentity(receipt)&&presetDisplayed(receipt)&&presetIdentity(receipt)&&
++      presetDisplayed(receipt)&&presetIdentity(receipt);}catch{/* Refuse. */}
++    currentRequest.callback({granted:approved,scope:'once'});
++  };
++
+   const fileIdentity=(receipt:FileAllowReceipt)=>{
+     const {request,modal,button,field,target,followup,action,tool,title}=receipt;
+     const refs=()=>!literalPageHidden.current&&mountedRequest.current===request&&pending.current.get(request.id)===request.callback&&
+@@ -440,6 +482,20 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
+              readOnly tabIndex={0} rows={6} value={currentRequest.req.preview.content} spellCheck={false} autoComplete="off" dir="ltr"
+              className="my-2 block w-full max-h-40 resize-none overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-transparent p-1 font-mono text-left text-xs text-text-primary focus-visible:outline focus-visible:outline-1 focus-visible:outline-accent-purple" />
+         </div>}
++        {currentRequest.req.preview?.kind === 'agent-workflow' && <div className="mb-5 min-w-0 rounded-lg border border-border-subtle bg-bg-primary p-3">
++           <p className="text-xs text-text-tertiary">Exact selected local preset {currentRequest.req.category==='agent-workflow:plan'?'plan and input':'step input'}</p>
++           <textarea key={currentRequest.id} ref={literalPreview} aria-label="Exact local preset review" readOnly tabIndex={0} rows={4}
++             value={currentRequest.req.preview.content} spellCheck={false} autoComplete="off" dir="ltr"
++             className="my-2 block w-full max-h-32 resize-none overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-transparent p-1 font-mono text-left text-xs text-text-primary"/>
++           <p className="text-xs text-text-tertiary">Review exact JSON. Each step needs its own approval; no input or result is sent to the model.</p>
++        </div>}
++        {(currentRequest.req.preview?.kind === 'agent-mcp'||currentRequest.req.preview?.kind==='agent-document'||currentRequest.req.preview?.kind==='agent-plugin') && <div className="mb-5 min-w-0 rounded-lg border border-border-subtle bg-bg-primary p-3">
++           <p className="text-xs text-text-tertiary">{currentRequest.req.category==='agent-plugin:run'?'Exact selected local recipe run':currentRequest.req.category==='agent-document:read'?'Exact selected document read':currentRequest.req.category==='agent-document:transfer'?'Exact document excerpt transfer':currentRequest.req.category==='agent-mcp:call'?'Exact selected local MCP call':'Exact selected local MCP model transfer'}</p>
++           <textarea key={currentRequest.id} ref={literalPreview} aria-label={currentRequest.req.preview.kind==='agent-plugin'?'Exact selected recipe review':currentRequest.req.preview.kind==='agent-document'?'Exact selected document review':'Exact selected MCP review'} readOnly tabIndex={0} rows={4}
++             value={currentRequest.req.preview.content} spellCheck={false} autoComplete="off" dir="ltr"
++             className="my-2 block w-full max-h-32 resize-none overflow-auto whitespace-pre-wrap break-all rounded border border-border-subtle bg-transparent p-1 font-mono text-left text-xs text-text-primary"/>
++           <p className="text-xs text-text-tertiary">Review the whole exact JSON before allowing once.</p>
++        </div>}
+         {currentRequest.req.preview?.kind === 'utility' && <div className="mb-5 min-w-0 rounded-lg border border-border-subtle bg-bg-primary p-3">
+            <p className="text-xs text-text-tertiary">Exact input for this local tool</p>
+            <pre tabIndex={0} aria-label="Exact utility input" dir="ltr" className="my-2 max-h-40 overflow-auto whitespace-pre-wrap break-all text-left text-xs text-text-primary">{currentRequest.req.preview.content}</pre>
+@@ -459,7 +515,7 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
+         {currentRequest.req.preview?.kind === 'workflow-split' && <WorkflowSplitTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} />}
+         {currentRequest.req.preview?.kind === 'workflow-parallel' && <ParallelTextPreview content={currentRequest.req.preview.content} phase={currentRequest.req.preview.phase} requestId={currentRequest.id} />}
+         {currentRequest.req.preview?.kind === 'workflow-line-iteration' && <LineIterationPreview content={currentRequest.req.preview.content} phase={currentRequest.req.preview.phase} requestId={currentRequest.id} field={lineIterationField} />}
+-        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && currentRequest.req.preview.kind !== 'workflow-split' && currentRequest.req.preview.kind !== 'workflow-parallel' && currentRequest.req.preview.kind !== 'workflow-line-iteration' && currentRequest.req.preview.kind !== 'workspace-literal-search' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
++        {currentRequest.req.preview && currentRequest.req.preview.kind !== 'utility' && currentRequest.req.preview.kind !== 'note' && currentRequest.req.preview.kind !== 'attachment' && currentRequest.req.preview.kind !== 'workflow-review' && currentRequest.req.preview.kind !== 'workflow-split' && currentRequest.req.preview.kind !== 'workflow-parallel' && currentRequest.req.preview.kind !== 'workflow-line-iteration' && currentRequest.req.preview.kind !== 'workspace-literal-search' && currentRequest.req.preview.kind !== 'agent-workflow' && currentRequest.req.preview.kind !== 'agent-mcp' && currentRequest.req.preview.kind !== 'agent-document' && currentRequest.req.preview.kind !== 'agent-plugin' && <div className="mb-5 rounded-lg border border-border-subtle bg-bg-primary p-3">
+            <p className="text-xs text-text-tertiary">Exact destination</p>
+            <p ref={fileTarget} className="mb-2 break-all font-mono text-sm text-text-primary">{currentRequest.req.preview.target}</p>
+            <FileTextPreview content={currentRequest.req.preview.content} requestId={currentRequest.id} field={filePreview} />
+@@ -487,9 +543,10 @@ export const PermissionPromptOverlay: React.FC<PermissionPromptOverlayProps> = (
+            <button
+              type="button"
+              ref={allowOnce}
+-             onClickCapture={captureFileAllowOnce}
++             onClickCapture={event=>{captureFileAllowOnce(event);capturePresetAllowOnce(event);}}
+              onClick={event => {
+                const preview=currentRequest.req.preview;
++               if(exactAgentReview(preview?.kind)){handlePresetAllowOnce(event);return;}
+                if(preview?.kind==='workspace-literal-search'){handleAllowOnce(event);return;}
+                if(currentRequest.req.toolName==='Workspace.createText'&&currentRequest.req.category==='workspace:new-text'){handleFileAllowOnce(event);return;}
+                if(preview?.kind==='workflow-line-iteration'){
+diff --git a/src/components/layout/WorkspaceCanvas.tsx b/src/components/layout/WorkspaceCanvas.tsx
+index ef92039dfb505030e55e7ad2ec57e79ca8e93c96..c3c6a29f6a79eda5fe0aa59f877e6d31d3ae7f6a 100644
+--- a/src/components/layout/WorkspaceCanvas.tsx
++++ b/src/components/layout/WorkspaceCanvas.tsx
+@@ -44,6 +44,9 @@ import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } fr
+ import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
+ import {ComposerModelStatus} from './ComposerModelStatus';
+ import {MemoryNoteFinder} from './MemoryNoteFinder';
++import {requestsSelectedMcp,parseSelectedMcp,currentSelectedMcpDraft,stageSelectedMcp,subscribeSelectedMcpDraft,getSelectedMcpDraft,discardSelectedMcpDraft,selectedMcpUnavailable,type SelectedMcpDraft} from '../../agent-core/agentSelectedMcp';
++import {AgentWorkflowPresetTask} from './AgentWorkflowPresetTask';
++import {parseAgentWorkflowRequest,requestsAgentWorkflowPreset,prepareAgentPreset,stageAgentPreset,workflowPresetInvalid,workflowPresetUnavailable,type PreparedAgentPreset} from '../../agent-core/agentWorkflowPreset';
+ import {PlainAttachmentInspection} from './PlainAttachmentInspection';
+ import { isTauri } from '@tauri-apps/api/core';
+ import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice, subscribeOutputFolder } from '../../tools/workspace/output';
+@@ -770,6 +773,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+                     ? 'verified-note-lookup' : 'agent'),
+                 taskId: event.taskId,
+                 conversationScope: event.conversationScope,
++                digestSource: !event.privateNoteTask && !event.privateFileTask && event.conversationScope && event.digestSource === 'ordinary-chat/v1' ? 'ordinary-chat/v1' : undefined,
+                 privateNoteTask: event.privateNoteTask,
+                 privateFileTask: event.privateFileTask,
+                 htmlVerbatimReport: showHtmlVerbatimPlainText('assistant',
+@@ -961,7 +965,13 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+     });
+   }, [eventsBySession, messagesBySession, sessions, summariesBySession, upsertIndexDocument]);
+ 
+-  const handleSend = () => {
++  const selectedMcpDraft=useSyncExternalStore(subscribeSelectedMcpDraft,getSelectedMcpDraft,getSelectedMcpDraft);
++  const presetDraft=useRef<Readonly<{scope:ComposerDraftScope;selection:PreparedAgentPreset;command:string}>|null>(null);
++  useLayoutEffect(()=>{
++    const prior=presetDraft.current;
++    if(prior&&(prior.scope!==draftScope||prior.command!==inputValue))presetDraft.current=null;
++  },[draftScope,inputValue]);
++  const handleSend = (trusted=false) => {
+      if(!objective||draftScope.owner!==currentSessionId||!composerDrafts.isCurrent(draftScope)||
+         useAgentStore.getState().currentSessionId!==currentSessionId||composerDrafts.snapshot(draftScope).text!==inputValue)return;
+      if(composerDirectiveProblem(objective,textOnlyTask))return;
+@@ -984,6 +994,27 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+        setNoteNotice('Select a memory note and enable tools for an exact local lookup.');
+        return;
+      }
++     let mcpSelection:SelectedMcpDraft|undefined;
++     if(requestsSelectedMcp(objective)){
++       try{
++         if(!trusted||textOnlyTask||noteForRun||attachedFiles.length||useSettingsStore.getState().modelConfig.provider!=='ollama')throw Error(selectedMcpUnavailable);
++         const reference=parseSelectedMcp(objective);
++         mcpSelection=reference?currentSelectedMcpDraft(reference,draftScope):undefined;
++         if(!mcpSelection||mcpSelection.command!==inputValue)throw Error(selectedMcpUnavailable);
++       }catch{setQueueRefusal({scope:draftScope,message:selectedMcpUnavailable});return;}
++     }
++     let presetSelection:PreparedAgentPreset|undefined;
++     if(requestsAgentWorkflowPreset(objective)){
++       try{
++         if(!trusted||textOnlyTask||noteForRun||attachedFiles.length||useSettingsStore.getState().modelConfig.provider!=='ollama')throw Error(workflowPresetInvalid);
++         const request=parseAgentWorkflowRequest(objective);if(!request)throw Error(workflowPresetInvalid);
++         const fresh=prepareAgentPreset(request),prior=presetDraft.current;
++         if(prior&&prior.scope===draftScope&&prior.command===objective){
++           if(fresh.raw!==prior.selection.raw)throw Error(workflowPresetUnavailable);
++           presetSelection=prior.selection;
++         }else presetSelection=fresh;
++       }catch(error){setQueueRefusal({scope:draftScope,message:error instanceof Error?error.message:workflowPresetInvalid});return;}
++     }
+      if (noteForRun && (!isCurrentMemoryNote(noteForRun) || modelConfig.provider !== 'ollama')) {
+        setNoteNotice(modelConfig.provider !== 'ollama' ? 'Select a local Ollama model or remove the note.' : memoryNoteUnavailable);
+        return;
+@@ -991,7 +1022,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+      const sessionId = currentSessionId || `session_${Date.now()}`;
+      const taskPayload = textOnlyTask ?? encodeComposerBrief(buildTaskBrief());
+      const attachmentCount = !textOnlyTask && attachedFiles.length ? attachedFiles.length : undefined;
+-     const taskTitle = noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
++     const taskTitle = mcpSelection?(mcpSelection.selectedTool==='Plugin.runSelectedRecipe'?'Selected local recipe task':mcpSelection.selectedTool==='Browser.readSelectedDocument'?'Selected document task':'Selected local MCP task'):presetSelection?'Selected text workflow task':noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
+      const shouldRunImmediately = runnerReady && streamReady && canStart() && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current
+        && !useTaskQueueStore.getState().tasks.some(task => task.status === 'queued');
+ 
+@@ -1038,6 +1069,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+        });
+      }
+ 
++     if(mcpSelection&&(!composerDrafts.isCurrent(draftScope)||composerDrafts.snapshot(draftScope).text!==inputValue||
++       !stageSelectedMcp(mcpSelection,sessionId,taskId,currentSessionId))){
++       failTask(taskId,selectedMcpUnavailable);setQueueRefusal({scope:draftScope,message:selectedMcpUnavailable});return;
++     }
++     if(presetSelection&&(!composerDrafts.isCurrent(draftScope)||composerDrafts.snapshot(draftScope).text!==inputValue||
++       !stageAgentPreset(presetSelection,sessionId,taskId,currentSessionId))){
++       failTask(taskId,workflowPresetUnavailable);
++       setQueueRefusal({scope:draftScope,message:workflowPresetUnavailable});return;
++     }
+      if (noteForRun && !stageMemoryNote(sessionId, taskId, noteForRun)) {
+        failTask(taskId, memoryNoteUnavailable);
+        if (shouldRunImmediately) updateSession(sessionId, {status:'failed',timestamp:Date.now()});
+@@ -1050,10 +1090,11 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+        setAttachmentDraft(prev=>prev.owner===currentSessionId&&useAgentStore.getState().currentSessionId===currentSessionId?{...prev,notice:attachmentUnavailable}:prev);
+        return;
+      }
++     if(presetSelection)presetDraft.current=null;
+      const consumedInspectionEpoch=retireAttachmentInspection();
+      addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId,
+        privateNoteTask: noteForRun ? true : undefined, privateFileTask: attachmentCount ? true : undefined });
+-     if (!noteForRun && !attachmentCount) rememberObjective(objective);
++     if (!noteForRun && !attachmentCount&&!presetSelection&&!mcpSelection) rememberObjective(objective);
+      // This explicit successful submission consumes only its exact original
+      // draft, before selecting the newly created session or starting a task.
+      // Keyboard Send need not cause an outside click or session change.
+@@ -1699,6 +1740,16 @@ ${objective}` +
+               </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
+               {outputNotice && <span role="status">{outputNotice}</span>}
+             </div>
++            {selectedMcpDraft&&selectedMcpDraft.scope===draftScope&&selectedMcpDraft.command===inputValue&&
++              <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
++                <span>{selectedMcpDraft.selectedTool==='Plugin.runSelectedRecipe'?'Selected recipe: ':selectedMcpDraft.selectedTool==='Browser.readSelectedDocument'?'Selected document: ':'Selected local MCP tool: '}{selectedMcpDraft.toolName}. Recipient: {selectedMcpDraft.recipient}. {selectedMcpDraft.selectedTool==='Plugin.runSelectedRecipe'?'Only the opaque reference goes to the model. Send to review the local run; its input and output are not sent to the model.':'Send to review the exact call and later the result transfer separately.'}</span>
++                <button type="button" onClick={event=>{if(event.nativeEvent.isTrusted){discardSelectedMcpDraft(selectedMcpDraft);
++                  if(composerDrafts.isCurrent(draftScope)&&composerDrafts.snapshot(draftScope).text===selectedMcpDraft.command)setInputValue('');}}}
++                  className="rounded border border-border-subtle px-2 py-1">{selectedMcpDraft.selectedTool==='Plugin.runSelectedRecipe'?'Remove selected recipe task':selectedMcpDraft.selectedTool==='Browser.readSelectedDocument'?'Remove selected document task':'Remove selected MCP task'}</button>
++              </div>}
++            <AgentWorkflowPresetTask scope={draftScope} ready={modelConfig.provider==='ollama'&&!inputValue&&!attachedFiles.length&&!selectedNote&&!textOnlyTask}
++              onPrepared={(selection,command)=>{presetDraft.current=Object.freeze({scope:draftScope,selection,command});
++                requestAnimationFrame(()=>focusComposer(draftScope));}}/>
+             {(availableNotes.length > 0 || selectedNote) && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+               <label className="flex min-w-0 items-center gap-2">Attach a memory note
+                 <select key={`${currentSessionId ?? 'draft'}:${notePickerRevision}`} ref={noteSelectRef}
+@@ -1817,7 +1868,7 @@ ${objective}` +
+                 onKeyDown={(e) => {
+                   if (e.key === 'Enter' && !e.shiftKey) {
+                     e.preventDefault();
+-                    handleSend();
++                    handleSend(e.nativeEvent.isTrusted);
+                   }
+                 }}
+                 rows={1}
+@@ -1840,7 +1891,7 @@ ${objective}` +
+                   }}
+                 />
+                 <button
+-                  onClick={handleSend}
++                  onClick={event=>handleSend(event.nativeEvent.isTrusted)}
+                   disabled={!objective||!!submissionProblem}
+                   title={submissionProblem}
+                   aria-label="Send objective"
+@@ -1913,7 +1964,7 @@ ${objective}` +
+                   Continue Editing
+                 </button>
+                 <button
+-                  onClick={handleSend}
++                  onClick={event=>handleSend(event.nativeEvent.isTrusted)}
+                   disabled={!objective||!!submissionProblem}
+                   title={submissionProblem}
+                   className="flex items-center gap-2 rounded-lg bg-accent-purple px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent-purple/20 disabled:cursor-not-allowed disabled:opacity-50"
+diff --git a/src/components/plugins/LocalTextPluginPanel.tsx b/src/components/plugins/LocalTextPluginPanel.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..f47af4832ecfd5cc23fc55fe990ec8a3e5c7607e
+--- /dev/null
++++ b/src/components/plugins/LocalTextPluginPanel.tsx
+@@ -0,0 +1,52 @@
++import {handoffSelectedPlugin} from '../../agent-core/agentSelectedMcp';
++import {trustedIntegrationClick} from '../../lib/integrationConfirmation';
++import {useEffect,useRef,useState} from 'react';
++import {exampleTextPlugin,LocalTextPluginSession,type LocalTextInvocation,type LocalTextPlugin} from '../../agent-core/plugins/LocalTextPlugin';
++
++const button='rounded-lg border border-border-subtle px-3 py-2 text-sm hover:bg-bg-tertiary disabled:opacity-40';
++const inputClass='mt-1 w-full rounded-lg border border-border-subtle bg-bg-primary p-2 font-mono text-xs';
++export function LocalTextPluginPanel({owns}:{owns:()=>boolean}){
++  const host=useRef<HTMLElement>(null),enableButton=useRef<HTMLButtonElement>(null),runButton=useRef<HTMLButtonElement>(null),agentButton=useRef<HTMLButtonElement>(null);
++  const stepsEl=useRef<HTMLParagraphElement>(null),nameEl=useRef<HTMLParagraphElement>(null),preview=useRef<HTMLPreElement>(null);
++  const exact=(p:LocalTextPlugin)=>host.current?.contains(stepsEl.current)&&host.current?.contains(nameEl.current)&&
++    stepsEl.current?.textContent==='Steps: '+p.steps.join(' → ')&&nameEl.current?.textContent===p.name+' · '+p.version;
++  const [session]=useState(()=>new LocalTextPluginSession(owns));
++  const [source,setSource]=useState(''),[input,setInput]=useState(''),[result,setResult]=useState<string|null>(null);
++  const [draft,setDraft]=useState<LocalTextPlugin>(),[enabled,setEnabled]=useState<LocalTextPlugin>();
++  const [invocation,setInvocation]=useState<LocalTextInvocation>(),[error,setError]=useState('');
++  const sourceEl=useRef<HTMLTextAreaElement>(null),inputEl=useRef<HTMLTextAreaElement>(null);
++  useEffect(()=>()=>session.clear(),[session]);
++  const reset=()=>{session.clear();setDraft(undefined);setEnabled(undefined);setInput('');setInvocation(undefined);setResult(null);setError('');};
++  const guarded=(fn:()=>void)=>{if(!owns())return;setError('');try{fn();}catch(e){setError(e instanceof Error?e.message:'The recipe was not run.');}};
++  return <section ref={host} aria-label="Local text plugins" className="space-y-3 rounded-xl border border-border-subtle bg-bg-secondary p-5">
++    <h2 className="text-xl font-bold">Local text plugins</h2>
++    <p className="text-sm text-text-secondary">Review a JSON recipe before enabling it for this visit. It can transform only the text you approve. No scripts, network, files, model, or saved permission.</p>
++    <label className="block text-sm">Recipe JSON<textarea ref={sourceEl} className={inputClass} rows={4} maxLength={2048} value={source}
++      onChange={e=>{reset();setSource(e.target.value);}}/></label>
++    <div className="flex flex-wrap gap-2"><button type="button" className={button} onClick={()=>{reset();setSource(exampleTextPlugin);}}>Use example recipe</button>
++      <button type="button" className={button} disabled={!source||!!draft||!!enabled} onClick={()=>guarded(()=>{if(sourceEl.current?.value!==source)return;setDraft(session.review(source));})}>Review recipe</button></div>
++    {(draft||enabled)&&<div className="space-y-2 rounded-lg border border-border-subtle p-3" aria-label="Recipe review">
++      <p ref={nameEl} className="font-semibold">{(draft??enabled)!.name} · {(draft??enabled)!.version}</p>
++      <p ref={stepsEl} className="font-mono text-xs">Steps: {(draft??enabled)!.steps.join(' → ')}</p>
++      <p className="text-xs">Access: one manually supplied text input. Results stay in this panel.</p>
++      <div className="flex gap-2">{draft&&<button type="button" className={button} ref={enableButton} onClick={e=>guarded(()=>{if(!trustedIntegrationClick(e,enableButton.current,host.current,owns)||!exact(draft)||sourceEl.current?.value!==source)return;session.enable(draft);setEnabled(draft);setDraft(undefined);})}>Enable reviewed recipe</button>}
++      <button type="button" className={button} onClick={reset}>{enabled?'Unload recipe':'Discard recipe review'}</button></div>
++    </div>}
++    {enabled&&<><label className="block text-sm">Text for this plugin<textarea ref={inputEl} className={inputClass} rows={3} maxLength={4096} value={input}
++      onChange={e=>{session.cancelRun();setInvocation(undefined);setResult(null);setError('');setInput(e.target.value);}}/></label>
++      <button type="button" className={button} disabled={!!invocation} onClick={()=>guarded(()=>{setResult(null);if(inputEl.current?.value!==input)return;setInvocation(session.prepare(enabled,input));})}>Preview one run</button></>}
++    {invocation&&<div aria-label="One-time plugin permission" className="space-y-2 border-l-2 border-accent-purple pl-3">
++      <p>Run <strong>{invocation.plugin.name}</strong> once on exactly this text?</p><pre ref={preview} className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(invocation.input)}</pre>
++      <div className="flex gap-2"><button type="button" className={button} ref={runButton} onClick={e=>guarded(()=>{if(!trustedIntegrationClick(e,runButton.current,host.current,owns)||!exact(invocation.plugin)||!host.current?.contains(preview.current)||preview.current?.textContent!==JSON.stringify(invocation.input)||inputEl.current?.value!==invocation.input)return;const value=session.run(invocation);setInvocation(undefined);setResult(value);})}>Approve and run once</button>
++      <button type="button" className={button} onClick={()=>{session.cancelRun();setInvocation(undefined);}}>Deny run</button></div>
++      <p className="text-xs">Or stage an agent task. It will request one fresh approval and display the actual recipe output. Neither input nor output is sent to a model.</p>
++      <button type="button" ref={agentButton} className={button} onClick={e=>guarded(()=>{
++        const live=()=>owns()&&exact(invocation.plugin)&&!!host.current?.contains(preview.current)&&preview.current?.textContent===JSON.stringify(invocation.input)&&inputEl.current?.value===invocation.input;
++        if(!trustedIntegrationClick(e,agentButton.current,host.current,owns)||!live())return;
++        const selected=session.transfer(invocation);
++        try{handoffSelectedPlugin(selected,new AbortController().signal,live);}finally{setInvocation(undefined);}
++      })}>Add selected recipe task to composer</button></div>}
++    {result!==null&&<div aria-label="Plugin output"><strong>Local output</strong><pre className="whitespace-pre-wrap break-words">{result}</pre></div>}
++    {error&&<p role="alert">{error}</p>}
++  </section>;
++}
+diff --git a/src/components/plugins/PluginManagerView.tsx b/src/components/plugins/PluginManagerView.tsx
+index 51d5bf3a5800a5fd52e761ab37c17675e3ede360..c13bc6092089615996e76b0ed222637bc9ce82f3 100644
+--- a/src/components/plugins/PluginManagerView.tsx
++++ b/src/components/plugins/PluginManagerView.tsx
+@@ -3,6 +3,7 @@ import { ArrowLeft, FileJson, Package, Pencil, Trash2, Upload } from 'lucide-rea
+ import { useAgentStore } from '../../store/useAgentStore';
+ import { uniqueDraftOwner } from '../../lib/composerDrafts';
+ import { pluginManifestReads, type PluginManifestReadLease } from '../../lib/pluginManifestReadScope';
++import { LocalTextPluginPanel } from './LocalTextPluginPanel';
+ import { PluginInventoryTransferDialog } from './PluginInventoryTransferDialog';
+ import {
+   forgetManifest, loadInventory, ManifestReviewExpiredError, PLUGIN_INVENTORY_KEY, readPluginManifest, saveManifest, updateManifest, type ManifestMetadata,
+@@ -373,6 +374,7 @@ export function PluginManagerView() {
+           </div>
+         </li>)}</ul>
+       </section>
++      {owner&&!transferOpen&&<LocalTextPluginPanel key={ownerEpoch.current} owns={()=>owns(owner)}/>}
+       <aside className="text-sm text-text-tertiary"><strong className="text-text-secondary">Not available in this build:</strong> marketplace downloads, unpacked or executable plugins, plugin configuration, and adding plugin tools to the agent. A saved manifest is a reference, not an installed plugin.</aside>
+     </div></main>
+     {transferOpen&&<PluginInventoryTransferDialog onClose={()=>setTransferOpen(false)} onImported={(next,added)=>{setEntries(next);setError('');setNotice('Added '+added+' new metadata entr'+(added===1?'y':'ies')+'. No plugin was installed.');}}/>}
+diff --git a/src/components/settings/AgentMcpDraftHandoff.tsx b/src/components/settings/AgentMcpDraftHandoff.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e652dd98dacc31fd8f45d594bef0936a90e1624
+--- /dev/null
++++ b/src/components/settings/AgentMcpDraftHandoff.tsx
+@@ -0,0 +1,36 @@
++import {useLayoutEffect,useRef,useState,type MouseEvent} from 'react';
++import {handoffSelectedMcp,selectedMcpPrimary,selectedMcpQuestion,selectedMcpUnavailable} from '../../agent-core/agentSelectedMcp';
++import type {ManualProposal} from '../../agent-core/mcp/ManualToolContract';
++export function AgentMcpDraftHandoff({proposal,signal,current}:{proposal:ManualProposal;signal:AbortSignal;current:()=>boolean}){
++  const [question,setQuestion]=useState(''),[notice,setNotice]=useState(''),[opened,setOpened]=useState(false);
++  const input=useRef<HTMLTextAreaElement>(null),group=useRef<HTMLDivElement>(null);
++  const primary=()=>{try{return selectedMcpPrimary();}catch{return undefined;}};
++  const recipient=primary();
++  useLayoutEffect(()=>{setQuestion('');setNotice('');setOpened(false);},[proposal,signal]);
++  const add=(event:MouseEvent<HTMLButtonElement>)=>{
++    const field=input.current,host=group.current,button=event.currentTarget;
++    if(!event.nativeEvent.isTrusted||button.disabled||!field||!host?.isConnected||!host.contains(field)||!host.contains(button)||
++      field.value!==question||!recipient||signal.aborted||!current())return;
++    try{
++      const selected=primary();
++      if(!selected||selected.endpoint!==recipient.endpoint||selected.model!==recipient.model||selected.numPredict!==recipient.numPredict)throw Error(selectedMcpUnavailable);
++      handoffSelectedMcp(proposal,question,signal,()=>field===input.current&&field.value===question&&host===group.current&&
++        host.isConnected&&host.contains(button)&&host.contains(field)&&current());
++    }catch(error){setNotice(error instanceof Error?error.message:selectedMcpUnavailable);}
++  };
++  return <div ref={group} className="mt-2 space-y-2 rounded border border-border-subtle p-2">
++    {!opened?<button type="button" className="rounded border border-border-subtle px-2 py-1" onClick={event=>{if(event.nativeEvent.isTrusted&&current())setOpened(true);}}>Prepare selected MCP agent task</button>:
++      <>
++        <p>Use this exact selected tool and arguments in an ordinary task. The call requires fresh permission, then a separate review before its eligible result reaches your local model. No call or task starts here. Do not use secret data. Loopback is only the first hop.</p>
++        {recipient?<p>Selected primary: {recipient.model} ({recipient.endpoint})</p>:<p>Save a supported primary Ollama model and its exact loopback access point first.</p>}
++        <label className="block">Question for the approved result
++          <textarea ref={input} value={question} onChange={event=>{setQuestion(event.currentTarget.value);setNotice('');}} maxLength={1024} rows={3}
++            className="mt-1 block w-full rounded border border-border-subtle bg-bg-tertiary p-2"/>
++        </label>
++        <button type="button" className="rounded border border-border-subtle px-2 py-1 disabled:opacity-40"
++          disabled={!recipient||!selectedMcpQuestion(question)} onClick={add}>Add selected MCP task to composer</button>
++        <button type="button" className="ml-2" onClick={()=>{setOpened(false);setQuestion('');setNotice('');}}>Close task preparation</button>
++      </>}
++    {notice&&<p role="status">{notice}</p>}
++  </div>;
++}
+diff --git a/src/components/settings/AuditLogSettings.tsx b/src/components/settings/AuditLogSettings.tsx
+index dac23eb1a823938df8048f4e30b00359f1c1c42f..812a9bbbb22ac8f41166a91d48cdcc3f6da6b075 100644
+--- a/src/components/settings/AuditLogSettings.tsx
++++ b/src/components/settings/AuditLogSettings.tsx
+@@ -3,6 +3,7 @@
+ 
+ import React, { useEffect, useState } from 'react';
+ import { auditService, auditLimit, auditSummary } from '../../agent-core/security/audit';
++import { RetainedAuditSettings } from './RetainedAuditSettings';
+ import { AuditLog } from '../../db/schema';
+ import { ShieldAlert, Download, FileText, Globe, Code, FileLock, CheckCircle2, XCircle, Search } from 'lucide-react';
+ import { motion, AnimatePresence } from 'motion/react';
+@@ -91,6 +92,8 @@ export const AuditLogSettings: React.FC<{ searchQuery: string }> = ({ searchQuer
+         </div>
+       </div>
+ 
++      <RetainedAuditSettings />
++
+       <div className="bg-bg-secondary border border-border-subtle rounded-2xl overflow-hidden flex flex-col h-[500px]">
+         <div className="p-3 border-b border-border-subtle bg-bg-primary/50 flex gap-2">
+            <div className="relative flex-1 max-w-sm">
+diff --git a/src/components/settings/MCPServersSettings.tsx b/src/components/settings/MCPServersSettings.tsx
+index 16a81d32cc23dc13916a234594f79132112ac07d..9ac65d7ad6db13eefe19a7aadc92271f24c10b79 100644
+--- a/src/components/settings/MCPServersSettings.tsx
++++ b/src/components/settings/MCPServersSettings.tsx
+@@ -364,7 +364,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
+     <SettingsSection title="MCP Servers" isVisible={visible} animateEntrance={false}>
+       <div className="rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-secondary">
+         Discover tools and inspect their schemas from a local Streamable HTTP MCP server you already started. Use literal 127.0.0.1 or [::1], a port from 1024–65535, and a clean path. Saving a server does not contact it.
+-        Discovery does not run tools or make them available to the agent. Qualifying contracts can be prepared for a separate, explicitly approved manual call. Remote servers, authentication and command-line servers are not supported here.
++        Discovery does not run tools or make them available to the agent. Qualifying contracts can be prepared for a separate, explicitly approved manual call or one selected normal-agent task. Remote servers, authentication and command-line servers are not supported here.
+         <p className="mt-2 text-xs text-text-tertiary">Manual-call eligibility requires a complete, unambiguous tool list, supported bounded flat scalar inputs, and explicit server claims of read-only, nondestructive and closed-world behavior. Other unsupported metadata can also prevent preparation. These claims do not guarantee how a tool behaves.</p>
+       </div>
+       <div ref={discoveryHost} className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
+diff --git a/src/components/settings/ManualMCPCall.tsx b/src/components/settings/ManualMCPCall.tsx
+index fa86db4840c4e32bde1b604d187bc01d3a62375d..02f581de88073403ebb590cfca1231752e8f0578 100644
+--- a/src/components/settings/ManualMCPCall.tsx
++++ b/src/components/settings/ManualMCPCall.tsx
+@@ -3,6 +3,7 @@ import {executeManualMCP,type MCPManualResult} from '../../agent-core/mcp';
+ import {prepareManualProposal,type ManualManifest,type ManualProposal} from '../../agent-core/mcp/ManualToolContract';
+ import { ManualMcpSuggestion } from './ManualMcpSuggestion';
+ import { ManualMcpResultSummary } from './ManualMcpResultSummary';
++import {AgentMcpDraftHandoff} from './AgentMcpDraftHandoff';
+ import { ManualMcpResultDraft } from './ManualMcpResultDraft';
+ import {readEligibleManualMcpText} from '../../agent-core/mcp/MCPClient';
+ import { composerDrafts,type ComposerDraftScope } from '../../lib/composerDrafts';
+@@ -278,6 +279,8 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
+     {proposal && <div className="space-y-2 rounded-lg border border-accent-purple/40 p-3">
+       <p className="font-semibold">Exact call to {proposal.manifest.endpoint}</p>
+       <pre aria-label="Exact MCP call parameters" dir="ltr" className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-bg-tertiary p-2 font-mono">{proposal.jsonPreview}</pre>
++      {!busy&&<AgentMcpDraftHandoff proposal={proposal} signal={selectionSignal}
++        current={()=>{const owner=previewOwnerRef.current;return !!owner&&owner.proposal===proposal&&previewCurrent(owner);}}/>}
+       <label className="flex items-start gap-2"><input type="checkbox" checked={trusted} onChange={event=>setTrusted(event.target.checked)} />
+         I trust this local server and approve these exact arguments for one call.</label>
+       <button type="button" className={action} disabled={!trusted} onClick={()=>void run()}>Run approved call once</button>
+diff --git a/src/components/settings/MemoryStorageSettings.tsx b/src/components/settings/MemoryStorageSettings.tsx
+index e4deeaff7c750bd15f062bb85ee62bd74b286dbd..9c6d476e997c8a0aebbb899e6f108239e457859a 100644
+--- a/src/components/settings/MemoryStorageSettings.tsx
++++ b/src/components/settings/MemoryStorageSettings.tsx
+@@ -1,4 +1,5 @@
+ import React, { useState } from 'react';
++import { SessionDigestSettings } from './SessionDigestSettings';
+ import { SettingsSection, SettingRow, useSettingsFilter } from './SharedUI';
+ import { MAX_MEMORY_NOTES, MAX_MEMORY_NOTE_BYTES, MAX_MEMORY_TITLE_BYTES, memoryTextBytes, useWorkspaceIndexStore } from '../../store/useWorkspaceIndexStore';
+ import { eligibleMemoryNote } from '../../tools/memoryNotes';
+@@ -9,6 +10,7 @@ const button = 'rounded-lg border border-border-subtle bg-bg-tertiary px-3 py-2
+ export const MemoryStorageSettings: React.FC<{ searchQuery: string }> = ({ searchQuery }) => {
+   const matches = useSettingsFilter([
+     {id:'storage', text:'Local memory storage notes bytes profile search index disk usage database vector'},
++    {id:'recall', text:'Session recall local digest older chat retention delete latent semantic memory'},
+     {id:'notes', text:'Manual memory notes add edit delete remove saved local text'}
+   ], searchQuery);
+   const {documents,saveMemoryNote,removeMemoryNote} = useWorkspaceIndexStore();
+@@ -38,14 +40,15 @@ export const MemoryStorageSettings: React.FC<{ searchQuery: string }> = ({ searc
+       </SettingRow>
+       {matches.has('storage') && <p className="rounded-lg border border-border-subtle p-3 text-xs text-text-tertiary">
+         Physical disk, vector databases, model caches and artifacts are not measured or managed here.
+-        No vector search or automatic model memory retrieval is enabled by this page.
++        Manual memory notes remain separate from session recall.
+       </p>}
++      {matches.has('recall') && <SessionDigestSettings />}
+       {matches.has('notes') && <div role="group" aria-label="Manage manual memory notes" className="space-y-3 rounded-lg border border-border-subtle p-4">
+         <h3 className="font-semibold text-sm text-text-primary">Manual memory notes</h3>
+         <p className="text-xs text-text-tertiary leading-relaxed">
+           Notes are stored in this local app or browser profile, shared across its sessions, and searchable in Operations Center.
+           They are not encrypted here or included in saved chat exports unless you share their text in a task.
+-          Attach an eligible note explicitly from the composer to make it available to a selected local Ollama model after one-time approval. No automatic retrieval is enabled.
++          Attach an eligible note explicitly from the composer to make it available to a selected local Ollama model after one-time approval. Session recall never automatically reads these manual notes.
+           A locally saved note may not meet attachment rules: the title and text must be nonempty, within the byte limits below, and free of disallowed control or formatting characters and invalid Unicode.
+           Do not put passwords or other secrets here. Removing a note is not secure erasure.
+         </p>
+diff --git a/src/components/settings/PrivacySettings.tsx b/src/components/settings/PrivacySettings.tsx
+index 2701ef669192cc86e19f0ef004cfd70ff2bb7dbc..d3c21634f62c389d88c300faaea1fbe61773e8ad 100644
+--- a/src/components/settings/PrivacySettings.tsx
++++ b/src/components/settings/PrivacySettings.tsx
+@@ -105,7 +105,7 @@ export function PrivacySettings({searchQuery,onOpenCategory}: {
+       isMatch={matches.has('credential')} searchQuery={searchQuery}>
+       <button type="button" className={button} onClick={()=>onOpenCategory('apikeys')}><Key size={14}/>Manage API keys</button>
+     </SettingRow>
+-    <SettingRow title="Local saved content" description="Chats, session metadata, preferences and manual notes are saved in this app or browser profile, not encrypted by this application. Activity Log is limited to the current run and omits paths and payloads. Deleting saved content is not secure erasure."
++    <SettingRow title="Local saved content" description="Chats, session metadata, preferences and manual notes are saved in this app or browser profile, not encrypted by this application. Current-run Activity Log omits paths and payloads. Optional seven-day retained activity contains bounded metadata only; optional session recall stores eligible local excerpts. Deleting saved content is not secure erasure."
+       isMatch={matches.has('local-data')} searchQuery={searchQuery}>
+       <div className="w-full space-y-2">
+         <button type="button" className={button} onClick={()=>onOpenCategory('storage')}><Database size={14}/>Manage memory notes</button>
+diff --git a/src/components/settings/RetainedAuditSettings.tsx b/src/components/settings/RetainedAuditSettings.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..e32c97cd06676f7bc188f804e0ca60b986b21d4d
+--- /dev/null
++++ b/src/components/settings/RetainedAuditSettings.tsx
+@@ -0,0 +1,26 @@
++import React, {useEffect,useState} from 'react';
++import { readDurableAudit, setDurableAudit, subscribeDurableAudit, type DurableAuditRow } from '../../agent-core/memory/durableAudit';
++
++function describe(row:DurableAuditRow) {
++  if(row.event==='tool_execution_end'&&row.result==='failed'&&row.reason==='permission_not_granted')return 'Tool did not run: permission not granted';
++  if(row.event==='tool_execution_end'&&row.result==='failed'&&row.reason==='cancelled')return 'Tool cancelled before execution';
++  if(row.event==='tool_execution_end')return row.result==='ok'?'Tool succeeded':row.result==='failed'?'Tool failed':'Tool finished';
++  return row.event==='tool_execution_start'?'Tool started':row.event==='network:blocked'?'Network request blocked':'File access blocked';
++}
++export function RetainedAuditSettings(){
++  const [view,setView]=useState(readDurableAudit),[failed,setFailed]=useState(false);
++  useEffect(()=>{const refresh=()=>setView(readDurableAudit());const off=subscribeDurableAudit(refresh);refresh();return off;},[]);
++  const label=view.enabled?'Disable and delete retained audit events':'Enable local audit retention';
++  return <section aria-label="Retained audit events" className="rounded-lg border border-border-subtle bg-bg-secondary p-4 space-y-2">
++    <h3 className="font-medium text-sm text-text-primary">Retain audit metadata locally</h3>
++    <p className="text-xs text-text-secondary">Off by default. Keep up to 200 recorded tool starts, tool results and blocked network or file events in this profile for seven days. Only the timestamp, event ID, event type, actor category, outcome and one of two pre-execution reasons (permission not granted or cancelled) are saved here. No session IDs, tool names, URLs, paths, prompts, inputs or results. Independent recorded metadata events are saved separately. This is best-effort, not a complete ledger: concurrent views may lag, unavailable storage can omit events, and overlapping writes may temporarily retain more than 200 until the next cleanup. Retention is enforced on use or next app launch. Deletion is not secure erasure; if another tab crashes mid-write, the abandoned copy is cleaned up when the app next opens.</p>
++    <button type="button" className="rounded-lg border border-border-subtle px-3 py-2 text-xs" disabled={!view.available}
++      onClick={event=>{if(!event.nativeEvent.isTrusted||!event.currentTarget.isConnected||event.currentTarget.textContent!==label||readDurableAudit().enabled!==view.enabled)return;setFailed(!setDurableAudit(!view.enabled));setView(readDurableAudit());}}>
++      {label}
++    </button>
++    <p role="status" className="text-xs text-text-tertiary">{failed||!view.available?'Local audit storage unavailable.':view.enabled?view.rows.length+' retained event(s).'+(view.partial?' At least one local audit record was unavailable or invalid.':''):'No audit events are being retained across app restarts.'}</p>
++    {view.rows.length>0&&<details><summary className="cursor-pointer text-xs">View retained events</summary>
++      <ol className="max-h-56 overflow-auto text-xs text-text-secondary">{view.rows.map(row=><li key={row.id}>
++        <time dateTime={new Date(row.at).toISOString()}>{new Date(row.at).toLocaleString()}</time>{' · '+describe(row)+' · '+row.actor}</li>)}</ol></details>}
++  </section>;
++}
+diff --git a/src/components/settings/SessionDigestSettings.tsx b/src/components/settings/SessionDigestSettings.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c55e3efd0021ddc98c8f2794700d81f0f42737f
+--- /dev/null
++++ b/src/components/settings/SessionDigestSettings.tsx
+@@ -0,0 +1,68 @@
++import React, { useEffect, useState, useSyncExternalStore } from 'react';
++import { useTranscriptStore } from '../../store/useTranscriptStore';
++import { useAgentStore } from '../../store/useAgentStore';
++import { uniqueDraftOwner } from '../../lib/composerDrafts';
++import { digestEnabled, digestSettingsLabel, enableSessionDigest, forgetSessionDigest, reviewSessionDigest, subscribeDigestSettings } from '../../agent-core/memory/sessionDigest';
++
++export function SessionDigestSettings() {
++  const id=useAgentStore(s=>uniqueDraftOwner(s.currentSessionId,s.sessions)) ?? null;
++  const title=useAgentStore(s=>s.sessions.find(row=>row.id===id)?.title);
++  const status=useSyncExternalStore(subscribeDigestSettings,()=>digestSettingsLabel(id),()=>'off');
++  const [error,setError]=useState('');
++  const [inspection,setInspection]=useState<ReturnType<typeof reviewSessionDigest>>();
++  const transcript=useTranscriptStore(s=>id?s.messagesBySession[id]:undefined);
++  useEffect(()=>{setInspection(undefined);setError('');},[id]);
++  const visible=inspection?.session===id&&transcript&&inspection.current(transcript)?inspection:undefined;
++  const enabled=status.startsWith('on');
++  const intentional=(event:React.MouseEvent<HTMLButtonElement>,label:string)=>event.nativeEvent.isTrusted&&
++    event.currentTarget.isConnected&&event.currentTarget.textContent===label;
++  const toggleLabel=enabled?'Turn off and delete session digest':'Enable this session’s local digest';
++  const revealLabel=visible?'Hide retained excerpts':'Review retained excerpts';
++  function currentOwner(){
++    const live=useAgentStore.getState();
++    return !!id && live.view==='settings' && id===uniqueDraftOwner(live.currentSessionId,live.sessions);
++  }
++  function reveal(event:React.MouseEvent<HTMLButtonElement>){
++    if(!intentional(event,revealLabel))return;
++    if(!id||!currentOwner())return;
++    if(visible){setInspection(undefined);return;}
++    const result=reviewSessionDigest(id,useTranscriptStore.getState().messagesBySession[id]??[]);
++    setInspection(result);setError(result?'':'No current, verifiable retained excerpts to show.');
++  }
++  function suppress(event:React.MouseEvent<HTMLButtonElement>,index:number){
++    if(!intentional(event,'Suppress this older turn'))return;
++    if(!visible||!id||!currentOwner())return;
++    const live=useTranscriptStore.getState().messagesBySession[id]??[];
++    let ok=false;try{ok=visible.suppress(index,live);}catch{/* A storage failure is not a successful deletion. */}
++    setInspection(undefined);
++    setError(ok?'Older-turn recall suppressed for this source.':'Unable to verify this source or save the exclusion. Review it again, or disable recall.');
++  }
++  function toggle(event:React.MouseEvent<HTMLButtonElement>){
++    if(!intentional(event,toggleLabel))return;
++    const live=useAgentStore.getState();
++    if(!id || live.view!=='settings' || id!==uniqueDraftOwner(live.currentSessionId,live.sessions) || digestEnabled(id)!==enabled)return;
++    const ok=enabled?forgetSessionDigest(id):enableSessionDigest(id);
++    setInspection(undefined);setError(ok?'':'Local storage is unavailable or the 16-session limit was reached.');
++  }
++  return <div role="group" aria-label="Session recall" className="rounded-lg border border-border-subtle p-3 space-y-2">
++    <h3 className="font-semibold text-sm text-text-primary">Recall older turns in this session</h3>
++    <p className="text-xs text-text-secondary">{id?'Selected session: '+(title || 'Untitled session'):'Select a session first.'}</p>
++    <p className="text-xs text-text-tertiary">Off by default. When enabled, ordinary follow-up tasks can send relevant excerpts from this session’s older chat back to the same Ollama model and loopback endpoint. The endpoint may forward requests. Excerpts may influence proposed actions; they do not grant tool or workspace access. Tool, private-note and private-file results are excluded. “Exclude earlier chat” blocks recall for that request, not use of its new ordinary turn in later tasks.</p>
++    <p className="text-xs text-text-tertiary">Up to 16 pairs of question and answer excerpts are stored unencrypted in this browser profile. Search builds latent vectors from those excerpts on this device, without calling an embedding service. It can miss paraphrases. A turn must still exist in the session transcript. Excerpts expire seven days after their source question; cleanup runs when the app next opens or uses recall. Turning recall off deletes the digest, not your chat. Already-sent model requests cannot be recalled. Deletion is not secure erasure; if another tab crashes mid-write, the abandoned copy is cleaned up when the app next opens.</p>
++    <p className="text-xs text-text-secondary" role="status">{'Session recall: '+status+(error?' · '+error:'')}</p>
++    <button type="button" disabled={!id} onClick={toggle} className="rounded-lg border border-border-subtle px-3 py-2 text-xs disabled:opacity-40">
++      {toggleLabel}
++    </button>
++    {enabled&&<button type="button" onClick={reveal} aria-expanded={!!visible} className="ml-2 rounded-lg border border-border-subtle px-3 py-2 text-xs">
++      {revealLabel}
++    </button>}
++    {visible&&<section aria-label="Retained session excerpts" className="space-y-2 p-2 text-xs">
++      <p>Revision {visible.revision}. Source: ordinary chat delivered to {visible.recipient}. Suppress a turn to exclude it from older-turn recall through its expiry. This clears the digest cache; other eligible turns can be rebuilt on the next request. This does not delete the conversation or change ordinary recent history.</p>
++      <ol className="space-y-3">{visible.rows.map((row,i)=><li key={i} className="rounded border border-border-subtle p-2 break-words">
++        <time dateTime={new Date(row.asked).toISOString()}>{new Date(row.asked).toLocaleString()}</time>
++        <p>Question: {row.question}</p><p>Answer: {row.answer}</p>
++        <button type="button" className="mt-2 rounded border border-border-subtle px-2 py-1" onClick={event=>suppress(event,i)}>Suppress this older turn</button>
++      </li>)}</ol>
++    </section>}
++  </div>;
++}
+diff --git a/src/components/workflows/WorkflowSchedulePanel.tsx b/src/components/workflows/WorkflowSchedulePanel.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..a59076f01cceb9c1af1b7642a0bedd930d9970eb
+--- /dev/null
++++ b/src/components/workflows/WorkflowSchedulePanel.tsx
+@@ -0,0 +1,145 @@
++import {useEffect,useLayoutEffect,useRef,useState,type MouseEvent} from 'react';
++import {WORKFLOW_PRESETS_KEY,loadPresetInventory,type PresetInventory} from './workflowPresets';
++import {WORKFLOW_SCHEDULE_KEY,MAX_REVIEW_DELAY_MS,digestPresetDiagram,enableReviewSchedule,loadReviewSchedules,
++  reviewScheduleState,revokeReviewSchedule,reminderMutationAvailable,type ReviewSchedule,type ScheduleSnapshot} from '../../agent-core/workflows/workflowSchedule';
++
++type Props=Readonly<{ready:boolean;current:()=>boolean;canPrepare:()=>boolean;onChoose:(inventory:PresetInventory,name:string)=>void}>;
++const button='rounded border border-border-subtle px-2 py-1 text-text-primary hover:bg-bg-tertiary disabled:opacity-40';
++const field='w-full rounded border border-border-subtle bg-bg-primary px-2 py-1 text-text-primary';
++function err(error:unknown){return error instanceof Error?error.message:'Review reminders are unavailable.';}
++/** This component has no reference to a queue, model, registry or agent runner.
++ * A due entry can only reopen the standard task form after the user clicks. */
++export function WorkflowSchedulePanel({ready,current,canPrepare,onChoose}:Props){
++  const [open,setOpen]=useState(false),[view,setView]=useState<ScheduleSnapshot>(),[inventory,setInventory]=useState<PresetInventory>();
++  const [name,setName]=useState(''),[due,setDue]=useState(''),[pending,setPending]=useState<ReviewSchedule>(),[notice,setNotice]=useState('');
++  const [now,setNow]=useState(()=>Date.now()),[saving,setSaving]=useState(false);
++  const savingRef=useRef(false);
++
++  const mounted=useRef(false),revision=useRef(0),root=useRef<HTMLDivElement>(null);
++  // A due selection awaits a digest. A transient loss of preparation readiness
++  // invalidates that click even if the draft is emptied before hashing ends.
++  const prepareEpoch=useRef(0);
++  useLayoutEffect(()=>{prepareEpoch.current++;},[ready]);
++  function refreshSchedules(){
++    const snap=loadReviewSchedules(localStorage);setView(snap);setNow(Date.now());return snap;
++  }
++  function refresh(){
++    const snap=refreshSchedules(),lib=loadPresetInventory(localStorage);
++    setInventory(lib);return {snap,lib};
++  }
++  useEffect(()=>{
++    mounted.current=true;
++    // On idle startup only read reminder metadata to paint its due badge.
++    // Reading saved diagrams is deferred until a person opens/selects a review.
++    function read(){try{setView(loadReviewSchedules(localStorage));setNow(Date.now());}catch{setView(undefined);}}
++    read();
++    const changed=(event:StorageEvent)=>{if(event.key===null||[WORKFLOW_PRESETS_KEY,WORKFLOW_SCHEDULE_KEY].includes(event.key)){
++      revision.current++;setPending(undefined);
++      if(event.key===null||event.key===WORKFLOW_PRESETS_KEY){setInventory(undefined);setNotice('Saved presets changed. Close and reopen the reminder settings.');}
++      else setNotice('Review reminders changed in another window. Review the current choices.');
++      read();
++    }};
++    const foreground=()=>{prepareEpoch.current++;if(document.hidden){revision.current++;setPending(undefined);}
++      else read();};
++    window.addEventListener('storage',changed);document.addEventListener('visibilitychange',foreground);
++    return ()=>{mounted.current=false;revision.current++;window.removeEventListener('storage',changed);document.removeEventListener('visibilitychange',foreground);};
++  },[]);
++  useEffect(()=>{
++    if(!view)return;
++    const next=view.entries.filter(row=>row.due>now).sort((a,b)=>a.due-b.due)[0];
++    if(!next)return;
++    // Presentation only. This timer cannot propose, queue or run any task.
++    const timer=setTimeout(()=>setNow(Date.now()),Math.min(60_000,Math.max(1,next.due-Date.now())));
++    return ()=>clearTimeout(timer);
++  },[view,now]);
++  const trusted=(e:MouseEvent<HTMLButtonElement>)=>e.nativeEvent.isTrusted&&e.currentTarget.isConnected&&
++    root.current?.contains(e.currentTarget)&&!e.currentTarget.disabled&&current();
++  const invalidate=()=>{revision.current++;setPending(undefined);setNotice('');};
++  function toggle(e:MouseEvent<HTMLButtonElement>){
++    if(!trusted(e))return;invalidate();
++    try{refresh();setOpen(!open);}catch(error){setOpen(true);setNotice(err(error));}
++  }
++  async function review(e:MouseEvent<HTMLButtonElement>){
++    if(!trusted(e)||savingRef.current||!reminderMutationAvailable()||!view||!inventory)return;
++    invalidate();const epoch=revision.current,entry=inventory.entries.find(row=>row.name===name),when=new Date(due).getTime(),at=Date.now();
++    if(!entry||!Number.isSafeInteger(when)||when<=at||when-at>MAX_REVIEW_DELAY_MS){setNotice('Choose a saved preset and future local time within 31 days.');return;}
++    try{
++      const diagramDigest=await digestPresetDiagram(entry.diagram);
++      if(!mounted.current||revision.current!==epoch||!current())return;
++      if(localStorage.getItem(WORKFLOW_PRESETS_KEY)!==inventory.raw||localStorage.getItem(WORKFLOW_SCHEDULE_KEY)!==view.raw)throw Error('Saved choices changed. Refresh and review again.');
++      setPending(Object.freeze({id:crypto.randomUUID(),preset:entry.name,diagramDigest,createdAt:at,due:when}));
++    }catch(error){if(mounted.current&&epoch===revision.current)setNotice(err(error));}
++  }
++  async function save(e:MouseEvent<HTMLButtonElement>,commit:(check:()=>boolean)=>Promise<ScheduleSnapshot>,success:string){
++    if(!trusted(e)||savingRef.current)return;
++    const control=e.currentTarget,owner=root.current,epoch=++revision.current;
++    savingRef.current=true;setSaving(true);setNotice('');
++    // Revalidate the original physical control and current owner when the
++    // storage lock is actually acquired. A closed/switched panel or hidden
++    // document invalidates the click even before any persistent mutation.
++    const live=()=>mounted.current&&epoch===revision.current&&root.current===owner&&
++      !!owner?.isConnected&&control.isConnected&&owner.contains(control)&&current();
++    try{
++      await commit(live);
++      if(!live())return;
++      // The mutation already committed. An unrelated unreadable preset must
++      // not masquerade as a failed revoke. Use only fresh reminder metadata.
++      try{refreshSchedules();}catch{setView(undefined);}
++      invalidate();setNotice(success);
++    }catch(error){
++      if(!live())return;
++      // Refresh on every conflict/busy refusal; old confirmation cannot
++      // silently acquire authority for newly observed storage.
++      try{refreshSchedules();}catch{setView(undefined);}
++      invalidate();setNotice(err(error));
++    }finally{
++      savingRef.current=false;if(mounted.current)setSaving(false);
++    }
++  }
++  function confirm(e:MouseEvent<HTMLButtonElement>){
++    if(!pending||!view||!inventory)return;
++    const exact=inventory.raw;
++    void save(e,current=>enableReviewSchedule(localStorage,view,pending,{
++      current:()=>current()&&localStorage.getItem(WORKFLOW_PRESETS_KEY)===exact,now:()=>Date.now(),
++    }),'Review reminder enabled. No workflow was run.');
++  }
++  function revoke(e:MouseEvent<HTMLButtonElement>,id:string){
++    if(!view)return;
++    void save(e,current=>revokeReviewSchedule(localStorage,view,id,{current,now:()=>Date.now()}),'Reminder removed.');
++  }
++  async function choose(e:MouseEvent<HTMLButtonElement>,row:ReviewSchedule){
++    if(!trusted(e)||savingRef.current||!ready||!canPrepare()||!view||reviewScheduleState(row,Date.now())!=='due')return;
++    invalidate();const epoch=revision.current,selection=prepareEpoch.current;
++    try{
++      const {snap,lib}=refresh(),entry=lib.entries.find(item=>item.name===row.preset);
++      if(snap.raw!==view.raw||!entry||await digestPresetDiagram(entry.diagram)!==row.diagramDigest)throw Error('The scheduled preset changed or was removed. Review it in Workflows and configure a new reminder.');
++      if(!mounted.current||epoch!==revision.current||selection!==prepareEpoch.current||!canPrepare())return;
++      if(localStorage.getItem(WORKFLOW_PRESETS_KEY)!==lib.raw||localStorage.getItem(WORKFLOW_SCHEDULE_KEY)!==snap.raw)throw Error('Saved choices changed. Refresh and review again.');
++      setOpen(false);onChoose(lib,entry.name);
++    }catch(error){if(mounted.current&&epoch===revision.current)setNotice(err(error));}
++  }
++  const dueCount=view?.entries.filter(row=>reviewScheduleState(row,now)==='due').length??0;
++  return <div ref={root} className="text-xs text-text-secondary">
++    <button type="button" className={button} onClick={toggle} aria-expanded={open}>Workflow reminders{dueCount?` · ${dueCount} due`:''}</button>
++    {open&&<section aria-label="Workflow review reminders" className="mt-2 space-y-2 rounded border border-border-subtle bg-bg-secondary p-2">
++      <p>Reminders appear here when Manus is open or next reopened. They never run a workflow or save its input or permissions.</p>
++      {!reminderMutationAvailable()&&<p role="status">This runtime cannot safely edit reminders across windows. Existing reminders are unchanged. Reopen the same storage profile in a supported runtime to edit them.</p>}
++      {!ready&&reminderMutationAvailable()&&<p>You can manage or remove reminders now. To prepare a due preset, use local Ollama and an empty composer with no selected note or attachment. Your draft stays untouched.</p>}
++      <label>Preset for reminder<select className={field} value={name} disabled={saving} onChange={e=>{invalidate();setName(e.currentTarget.value);}}>
++        <option value="">Choose a saved preset</option>{inventory?.entries.map(r=><option key={r.name}>{r.name}</option>)}
++      </select></label>
++      <label>Local reminder time<input type="datetime-local" className={field} value={due} disabled={saving} onChange={e=>{invalidate();setDue(e.currentTarget.value);}}/></label>
++      <button type="button" className={button} disabled={saving||!reminderMutationAvailable()||!name||!due} onClick={review}>Review reminder settings</button>
++      {pending&&<div className="space-y-1 rounded border border-border-subtle p-2">
++        <p>Show a one-time reminder for “{pending.preset}” at {new Date(pending.due).toLocaleString()}. No task will start.</p>
++        <button type="button" className={button} disabled={saving||!reminderMutationAvailable()} onClick={confirm}>Enable this reminder</button>
++      </div>}
++      {view?.entries.map(row=><div key={row.id} className="flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2">
++        <span>{row.preset} · {new Date(row.due).toLocaleString()} · {reviewScheduleState(row,now)==='due'?'Due for review':'Upcoming'}</span>
++        {reviewScheduleState(row,now)==='due'&&<button type="button" className={button} disabled={saving||!ready} onClick={e=>choose(e,row)}>Choose due preset for review</button>}
++        <button type="button" className={button} disabled={saving||!reminderMutationAvailable()} onClick={e=>revoke(e,row.id)}>Remove reminder</button>
++      </div>)}
++      {notice&&<p role="status">{notice}</p>}
++    </section>}
++  </div>;
++}
+diff --git a/src/components/workflows/parallelTextWorkers.ts b/src/components/workflows/parallelTextWorkers.ts
+index 61ab013b7b7edb81e4178add67408a58812f68f7..94a0400d1a2f0c82d554a2323a4f8c102ca3be4f 100644
+--- a/src/components/workflows/parallelTextWorkers.ts
++++ b/src/components/workflows/parallelTextWorkers.ts
+@@ -6,7 +6,7 @@ import {
+ } from './parallelTextProtocol';
+ 
+ export const PARALLEL_WORKER_TIMEOUT_MS = 10_000;
+-type WorkerFailure = {status:'failed';message:string;stopUnconfirmed?:true} | {status:'cancelled'};
++type WorkerFailure = {status:'failed';message:string;stopUnconfirmed?:true;retryReason?:'worker-timeout'} | {status:'cancelled'};
+ export type ParallelWorkerOutcome = WorkerFailure | {status:'ok';first:string;second:string};
+ type Slot = {
+   worker:Worker;
+@@ -31,12 +31,20 @@ function newParallelWorker(branch:ParallelBranch):Worker {
+     : new Worker(new URL('./parallelTextWorker.ts',import.meta.url),{type:'module',name:'manus-parallel-second'});
+ }
+ 
+-/** Called only by the private manual pair runner after both exact consents.
++/** Used by the fixed manual pair or selected text diamond after both exact consents.
+  * Both workers prepare independently; neither starts until both are ready.
+  */
+ export function runParallelWorkers(
+   pair:ParallelPair,text:string,signal:AbortSignal,isCurrent:()=>boolean,onJointStart:()=>void,
+ ):Promise<ParallelWorkerOutcome> {
++  return runParallelWorkerInputs(pair,{first:text,second:text},signal,isCurrent,onJointStart);
++}
++export function runParallelWorkerInputs(
++  pair:ParallelPair,input:Readonly<{first:string;second:string}>,signal:AbortSignal,isCurrent:()=>boolean,onJointStart:()=>void,
++):Promise<ParallelWorkerOutcome>{
++  // Immutable per-port strings. Preparing one worker never transfers its
++  // sibling's input. Each delivery is validated against its own port/nonce.
++  const texts=Object.freeze({first:input.first,second:input.second});
+   return new Promise(resolve=>{
+     const slots:Slot[]=[];
+     let phase:'preparing'|'running'='preparing';
+@@ -65,7 +73,7 @@ export function runParallelWorkers(
+     };
+     const cancel=()=>finish({status:'cancelled'});
+     const fail=()=>finish({status:'failed',message:unavailable});
+-    const timedOut=()=>finish({status:'failed',message:'Local parallel workers timed out. No final result was returned.'});
++    const timedOut=()=>finish({status:'failed',message:'Local parallel workers timed out. No final result was returned.',retryReason:'worker-timeout'});
+     const owned=()=>!settled&&current();
+     const withinDeadline=()=>{
+       if(!owned()){cancel();return false;}
+@@ -106,7 +114,7 @@ export function runParallelWorkers(
+         return;
+       }
+       if(phase!=='running'||!slots.every(entry=>entry.started)||slot.output!==undefined||
+-        result.output.length>text.length){fail();return;}
++        result.output.length>texts[slot.identity.branch].length){fail();return;}
+       slot.output=result.output;
+       if(slots.length===2&&slots.every(entry=>entry.output!==undefined)){
+         if(!withinDeadline())return;
+@@ -118,7 +126,7 @@ export function runParallelWorkers(
+     };
+     if(!current()){cancel();return;}
+     if(cleanupUnconfirmed){finish({status:'failed',message:cleanupProblem,stopUnconfirmed:true});return;}
+-    if(!validParallelWorkerText(text)||typeof Worker!=='function'){fail();return;}
++    if(!validParallelWorkerText(texts.first)||!validParallelWorkerText(texts.second)||typeof Worker!=='function'){fail();return;}
+     signal.addEventListener('abort',cancel,{once:true});
+     try{
+       const now=performance.now();
+@@ -146,7 +154,7 @@ export function runParallelWorkers(
+       for(const slot of slots){
+         if(!withinDeadline())return;
+         slot.prepared=true;
+-        slot.worker.postMessage({...slot.identity,kind:'prepare',text});
++        slot.worker.postMessage({...slot.identity,kind:'prepare',text:texts[slot.identity.branch]});
+       }
+     }catch{fail();}
+   });
+diff --git a/src/components/workflows/selectedTextWorkerBatch.ts b/src/components/workflows/selectedTextWorkerBatch.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f62afad6cfdbbaa128be6b2ac01430a20e41fdd1
+--- /dev/null
++++ b/src/components/workflows/selectedTextWorkerBatch.ts
+@@ -0,0 +1,90 @@
++// No generic tool/provider execution. Only the two fixed, reviewed local pure
++// transforms can enter the worker protocol. Join is a separately reviewed step.
++import {runParallelPureText,validParallelWorkerText} from '../../lib/workflowPureText';
++import type {TextWorkerBatch} from '../../agent-core/workflows/readyTextFrontier';
++import {parallelOperationTool} from './workflowParallelPair';
++import {parallelWorkerAvailabilityProblem,runParallelWorkerInputs} from './parallelTextWorkers';
++
++export type WorkerStep=Readonly<{name:string;position:number;input:Readonly<Record<string,string>>}>;
++export type WorkerPositions=Readonly<{first:number;second:number}>;
++export type WorkerInputs=Readonly<{first:string;second:string}>;
++export type WorkerCheckpoint=Readonly<{batch:TextWorkerBatch;inputs:WorkerInputs;positions:WorkerPositions}>;
++export type SelectedBatchContext=Readonly<{
++  signal:AbortSignal;current:()=>boolean;
++  review:(step:WorkerStep)=>Promise<boolean>;
++  record:(name:string,event:'start'|'end',success?:boolean)=>Promise<void>;
++  reviewRetry?:(checkpoint:WorkerCheckpoint)=>Promise<boolean>;
++}>;
++export type BatchOutcome={status:'texts';first:string;second:string}|{status:'failed';message:string;stopUnconfirmed?:true}|{status:'cancelled'};
++
++type AttemptOutcome=BatchOutcome|{status:'failed';message:string;retryReason:'worker-timeout';stopUnconfirmed?:never};
++const owned=(ctx:SelectedBatchContext)=>{try{return !ctx.signal.aborted&&ctx.current();}catch{return false;}};
++async function attempt(d:TextWorkerBatch,inputs:WorkerInputs,positions:WorkerPositions,ctx:SelectedBatchContext):Promise<AttemptOutcome>{
++  const live=()=>owned(ctx);
++  const cancelled=():BatchOutcome=>({status:'cancelled'});
++  const failed=(message:string):BatchOutcome=>({status:'failed',message});
++  const started:string[]=[];
++  let outputsOk=false;
++  try{
++    if(!live())return cancelled();
++    if(!validParallelWorkerText(inputs.first)||!validParallelWorkerText(inputs.second))return failed('Worker branch input is blank or too large.');
++    const availability=parallelWorkerAvailabilityProblem();
++    if(availability)return failed(availability);
++    const pair=Object.freeze({first:d.firstKind,second:d.secondKind,join:'ordered-lf' as const});
++    const make=(name:string,position:number,input:Record<string,string>):WorkerStep=>
++      Object.freeze({name,position,input:Object.freeze(input)});
++    const first=make(parallelOperationTool(pair.first),positions.first,{text:inputs.first});
++    const second=make(parallelOperationTool(pair.second),positions.second,{text:inputs.second});
++    for(const operation of [first,second]){
++      if(!live())return cancelled();
++      if(!await ctx.review(operation))return live()?failed('A branch was denied. Neither worker started.'):cancelled();
++    }
++    if(!live())return cancelled();
++    let result:Awaited<ReturnType<typeof runParallelWorkerInputs>>;
++    try{
++      for(const {name} of [first,second]){
++        if(!live())return cancelled();
++        await ctx.record(name,'start');started.push(name);
++      }
++      if(!live())return cancelled();
++      result=await runParallelWorkerInputs(pair,inputs,ctx.signal,live,()=>{});
++      outputsOk=live()&&result.status==='ok'&&result.first===runParallelPureText(pair.first,inputs.first)&&
++        result.second===runParallelPureText(pair.second,inputs.second);
++    }finally{
++      let error=false;
++      for(const name of started){try{await ctx.record(name,'end',outputsOk&&live());}catch{error=true;}}
++      if(error)throw Error('Audit unavailable');
++    }
++    if(result.status==='failed'&&result.stopUnconfirmed)return result;
++    if(!live())return cancelled();
++    if(result.status!=='ok'){
++      if(result.status==='failed'&&result.retryReason==='worker-timeout')
++        return {status:'failed',message:result.message,retryReason:'worker-timeout'};
++      return result;
++    }
++    if(!outputsOk)return failed('The approved workers returned invalid results.');
++    // Return typed outputs by slot. Only the ordinary graph executor may
++    // feed other nodes or request a later, separately reviewed ordered join.
++    return Object.freeze({status:'texts',first:result.first,second:result.second});
++  }catch{return live()?failed('The approved parallel workflow could not finish.'):cancelled();}
++}
++
++
++/** A checkpoint contains the last approved incoming text, not a reusable
++ * approval. It lives only on this run's stack; no checkpoint or grant is
++ * restored by reload. Only a confirmed clean worker deadline may offer ONE
++ * retry. Both branches and their join still require fresh individual reviews.
++ */
++export async function executeSelectedWorkerBatch(d:TextWorkerBatch,inputs:WorkerInputs,positions:WorkerPositions,ctx:SelectedBatchContext):Promise<BatchOutcome>{
++  const checkpoint:WorkerCheckpoint=Object.freeze({batch:Object.freeze({...d}),inputs:Object.freeze({...inputs}),positions:Object.freeze({...positions})});
++  const run=()=>attempt(checkpoint.batch,checkpoint.inputs,checkpoint.positions,ctx);
++  let result=await run();
++  if(result.status==='failed'&&!result.stopUnconfirmed&&'retryReason' in result&&ctx.reviewRetry&&owned(ctx)){
++    try{
++      if(await ctx.reviewRetry(checkpoint)&&owned(ctx))result=await run();
++    }catch{return {status:'failed',message:'The checkpoint could not be reviewed.'};}
++  }
++  if(result.status==='failed'&&result.stopUnconfirmed)return result;
++  if(!owned(ctx))return {status:'cancelled'};
++  return result.status==='failed'?{status:'failed',message:result.message}:result;
++}

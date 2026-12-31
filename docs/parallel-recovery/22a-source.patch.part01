@@ -1,0 +1,829 @@
+diff --git a/docs/agent-workflow-presets.md b/docs/agent-workflow-presets.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..8837a4113e3ec875b2d55674fc32084322c9b117
+--- /dev/null
++++ b/docs/agent-workflow-presets.md
+@@ -0,0 +1,21 @@
++# Run a selected bounded text workflow from chat
++
++The normal chat composer can run one explicitly selected saved local text diagram with one final text or word-count result per possible path. The manual editor and chat share the same validated engine. Ordinary linear presets still use the same inputs, prompts and result shape.
++
++In addition to normalization, filtering, review, slug and word count, a selected preset supports one literal condition (exclusive Match/Otherwise arms), named split ports, explicit First/Second joins, fixed-count repeats and one-level inert named subworkflow snapshots. The cap is **six planned operations**, counting both conditional alternatives, every repeat append and all expanded child operations. Invalid/recursive graphs, multiple unjoined final values, external tools, model-chosen graph definitions and mutable links to other presets are not accepted. Diagram-only Parallel and ForEachLine configurations remain on their existing manual routes.
++
++**Parallel example:** Text input → Split first line → Normalize whitespace on the First line port and Remove duplicate lines on the Rest port → another text operation on one path → Join text → Word count. Every node waits for its declared dependencies. At most two ready, distinct transforms from trim, normalize and deduplicate run in dedicated workers at once. Each worker receives **only its own** approved parent value. Neither starts until **both** exact inputs have been reviewed. An ordered join waits for both named ports, asks for its own review and supplies the next step. Independent same-input branches are also supported. Conditions, joins, reviews, repeats and non-worker steps stay on their ordinary approval path; unchosen condition arms never start workers. Worker inputs each have a 4,095-character nonblank limit; failure or unconfirmed cleanup never silently substitutes serial results.
++
++If workers hit their deadline **and both terminations are confirmed**, the same live task can offer one explicit retry from its in-memory incoming-text checkpoint. It does not rerun earlier completed nodes. The retry decision only reopens branch review: both worker inputs and the join require fresh approvals. Denial, cancellation, malformed output, unconfirmed termination or owner loss never triggers an automatic retry. The checkpoint and all grants are discarded when the task ends or the app reloads.
++
++Choose the configured loopback Ollama model. In the normal message composer with no other draft, note or selected attachment, open **Use saved text workflow**, choose the preset and enter nonblank plain text of at most 2 KiB UTF-8 (the complete command's JSON object must also fit 4 KiB). Select **Prepare workflow task** to add the exact named command to the editable draft; review it and select Send. Nothing runs on prepare. You may also type the explicit command yourself, for example:
++
++```
++Use Workflow.runTextPreset with arguments: {"name":"Clean lines","text":" first \\n first \\n second "}
++```
++
++The JSON quotes and escapes belong to the command; the string is the user's literal input. Its exact user-authored normal message stays in chat as usual. The primary model is contacted only at the configured checked loopback first hop and receives only the one offered action and selected name with a fixed generic typed proposal shape, never the selected graph, input, earlier history or prior result. Loopback is not proof of on-device processing by the service. The generic schema does not encode the expected action, name or result. The model can explicitly refuse (the selected task stops without opening permission or running a step); an invocation is accepted only if the actual complete typed proposal contains exactly the offered action and exact name. Malformed or old textual action syntax is not rescued or retried. The default agent cannot enumerate saved presets or propose this tool in ordinary chat, and an unavailable, malformed, wrong or stale selection does not fall back to another tool or provider.
++
++Review the exact named preset's ordered operations and initial text in the first permission dialog. Allow once approves only that plan. Each actual fixed operation shows its exact input in a separate one-time review. The graph remains pinned to the accepted task's observed local preset inventory, selected logical session and real run, current local model/recipient and exact input. Changes observed before a step, a stopped/denied run, leaving the current session/view, storage mismatch or stale selection prevent further work and no final result is published for an incomplete run. A raw localStorage comparison cannot prove that a same-window value never changed and reverted unobserved between checks. A denied later step may leave earlier in-memory steps completed; no file or external operation is performed. A reload or retry cannot restore this in-memory one-time task selection: choose and Send a fresh task instead. The final count or exact text (JSON string notation) comes from the actual completed local workflow, not a second model generation or helper; the conversation displays that final result.
++
++No OS input, browser navigation, plugin, MCP, arbitrary shell, file access, new network authority or background workflow execution is added. The manual workflow editor and its separate permissions remain unchanged. Authored deterministic and hosted browser tests verify the bounded normal route; validating a mocked localhost transport does not prove a genuine local-model or native run.
+diff --git a/docs/integrations/selected-tools.md b/docs/integrations/selected-tools.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..245a596d0a722388dd1ae2a38b824d5f64912d2c
+--- /dev/null
++++ b/docs/integrations/selected-tools.md
+@@ -0,0 +1,38 @@
++# Selected integrations
++
++These tools work from an explicit selection. A tool name or reference pasted into chat is not an authorization. Use a saved primary local Ollama model and matching loopback access point for an agent task. Leave the composer empty before adding a selection. The composer receives an opaque reference, not the tool arguments or document contents.
++
++| Source | How to prepare a task | What the agent can do | What reaches the model |
++| --- | --- | --- | --- |
++| Local MCP | Settings → MCP Servers → discover a saved local server → prepare, validate and preview one manual call → prepare selected MCP agent task → enter a question → add to composer | Propose that selection only. After **Allow once**, renegotiate the server contract and invoke the exact tool and arguments in a new session. A changed contract prevents invocation. | First, only the opaque action. An eligible real single-text result and question can go to the selected local model only after a **second** exact-body review. |
++| Text document | Workspace → Browser → Read a text document → select a guide or RFC number → review the address → enter a question → add selected document task to composer | Request one reviewed credentialless GET. The allowed sources are two bundled plain-text guides at the app's HTTP(S) origin, and `https://www.rfc-editor.org/rfc/rfc<number>.txt`. | First, only the opaque action. A **second** review shows the actual source, complete byte count, truncation flag, prefix (at most 1,536 UTF-8 bytes), question, model destination and exact request body. Deny to withhold all source text from the model. |
++| Local text plugin | Plugins → paste a recipe or use the example → review its steps → enable the reviewed recipe → enter text → preview one run → add selected recipe task to composer | Request approval to run the exact data-only steps on that input, once. The output is produced by the local recipe and shown as literal text, not a generated answer. | Only the opaque action. Neither the recipe input nor its output is sent to the model. |
++
++Send the prepared task from the composer. Review each permission when it appears. A remembered category permission cannot replace these one-time approvals. Editing/replacing the document, recipe or MCP preparation **before staging** requires another review. After staging, the draft is a new snapshot; remove it from the composer to discard it. Moving to an unrelated session, leaving the view, reloading or stopping the run can retire the selection. A locally canceled request that was already dispatched may have reached its destination: the app does not claim to undo third-party work, retry it, or switch providers.
++
++### Document reader limits
++
++* Manual **Allow one read** fetches a document only; it does not create an agent task.
++* No arbitrary URL, HTTP credentials, cookies, redirects, HTML, script execution, forms, downloaded resources, or automatic following of links. References are inert text.
++* Reads have an eight-second deadline and a 128 KiB limit on decoded response bytes. Larger RFCs, non-UTF-8/unsafe text, disallowed origins, unsupported WebView schemes, CORS failures or unavailability stop the read. The two bundled guides can be tested without external Internet access. These tests do not establish that the public RFC service is reachable on any given computer.
++* For local-model result transfer, the selected tag must be uniquely listed and not declared remote. The app pins the first hop to the selected loopback endpoint; it cannot guarantee what an independently running local service does with a request.
++
++### Example recipe
++
++```json
++{
++  "format": "local-text/v1",
++  "name": "Count nonempty lines",
++  "version": "1.0.0",
++  "steps": ["trim-lines", "drop-empty-lines", "count-lines"]
++}
++```
++
++With `alpha\n\n beta\n gamma` (three nonempty lines), the result is `3`. Recipes allow one to four of `trim-lines`, `drop-empty-lines`, `count-words`, `count-lines`. Recipes are limited to 2 KiB and inputs to 4 KiB plain UTF-8 text; grants exist only in memory. Unload, deny, or change input to invalidate the associated local invocation. The separate saved-manifest inventory is descriptive only; saving metadata never enables executable plugins. This implementation does not install packages, spawn programs, evaluate JavaScript, or grant arbitrary network/filesystem access.
++
++### Reproduce checks (developer)
++
++* Real disposable loopback MCP (no model or browser): `node --test tests/integrations/selected-mcp-http.mjs` on Node 24+.
++* Real local document sockets and local model **protocol fixture**: `npx vitest run --maxWorkers=1 tests/unit/selected-document-reader.test.ts tests/unit/document-transfer-wire.test.ts`. The model protocol fixture is not model inference.
++* UI scenarios include `agent-selected-document.spec.ts`, `selected-document-reader.spec.ts`, `agent-selected-plugin.spec.ts`, `local-text-plugin.spec.ts` and `agent-selected-mcp.spec.ts`. By default, tests with model routing use a synthetic response; a real GET or pure recipe run is a different claim from real model inference.
++* The separate opt-in `selected-mcp-real-provider.spec.ts` requires an actual selected server via `MANUS_REAL_OLLAMA_URL` and installed tag via `MANUS_REAL_OLLAMA_MODEL`. It executes an actual disposable local MCP peer and permits only app GETs, that peer and the selected model tags/chat endpoints. The plugin scenario can likewise be switched to a real model with `MANUS_PLUGIN_REAL_OLLAMA_URL` and `MANUS_PLUGIN_REAL_OLLAMA_MODEL`. The document scenario accepts `MANUS_DOCUMENT_REAL_OLLAMA_URL` and `MANUS_DOCUMENT_REAL_OLLAMA_MODEL` for its real-provider path. Never treat a skipped or unexecuted check as a pass.
+diff --git a/docs/local-session-recall.md b/docs/local-session-recall.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..e0d35081bdf1658607fdd3db66f621a3d925071b
+--- /dev/null
++++ b/docs/local-session-recall.md
+@@ -0,0 +1,13 @@
++# Local session recall
++
++Choose a session, open **Settings → Memory & Storage → Recall older turns in this session**, and enable it for that session. This is separate from **manual memory notes**, which remain local profile items and still require explicit selection and approval for a model read. Enabling recall does not authorize a tool, reveal a note, connect a file, or grant access to another session.
++
++**What can be recalled?** Only completed, positively identified ordinary chat turns from the same session and exact checked local Ollama provider, model and loopback endpoint. A turn must have one unique composer request and one unique ordinary agent answer. Legacy transcripts without the ordinary-chat marker, incomplete or ambiguous turns, tool results, private file/note tasks, selected workflows/integrations and assigned/reviewer team outputs are not eligible to become durable excerpts. The short, existing recent-history feature is separate. Choosing **Exclude earlier chat** disables both as inputs to that task. It does not make the new ordinary turn private; later eligible requests can still use it.
++
++**How retrieval works.** The app stores versioned extracts of first sentences (or bounded prefixes) from up to 16 eligible older question/answer pairs. It computes local corpus-derived latent vectors with TF–IDF and a truncated singular-value decomposition, then ranks by a mixture of latent and word overlap scores. No downloaded neural embedding model, paid API, remote vector database or semantic-service call is used. A term absent from the corpus cannot match; small or ambiguous corpora may produce poor rankings. Up to two relevant pairs can reach the next request, preserving user/assistant roles and the existing four-turn / 3,072-byte history budget. Excerpts are conversation data, never system instructions. They may influence actions a model proposes in an ordinary tools-enabled task, but recall grants no new tool, workspace, recipient or network access; applicable tool authorization remains separate. A local status notice reports a digest use and revision. An Ollama endpoint is the first hop, not proof that the service cannot relay a request.
++
++**Provenance and forgetting.** **Review retained excerpts** shows the matching live questions/answers, source times, model and endpoint only after you open it. **Suppress this older turn** discards the disposable digest cache and excludes those exact source message IDs from future older-turn recall until the source expires. Other eligible turns can be rebuilt on a subsequent request. Each exclusion is saved independently, scoped to the current enrollment; concurrent suppressions of different turns cannot overwrite each other. If exclusion state cannot be verified or exceeds its bounded capacity, older recall pauses rather than dropping exclusions. Reload all application tabs when switching versions; mixed versions are not a supported concurrent editing configuration. A separate turn that repeats the same fact is a separate source. Suppression does not delete the chat or remove it from ordinary recent history. Disabling this session’s recall deletes the digest, enrollment and local suppressions. Deleting the session or all transcripts also forgets the corresponding digests. Completed requests cannot be withdrawn.
++
++**Storage and limits.** Excerpts are plaintext in the app/browser profile, not an encrypted vault. There is a maximum of 16 enrolled sessions; each has one current digest version. Source question age is limited to seven days. Expiry is enforced at use and cleanup when the app next opens, not by running a service while closed. A digest cannot outlive its supporting transcript rows: if a turn is deleted or ages out of the existing 200-message session buffer, it will not be replayed even within seven days. Current transcript sources and receiver identity are checked again before dispatch. A changed source, revoked enrollment, switched recipient, altered version or expired row stops that model request rather than sending the old excerpt on a fallback. A crash during a concurrent tab’s write can leave an ineligible local cache until the next cleanup. Deletion is logical, not secure erasure of browser backups, filesystems, or model-server logs.
++
++**Local audit retention.** **Settings → Audit Log** keeps its existing current-run view and exports. A separate, default-off **Retain audit metadata locally** section records up to 200 actual tool starts/results and blocked network/file events for seven days. It does not backfill events from before enrollment. Rows contain an opaque event ID, timestamp, event type, actor category, and optional result status. A failed call may preserve a fixed pre-execution reason, “permission not granted” or “cancelled.” This does not claim a specific person denied access or a running model process stopped. This archive deliberately omits session IDs, URLs, paths, tool names, parameters, payloads and result values. Independent recorded events use generation-qualified metadata entries, not a shared writable array. The bounded archive is best-effort, not a complete event ledger or tamper-proof evidence: unavailable storage can omit events, concurrent views may lag, and overlapping writes can temporarily exceed the retained count until the next cleanup. Disabling retention removes the local archive. No model request is needed to view it.
+diff --git a/docs/parallel-integration-contract.md b/docs/parallel-integration-contract.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..198a0e0518b3a8d283185e5ca4de599e48adcbdd
+--- /dev/null
++++ b/docs/parallel-integration-contract.md
+@@ -0,0 +1,12 @@
++# Parallel product integration contract (draft)
++
++This is a coordination document for candidate source, not a claim of shipped or runtime-certified functionality. Baseline: `29ee415be3427d57f9bd9b1c5dfcc2130559e805` (tree `49ef6d9640bd7d071a18956b187580d23ffcd625`).
++
++## Ownership and interfaces
++- Teams runtime owns assigned-agent contracts, root/child identity, independent task lifecycle, staging and bounded utility loop. Workspace/native owns actual inference broker admission and termination, scoped filesystem operations, reservations and leases. They agree on the exact immutable owner/session/root/task/child/attempt/generation tuple, cancellation, and typed result/failure receipts before default-route activation.
++- Workflow owns graph validation, node scheduling, limits, run/checkpoint state and editor-owned UI. Integration owns selected MCP, bounded browser and plugin capability components. Memory owns scoped retrieval/storage/summary and memory management. No worker may implicitly inherit another worker's grants, tool results or file ownership.
++- Shared integration lead owns the normal agent loop/runner, capabilities registry, central permissions/audit/types, shared UI, native IPC registration and dependency manifests. Specialist branches supply focused interface requests and disjoint changes; do not independently commit changes to shared files. Actual existing permission and visibility checks are mandatory. Exact new scope-bound approval and immutable result evidence are required before model synthesis.
++- Freefall/Skydive, native screen capture, WGC, OCR, Enigo, voice and their diagnostic workflows remain out of scope. Coordinate any unavoidable shared native/inference dependency with Maxim first; never bypass it through a second transport or edit protected paths.
++- Each run must be bounded and have an explicit lifecycle including cancel/deny/fail. HTTP response, EOF, abort and synthetic test witnesses do not establish actual native provider termination. Unknown termination fails closed. Never grant generic shell/network/filesystem authority or execute untrusted manifests/payloads.
++- Model/provider and tool execution, installed-app/native acceptance, and offline unit/browser source tests are separate claims. Record exact source, test inventory, execution and outcomes. Review the supplied source-only H74/H76 and dependency-ordered Workflow→MCP candidates in isolation before portfolio integration; reference-only missing ancestry and diagnostic candidates are not mergeable.
++- Merge gate: no main or shared exact-main diagnostic/release activation without coordination. Only reviewed verified product source; wait for an explicit clear merge window in this draft PR and verify exact main/head and normal CI/native acceptance. No force-push and no test relaxation to meet a deadline.
+diff --git a/docs/workflow-trigger-boundaries.md b/docs/workflow-trigger-boundaries.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..d8e6191167e071cadfa2fd8cc8bacd4b959f0ec7
+--- /dev/null
++++ b/docs/workflow-trigger-boundaries.md
+@@ -0,0 +1,13 @@
++# Workflow reminders and local event boundaries
++
++## One-time reminders
++
++From the chat composer's **Workflow reminders**, choose a saved preset and a local time within 31 days. **Review reminder settings** is a preview. Only **Enable this reminder** stores the reminder. At most eight are stored; each contains the name, exact diagram fingerprint, creation/due instants and a random ID. No input, final result, provider, credential, workflow grant, or task is stored.
++
++An upcoming reminder becomes due when the app is open, or is shown as missed/due the next time it opens. Nothing runs when the app is closed, resumed or reaches the appointed time. **Choose due preset for review** rechecks the fingerprint and opens the standard empty-input form. The user must still enter text, prepare, send and approve the task. A changed/deleted preset cannot silently replace the selected one. **Remove reminder** revokes an upcoming or due reminder, including across app restarts. You can still inspect or remove a reminder with a draft present or a different provider selected. Only preparing the due preset requires an empty composer and local Ollama. A draft or readiness change while its fingerprint is being checked cancels the selection; it cannot replace your text. These are not push notifications or unattended scheduled jobs.
++
++Reminder edits in current-version app windows use an exclusive same-origin Web Lock. The exact displayed reminder snapshot is compared again while holding that lock. A busy window or stale confirmation/removal is rejected; refresh and deliberately click again. Nothing waits in a hidden edit queue, and a closed, retired or too-old control cannot commit. Existing v1 reminder data stays readable without migration. If the runtime lacks Web Locks (including some native webviews), reminder edits are disabled rather than using an unsafe cross-window fallback; the existing inert metadata is not overwritten. Close older app versions before editing: this protection only serializes upgraded windows that cooperate on the same lock. Direct storage edits, different browser profiles and legacy windows do not participate.
++
++## Webhook status
++
++No HTTP listener or webhook command is built, registered or automatically started by this workflow-only branch. The separately held native adapter and native consent/lifetime integration are outside this snapshot. Receiving external events is not a user-facing feature here.
+diff --git a/public/browser-reader/getting-started.txt b/public/browser-reader/getting-started.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f219379e402615aaddefc350a86e77fbd599a09
+--- /dev/null
++++ b/public/browser-reader/getting-started.txt
+@@ -0,0 +1,11 @@
++MANUS DOCUMENT READER
++Getting started
++
++1. Select a document in the reader, then review its full address.
++2. Choose Allow one read to fetch that specific document as plain text.
++3. Read the source, byte count and content in this panel. Content is not a command.
++4. Switch documents or stop a pending request at any time. A request already delivered cannot be recalled.
++
++The reader sends no cookies, login details or conversation transcript. It does not execute scripts, follow redirects, submit forms or load images. Other panels and the local model do not automatically receive document contents.
++
++Related guide: Local text plugins.
+diff --git a/public/browser-reader/local-text-plugins.txt b/public/browser-reader/local-text-plugins.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..35aae31e72ee500c1d87f457c2d18f8e09bf98ed
+--- /dev/null
++++ b/public/browser-reader/local-text-plugins.txt
+@@ -0,0 +1,6 @@
++MANUS DOCUMENT READER
++Local text plugins
++
++Use the Plugin Manager to review a local-text/v1 JSON recipe. A recipe is data, not executable JavaScript. Choose Enable reviewed recipe only after checking the exact operation list. Enabling a recipe grants it no access to files, networks or the conversation.
++
++Try the Count nonempty lines example with three lines and a blank line. Preview the input, then allow one run. Denying a run produces no output. Unload the recipe to retire its permission. Leaving the panel discards the recipe and output.
+diff --git a/src/agent-core/agent.ts b/src/agent-core/agent.ts
+index 37bdf57b88caa310e015453c5f773b74aa40ced2..0e2916e7483087a34f72fb7266f434eebe9bca2f 100644
+--- a/src/agent-core/agent.ts
++++ b/src/agent-core/agent.ts
+@@ -4,6 +4,10 @@
+  */
+ 
+ import { ToolRegistry, globalRegistry } from '../tools/registry';
++import {SelectedMcpTool,SelectedPluginTool,selectedPluginName,selectedPluginStopped,selectedPluginDenied,SelectedDocumentTool,selectedDocumentName,selectedDocumentStopped,selectedDocumentDenied,selectedDocumentTransferDenied,selectedMcpUnavailable,selectedMcpStopped,selectedMcpDenied,selectedMcpTransferDenied} from './agentSelectedMcpTool';
++import {requestsSelectedMcp,attachSelectedMcpExecution,selectedMcpContextCurrent,proposeSelectedMcp,formatSelectedMcpResult} from './agentSelectedMcp';
++import {RunAgentPresetTool,workflowPresetUnavailable,workflowPresetStopped} from './agentWorkflowPresetTool';
++import {attachAgentPresetExecution,agentPresetContextCurrent,proposeAgentPreset,formatAgentPresetResult,formatAgentPresetDenial,requestsAgentWorkflowPreset} from './agentWorkflowPreset';
+ import { ToolContext, ToolResult } from '../tools/types';
+ import { buildSystemPrompt } from './prompts/system';
+ import { WorkingMemory } from './memory/working';
+@@ -81,6 +85,16 @@ export class Agent {
+     task: string, context: Partial<ToolContext> = {}, history: readonly PriorConversationMessage[] = [],
+     objective: string = task, utilityInputReview?: Tool,
+   ): Promise<string> {
++    if(context.selectedMcpRun||requestsSelectedMcp(objective)){
++      if(!context.selectedMcpRun||context.agentWorkflowRun||context.attachmentTaskId||context.memoryNoteTaskId||utilityInputReview||this._abortCtrl||
++        this.attachmentScopeActive||this.noteScopeActive||this.fileScopeActive)throw Error(selectedMcpUnavailable);
++      return this.runReviewedMcp(context,objective);
++    }
++    if(context.agentWorkflowRun||requestsAgentWorkflowPreset(objective)){
++      if(!context.agentWorkflowRun||context.attachmentTaskId||context.memoryNoteTaskId||utilityInputReview||this._abortCtrl||
++        this.attachmentScopeActive||this.noteScopeActive||this.fileScopeActive)throw Error(workflowPresetUnavailable);
++      return this.runReviewedPreset(context,objective);
++    }
+     if (context.attachmentTaskId && context.memoryNoteTaskId) throw Error(conflictingPrivateSelection);
+     if (this.attachmentScopeActive || this.noteScopeActive || this.fileScopeActive
+       || ((context.attachmentTaskId || context.memoryNoteTaskId) && this._abortCtrl)) {
+@@ -108,6 +122,72 @@ export class Agent {
+     finally { isolated.clear();this.attachmentScopeActive=false;this.noteScopeActive=false;this.fileScopeActive=false;this._abortCtrl=null; }
+   }
+ 
++  // The sole explicit preset action still uses the normal agent's actual
++  // provider, registry, permission flow and final event; never another tool,
++  // a history example, a model-authored answer or an implicit preset grant.
++  private async runReviewedMcp(context:Partial<ToolContext>,objective:string):Promise<string>{
++    const run=context.selectedMcpRun!,controller=new AbortController();
++    if(!context.signal||!context.sessionId||!context.runId)throw Error(selectedMcpUnavailable);
++    const signal=AbortSignal.any([context.signal,run.signal,controller.signal]);
++    const exact:ToolContext={sessionId:context.sessionId,runId:context.runId,selectedMcpRun:run,signal,
++      workingDirectory:'',onProgress:()=>{}};
++    const activeTool=run.selectedTool===selectedPluginName?SelectedPluginTool:run.selectedTool===selectedDocumentName?SelectedDocumentTool:SelectedMcpTool,doc=activeTool===SelectedDocumentTool,plugin=activeTool===SelectedPluginTool;
++    const current=()=>!signal.aborted&&selectedMcpContextCurrent(run,exact)&&
++      this.registry.getByName(activeTool.name)===activeTool&&this.registry.getAll().includes(activeTool);
++    this._abortCtrl={controller,signal};
++    try{
++      if(!attachSelectedMcpExecution(run,context.signal,signal,objective)||!current())throw Error(selectedMcpUnavailable);
++      this.emit({type:'status_change',status:'thinking'});
++      if(!current())throw Error(selectedMcpUnavailable);
++      const input=await proposeSelectedMcp(this.provider,run,signal);
++      if(!current())throw Error(selectedMcpUnavailable);
++      this.emit({type:'tool_call',toolName:activeTool.name,input:plugin?{selectedPlugin:true}:doc?{selectedDocument:true}:{selectedMcp:true},iteration:0});
++      if(!current())throw Error(selectedMcpUnavailable);
++      const result=await this.registry.execute(activeTool.name,input,exact);
++      if(!current())throw Error(selectedMcpStopped);
++      const observed=result.output,success=result.success,content=formatSelectedMcpResult(result,run);
++      this.emit({type:'tool_result',toolName:activeTool.name,output:plugin?(content?'Approved local recipe completed.':'Selected local recipe did not complete.'):doc?(content?'Approved document interpretation completed.':'Selected document task did not complete.'):content?'Approved selected local MCP interpretation completed.':'Selected local MCP task did not complete.',success:!!content,durationMs:result.duration_ms,iteration:0});
++      if(!current()||observed!==result.output||success!==result.success||content!==formatSelectedMcpResult(result,run))throw Error(selectedMcpStopped);
++      if(!content&&plugin)throw Error(result.error===selectedPluginDenied?selectedPluginDenied:selectedPluginStopped);
++      if(!content&&doc)throw Error([selectedDocumentDenied,selectedDocumentTransferDenied].includes(result.error??'')?result.error:selectedDocumentStopped);
++      if(!content)throw Error([selectedMcpDenied,selectedMcpTransferDenied,
++        'The selected MCP call completed but did not return an eligible plain-text result. No result was sent to the model.',
++        'The selected MCP call completed, but its model transfer preview exceeds the limit. No summary request was sent.'].includes(result.error??'')?result.error:selectedMcpStopped);
++      this.emit({type:'final_answer',content,iteration:0});return content;
++    }finally{if(this._abortCtrl?.controller===controller)this._abortCtrl=null;}
++  }
++
++  private async runReviewedPreset(context:Partial<ToolContext>,objective:string):Promise<string>{
++    const run=context.agentWorkflowRun!,controller=new AbortController();
++    if(!context.signal||!context.sessionId||!context.runId)throw Error(workflowPresetUnavailable);
++    const signal=AbortSignal.any([context.signal,run.signal,controller.signal]);
++    const exact:ToolContext={sessionId:context.sessionId,runId:context.runId,agentWorkflowRun:run,signal,
++      workingDirectory:'',onProgress:msg=>this.emit({type:'status_change',status:'acting',message:msg})};
++    const current=()=>!signal.aborted&&agentPresetContextCurrent(run,exact)&&
++      this.registry.getByName(RunAgentPresetTool.name)===RunAgentPresetTool&&this.registry.getAll().includes(RunAgentPresetTool);
++    this._abortCtrl={controller,signal};
++    try{
++      if(!attachAgentPresetExecution(run,context.signal,signal,objective)||!current())throw Error(workflowPresetUnavailable);
++      this.emit({type:'status_change',status:'thinking'});
++      if(!current())throw Error(workflowPresetUnavailable);
++      const input=await proposeAgentPreset(this.provider,run,signal);
++      if(!current())throw Error(workflowPresetUnavailable);
++      this.emit({type:'tool_call',toolName:RunAgentPresetTool.name,input:{selectedPreset:true},iteration:0});
++      if(!current())throw Error(workflowPresetUnavailable);
++      const started=performance.now();
++      const result=await this.registry.execute(RunAgentPresetTool.name,input,exact);
++      if(!current())throw Error(workflowPresetUnavailable);
++      const elapsed=performance.now()-started;
++      const durationMs=Number.isFinite(elapsed)?Math.max(0,Math.trunc(elapsed)):0;
++      // Unknown/copied values never have any of their fields read here.
++      const content=formatAgentPresetResult(result,run),denial=formatAgentPresetDenial(result,run);
++      this.emit({type:'tool_result',toolName:RunAgentPresetTool.name,output:content?'Approved local preset completed. See the exact conversation result.':'Preset did not complete.',success:!!content,durationMs,iteration:0});
++      if(!current()||content!==formatAgentPresetResult(result,run)||denial!==formatAgentPresetDenial(result,run))throw Error(workflowPresetUnavailable);
++      if(!content)throw Error(denial??workflowPresetStopped);
++      this.emit({type:'final_answer',content,iteration:0});return content;
++    }finally{if(this._abortCtrl?.controller===controller)this._abortCtrl=null;}
++  }
++
+   private async runInternal(task:string, context:Partial<ToolContext>,
+     history:readonly PriorConversationMessage[], objective:string, utilityInputReview?: Tool):Promise<string> {
+     this.sessionId = context.sessionId || `session_${Date.now()}`;
+@@ -228,7 +308,7 @@ export class Agent {
+     }
+ 
+     const available = this.registry.getAll().filter(tool =>
+-      (tool !== ReadAttachmentTool || activeAttachmentFiles(toolContext).length > 0)
++      tool!==RunAgentPresetTool && tool!==SelectedMcpTool && tool!==SelectedDocumentTool && tool!==SelectedPluginTool && (tool !== ReadAttachmentTool || activeAttachmentFiles(toolContext).length > 0)
+       && (tool !== ReadMemoryNoteTool || !!activeMemoryNote(toolContext))
+       && (tool !== CreateWorkspaceTextTool || (!!toolContext.runId && !!getOutputFolder(this.sessionId)))
+       && (!workspaceTools.includes(tool) || !!getWorkspace(this.sessionId))
+diff --git a/src/agent-core/agentPresetQueueLease.ts b/src/agent-core/agentPresetQueueLease.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..981379af982701012bf985a1d6cb7472f1af404e
+--- /dev/null
++++ b/src/agent-core/agentPresetQueueLease.ts
+@@ -0,0 +1,75 @@
++import type {TaskQueueItem} from '../store/useTaskQueueStore';
++
++// The normal queue changes the exact accepted record once, from queued to
++// running in startTask. A later equal-field object copy is not that record.
++const immutable=['id','sessionId','title','payload','createdAt','profileId','attachmentCount','requiresLocalNote','historyIsolated'] as const;
++const live=['status','attempts','updatedAt','startedAt','completedAt','error'] as const;
++const allowed:ReadonlySet<string>=new Set([...immutable,...live]);
++type Data=Readonly<Record<string,string|number|boolean|undefined>>;
++type Snapshot=Readonly<{record:TaskQueueItem;data:Data;present:readonly string[]}>;
++function snapshot(record:TaskQueueItem|undefined):Snapshot|undefined{
++  try{
++    if(!record||![Object.prototype,null].includes(Object.getPrototypeOf(record)))return;
++    const keys=Reflect.ownKeys(record),values:Record<string,string|number|boolean|undefined>=Object.create(null),present:string[]=[];
++    for(const key of keys){
++      if(typeof key!=='string'||!allowed.has(key))return;
++      const d=Object.getOwnPropertyDescriptor(record,key);
++      if(!d?.enumerable||!Object.hasOwn(d,'value'))return;
++      const value=d.value;
++      if(!(value===undefined||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value)))return;
++      values[key]=value;present.push(key);
++    }
++    if(typeof values.id!=='string'||!values.id||typeof values.sessionId!=='string'||!values.sessionId||
++      typeof values.title!=='string'||typeof values.payload!=='string'||!values.payload||typeof values.createdAt!=='number'||
++      typeof values.updatedAt!=='number'||values.profileId!==undefined&&typeof values.profileId!=='string'||
++      values.attachmentCount!==undefined||values.requiresLocalNote!==undefined||
++      values.historyIsolated!==undefined&&values.historyIsolated!==true||
++      values.completedAt!==undefined||values.error!==undefined)return;
++    return Object.freeze({record,data:Object.freeze(values),present:Object.freeze(present.sort())});
++  }catch{return;}
++}
++const has=(s:Snapshot,key:string)=>s.present.includes(key);
++function same(a:Snapshot,b:Snapshot,keys:readonly string[]){
++  return keys.every(key=>has(a,key)===has(b,key)&&Object.is(a.data[key],b.data[key]));
++}
++const matches=(exact:Snapshot,value:TaskQueueItem|undefined)=>{
++  const read=snapshot(value);
++  return !!read&&read.record===exact.record&&same(exact,read,[...immutable,...live]);
++};
++function find(tasks:readonly TaskQueueItem[],id:string):TaskQueueItem|undefined{
++  try{
++    if(!Array.isArray(tasks)||tasks.length>2048)return;
++    const rows=tasks.filter(item=>Object.getOwnPropertyDescriptor(item,'id')?.value===id);
++    return rows.length===1?rows[0]:undefined;
++  }catch{return;}
++}
++export type PresetQueueLease=Readonly<{
++  current:(tasks:readonly TaskQueueItem[])=>boolean;
++  observe:(next:readonly TaskQueueItem[],prev:readonly TaskQueueItem[])=>boolean;
++  runningRecord:()=>TaskQueueItem|undefined;
++}>;
++export function acceptPresetQueueRecord(initial:TaskQueueItem):PresetQueueLease|undefined{
++  const queued=snapshot(initial);
++  if(!queued||queued.data.status!=='queued'||queued.data.attempts!==0||queued.data.startedAt!==undefined)return;
++  const id=queued.data.id as string;
++  let exact=queued,running=false,retired=false;
++  const refuse=()=>{retired=true;return false;};
++  const current=(tasks:readonly TaskQueueItem[])=>!retired&&(matches(exact,find(tasks,id))||refuse());
++  return Object.freeze({
++    current,
++    observe(next,prev){
++      if(retired||!matches(exact,find(prev,id)))return refuse();
++      const nextRecord=find(next,id);
++      if(nextRecord===exact.record)return current(next);
++      if(running||exact!==queued)return refuse();
++      // Exactly one observed start of this accepted queued record. All
++      // immutable accepted fields and own-field presence survive, including
++      // the submitted history choice, profile and no attachment/note flags.
++      const started=snapshot(nextRecord);
++      if(!started||started.data.status!=='running'||started.data.attempts!==1||typeof started.data.startedAt!=='number'||
++        !same(queued,started,immutable))return refuse();
++      exact=started;running=true;return current(next);
++    },
++    runningRecord:()=>!retired&&running?exact.record:undefined,
++  });
++}
+diff --git a/src/agent-core/agentSelectedMcp.ts b/src/agent-core/agentSelectedMcp.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..28ba3fc114f78babcc0c82f08917f746a9dff964
+--- /dev/null
++++ b/src/agent-core/agentSelectedMcp.ts
+@@ -0,0 +1,411 @@
++import {parseSelectedActionProposal,selectedActionProposalMessages} from './selectedActionProposal';
++import {prepareSelectedMcpResultReview,discardSelectedMcpResultReview,executeSelectedMcpResultReview} from './mcp/selectedResultInterpretation';
++import {createSelectedResultLedger} from './agentSelectedMcpReceipt';
++import {isTransferredPluginInput,useTransferredPluginInput,type TransferredPluginInput} from './plugins/LocalTextPlugin';
++import {selectedPluginName,selectedPluginStopped,selectedPluginDenied} from './agentSelectedMcpTool';
++import {selectedDocument,SelectedDocumentReader,type DocumentChoice,type ReadReview} from '../tools/browser/SelectedDocumentReader';
++import {prepareDocumentTransfer,discardDocumentTransfer,executeDocumentTransfer} from '../tools/browser/DocumentInterpretation';
++import {selectedDocumentName,selectedDocumentDenied,selectedDocumentStopped,selectedDocumentTransferDenied} from './agentSelectedMcpTool';
++import {validMcpResultSummaryQuestion} from './mcp/selectedSummaryQuestion';
++import type {ToolContext,ToolResult,WorkspaceDestination} from './types';
++import {outputSessionOwner,useAgentStore} from '../store/useAgentStore';
++import {useSettingsStore} from '../store/useSettingsStore';
++import {useTaskQueueStore,type TaskQueueItem} from '../store/useTaskQueueStore';
++import {acceptPresetQueueRecord,type PresetQueueLease} from './agentPresetQueueLease';
++import {composerDrafts,composerDraftKey,type ComposerDraftScope,type ComposerDraftSnapshot} from '../lib/composerDrafts';
++import {loadLocalMcpInventory,LOCAL_MCP_STORAGE_KEY} from '../lib/localMcpInventory';
++import {prepareManualProposal,type ManualProposal} from './mcp/ManualToolContract';
++import {executeManualMCP,readEligibleManualMcpText} from './mcp/MCPClient';
++import {mcpSuggestionPrimary,sameMcpSuggestionPrimary,type McpSuggestionPrimary} from './mcp/manualMcpModelSuggestion';
++import {permissionManager} from './security/permissions';
++import {auditService} from './security/audit';
++import {parseReactStepWithProtocol} from './reactStep';
++import {selectedMcpName,selectedMcpUnavailable,selectedMcpStopped,selectedMcpDenied,selectedMcpTransferDenied} from './agentSelectedMcpTool';
++export {selectedMcpName,selectedMcpUnavailable,selectedMcpStopped,selectedMcpDenied,selectedMcpTransferDenied} from './agentSelectedMcpTool';
++
++const settingsKey='ai-agent-settings';
++const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
++const lead=/^\s*(?:(?:\/solo|\/review|\/panel)\s+)?(?:please[ \t]+)?(?:use|run|call)[ \t]+(?:MCP\.callSelectedLocal|Browser\.readSelectedDocument|Plugin\.runSelectedRecipe)(?=\s|$|[.!?])/i;
++const full=/^\s*(?:(?:\/solo|\/review|\/panel)\s+)?(?:please[ \t]+)?(?:use|run|call)[ \t]+(MCP\.callSelectedLocal|Browser\.readSelectedDocument|Plugin\.runSelectedRecipe)[ \t]+with[ \t]+reference[ \t]*:[ \t]*([0-9a-f-]+)$/i;
++const unsafe=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Cf}\u2028\u2029\uD800-\uDFFF]/u;
++const bytes=(s:string)=>new TextEncoder().encode(s).length;
++const visible=()=>!document.hidden&&document.visibilityState==='visible';
++export function requestsSelectedMcp(objective:string){return lead.test(objective);}
++export function parseSelectedMcp(objective:string):string|undefined{
++  if(!requestsSelectedMcp(objective))return;
++  const value=full.exec(objective);
++  if(!value||![selectedMcpName,selectedDocumentName,selectedPluginName].includes(value[1])||!uuid.test(value[2]))throw Error(selectedMcpUnavailable);
++  return value[2];
++}
++export function selectedMcpObjective(id:string,tool:SelectionTool=selectedMcpName){
++  if(!uuid.test(id))throw Error(selectedMcpUnavailable);
++  return 'Use '+tool+' with reference: '+id;
++}
++export function selectedMcpQuestion(question:string){
++  return validMcpResultSummaryQuestion(question);
++}
++function display(value:unknown){const json=JSON.stringify(value,null,2);if(typeof json!=='string')throw Error(selectedMcpStopped);return json.replace(/[\x7f-\x9f\p{Cf}\u2028\u2029]/gu,c=>c.split('').map(unit=>'\\u'+unit.charCodeAt(0).toString(16).padStart(4,'0')).join(''));}
++type Prefs=Readonly<{primary:McpSuggestionPrimary;model:ReturnType<typeof useSettingsStore.getState>['modelConfig'];points:ReturnType<typeof useSettingsStore.getState>['providerAccessPoints']}>;
++function prefs():Prefs{
++  const state=useSettingsStore.getState(),raw=localStorage.getItem(settingsKey);
++  if(!raw||bytes(raw)>65536)throw Error(selectedMcpUnavailable);
++  const saved=JSON.parse(raw)?.state,primary=mcpSuggestionPrimary(state.modelConfig,state.providerAccessPoints);
++  if(!sameMcpSuggestionPrimary(primary,mcpSuggestionPrimary(saved?.modelConfig,saved?.providerAccessPoints))||state!==useSettingsStore.getState())throw Error(selectedMcpUnavailable);
++  return Object.freeze({primary,model:state.modelConfig,points:state.providerAccessPoints});
++}
++export function selectedMcpPrimary(){return prefs().primary;}
++function prefsCurrent(pin:Prefs){
++  try{const now=prefs();return now.model===pin.model&&now.points===pin.points&&sameMcpSuggestionPrimary(now.primary,pin.primary);}catch{return false;}
++}
++function destinationCurrent(dest:WorkspaceDestination|undefined,primary:McpSuggestionPrimary){
++  return dest?.provider==='ollama'&&dest.model===primary.model&&dest.endpoint===primary.endpoint;
++}
++type Selection=Readonly<{kind:'mcp';proposal:ManualProposal;inventoryRaw:string;question:string;prefs:Prefs}>|
++  Readonly<{kind:'document';choice:DocumentChoice;target:ReadReview;question:string;prefs:Prefs}>|Readonly<{kind:'plugin';invocation:TransferredPluginInput;prefs:Prefs}>;
++type SelectionTool=typeof selectedMcpName|typeof selectedDocumentName|typeof selectedPluginName;
++const toolFor=(s:Selection):SelectionTool=>s.kind==='plugin'?selectedPluginName:s.kind==='document'?selectedDocumentName:selectedMcpName;
++function currentSource(selection:Selection){
++  try{
++    if(selection.kind==='plugin')return isTransferredPluginInput(selection.invocation)&&prefsCurrent(selection.prefs);
++    if(selection.kind==='document')return selectedDocument(selection.choice,window.location.href).url===selection.target.url&&prefsCurrent(selection.prefs);
++    return localStorage.getItem(LOCAL_MCP_STORAGE_KEY)===selection.inventoryRaw&&prefsCurrent(selection.prefs)&&
++    localStorage.getItem(LOCAL_MCP_STORAGE_KEY)===selection.inventoryRaw;}catch{return false;}
++}
++export type SelectedMcpDraft=Readonly<{id:string;command:string;scope:ComposerDraftScope;toolName:string;selectedTool:SelectionTool;recipient:string}>;
++type DraftLease={draft:SelectedMcpDraft;source:Selection;snapshot:ComposerDraftSnapshot;key:string;current:()=>boolean;retire:()=>void};
++let activeDraft:DraftLease|undefined;
++const listeners=new Set<()=>void>();
++export const subscribeSelectedMcpDraft=(fn:()=>void)=>{listeners.add(fn);return ()=>{listeners.delete(fn);};};
++const notify=()=>listeners.forEach(fn=>fn());
++export const getSelectedMcpDraft=()=>activeDraft?.draft;
++export function discardSelectedMcpDraft(draft:SelectedMcpDraft){if(activeDraft?.draft===draft)activeDraft.retire();}
++
++// Explicit UI transfer only. No network or model call; store only the opaque
++// command in the composer. The original manual selection is retired on view
++// transition; the task draft gets an independent exact source snapshot.
++export function handoffSelectedMcp(original:ManualProposal,question:string,signal:AbortSignal,sourceCurrent:()=>boolean){
++  // Exactly the same policy as the post-call summary parser. Reject before
++  // reading a source, creating a task or allowing any server side effect.
++  if(!selectedMcpQuestion(question))throw Error('Enter a supported plain question of at most 1 KiB before preparing a selected MCP task.');
++  if(activeDraft||useAgentStore.getState().view!=='settings'||!visible()||signal.aborted||!sourceCurrent())throw Error(selectedMcpUnavailable);
++  const inventory=loadLocalMcpInventory(localStorage),choice=prefs(),proposal=prepareManualProposal(original.manifest,original.params.arguments);
++  if(proposal.jsonPreview!==original.jsonPreview||inventory.raw===null||!inventory.entries.some(row=>row.endpoint===proposal.manifest.endpoint))throw Error(selectedMcpUnavailable);
++  const source:Selection=Object.freeze({kind:'mcp',proposal,question,inventoryRaw:inventory.raw,prefs:choice});
++  return handoffSelection(source,proposal.manifest.toolName,'settings',signal,sourceCurrent);
++}
++export function handoffSelectedDocument(choice:DocumentChoice,target:ReadReview,question:string,signal:AbortSignal,sourceCurrent:()=>boolean){
++  if(!selectedMcpQuestion(question))throw Error('Enter a plain document question of at most 1 KiB.');
++  const exact=selectedDocument(choice,window.location.href);
++  if(exact.url!==target.url||exact.label!==target.label)throw Error(selectedDocumentStopped);
++  const source:Selection=Object.freeze({kind:'document',choice:Object.freeze({...choice}),target:exact,question,prefs:prefs()});
++  return handoffSelection(source,exact.label,'workspace',signal,sourceCurrent);
++}
++export function handoffSelectedPlugin(invocation:TransferredPluginInput,signal:AbortSignal,sourceCurrent:()=>boolean){
++  if(!isTransferredPluginInput(invocation)||!sourceCurrent()||signal.aborted)throw Error(selectedPluginStopped);
++  return handoffSelection(Object.freeze({kind:'plugin',invocation,prefs:prefs()}),invocation.plugin.name,'plugins',signal,sourceCurrent);
++}
++function handoffSelection(source:Selection,label:string,from:'settings'|'workspace'|'plugins',signal:AbortSignal,sourceCurrent:()=>boolean){
++  const state=useAgentStore.getState(),scope=composerDrafts.getScope(),owner=state.currentSessionId,
++    epoch=owner?outputSessionOwner(state.sessions,owner):undefined;
++  if(activeDraft||state.view!==from||scope.owner!==owner||owner&&!epoch)throw Error(selectedMcpUnavailable);
++  const expected=composerDrafts.snapshot(scope),choice=source.prefs;
++  if(expected.text||expected.issue)throw Error(selectedMcpUnavailable);
++  const ownerCurrent=()=>composerDrafts.isCurrent(scope)&&useAgentStore.getState().currentSessionId===owner&&
++    (!owner||outputSessionOwner(useAgentStore.getState().sessions,owner)===epoch)&&visible();
++  const before=()=>!activeDraft&&!signal.aborted&&ownerCurrent()&&useAgentStore.getState().view===from&&sourceCurrent()&&
++    currentSource(source)&&!activeDraft&&!signal.aborted&&ownerCurrent()&&useAgentStore.getState().view===from;
++  if(!before())throw Error(selectedMcpUnavailable);
++  const selectedTool=toolFor(source),id=crypto.randomUUID(),command=selectedMcpObjective(id,selectedTool);
++  const draft=Object.freeze({id,command,scope,toolName:label,selectedTool,recipient:choice.primary.model+' ('+choice.primary.endpoint+')'});
++  const key=composerDraftKey(scope.owner)!;
++  // appendReviewed publishes its new snapshot synchronously. Observe exactly
++  // one legitimate append notification, even if an earlier subscriber nests
++  // an edit/restore or ownership/model ABA inside that notification.
++  let invalid=false,changes=0;
++  const appendState:{snapshot?:ComposerDraftSnapshot}={};
++  const invalidate=()=>{invalid=true;};
++  const appendOff:Array<()=>void>=[];
++  const initialOwnerAt=(s:ReturnType<typeof useAgentStore.getState>)=>s.view===from&&s.currentSessionId===owner&&
++    (!owner||outputSessionOwner(s.sessions,owner)===epoch);
++  appendOff.push(composerDrafts.subscribe(()=>{
++    const observed=composerDrafts.snapshot(scope);
++    if(++changes!==1||!composerDrafts.isCurrent(scope)||observed.text!==command||observed.issue)invalidate();
++    else appendState.snapshot=observed;
++  }));
++  appendOff.push(useAgentStore.subscribe((next,prev)=>{if(!initialOwnerAt(prev)||!initialOwnerAt(next))invalidate();}));
++  appendOff.push(useSettingsStore.subscribe((next,prev)=>{if(next.modelConfig!==prev.modelConfig||next.providerAccessPoints!==prev.providerAccessPoints)invalidate();}));
++  const appendStorage=(event:StorageEvent)=>{if(event.key===null||event.key===key||event.key===settingsKey||event.key===LOCAL_MCP_STORAGE_KEY)invalidate();};
++  const appendHidden=()=>{if(!visible())invalidate();};
++  window.addEventListener('storage',appendStorage);window.addEventListener('pagehide',invalidate);document.addEventListener('visibilitychange',appendHidden);
++  appendOff.push(()=>{window.removeEventListener('storage',appendStorage);window.removeEventListener('pagehide',invalidate);document.removeEventListener('visibilitychange',appendHidden);});
++  const appendedCurrent=()=>{const appended=appendState.snapshot;return !invalid&&changes===1&&!!appended&&composerDrafts.isCurrent(scope)&&
++    composerDrafts.snapshot(scope)===appended&&appended.text===command&&!appended.issue;};
++  try{
++    if(composerDrafts.appendReviewed(scope,expected,command,signal,()=>!invalid&&changes===0&&before()&&!invalid&&changes===0)!=='applied'||
++      !appendedCurrent()||localStorage.getItem(key)!==command||!appendedCurrent()||!before()||!appendedCurrent()||
++      localStorage.getItem(key)!==command||!appendedCurrent())throw Error(selectedMcpUnavailable);
++  }finally{for(const fn of appendOff.splice(0))fn();}
++  const snapshot=appendState.snapshot;
++  if(!snapshot)throw Error(selectedMcpUnavailable);
++  let moved=from==='workspace',retired=false;
++  const stillDraft=()=>composerDrafts.isCurrent(scope)&&composerDrafts.snapshot(scope)===snapshot&&snapshot.text===command&&
++    !snapshot.issue&&localStorage.getItem(key)===command&&composerDrafts.isCurrent(scope)&&composerDrafts.snapshot(scope)===snapshot;
++  const current=()=>{
++    try{return !retired&&activeDraft===lease&&ownerCurrent()&&currentSource(source)&&stillDraft()&&
++      useAgentStore.getState().view===(moved?'workspace':from)&&ownerCurrent()&&!retired;}catch{return false;}
++  };
++  const off:Array<()=>void>=[];
++  const retire=()=>{if(retired)return;retired=true;if(activeDraft===lease)activeDraft=undefined;for(const fn of off.splice(0))fn();notify();};
++  const lease:DraftLease={draft,source,snapshot,key,current,retire};activeDraft=lease;
++  off.push(useAgentStore.subscribe((next,prev)=>{
++    if(!moved&&prev.view===from&&next.view==='workspace'&&prev.currentSessionId===owner&&next.currentSessionId===owner)moved=true;
++    else if(next.view!==prev.view||next.currentSessionId!==prev.currentSessionId){retire();return;}
++    if(!current())retire();
++  }));
++  off.push(composerDrafts.subscribe(()=>{if(!current())retire();}));
++  off.push(useSettingsStore.subscribe((next,prev)=>{if(next.modelConfig!==prev.modelConfig||next.providerAccessPoints!==prev.providerAccessPoints||!current())retire();}));
++  const storage=(event:StorageEvent)=>{if(event.key===null||event.key===LOCAL_MCP_STORAGE_KEY||event.key===settingsKey||event.key===key)retire();};
++  const hide=()=>{if(!visible())retire();};
++  window.addEventListener('storage',storage);window.addEventListener('pagehide',retire);document.addEventListener('visibilitychange',hide);
++  off.push(()=>{window.removeEventListener('storage',storage);window.removeEventListener('pagehide',retire);document.removeEventListener('visibilitychange',hide);});
++  if(!current()){retire();throw Error(selectedMcpUnavailable);}
++  if(!moved)useAgentStore.getState().setView('workspace');
++  if(!moved||!current()){retire();throw Error(selectedMcpUnavailable);}
++  notify();if(!current()){retire();throw Error(selectedMcpUnavailable);}return draft;
++}
++export function currentSelectedMcpDraft(id:string,scope:ComposerDraftScope){
++  const lease=activeDraft;if(!lease||lease.draft.id!==id||lease.draft.scope!==scope)return;
++  if(!lease.current()){lease.retire();return;}return lease.draft;
++}
++type Grant={selection:Selection;id:string;sessionId:string;taskId:string;controller:AbortController;queue:PresetQueueLease;
++  current:()=>boolean;retire:()=>void;run?:SelectedMcpRun;unlink?:()=>void;used:boolean};
++const grants=new Map<string,Grant>();
++export type SelectedMcpRun=Readonly<{id:string;sessionId:string;taskId:string;runId:string;signal:AbortSignal;selectedTool:SelectionTool}>;
++type Binding={grant:Grant;run:SelectedMcpRun;outer:AbortSignal;recipient:()=>WorkspaceDestination|undefined;execution?:AbortSignal};
++const bindings=new WeakMap<SelectedMcpRun,Binding>();
++export function stageSelectedMcp(draft:SelectedMcpDraft,sessionId:string,taskId:string,initialOwner:string|null){
++  let cleanup:(()=>void)|undefined;
++  const handoffOff:Array<()=>void>=[];
++  try{
++    const lease=activeDraft;
++    if(!lease||lease.draft!==draft||grants.has(taskId)||grants.size>=64)return false;
++    if(!lease.current()){lease.retire();return false;}
++    const source=lease.source,scope=draft.scope,snapshot=lease.snapshot,key=lease.key;
++    const epoch=outputSessionOwner(useAgentStore.getState().sessions,sessionId);
++    const rows=useTaskQueueStore.getState().tasks.filter(task=>task.id===taskId),initial=rows.length===1?rows[0]:undefined;
++    const queue=initial&&initial.sessionId===sessionId?acceptPresetQueueRecord(initial):undefined;
++    if(!epoch||!queue){lease.retire();return false;}
++    // Keep an independently observed, sticky transition barrier from the
++    // exact accepted composer snapshot across draft retirement and its
++    // synchronous notifications, until the run-owned grant is established.
++    // No actual queue start or composer edit is allowed in this boundary.
++    let invalid=false;
++    const invalidate=()=>{invalid=true;};
++    const ownerAtStage=(s:ReturnType<typeof useAgentStore.getState>)=>s.view==='workspace'&&s.currentSessionId===initialOwner&&
++      outputSessionOwner(s.sessions,sessionId)===epoch;
++    const stageShell=()=>!invalid&&visible()&&ownerAtStage(useAgentStore.getState())&&composerDrafts.isCurrent(scope)&&
++      composerDrafts.snapshot(scope)===snapshot&&snapshot.text===draft.command&&!snapshot.issue&&
++      queue.current(useTaskQueueStore.getState().tasks)&&!queue.runningRecord();
++    const exactStage=()=>{
++      try{return stageShell()&&localStorage.getItem(key)===draft.command&&stageShell()&&currentSource(source)&&stageShell()&&
++        localStorage.getItem(key)===draft.command&&stageShell();}catch{return false;}
++    };
++    handoffOff.push(composerDrafts.subscribe(invalidate));
++    handoffOff.push(useAgentStore.subscribe((next,prev)=>{if(!ownerAtStage(prev)||!ownerAtStage(next))invalidate();}));
++    handoffOff.push(useSettingsStore.subscribe((next,prev)=>{if(next.modelConfig!==prev.modelConfig||next.providerAccessPoints!==prev.providerAccessPoints)invalidate();}));
++    handoffOff.push(useTaskQueueStore.subscribe((next,prev)=>{if(!queue.current(prev.tasks)||!queue.current(next.tasks))invalidate();}));
++    const stageStorage=(event:StorageEvent)=>{if(event.key===null||event.key===key||event.key===settingsKey||event.key===LOCAL_MCP_STORAGE_KEY)invalidate();};
++    const stageHidden=()=>{if(!visible())invalidate();};
++    window.addEventListener('storage',stageStorage);window.addEventListener('pagehide',invalidate);document.addEventListener('visibilitychange',stageHidden);
++    handoffOff.push(()=>{window.removeEventListener('storage',stageStorage);window.removeEventListener('pagehide',invalidate);document.removeEventListener('visibilitychange',stageHidden);});
++    if(!exactStage()||activeDraft!==lease||!lease.current()||!exactStage()){lease.retire();return false;}
++    // Consume the selection even on a refusal. No write to the composer.
++    // Subscribers may attempt edit/restore, session/profile/model ABA or
++    // queue replacement while retirement notifies. The independent barrier
++    // remains subscribed and compares the exact persisted opaque command.
++    lease.retire();
++    if(!exactStage())return false;
++    let adopted=initialOwner===sessionId,grant:Grant;
++    const ctrl=new AbortController(),off:Array<()=>void>=[];
++    const ownerAt=(state:ReturnType<typeof useAgentStore.getState>)=>state.view==='workspace'&&
++      outputSessionOwner(state.sessions,sessionId)===epoch&&(state.currentSessionId===sessionId||
++        (!adopted&&initialOwner===null&&state.currentSessionId===null));
++    const shell=()=>!ctrl.signal.aborted&&grants.get(taskId)===grant&&visible()&&ownerAt(useAgentStore.getState())&&
++      queue.current(useTaskQueueStore.getState().tasks)&&(!grant.run||!!queue.runningRecord());
++    const current=()=>shell()&&currentSource(source)&&shell();
++    const retire=()=>{ctrl.abort();if(grants.get(taskId)===grant)grants.delete(taskId);grant?.unlink?.();for(const fn of off.splice(0))fn();};
++    cleanup=retire;
++    if(!exactStage())return false;
++    grant={selection:source,id:draft.id,sessionId,taskId,controller:ctrl,queue,current,retire,used:false};grants.set(taskId,grant);
++    off.push(useAgentStore.subscribe((next,prev)=>{
++      if(!ownerAt(prev)||!ownerAt(next)){retire();return;}
++      if(next.currentSessionId===sessionId)adopted=true;
++      if(!current())retire();
++    }));
++    off.push(useSettingsStore.subscribe((next,prev)=>{if(next.modelConfig!==prev.modelConfig||next.providerAccessPoints!==prev.providerAccessPoints||!current())retire();}));
++    off.push(useTaskQueueStore.subscribe((next,prev)=>{if(!queue.observe(next.tasks,prev.tasks)||!current())retire();}));
++    const storage=(event:StorageEvent)=>{if(event.key===null||event.key===LOCAL_MCP_STORAGE_KEY||event.key===settingsKey)retire();};
++    const hide=()=>{if(!visible())retire();};
++    window.addEventListener('storage',storage);window.addEventListener('pagehide',retire);document.addEventListener('visibilitychange',hide);
++    off.push(()=>{window.removeEventListener('storage',storage);window.removeEventListener('pagehide',retire);document.removeEventListener('visibilitychange',hide);});
++    if(!exactStage()||!current()||!exactStage()){retire();return false;}return true;
++  }catch{cleanup?.();return false;}
++  finally{for(const fn of handoffOff.splice(0))fn();}
++}
++export function revokeSelectedMcp(taskId:string){grants.get(taskId)?.retire();}
++export function hasStagedSelectedMcp(sessionId:string,taskId:string,id:string){
++  const g=grants.get(taskId);
++  if(!g||g.sessionId!==sessionId||g.id!==id||g.run)return false;
++  if(!g.current()||useAgentStore.getState().currentSessionId!==sessionId){g.retire();return false;}return true;
++}
++export function bindSelectedMcp(sessionId:string,taskId:string,runId:string,id:string,outer:AbortSignal,
++  recipient:()=>WorkspaceDestination|undefined,running:TaskQueueItem){
++  if(!hasStagedSelectedMcp(sessionId,taskId,id)||outer.aborted||!runId)return;
++  const g=grants.get(taskId)!;
++  if(!destinationCurrent(recipient(),g.selection.prefs.primary)||!g.current()||g.queue.runningRecord()!==running)return;
++  const selectedTool=toolFor(g.selection);
++  const run=Object.freeze({id,sessionId,taskId,runId,selectedTool,signal:AbortSignal.any([outer,g.controller.signal])});
++  g.run=run;bindings.set(run,{grant:g,run,outer,recipient});
++  outer.addEventListener('abort',g.retire,{once:true});g.unlink=()=>outer.removeEventListener('abort',g.retire);
++  return selectedMcpCurrent(run)?run:undefined;
++}
++export function selectedMcpCurrent(run:SelectedMcpRun|undefined){
++  if(!run)return false;const b=bindings.get(run);
++  try{
++    const owns=()=>!!b&&b.grant.run===run&&!run.signal.aborted&&b.grant.current()&&useAgentStore.getState().currentSessionId===run.sessionId;
++    if(owns()&&destinationCurrent(b!.recipient(),b!.grant.selection.prefs.primary)&&owns())return true;
++  }catch{/* retire */}
++  b?.grant.retire();return false;
++}
++export function attachSelectedMcpExecution(run:SelectedMcpRun,outer:AbortSignal,signal:AbortSignal,objective:string){
++  const b=bindings.get(run);
++  if(!b||b.outer!==outer||b.execution||signal.aborted||parseSelectedMcp(objective)!==run.id||full.exec(objective)?.[1]!==run.selectedTool||!selectedMcpCurrent(run))return false;
++  b.execution=signal;return true;
++}
++export function selectedMcpContextCurrent(run:SelectedMcpRun,context:ToolContext){
++  return context.selectedMcpRun===run&&context.sessionId===run.sessionId&&context.runId===run.runId&&
++    bindings.get(run)?.execution===context.signal&&!context.signal.aborted&&selectedMcpCurrent(run);
++}
++function exactId(value:unknown){
++  if(!value||typeof value!=='object'||![Object.prototype,null].includes(Object.getPrototypeOf(value))||Reflect.ownKeys(value).length!==1)return;
++  const d=Object.getOwnPropertyDescriptor(value,'id');return d?.enumerable&&Object.hasOwn(d,'value')&&typeof d.value==='string'&&uuid.test(d.value)?d.value:undefined;
++}
++export function parseSelectedMcpAction(raw:string,id:string,tool:SelectionTool=selectedMcpName){
++  const parsed=parseReactStepWithProtocol(raw,true);
++  if(parsed.step.kind!=='action'||parsed.step.action!==tool||!parsed.acceptedActionInputJson)throw Error(selectedMcpStopped);
++  const json=parsed.acceptedActionInputJson;
++  // No duplicate keys, alternate escaped spellings or extra fields accepted.
++  if(!/^\{\s*"id"\s*:\s*"[0-9a-f-]+"\s*\}$/u.test(json)||exactId(JSON.parse(json))!==id)throw Error(selectedMcpStopped);
++  return Object.freeze({id});
++}
++export async function proposeSelectedMcp(provider:{chat:(...args:any[])=>any},run:SelectedMcpRun,signal:AbortSignal){
++  const current=()=>!signal.aborted&&selectedMcpCurrent(run);
++  if(!current())throw Error(selectedMcpUnavailable);
++  let reply='';
++  for await(const chunk of provider.chat(selectedActionProposalMessages(run.selectedTool,run.id),{signal,selectedActionProposal:true})){
++    if(!current())throw Error(selectedMcpUnavailable);
++    if(chunk.type==='error')throw Error(selectedMcpStopped);
++    if(chunk.type==='text'&&chunk.text){reply+=chunk.text;if(reply.length>4096)throw Error(selectedMcpStopped);}
++  }
++  if(!current())throw Error(selectedMcpUnavailable);
++  // Only the actual typed returned reference can enter the exact registry
++  // validation. A valid refusal is not a tool call, nor a fallback trigger.
++  let proposed:ReturnType<typeof parseSelectedActionProposal>;
++  try{proposed=parseSelectedActionProposal(reply,run.selectedTool,run.id);}
++  catch{throw Error(run.selectedTool===selectedDocumentName?selectedDocumentStopped:run.selectedTool===selectedPluginName?selectedPluginStopped:selectedMcpStopped);}
++  if(proposed.kind==='refuse')throw Error('The local model declined to propose the selected action. No tool permission or call was started.');
++  return Object.freeze({id:proposed.reference});
++}
++const results=createSelectedResultLedger<SelectedMcpRun>();
++export async function executeSelectedMcp(input:unknown,context:ToolContext,tool:SelectionTool=selectedMcpName):Promise<ToolResult>{
++  const fail=(error=selectedMcpUnavailable):ToolResult=>({success:false,output:null,error,duration_ms:0});
++  const run=context.selectedMcpRun,b=run&&bindings.get(run);
++  if(!run||run.selectedTool!==tool||!b||exactId(input)!==run.id||b.grant.used||!selectedMcpContextCurrent(run,context))return fail();
++  b.grant.used=true;
++  const current=()=>selectedMcpContextCurrent(run,context),signal=context.signal,selection=b.grant.selection;
++  let result:ToolResult=fail(selectedMcpStopped);
++  try{
++    await auditService.writeLog({session_id:run.sessionId,event_type:'tool_execution_start',actor:'agent',tool_name:tool});
++    if(!current())return fail();
++    if(selection.kind==='plugin'){
++      const invocation=selection.invocation;
++      const exact=display({name:invocation.plugin.name,version:invocation.plugin.version,format:'local-text/v1',steps:invocation.plugin.steps,input:invocation.input,
++        access:'Local text only. No files, network or code execution. Result is displayed to you, not sent to a model.'});
++      if(bytes(exact)>12288)return fail(selectedPluginStopped);
++      const allow=await permissionManager.checkPermission(tool,'agent-plugin:run','Run this exact local text recipe once on the reviewed input. No network, files, code loading, or transfer of input or output to a model.',
++        signal,true,Object.freeze({kind:'agent-plugin',owner:run.sessionId,content:exact}));
++      if(!current())return fail(selectedPluginStopped);if(!allow)return fail(selectedPluginDenied);
++      const answer=useTransferredPluginInput(invocation);if(!current())return fail(selectedPluginStopped);
++      result=results.mint(run,answer);
++    }else if(selection.kind==='document'){
++      const reader=new SelectedDocumentReader(()=>window.location.href,current);
++      const cancel=()=>reader.cancel();signal.addEventListener('abort',cancel,{once:true});
++      try{
++        const target=reader.prepare(selection.choice);
++        if(!current()||target.url!==selection.target.url)return fail(selectedDocumentStopped);
++        const request=display({method:'GET',source:target.url,credentials:'omit',redirect:'error',type:'text/plain',maxBytes:131072,timeoutMs:8000});
++        const allow=await permissionManager.checkPermission(tool,'agent-document:read','Read this exact plain-text document once without credentials, scripts, redirects or automatic links. No text goes to a model in this step.',
++          signal,true,Object.freeze({kind:'agent-document',owner:run.sessionId,content:request}));
++        if(!current())return fail(selectedDocumentStopped);
++        if(!allow)return fail(selectedDocumentDenied);
++        const evidence=await reader.read(target);
++        if(!current())return fail(selectedDocumentStopped);
++        const transfer=prepareDocumentTransfer(evidence,selection.question,selection.prefs.model,selection.prefs.points,selection.prefs.primary);
++        try{
++          const exact=display({source:transfer.source,sourceBytes:transfer.sourceBytes,untrustedExcerpt:transfer.excerpt,truncated:transfer.truncated,question:transfer.question,
++            verifyModelAt:transfer.catalogUrl,recipient:transfer.chatUrl,model:transfer.model,exactRequestBody:transfer.body});
++          if(bytes(exact)>16384)return fail(selectedDocumentStopped);
++          const accepted=await permissionManager.checkPermission(tool,'agent-document:transfer','Send only the displayed excerpt and question to the selected local Ollama model after checking its catalog. A loopback service can forward requests. No other tool or provider.',
++            signal,true,Object.freeze({kind:'agent-document',owner:run.sessionId,content:exact}));
++          if(!current())return fail(selectedDocumentStopped);
++          if(!accepted)return fail(selectedDocumentTransferDenied);
++          const answer=await executeDocumentTransfer(transfer,signal,current);if(!current())return fail(selectedDocumentStopped);
++          result=results.mint(run,answer);
++        }finally{discardDocumentTransfer(transfer);}
++      }finally{reader.cancel();signal.removeEventListener('abort',cancel);}
++    }else{
++    const p=selection.proposal,m=p.manifest;
++    const call=display({endpoint:m.endpoint,server:m.serverName,version:m.serverVersion,protocol:m.protocolVersion,
++      tool:m.toolName,title:m.title,description:m.description,validatedFields:m.fields,parameters:p.params});
++    if(bytes(call)>8192)return fail();
++    const approved=await permissionManager.checkPermission(selectedMcpName,'agent-mcp:call',
++      'send the exact reviewed parameters to this selected loopback MCP server once, after rechecking its contract. Even declared read-only tools may have side effects. No credentials, redirect, remote endpoint or retry.',
++      signal,true,Object.freeze({kind:'agent-mcp',owner:run.sessionId,content:call}));
++    if(!current())return fail(selectedMcpStopped);
++    if(!approved)return fail(selectedMcpDenied);
++    const server=await executeManualMCP(p,signal,current);
++    if(!current())return fail(selectedMcpStopped);
++    const text=readEligibleManualMcpText(m,server);
++    if(text===undefined)return fail('The selected MCP call completed but did not return an eligible plain-text result. No result was sent to the model.');
++    const review=prepareSelectedMcpResultReview(m,server,selection.prefs.model,selection.prefs.points,selection.question);
++    try{
++      if(!current()||!sameMcpSuggestionPrimary(review.primary,selection.prefs.primary))return fail(selectedMcpStopped);
++      const exact=display({recipient:review.chatUrl,model:review.primary.model,question:selection.question,
++        untrustedResult:text,exactRequestBody:review.body});
++      if(bytes(exact)>16384)return fail('The selected MCP call completed, but its model transfer preview exceeds the limit. No summary request was sent.');
++      const transfer=await permissionManager.checkPermission(selectedMcpName,'agent-mcp:transfer',
++        'send the exact untrusted result, your question and the displayed request body to the selected Ollama endpoint once. Loopback is only the first hop; the local service may forward requests. Review for private information. No other provider or tool.',
++        signal,true,Object.freeze({kind:'agent-mcp',owner:run.sessionId,content:exact}));
++      if(!current())return fail(selectedMcpStopped);
++      if(!transfer)return fail(selectedMcpTransferDenied);
++      const summary=await executeSelectedMcpResultReview(review,signal,current);
++      if(!current())return fail(selectedMcpStopped);
++      result=results.mint(run,summary.answer);
++    }finally{discardSelectedMcpResultReview(review);}
++    }
++  }catch{return fail(tool===selectedPluginName?selectedPluginStopped:tool===selectedDocumentName?selectedDocumentStopped:selectedMcpStopped);}
++  finally{await auditService.writeLog({session_id:run.sessionId,event_type:'tool_execution_end',actor:'agent',tool_name:tool,success:result.success});}
++  return current()?result:fail(selectedMcpStopped);
++}
++export function formatSelectedMcpResult(result:ToolResult,run:SelectedMcpRun){
++  const output=results.read(result,run);if(!output||!selectedMcpCurrent(run))return;
++  const answer=output.answer;
++  if(typeof answer==='string'&&bytes(answer)<=(run.selectedTool===selectedPluginName?4096:2048)&&!unsafe.test(answer)){
++    // Escape markup/link syntax as opaque literal JSON, never a follow-on
++    // action or clickable server-provided link in the ordinary Markdown feed.
++    const literal=JSON.stringify(answer).replace(/[<>&\x60\[\]():]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
++    if(run.selectedTool===selectedPluginName)return 'Output of the approved local recipe (not a model response): '+literal;
++    if(run.selectedTool===selectedDocumentName)return 'Local model interpretation of the approved document excerpt (not source text): '+literal;
++    return 'Local model interpretation of the approved MCP result (not the server output): '+literal;
++  }
++}
+diff --git a/src/agent-core/agentSelectedMcpReceipt.ts b/src/agent-core/agentSelectedMcpReceipt.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..73fb352ea16e43bf1acc87d8929f366cc83fc48a
+--- /dev/null
++++ b/src/agent-core/agentSelectedMcpReceipt.ts
+@@ -0,0 +1,18 @@
++import type {ToolResult} from './types';
++/** Private ledger instance per actual runtime. A copied output, copied wrapper,
++ * or result minted by a different instance is not an execution receipt. */
++export function createSelectedResultLedger<R extends object>(){
++  type Output=Readonly<{answer:string}>;
++  const entries=new WeakMap<ToolResult,Readonly<{run:R;output:Output}>>();
++  function mint(run:R,answer:string):ToolResult{
++    const output=Object.freeze({answer}),result=Object.freeze({success:true,output,duration_ms:0});
++    entries.set(result,Object.freeze({run,output}));return result;
++  }
++  function read(result:ToolResult,run:R):Output|undefined{
++    const entry=entries.get(result);
++    // Identity first: never inspect arbitrary wrapper properties or accessors.
++    if(!entry||entry.run!==run)return;
++    return result.success===true&&result.output===entry.output?entry.output:undefined;
++  }
++  return Object.freeze({mint,read});
++}
+diff --git a/src/agent-core/agentSelectedMcpTool.ts b/src/agent-core/agentSelectedMcpTool.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..39a12b96f4b252f78dfe8362fa9c86ba59f630eb
+--- /dev/null
++++ b/src/agent-core/agentSelectedMcpTool.ts
+@@ -0,0 +1,31 @@
++import type {Tool} from './types';
++export const selectedMcpName='MCP.callSelectedLocal';
++export const selectedMcpUnavailable='This selected local MCP task is no longer available. Return to Settings, discover the tool and prepare a new task.';
++export const selectedMcpStopped='The selected MCP task stopped. A request might already have been sent to the selected local server; no retry or fallback was sent.';
++export const selectedMcpDenied='Permission not granted. No selected MCP call was started.';
++export const selectedMcpTransferDenied='The selected MCP call completed, but permission to share its result with the local model was not granted. No summary request was sent.';
++export const SelectedMcpTool:Tool={
++  name:selectedMcpName,category:'System',requiresConfirmation:true,isDestructive:false,
++  description:'Only the exact opaque reference prepared by the user from a current local MCP discovery and validated argument preview. The actual server call and local model result transfer require separate approvals. No other MCP tool is offered.',
++  schema:{type:'object',properties:{id:{type:'string',maxLength:36}},required:['id'],additionalProperties:false},
++  async execute(){return {success:false,output:null,error:selectedMcpUnavailable,duration_ms:0};},
++};
++export const selectedDocumentName='Browser.readSelectedDocument';
++export const selectedDocumentStopped='The selected document task stopped. No fallback or retry was sent.';
++export const selectedDocumentDenied='Permission not granted. No document read was started.';
++export const selectedDocumentTransferDenied='The document was read, but permission to share its excerpt with the local model was denied. No interpretation request was sent.';
++export const SelectedDocumentTool:Tool={
++  name:selectedDocumentName,category:'System',requiresConfirmation:true,isDestructive:false,
++  description:'Only one explicitly selected public RFC or bundled plain-text document. The credentialless read and any exact excerpt transfer to the local model require separate approvals.',
++  schema:{type:'object',properties:{id:{type:'string',maxLength:36}},required:['id'],additionalProperties:false},
++  async execute(){return {success:false,output:null,error:'Stage the exact document in the Browser panel first.',duration_ms:0};},
++};
++
++export const selectedPluginName='Plugin.runSelectedRecipe';
++export const selectedPluginStopped='The selected recipe task stopped. No fallback or retry was sent.';
++export const selectedPluginDenied='Permission not granted. The selected recipe did not run.';
++export const SelectedPluginTool:Tool={name:selectedPluginName,category:'System',requiresConfirmation:true,isDestructive:false,
++  description:'Run only an explicitly enabled local-text/v1 recipe on its exact reviewed text, once. No files, network, arbitrary code, or disclosure of input or output to a model.',
++  schema:{type:'object',properties:{id:{type:'string',maxLength:36}},required:['id'],additionalProperties:false},
++  async execute(){return {success:false,output:null,error:'Stage the exact enabled recipe from Plugins first.',duration_ms:0};},
++};
