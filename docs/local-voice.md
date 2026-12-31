@@ -1,6 +1,26 @@
 # Dictate into the task draft
 
-Voice is optional and separate from Ollama/Qwen. Local Whisper is the default path. An optional FreeAPI cloud path requires a separate per-recording confirmation; it is never used as a fallback. Manus does not bundle a speech model, download one at startup, keep listening for a wake word, or send a voice command automatically.
+Voice is optional and separate from Ollama/Qwen. Telegram TinyASR is the on-device path; the legacy local Whisper server is optional. An optional FreeAPI cloud path requires a separate per-recording confirmation; it is never used as a fallback. Manus does not bundle a speech model, download one at startup, keep listening for a wake word, or send a voice command automatically.
+
+## Telegram TinyASR (no speech server or key)
+
+Open **Voice dictation**, choose English or Urdu and **Load TinyASR**. The first
+load fetches only the chosen pack (31.9 or 30.4 MiB) from a fixed upstream
+GitHub revision. Manus verifies SHA-256 before using it; subsequent loads can
+use the browser's cached weights offline. Where cache storage is unavailable,
+the panel works for this session only. No weights download at startup.
+Use **Record with TinyASR → Stop recording**, or **Choose local PCM WAV**, then
+**Transcribe on device to draft**. Selecting a file never starts recognition.
+The bundled single-thread WebAssembly worker processes the reviewed clip on
+your device. Closing the panel, cancelling or switching chats retires the worker;
+no transcript is automatically sent. This path needs WebAssembly SIMD,
+DecompressionStream, and secure-context Web Crypto; it does not contact a speech
+server or automatically switch providers after failure.
+
+Runtime and detector: [TinyASR at the pinned revision](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84).
+See the shipped `public/licenses/tinyasr-notices.txt` for attribution.
+
+## Optional local Whisper server
 
 1. Install [whisper.cpp v1.9.6](https://github.com/ggml-org/whisper.cpp/tree/v1.9.6) with its **whisper-server** example. Use the [upstream build instructions](https://github.com/ggml-org/whisper.cpp/blob/v1.9.6/examples/server/README.md). Download a compatible local speech model; the English [tiny.en Q5 model](https://huggingface.co/ggerganov/whisper.cpp/blob/fb5ed9369c26eaf08392504d8446da431e0fffb9/ggml-tiny.en-q5_1.bin) is about 32 MB. SHA-256: `c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b`.
 2. From the folder with the executable, run the following, replacing the model path with your own. The server does not need elevated privileges. Bind **only** to 127.0.0.1. Do not turn on ffmpeg conversion. Close the server when you finish.
@@ -21,7 +41,7 @@ Voice is optional and separate from Ollama/Qwen. Local Whisper is the default pa
 
 In Voice dictation, **Choose local PCM WAV** selects one local canonical recording (0.25–30 seconds, mono 16 kHz, 16-bit PCM, exactly the standard 44-byte RIFF header and sample bytes). Other codecs, resampling, extra WAV metadata chunks, multi-channel audio and larger or malformed files are not supported. The file is read once into the same in-memory audio review; the original file is unchanged. Selection only checks local bytes. It never opens the microphone, checks a service, sends audio or modifies the draft, including when microphone capture APIs are unavailable.
 
-You can **Play recording** or discard it. For the default local pathway, explicitly choose **Check local speech model for this WAV** (only the fixed loopback health check, no audio), then **Transcribe to draft** once ready. If you separately choose optional cloud review, use the same **Review FreeAPI cloud transfer** and explicit one-time confirmation for that exact clip. A name-free canonical WAV is sent only by the chosen explicit transcription mechanism; the local file name/path is not included. No automatic fallback, resampling or external URL access occurs. Closing, switching sessions/views, hiding the app or discarding retires the exact selected clip; a late file read cannot publish it. An already delivered service request cannot be recalled. Cancelled reads occupy the selection slot until they settle; other voice recording controls remain independent.
+You can **Play recording** or discard it. For the optional Whisper pathway, explicitly choose **Check local speech model for this WAV** (only the fixed loopback health check, no audio), then **Transcribe to draft** once ready. If you separately choose optional cloud review, use the same **Review FreeAPI cloud transfer** and explicit one-time confirmation for that exact clip. A name-free canonical WAV is sent only by the chosen explicit transcription mechanism; the local file name/path is not included. No automatic fallback, resampling or external URL access occurs. Closing, switching sessions/views, hiding the app or discarding retires the exact selected clip; a late file read cannot publish it. An already delivered service request cannot be recalled. Cancelled reads occupy the selection slot until they settle; other voice recording controls remain independent.
 
 Browser fixtures use generated PCM bytes and intercepted speech responses, not a physical device or live speech engine. Installed desktop chooser compatibility remains unverified.
 
@@ -44,3 +64,15 @@ This is separate from recording or transcription. On a short, ordinary recorded 
 Only voices reported by the browser as local are offered, and the exact chosen voice must still be uniquely available locally when Play is pressed. If none are available, refresh the local voice list, or read the text directly. Manus does not request a default or cloud fallback, but it cannot independently verify how the operating system’s speech service works, where processing happens or whether it stays offline; use a trusted system voice. The selected voice may pronounce punctuation or formatting differently from the displayed answer. Browser availability varies across installed desktop WebViews. A speech queue already busy before Play is left alone. Browser cancellation operates on the document speech queue; Manus only requests it after owning a speech request.
 
 **Stop read aloud** requests cancellation of this app's active speech. Closing the control, leaving the current workspace/session, losing the exact message/visible row, hiding the app or a page exit also retires it. No automatic resume or replacement voice is requested. Startup and total playback leases are bounded at 10 and 120 seconds. If stopping cannot be confirmed, reopen the app before trying again. The browser's start/end events report engine state, not proof of audible playback on your device.
+
+**TinyASR verification:** `tests/e2e/tinyasr-voice.spec.ts` checks passive setup
+and rejects a damaged pack. Its opt-in live-engine case needs
+`MANUS_TINYASR_MODEL_DIR` (both pinned .tzf.gz files) and
+`MANUS_TINYASR_HELLO_WAV` (canonical English “Hello world.”; generated with
+FFmpeg's flite/slt voice at 16 kHz with 0.6 s trailing silence and a plain
+44-byte WAV header). Playwright serves the exact downloaded model bytes locally
+in place of the two GitHub GETs, and otherwise denies external requests. The
+app performs real WASM inference and inserts the transcript without sending
+the task. This does not test physical microphone acoustics or Urdu accuracy.
+
+With `MANUS_TINYASR_FAKE_MIC=1`, a separate opt-in test feeds generated speech through a browser-created audio stream and exercises Record, Stop and Transcribe. It never requests physical microphone access.
