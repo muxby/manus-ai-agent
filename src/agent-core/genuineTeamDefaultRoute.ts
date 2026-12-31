@@ -14,7 +14,7 @@ import type {UtilityParams} from '../tools/utilityInput';
 import {WordCountTool,SlugifyTool} from '../tools/utilities';
 import type {Tool} from './types';
 import {localOllamaEndpoint,selectedOllamaTag} from '../providers/localOllama';
-import {identifyTeamWorkerRequest,inspectTeamWorkerRequest} from './genuineTeamRuntime';
+import {identifyTeamWorkerRequest,identifyOpenTeamProposalIntent,inspectTeamWorkerRequest} from './genuineTeamRuntime';
 import type {TeamKernelRoot,TeamMember,TeamOwnerPins,TeamWorkerLease,TeamWorkerRequest,TeamWorkerPreview} from './genuineTeamRuntime';
 
 type Recipient=Readonly<{provider:'ollama';model:string;endpoint:string}>;
@@ -194,22 +194,54 @@ type ApprovalData=Readonly<{kind:'approval-preview';sessionId:string;runId:strin
 function sameAssignment(a:Assignment,b:Assignment){
   return a.title===b.title&&a.task===b.task&&a.tool===b.tool&&a.literal===b.literal;
 }
+// Untrusted native-facing correlation DATA only. This is NOT a native
+// root/member, selection, proposal attempt, grant or request to a provider.
+// The prospective native owner MUST independently resolve the actual accepted
+// root/member and selected installation, and construct its own prompt.
+// No renderer-observed scalar, provider recipient, prompt or schema is exported.
+export type HeldNativeProposalCorrelation=Readonly<{kind:'held-native-proposal-correlation';
+  purpose:'agent-assigned-utility';phase:'propose';
+  correlation:Readonly<{sessionId:string;runId:string;childId:string}>;
+  assignment:Readonly<{tool:TeamTool;literal:string}>}>;
+type NativeCorrelationContext=Readonly<{root:TeamKernelRoot;sourceCurrent:()=>boolean}>;
+const correlationId=(value:string)=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 // A candidate may bind one actual R8 kernel root/member only. Compare the
 // exact worker phase/request/recipient/assignment; inspect is inert and does
 // not claim a catalogue, generation, consent, execution or settlement effect.
 export function inspectHeldIndependentWorker(candidate:HeldIndependentUtilityCandidate,request:TeamWorkerRequest,
   lease:TeamWorkerLease,sessionId:string,runId:string,member:TeamMember|null,pins:TeamOwnerPins,endpoint:string,
   offered:readonly Tool[],lookup:(name:string)=>Tool|undefined):ModelData|ApprovalData|null{
+  const result=inspectWorkerCandidate(candidate,request,lease,sessionId,runId,member,pins,endpoint,offered,lookup,null);
+  return result?.kind==='model-preview'||result?.kind==='approval-preview'?result:null;
+}
+// Lower-level local-kernel data check. The selected-root/presenter adapter
+// additionally binds the actual selected source and its exact locally
+// reviewed kernel. A positive DATA result never creates native authority.
+export function inspectHeldNativeProposalCorrelation(candidate:HeldIndependentUtilityCandidate,request:TeamWorkerRequest,
+  lease:TeamWorkerLease,sessionId:string,runId:string,member:TeamMember|null,pins:TeamOwnerPins,endpoint:string,
+  offered:readonly Tool[],lookup:(name:string)=>Tool|undefined,root:TeamKernelRoot,sourceCurrent:()=>boolean):HeldNativeProposalCorrelation|null{
+  const result=inspectWorkerCandidate(candidate,request,lease,sessionId,runId,member,pins,endpoint,offered,lookup,{root,sourceCurrent});
+  return result?.kind==='held-native-proposal-correlation'?result:null;
+}
+function inspectWorkerCandidate(candidate:HeldIndependentUtilityCandidate,request:TeamWorkerRequest,
+  lease:TeamWorkerLease,sessionId:string,runId:string,member:TeamMember|null,pins:TeamOwnerPins,endpoint:string,
+  offered:readonly Tool[],lookup:(name:string)=>Tool|undefined,native:NativeCorrelationContext|null):ModelData|ApprovalData|HeldNativeProposalCorrelation|null{
   const b=candidates.get(candidate);
   if(!b||b.retired)return null;
   if(b.checking){b.retired=true;return null;}
   b.checking=true;
   try{
-    const id=identifyTeamWorkerRequest(request,lease,sessionId,runId,member,pins,endpoint);
+    const identify=native?identifyOpenTeamProposalIntent:identifyTeamWorkerRequest;
+    const id=identify(request,lease,sessionId,runId,member,pins,endpoint);
     if(!id||b.retired||id.endpoint!==candidate.recipient.endpoint||id.pins.recipient!==candidate.recipient||
       !sameAssignment(id.assignment,candidate.assignment)||
       (b.root!==undefined&&(b.root!==id.root||b.member!==id.member||b.childId!==id.childId))||
       (b.root===undefined&&id.kind!=='propose'))return null;
+    // The native side only has a held proposal-preparation association today.
+    // A renderer approval/answer is not a substitute for native consent or
+    // an actual native operation/audit result. Never project those phases.
+    if(native&&(id.root!==native.root||id.kind!=='propose'||request.phase!=='propose'||
+      Object.hasOwn(request,'observation')||!correlationId(id.sessionId)||!correlationId(id.runId)||!correlationId(id.childId)))return null;
     // A changed static tool identity/schema/execute reference observed here
     // permanently retires this local candidate. Real registry dispatch must
     // revalidate after its last await/permission before any actual tool call.
@@ -219,10 +251,19 @@ export function inspectHeldIndependentWorker(candidate:HeldIndependentUtilityCan
     }
     const prepared=prepareUtilityInput(b.tool,b.input);
     if(!prepared||'error' in prepared||prepared.json!==candidate.inputJson||b.retired||!exactStatic()){b.retired=true;return null;}
-    // Last actual kernel-current check follows the external registry
-    // callbacks. No caller callback is used after the inert projection.
-    const p=inspectTeamWorkerRequest(request,lease,sessionId,runId,member,pins,endpoint);
-    if(!p||b.retired||p.childId!==id.childId)return null;
+    // Last actual kernel-current check follows external registry and source
+    // callbacks. Native-facing data deliberately does NOT construct a
+    // renderer prompt/format or read a renderer result to send to native.
+    let p:TeamWorkerPreview|null=null;
+    if(native){
+      if(!native.sourceCurrent()||b.retired){b.retired=true;return null;}
+      const now=identifyOpenTeamProposalIntent(request,lease,sessionId,runId,member,pins,endpoint);
+      if(!now||b.retired||now.root!==id.root||now.member!==id.member||now.childId!==id.childId||
+        now.assignment!==id.assignment||now.kind!=='propose')return null;
+    }else{
+      p=inspectTeamWorkerRequest(request,lease,sessionId,runId,member,pins,endpoint);
+      if(!p||b.retired||p.childId!==id.childId)return null;
+    }
     // The actual kernel-current callback above is trusted plumbing, but it
     // may synchronously replace a registered function/schema. Revalidate
     // the original plain static schema and exact prepared JSON AFTER it,
@@ -232,11 +273,17 @@ export function inspectHeldIndependentWorker(candidate:HeldIndependentUtilityCan
     if(!finalPrepared||'error' in finalPrepared||finalPrepared.json!==candidate.inputJson||!exactStatic()){
       b.retired=true;return null;
     }
-    let result:ModelData|ApprovalData;
-    if(p.kind==='model'){
+    let result:ModelData|ApprovalData|HeldNativeProposalCorrelation;
+    if(native){
+      const literal=id.assignment.literal,tool=id.assignment.tool;
+      if(typeof literal!=='string'||tool!==candidate.toolName)return null;
+      result=Object.freeze({kind:'held-native-proposal-correlation',purpose:'agent-assigned-utility',phase:'propose',
+        correlation:Object.freeze({sessionId:id.sessionId,runId:id.runId,childId:id.childId}),
+        assignment:Object.freeze({tool,literal})});
+    }else if(p?.kind==='model'){
       result=Object.freeze({kind:'model-preview',childId:id.childId,phase:p.phase,recipient:candidate.recipient,messages:p.messages,responseFormat:p.responseFormat});
     }else{
-      if(p.tool!==candidate.toolName||p.inputJson!==candidate.inputJson)return null;
+      if(!p||p.tool!==candidate.toolName||p.inputJson!==candidate.inputJson)return null;
       result=Object.freeze({kind:'approval-preview',sessionId,runId,childId:id.childId,title:p.title,recipient:candidate.recipient,
         legacyPermissionData:Object.freeze({toolName:candidate.toolName,category:'system:access',
           actionDescription:'Execute tool '+candidate.toolName,signal:lease.signal,onceOnly:true,

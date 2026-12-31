@@ -148,6 +148,19 @@ export function identifyTeamWorkerRequest(request:TeamWorkerRequest,candidate:Te
     sessionId:b.lease.sessionId,runId:b.lease.runId,endpoint:b.lease.endpoint,kind:b.lease.kind,pins:b.pins});
   return isTeamPhaseCurrent(candidate,sessionId,runId,b.lease.kind,member,currentPins,endpoint)?identity:null;
 }
+// Read-only data correlation for the *unstarted* local proposal only.
+// A late adapter return keeps the consume-only current lease for registry
+// verification, but can no longer project a native-facing intent. Nor may
+// a locally claimed catalogue/send be followed by another transport.
+// This is not native admission or proof a provider was never started.
+export function identifyOpenTeamProposalIntent(request:TeamWorkerRequest,lease:TeamWorkerLease,sessionId:string,runId:string,
+  member:TeamMember|null,pins:TeamOwnerPins,endpoint:string):TeamWorkerIdentity|null{
+  const b=bindings.get(lease);
+  const open=()=>!!b&&bindings.get(lease)===b&&b.effectsOpen&&b.step===0&&b.generation===undefined&&b.lease.kind==='propose';
+  if(!open())return null;
+  const id=identifyTeamWorkerRequest(request,lease,sessionId,runId,member,pins,endpoint);
+  return id?.kind==='propose'&&open()?id:null;
+}
 // A consumed, separately reviewed root join can be inspected by the held
 // parent-output adapter. This is a local one-shot handoff identity, not
 // permission to write, a native OwnerToken or an inference/store receipt.

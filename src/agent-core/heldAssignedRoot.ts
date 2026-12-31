@@ -16,13 +16,13 @@ import {globalRegistry} from '../tools/registry';
 import {providerRegistry} from '../providers/ProviderRegistry';
 import {DEFAULT_OLLAMA_ENDPOINT,localOllamaEndpoint,resolveOllamaEndpointChoice,selectedOllamaTag} from '../providers/localOllama';
 import {matchingRunningTask} from './queueDispatch';
-import {prepareHeldIndependentUtility,prepareHeldCountPairSourceData} from './genuineTeamDefaultRoute';
-import type {HeldIndependentUtilityCandidate,HeldCountPairSourceData} from './genuineTeamDefaultRoute';
+import {prepareHeldIndependentUtility,prepareHeldCountPairSourceData,inspectHeldNativeProposalCorrelation} from './genuineTeamDefaultRoute';
+import type {HeldIndependentUtilityCandidate,HeldCountPairSourceData,HeldNativeProposalCorrelation} from './genuineTeamDefaultRoute';
 import {ownedRunnerControllerCurrent,subscribeOwnedRunRetirement} from './ownedRunStop';
 import type {OwnedRunLifetime,OwnedRunnerController} from './ownedRunStop';
 import type {RunScope} from './runScope';
 import type {ModelConfig} from './types';
-import type {TeamOwnerPins} from './genuineTeamRuntime';
+import type {TeamOwnerPins,TeamKernelRoot,TeamWorkerRequest,TeamWorkerLease} from './genuineTeamRuntime';
 
 type SelectedRootInput=Readonly<{root:Readonly<RunScope>;rootSignal:AbortSignal;lifetime:OwnedRunLifetime;runner:OwnedRunnerController;
   queueItem:TaskQueueItem;checkedLocal:ModelConfig;candidateConfigs:readonly ModelConfig[];stillCurrent:()=>boolean}>;
@@ -249,4 +249,23 @@ export function heldCountPairSourceCurrent(source:HeldCountPairSource,scope:RunS
   const record=pairSources.get(source);
   return !!record&&record.source===source&&record.scope.sessionId===scope.sessionId&&record.scope.runId===scope.runId&&
     record.rootSignal===signal&&record.lifetime===lifetime&&record.runner===runner&&source.current(source.pins);
+}
+
+// Source-only, untrusted correlation projection for a future native broker.
+// Native must resolve its own actual accepted root/member/selection. No
+// endpoint, model, renderer prompt/result or permission is transferred.
+// There is deliberately no corresponding pair/approval/answer/IPC path.
+export function inspectHeldSelectedNativeProposalCorrelation(route:HeldAssignedRoot,scope:RunScope,signal:AbortSignal,
+  lifetime:OwnedRunLifetime,runner:OwnedRunnerController,kernel:TeamKernelRoot,request:TeamWorkerRequest,lease:TeamWorkerLease):HeldNativeProposalCorrelation|null{
+  try{
+    const record=roots.get(route);
+    const live=()=>heldAssignedRootCurrent(route,scope,signal,lifetime,runner);
+    if(!record||!live())return null;
+    const member=Object.getOwnPropertyDescriptor(lease,'member');
+    if(!member||!Object.hasOwn(member,'value')||!member.value)return null;
+    const {candidate,pins}=route;
+    return inspectHeldNativeProposalCorrelation(candidate,request,lease,record.scope.sessionId,record.scope.runId,
+      member.value,pins,candidate.recipient.endpoint,globalRegistry.getAll(),name=>live()?globalRegistry.getByName(name):undefined,
+      kernel,live);
+  }catch{return null;}
 }

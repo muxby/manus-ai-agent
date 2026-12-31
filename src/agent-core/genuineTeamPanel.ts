@@ -3,14 +3,16 @@
 // This factory is not chosen by default chat while native admission and
 // exact provider termination are unavailable.
 import type {HeldAssignedRoot,HeldCountPairSource} from './heldAssignedRoot';
-import type {createTeamRun,TeamMember,TeamWorkerLease,PhaseDone,HeldPairReviewData} from './genuineTeamRuntime';
+import type {createTeamRun,TeamMember,TeamKernelRoot,TeamWorkerRequest,TeamWorkerLease,PhaseDone,HeldPairReviewData} from './genuineTeamRuntime';
 import type {Plan} from './genuineTeamContracts';
+import type {HeldNativeProposalCorrelation} from './genuineTeamDefaultRoute';
 import {reviewClickExposed,sameReviewControls,type ReviewControls,type ReviewView} from './genuineTeamReviewControls';
 import type {RunScope} from './runScope';
 import type {OwnedRunLifetime,OwnedRunnerController} from './ownedRunStop';
 
 type Adapters=Pick<Parameters<typeof createTeamRun>[0],'ask'|'executeUtility'|'reviewPlan'|'reviewJoin'>;
 type Run=ReturnType<typeof createTeamRun>;
+export type ReviewedHeldRun=Run&Readonly<{inspectNativeProposalCorrelation:(request:TeamWorkerRequest,lease:TeamWorkerLease)=>HeldNativeProposalCorrelation|null}>;
 type Phase=ReturnType<Run['views']>[number]['phase'];
 export type AssignedPanelRow=Readonly<{id:string;label:string;status:string;mayRequestStop:boolean}>;
 export type AssignedPanelSnapshot=Readonly<{rows:readonly AssignedPanelRow[]}>;
@@ -95,10 +97,10 @@ function requestReviewView(entry:Entry,view:ReviewView,lease:TeamWorkerLease,sig
 // actual modal, not a model or injected approval callback. The remaining
 // two adapters REQUIRE real native admission and the genuine registry.
 export async function createReviewedVisibleHeldTeamRun(route:HeldAssignedRoot,scope:RunScope,signal:AbortSignal,
-  lifetime:OwnedRunLifetime,runner:OwnedRunnerController,adapters:Pick<Adapters,'ask'|'executeUtility'>):Promise<Run|null>{
+  lifetime:OwnedRunLifetime,runner:OwnedRunnerController,adapters:Pick<Adapters,'ask'|'executeUtility'>):Promise<ReviewedHeldRun|null>{
   // Reading an empty dashboard must not initialize the permission registry,
   // load a model, or import the actual runner at app startup.
-  const [{heldAssignedRootCurrent},{createTeamRun,claimTeamPhaseEffect}]=await Promise.all([import('./heldAssignedRoot'),import('./genuineTeamRuntime')]);
+  const [{heldAssignedRootCurrent,inspectHeldSelectedNativeProposalCorrelation},{createTeamRun,claimTeamPhaseEffect}]=await Promise.all([import('./heldAssignedRoot'),import('./genuineTeamRuntime')]);
   // Production composition must supply these callbacks only after its native
   // child/model gate is ready. A visible title, ID or row is not that proof.
   if(!heldAssignedRootCurrent(route,scope,signal,lifetime,runner)||used.has(route)||entries.has(scope.sessionId))return null;
@@ -118,8 +120,10 @@ export async function createReviewedVisibleHeldTeamRun(route:HeldAssignedRoot,sc
   if(!live()){run.dispose();return null;}
   const entry:Entry={snapshot:emptyAssignedPanel};entries.set(owner.sessionId,entry);
   let closed=false,offRoot=()=>{},offRun=()=>{};
+  // Exact locally reviewed kernel identity only; never a native root.
+  let reviewedLocalKernel:TeamKernelRoot|null=null;
   function close(){
-    if(closed)return;closed=true;if(entry.pending)pending.get(entry.pending)?.ended();offRoot();offRun();
+    if(closed)return;closed=true;reviewedLocalKernel=null;if(entry.pending)pending.get(entry.pending)?.ended();offRoot();offRun();
     if(entries.get(owner.sessionId)===entry){entries.delete(owner.sessionId);publish();}
   }
   function present(kind:'plan'|'join',data:Plan|Parameters<Adapters['reviewJoin']>[0],lease:TeamWorkerLease):Promise<PhaseDone<boolean>>{
@@ -151,7 +155,15 @@ export async function createReviewedVisibleHeldTeamRun(route:HeldAssignedRoot,sc
       action:kind==='plan'?'Send this assignment to the selected local model. Running its tool requires separate approval.':
         'Return only this report to the current chat. No file or workspace write is approved.',
       allow:kind==='plan'?'Allow assignment once':'Return report once'});
-    return requestReviewView(entry,view,lease,signal,actual,claim);
+    const decision=requestReviewView(entry,view,lease,signal,actual,claim);
+    if(kind!=='plan')return decision;
+    return decision.then(result=>{
+      if(result.kind==='ok'&&result.value===true){
+        if(!actual()||reviewedLocalKernel!==null)return ended();
+        reviewedLocalKernel=id.root;
+      }
+      return result;
+    });
   }
   function refresh(){
     if(closed)return;
@@ -186,7 +198,15 @@ export async function createReviewedVisibleHeldTeamRun(route:HeldAssignedRoot,sc
   if(closed){offRoot();run.dispose();return null;}
   refresh();
   if(closed){run.dispose();return null;}
-  return Object.freeze({...run,dispose(){close();run.dispose();}});
+  return Object.freeze({...run,
+    // This is an inert data projection only, not a dispatched native
+    // request. No caller can attach a new kernel or claim result authority.
+    inspectNativeProposalCorrelation(request:TeamWorkerRequest,lease:TeamWorkerLease){
+      const kernel=reviewedLocalKernel;
+      if(!kernel||closed||entries.get(owner.sessionId)!==entry||!live()||reviewedLocalKernel!==kernel)return null;
+      return inspectHeldSelectedNativeProposalCorrelation(route,owner,signal,lifetime,runner,kernel,request,lease);
+    },dispose(){close();run.dispose();}});
+
 }
 
 type PreviewResult='plan-reviewed-only'|'declined'|'report-reviewed-locally'|'report-withheld'|'ended'|'already-used';
