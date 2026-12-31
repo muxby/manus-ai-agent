@@ -1,0 +1,137 @@
+{
+  "scope": "Held source identity association and conservative logical whole-plan retirement; no actual native consent, installed app/root event, Stop, physical provider, registry/audit result, marker/durable/terminal or product activation.",
+  "published_base_commit": "f1fd34048c94237c6c62e5cb6db128fb4218c702",
+  "published_base_tree": "c85028ba7207736d3c5a148a852a3a4e37ee8627",
+  "prior_identity_run": {
+    "scope": "actual standalone source-level synthetic RunGate/origin association tests only; not installed native app, origin event, user approval, registry, provider, physical ticket, durable store, answer, publication or actual member Stop",
+    "source_commit": "db57016d7c772e0e10c0dc3908ccc2a4dd092cc7",
+    "source_tree": "0b26f1f4551565026f8b0caf040d7e123227a152",
+    "parent": "f1fd34048c94237c6c62e5cb6db128fb4218c702",
+    "parent_tree": "c85028ba7207736d3c5a148a852a3a4e37ee8627",
+    "source_patch_sha256": "cf12136cc69ad6de9d63b7d1f19fa9b40779cc66c6a5aa13c8082b213114c931",
+    "actual_exit_code": 0,
+    "actual_tests": {
+      "new_identity_association": 10,
+      "unchanged_lifecycle": 5,
+      "unchanged_origin_predicate": 3,
+      "passed": 18,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "doc_tests": 0,
+      "race_rounds_each": 32
+    },
+    "rustc": {
+      "version": "1.101.0",
+      "commit": "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
+      "host": "x86_64-unknown-linux-gnu",
+      "llvm": "23.1.8"
+    },
+    "cargo": {
+      "version": "1.101.0",
+      "commit": "6b5fa4792519f6f5da5af5cc67d7f00ae8170532"
+    },
+    "command": "cargo test --manifest-path src-tauri/tests/held_native_members/Cargo.toml --locked --offline -j1 -- --test-threads=1",
+    "started_utc": "2026-12-31T08:52:27Z",
+    "finished_utc": "2026-12-31T08:53:01Z",
+    "compile_seconds": 13.75,
+    "tests_seconds": 0.04,
+    "warnings": "2 inherited workspace-witness unused warnings in isolated test harness; no compile errors",
+    "test_log_sha256": "54d4a6b88f6a9f7dc394ffc06227d0e90adf85f57f23b910bb073a122d82d377"
+  },
+  "retirement_run": {
+    "scope": "actual standalone logical whole-plan retirement and original RunGate association fixture; no physical Stop/terminal, native authorization, app, registry/provider, durable store or result claim",
+    "source_commit": "06411dfa06b69c9b6d0b6a64078d9ae57a4bae89",
+    "source_tree": "c2921546d8639842a29863f124f91c03dc90aa96",
+    "parent": "db57016d7c772e0e10c0dc3908ccc2a4dd092cc7",
+    "parent_tree": "0b26f1f4551565026f8b0caf040d7e123227a152",
+    "source_patch_sha256": "66d79b24ec2b3d9d8d3b94209a9c3d6c7d9f33f405ecd3a3286b9715c000bcaa",
+    "actual_exit_code": 0,
+    "actual_tests": {
+      "new_retirement": 6,
+      "prior_identity_association": 10,
+      "unchanged_lifecycle": 5,
+      "unchanged_origin_predicate": 3,
+      "passed": 24,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "doc_tests": 0,
+      "new_mutex_race_types": 3,
+      "rounds_each": 32,
+      "prior_mutex_race_types": 3
+    },
+    "rustc": {
+      "version": "1.101.0",
+      "commit": "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
+      "host": "x86_64-unknown-linux-gnu",
+      "llvm": "23.1.8"
+    },
+    "cargo": {
+      "version": "1.101.0",
+      "commit": "6b5fa4792519f6f5da5af5cc67d7f00ae8170532"
+    },
+    "command": "cargo test --manifest-path src-tauri/tests/held_native_members/Cargo.toml --locked --offline -j1 -- --test-threads=1",
+    "started_utc": "2026-12-31T09:06:18Z",
+    "finished_utc": "2026-12-31T09:06:41Z",
+    "compile_seconds": 21.87,
+    "tests_seconds": 0.08,
+    "warnings": "2 inherited unused workspace-witness warnings; no compile errors",
+    "test_log_sha256": "5d0d52af7e5f54e084ccc0884fceae3d0ba571f6297343970ea4791e797413d3"
+  },
+  "dependency_pins": [
+    {
+      "name": "aho-corasick",
+      "version": "1.1.4",
+      "archive_sha256": "ddd31a130427c27518df266943a5308ed92d4b226cc639f5a8f1002816174301",
+      "index_sha256": "60e7d05b4bfb7309ee1e597142a14c90a9a21e9ab61231b751c11e2b82657baf"
+    },
+    {
+      "name": "memchr",
+      "version": "2.8.0",
+      "archive_sha256": "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79",
+      "index_sha256": "a6488477eb7506fcbed05b4684ef2ddf2f75d2ea8541ce3888351c5e867ec2d5"
+    },
+    {
+      "name": "regex",
+      "version": "1.12.3",
+      "archive_sha256": "e10754a14b9137dd7b1e3e5b0493cc9171fdd105e0ab477f51b72e7f3ac0e276",
+      "index_sha256": "b22b28454213cb3bdb9648bdeea6e4748f819641562594f70d0c66b843739f08"
+    },
+    {
+      "name": "regex-automata",
+      "version": "0.4.14",
+      "archive_sha256": "6e1dd4122fc1595e8162618945476892eefca7b88c52820e74af6262213cae8f",
+      "index_sha256": "4a1b76bdc0d9f455becd3b34306427f40a19923e6b9c168306c690b74a35c9d1"
+    },
+    {
+      "name": "regex-syntax",
+      "version": "0.8.10",
+      "archive_sha256": "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a",
+      "index_sha256": "dce4028ed50fbbbce211924fb10dbe7fcfaec40ab4d40aefb18948c2efeae6ec"
+    }
+  ],
+  "prior_locked_archive_receipt_sha256": "4451e10709aeddbb0b00f230d4c5254c4e651d570a35301e91163a8de0c72f9d",
+  "retirement_cache_restage_receipt_sha256": "5c5df88871e319c5b2c3a6c376599af9af7803fa624a93fb7c8247383409460a",
+  "retirement_source_files": {
+    "src-tauri/src/agent_lifecycle.rs": {
+      "size": 20738,
+      "sha256": "04bf8af70b0ad6ccbb5e603b5983d39e900cf93b18be8cac4d1b8fc89f010f7d"
+    },
+    "src-tauri/tests/held_native_members/Cargo.toml": {
+      "size": 162,
+      "sha256": "6c7b11b1970e03d78b57f932842d8f437dc0f4e1f8d96c3d6e44ad68a47660f1"
+    },
+    "src-tauri/tests/held_native_members/Cargo.lock": {
+      "size": 1407,
+      "sha256": "3ca0754a85ea432330d7476032707bf39ed16a581c0872ba619e2deec54db27d"
+    },
+    "src-tauri/tests/held_native_members/src/lib.rs": {
+      "size": 21524,
+      "sha256": "330f1dec15d28b7d0527e8e545e66f47892fc1c16fe3fd1d079d2d126bc3ac40"
+    }
+  },
+  "existing_single_guard_sha256": "e3b616b8551208398581d33dfa88b10188671ef366d7c36318f45aa2fd1153c5",
+  "reviews": "Both exact source snapshots independently reviewed by runtime and QA before their single approved offline runs. Actual tests are standalone synthetic data and real native Mutex/identity/origin predicate source, not model/GUI/approval/actual provider.",
+  "host_review_design": "Source-only proposal based on pinned official Tauri 2.12.6 tag 4acdc0a2230ced11567a90962b07eedfa53dc3d2, no app/default/IPC/protected/manifest/provider change."
+}

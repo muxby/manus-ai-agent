@@ -1,0 +1,10 @@
+[package]
+name = "manus-held-native-member-associations-qa"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dev-dependencies]
+regex = "=1.12.3"
+
+[workspace]
