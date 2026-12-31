@@ -64,7 +64,7 @@ type Scope=Readonly<{
 }>;
 type Child={readonly id:string;readonly member:TeamMember;readonly a:Assignment;readonly c:AbortController;phase:Phase;output?:Output;source?:Source};
 type WorkerBinding=Readonly<{request:Request;approvalJson?:string}>;
-type Binding={root:TeamKernelRoot;lease:Lease;pins:TeamOwnerPins;check:()=>boolean;step:number;reviewedInput?:Plan|readonly Report[];worker?:WorkerBinding;generation?:LocalInferenceTicket;startExecution?:()=>void;onReview?:()=>void};
+type Binding={root:TeamKernelRoot;lease:Lease;pins:TeamOwnerPins;check:()=>boolean;effectsOpen:boolean;step:number;reviewedInput?:Plan|readonly Report[];worker?:WorkerBinding;generation?:LocalInferenceTicket;startExecution?:()=>void;onReview?:()=>void};
 function effects(kind:Kind):readonly Effect[]{
   return kind==='propose'||kind==='answer'?['catalog','generation']:kind==='approval'?['review','decision','execute']:['review','decision'];
 }
@@ -88,16 +88,16 @@ export function claimTeamPhaseEffect(candidate:Lease,sessionId:string,runId:stri
   // altered argument preview. Even the same member's proposal object from a
   // previous phase cannot substitute for the current exact request.
   const b=bindings.get(candidate);
-  if(!b||b.worker?.request!==request||
+  if(!b||!b.effectsOpen||b.worker?.request!==request||
     !isTeamPhaseCurrent(candidate,sessionId,runId,kind,member,currentPins,endpoint))return false;
-  if(!b.check()||effects(kind)[b.step]!==effect)return false;
+  if(!b.effectsOpen||!b.check()||!b.effectsOpen||effects(kind)[b.step]!==effect)return false;
   if(effect==='generation'){
     const ticket=reserveLocalInference(endpoint);
     if(!ticket)return false;
     // No effect has been issued by the kernel. If a final ownership check
     // refuses here, it can establish this reserved generation did not launch.
     let attached=false;
-    try{if(!b.check())return false;b.generation=ticket;attached=true;}
+    try{if(!b.effectsOpen||!b.check()||!b.effectsOpen)return false;b.generation=ticket;attached=true;}
     finally{if(!attached)acknowledgeInferenceTermination(ticket);}
   }
   b.step++;
@@ -391,30 +391,43 @@ function makeTeamRun(s:Scope,rawPlan:string,paired:boolean){
     if(k?active.has(null)||active.has(key):active.size>0)throw refused();
     if(performance.now()>=phaseDeadline){retire('stopped');throw refused();}
     const c=new AbortController();
-    const halt=()=>c.abort();
-    root.signal.addEventListener('abort',halt,{once:true});
-    k?.c.signal.addEventListener('abort',halt,{once:true});
     const receipt=Object.freeze({}) as TeamPhaseReceipt;
     const lease:Lease=Object.freeze({receipt,sessionId,runId,endpoint,member:k?.member??null,kind,signal:c.signal});
     function timely(){
       if(performance.now()<phaseDeadline)return true;
       retire('stopped');return false;
     }
-    const binding:Binding={root:kernelRoot,lease,pins,step:0,worker,reviewedInput,check:()=>active.get(key)===binding&&!c.signal.aborted&&
+    const binding:Binding={root:kernelRoot,lease,pins,effectsOpen:true,step:0,worker,reviewedInput,check:()=>active.get(key)===binding&&!c.signal.aborted&&
       timely()&&live(k??undefined)&&active.get(key)===binding&&!c.signal.aborted&&timely(),
       ...(kind==='approval'&&k?{startExecution:()=>{setPhase(k,'executing');},
         ...(paired&&k===kids[0]?{onReview:()=>firstReviewEntered()}:{})}:{})};
+    // Root/member retirement closes effect admission synchronously. The
+    // read-only current lease is a separate predicate for exact registry
+    // verification and never establishes native physical termination.
+    const halt=()=>{binding.effectsOpen=false;c.abort();};
+    root.signal.addEventListener('abort',halt,{once:true});
+    k?.c.signal.addEventListener('abort',halt,{once:true});
+    if(root.signal.aborted||k?.c.signal.aborted)halt();
     active.set(key,binding);bindings.set(lease,binding);
     let timer:ReturnType<typeof setTimeout>|undefined;
     let invoked=false,generationSettled=false;
     try{
       const expiry=Symbol('expiry');
-      const wait=new Promise<typeof expiry>(resolve=>{timer=setTimeout(()=>resolve(expiry),Math.max(0,phaseDeadline-performance.now()));});
+      const wait=new Promise<typeof expiry>(resolve=>{timer=setTimeout(()=>{binding.effectsOpen=false;resolve(expiry);},Math.max(0,phaseDeadline-performance.now()));});
       const task=Promise.resolve().then(async()=>{
-        if(!binding.check())return {kind:'ended'} as const;
+        if(!binding.effectsOpen||!binding.check()){binding.effectsOpen=false;return {kind:'ended'} as const;}
         invoked=true;
         let result:PhaseDone<T>;
         try{result=await call(lease);}catch{return {kind:'unknown'} as const;}
+        finally{
+          // At the first OBSERVED adapter settlement, burn the effect lane
+          // before reading its returned object, invoking its traps, awaiting
+          // the verifier or checking the completed sequence. A deliberate
+          // late callback cannot retroactively create a click/send/execute
+          // claim. Exact read-only current lease remains usable by the
+          // existing private registry's consume-only observation verifier.
+          binding.effectsOpen=false;
+        }
         try{
           const settled=readSettlement(result,lease);
           if(kind!=='approval'||settled.kind!=='ok')return settled;
@@ -437,6 +450,7 @@ function makeTeamRun(s:Scope,rawPlan:string,paired:boolean){
         }catch{return {kind:'unknown'} as const;}
       });
       const settled=await Promise.race([task,wait]);
+      binding.effectsOpen=false; // includes expiry while adapter is still pending
       // A known no-grant can settle without an execute claim (including
       // an absent/stale presenter). An observed result requires all three
       // exact effects on this same combined lease, not a Boolean transfer.
@@ -464,6 +478,7 @@ function makeTeamRun(s:Scope,rawPlan:string,paired:boolean){
       if(!timely()||!binding.check()||settled.kind!=='ok')throw refused();
       return (kind==='approval'?utility:settled.value) as T;
     }finally{
+      binding.effectsOpen=false;
       if(binding.generation&&!generationSettled){
         quarantineLocalInference(binding.generation);uncertain=true;retire('stopped');
       }
