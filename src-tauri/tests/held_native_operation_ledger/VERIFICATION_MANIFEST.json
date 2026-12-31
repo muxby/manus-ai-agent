@@ -1,0 +1,402 @@
+{
+  "scope": "Actual standalone fixed synthetic SQLite transaction/identity/metadata-only fixture. No real native user origin/consent/registered operation/audit authority, product durable filesystem/power-loss, provider/Stop/terminal/ED4/IPC/app activation. Prior 5090b11 was never compiled/run.",
+  "source_commit": "8c818c2cb999ec716260431e977269df6fba9969",
+  "source_tree": "6604e7a548c48afcd849a49766b32937280af35c",
+  "prior_unrun_source_commit": "5090b11b398425bb187b0d6a953913ff67069294",
+  "prior_unrun_source_tree": "41b577a7a275e0bab714c1053715260c63bd7cd9",
+  "published_base": "e2bd605623cfdad9b448e618ab6764c351e986d7",
+  "published_base_tree": "3d4b1c8ce0501e7ecf85e74f236ab30ed7320648",
+  "source_patch_sha256": "63d6879a757530f2c061a90ea3427d98ea9a365e7aa0dcc06ec89869c5e6b237",
+  "correction_delta_sha256": "c65260f6f9b590672140cb796cce3e610fdb0c4e00bbeeb9048bf93729b0e303",
+  "actual_exit_code": 0,
+  "actual_tests": {
+    "passed": 14,
+    "failed": 0,
+    "ignored": 0,
+    "filtered": 0,
+    "doc_tests": 0,
+    "actual_wrong_ledger_connection_negatives": 2,
+    "actual_distinct_sqlite_writer_race": 1
+  },
+  "rustc": {
+    "version": "1.101.0",
+    "commit": "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
+    "host": "x86_64-unknown-linux-gnu",
+    "llvm": "23.1.8"
+  },
+  "cargo": {
+    "version": "1.101.0",
+    "commit": "6b5fa4792519f6f5da5af5cc67d7f00ae8170532"
+  },
+  "cc": {
+    "version": "Debian GCC14.2.0-19 /14.2.0",
+    "binary_sha256": "a23ecab8ff08f09ad8c80602c2c5df7f49e09c25905cb8975902e101bf72635f",
+    "ar_binary_sha256": "f8fe09d485b40b1d47c534c96f5cbaaa9148e247aa0494c087104421f48ac5eb"
+  },
+  "bundled_sqlite_version_checked": "3.45.0",
+  "command": "cargo test --manifest-path src-tauri/tests/held_native_operation_ledger/Cargo.toml --locked --offline -j1 -- --test-threads=1",
+  "execution": "one exact cache-only gate, independent runtime/QA source+lock reviews; 23 exact previously-approved archive/index line checksums, private regular-file-only vendor+per-file checksums, empty private HOME/CARGO_HOME/target/TMPDIR and no network/download/model/app.",
+  "started_utc": "2026-12-31T09:26:37Z",
+  "finished_utc": "2026-12-31T09:27:39Z",
+  "compile_seconds": 58.34,
+  "tests_seconds": 0.59,
+  "test_log_sha256": "ada191e0f06129634e18722c4b259cdc4797fc9cdc7a0ce2e9eb76e87391dc9f",
+  "cache_restage_receipt_sha256": "a205df2e1f4ca41b362081730f3353ef579176a36cd49c60b3a5f5837f26a3ea",
+  "redacted_db_aggregate_sha256": "e19934cbc8b3c8d6269f2243efe8ff617f7eca39f69a6061055679dbe5e32ea0",
+  "restage_script_sha256": "d592ec06e0807b6957dad36b31a725d35618131a527abc5c5dd94b01ace89598",
+  "compiled_test_binary_sha256": "90d08d8c8a934919cb9877e8978d794ca020a10165f1e602261cd7cb139bb908",
+  "redacted_readback": {
+    "private_dirs": 16,
+    "regular_0600_db_files": 14,
+    "benign_owned_symlink_not_followed": 1,
+    "retention_optout_empty": 1,
+    "intent_metadata_rows": 15,
+    "audit_metadata_rows": 8,
+    "readback_sqlite_version": "3.55.0 (separate read-only metadata check, not compiled test3.45.0)",
+    "exact_table_metadata_and_no_raw_literal_or_scalar_fields": true,
+    "fixed_synthetic_text_scan_absent": true
+  },
+  "exact_registry_pins": [
+    {
+      "name": "ahash",
+      "version": "0.8.12",
+      "archive_sha256": "5a15f179cd60c4584b8a8c596927aadc462e27f2ca70c04e0071964a73ba7a75",
+      "exact_index_line_sha256": "817572bd2ae24f56ca3bb9b888405cf8c2840c654d4e18f07f0319fd7a4e0d8c"
+    },
+    {
+      "name": "bitflags",
+      "version": "2.11.1",
+      "archive_sha256": "c4512299f36f043ab09a583e57bceb5a5aab7a73db1805848e8fef3c9e8c78b3",
+      "exact_index_line_sha256": "3fd2bab3c5457d03539ce93f04b7a48da8a56b1834fc367afae0df1d789157b0"
+    },
+    {
+      "name": "cc",
+      "version": "1.2.61",
+      "archive_sha256": "d16d90359e986641506914ba71350897565610e87ce0ad9e6f28569db3dd5c6d",
+      "exact_index_line_sha256": "21999bbd88a213deaf1155937ea99014de0696c9728464f1f1e0f105935bdf1c"
+    },
+    {
+      "name": "cfg-if",
+      "version": "1.0.4",
+      "archive_sha256": "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801",
+      "exact_index_line_sha256": "aaeec487cab298de772ad629cebb8dc4b456a0ddbbc14c20d612d23ae608110b"
+    },
+    {
+      "name": "fallible-iterator",
+      "version": "0.3.0",
+      "archive_sha256": "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649",
+      "exact_index_line_sha256": "c4c3fccb5bd1d2cc2799791ec36dd4c50a570e13e49c79879751fbec1c8a91b3"
+    },
+    {
+      "name": "fallible-streaming-iterator",
+      "version": "0.1.9",
+      "archive_sha256": "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a",
+      "exact_index_line_sha256": "f4ced3d0844aecd684c88156cb71f33fbebd403ae0530975b7c7ef3b64dfd1bb"
+    },
+    {
+      "name": "find-msvc-tools",
+      "version": "0.1.9",
+      "archive_sha256": "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582",
+      "exact_index_line_sha256": "e5aa1b04276d933b48c35f1d5610e9430f26359299d49134bc88b696b0cb9cab"
+    },
+    {
+      "name": "hashbrown",
+      "version": "0.14.5",
+      "archive_sha256": "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1",
+      "exact_index_line_sha256": "620a6923c235d8277d8140918c88e920e07391074613f6dc72c83b5bb92ab0e2"
+    },
+    {
+      "name": "hashlink",
+      "version": "0.9.1",
+      "archive_sha256": "6ba4ff7128dee98c7dc9794b6a411377e1404dba1c97deb8d1a55297bd25d8af",
+      "exact_index_line_sha256": "586decfff118677816290e4a2870b4b6aa1589504554f2f3f92030424073cece"
+    },
+    {
+      "name": "libsqlite3-sys",
+      "version": "0.28.0",
+      "archive_sha256": "0c10584274047cb335c23d3e61bcef8e323adae7c5c8c760540f73610177fc3f",
+      "exact_index_line_sha256": "5ae410a7876e7da08b8826d18ad11a715d5aa7282c7011ee9f1c64bce8534d9f"
+    },
+    {
+      "name": "once_cell",
+      "version": "1.21.4",
+      "archive_sha256": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
+      "exact_index_line_sha256": "a55707d4bfe75d32bbaa09da5d354771834c0a51e118fdf698c5bb83dde7c86f"
+    },
+    {
+      "name": "pkg-config",
+      "version": "0.3.33",
+      "archive_sha256": "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e",
+      "exact_index_line_sha256": "3f6e5e24716a8e48785439e9c9c0b73d39f45188cd873071ae67d7633a13919f"
+    },
+    {
+      "name": "proc-macro2",
+      "version": "1.0.106",
+      "archive_sha256": "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934",
+      "exact_index_line_sha256": "14a297a650162327066dbebd77a1994fdc5f8f00dea126ae42566240062ffd6b"
+    },
+    {
+      "name": "quote",
+      "version": "1.0.45",
+      "archive_sha256": "41f2619966050689382d2b44f664f4bc593e129785a36d6ee376ddf37259b924",
+      "exact_index_line_sha256": "486e86b05425e2b65c47757d4c9d0a553d7825e4031d3b424da804a126351b5a"
+    },
+    {
+      "name": "rusqlite",
+      "version": "0.31.0",
+      "archive_sha256": "b838eba278d213a8beaf485bd313fd580ca4505a00d5871caeb1457c55322cae",
+      "exact_index_line_sha256": "3852160390def3d9fcdc7c4a033351d999dc7ed6c0e84babaad8335acf09d616"
+    },
+    {
+      "name": "shlex",
+      "version": "1.3.0",
+      "archive_sha256": "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64",
+      "exact_index_line_sha256": "25fd789fc62844ec836bdf575e9235e60ae7c740d7c00c1599d8a6523f9cf36b"
+    },
+    {
+      "name": "smallvec",
+      "version": "1.15.1",
+      "archive_sha256": "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03",
+      "exact_index_line_sha256": "6e2480dd824b3a6fb2f57dd3c81993731d1c3619485675b2865b715761d40abc"
+    },
+    {
+      "name": "syn",
+      "version": "2.0.117",
+      "archive_sha256": "e665b8803e7b1d2a727f4023456bbbbe74da67099c585258af0ad9c5013b9b99",
+      "exact_index_line_sha256": "9d304fe0c457d9af9bec09df12e1551e8869f0f9b14f8cebd68a736dfdec55a0"
+    },
+    {
+      "name": "unicode-ident",
+      "version": "1.0.24",
+      "archive_sha256": "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75",
+      "exact_index_line_sha256": "dc45b57c858d1d24e84e2d41db9ce0401560e746ba079e3181f3421d72924d7c"
+    },
+    {
+      "name": "vcpkg",
+      "version": "0.2.15",
+      "archive_sha256": "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426",
+      "exact_index_line_sha256": "e16bf86237da330ff4f82596c28f69b51a6a47406ec4b7ba32e8ca1d1fa8cfc6"
+    },
+    {
+      "name": "version_check",
+      "version": "0.9.5",
+      "archive_sha256": "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a",
+      "exact_index_line_sha256": "0eccbcdcc8bd73baf5208c061bd7f093de14e9279da33f66e0fc026865a00835"
+    },
+    {
+      "name": "zerocopy",
+      "version": "0.8.48",
+      "archive_sha256": "eed437bf9d6692032087e337407a86f04cd8d6a16a37199ed57949d415bd68e9",
+      "exact_index_line_sha256": "214edaba07079819a213eaf72f9dec3afd17ce87da710fddd108b08f3364565e"
+    },
+    {
+      "name": "zerocopy-derive",
+      "version": "0.8.48",
+      "archive_sha256": "70e3cd084b1788766f53af483dd21f93881ff30d7320490ec3ef7526d203bad4",
+      "exact_index_line_sha256": "5c5134c180a022c63b4acab7e657437580a5afdb7525493d76d9ed320d6a6f06"
+    }
+  ],
+  "unchanged_parity_source": {
+    "src-tauri/tests/owned_count_parity/src/lib.rs": {
+      "sha256": "ac503c85f60742a809df497a2242c3bad5642ff6af72e502b00856cde65e5f02",
+      "git_blob": "299e30a57b1ef813cb10cf7d9fced1683f66a0f9"
+    },
+    "src-tauri/tests/owned_slug_parity/src/lib.rs": {
+      "sha256": "c89dbf7ed65dcdc95fbbb0b40825ade7480cdc10188c85805a1e266c9ed511fe",
+      "git_blob": "4b7485b6c5aae08909bcc1bd535db97fed6ac58a"
+    }
+  },
+  "tested_source_files": {
+    "src-tauri/tests/held_native_operation_ledger/.gitignore": {
+      "bytes": 9,
+      "sha256": "306fd52e74fca6746e12acc750f232de15e71da917756a1270d74c91f5eb7368",
+      "git_blob": "b83d22266ac8aa2f8df2edef68082c789727841d"
+    },
+    "src-tauri/tests/held_native_operation_ledger/Cargo.lock": {
+      "bytes": 5608,
+      "sha256": "5d9421a58445ebad71d7d40946b4463b83c1bdc3bf68b6bd758b3bba2ec80132",
+      "git_blob": "e7572a07b8a532a9290b7115f32f2cf487d89ed6"
+    },
+    "src-tauri/tests/held_native_operation_ledger/Cargo.toml": {
+      "bytes": 380,
+      "sha256": "5d4b774a1e0701b2525bba3e278bd62e2fdb5c417061f4b0935b267d72bc9f40",
+      "git_blob": "b186a1f7fd681c627662908095a5683eef9e204e"
+    },
+    "src-tauri/tests/held_native_operation_ledger/src/lib.rs": {
+      "bytes": 34325,
+      "sha256": "6e68d9ca93a380b8d03471fdc52046365755b1b70c984de2d8ce2a76fb37a01d",
+      "git_blob": "59f826bce856333bf6326d2106624b0e304fe5a1"
+    }
+  },
+  "read_only_aggregate_metadata": {
+    "private_fixture_dirs": 16,
+    "regular_db_files": 14,
+    "symlink_not_followed": 1,
+    "retention_disabled_empty": 1,
+    "total_intent_metadata_rows": 15,
+    "total_audit_metadata_rows": 8,
+    "readback_sqlite_version": "3.55.0",
+    "all_regular_db_metadata_only": true,
+    "cases": [
+      {
+        "case": "completion_observation_withheld",
+        "leaf": "regular-0600",
+        "intent_rows": 1,
+        "audit_rows": 1,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "duplicate_writer_race",
+        "leaf": "regular-0600",
+        "intent_rows": 1,
+        "audit_rows": 1,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "intent_observation_withheld",
+        "leaf": "regular-0600",
+        "intent_rows": 1,
+        "audit_rows": 0,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "intent_write_refused",
+        "leaf": "regular-0600",
+        "intent_rows": 0,
+        "audit_rows": 0,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "audit_insert_abort",
+        "leaf": "regular-0600",
+        "intent_rows": 1,
+        "audit_rows": 0,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "append_only_descriptor_negatives",
+        "leaf": "regular-0600",
+        "intent_rows": 2,
+        "audit_rows": 1,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "audit_read_only_refusal",
+        "leaf": "regular-0600",
+        "intent_rows": 1,
+        "audit_rows": 0,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "typed_success_reopen",
+        "leaf": "regular-0600",
+        "intent_rows": 4,
+        "audit_rows": 4,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "wrong_ledger_original",
+        "leaf": "regular-0600",
+        "intent_rows": 1,
+        "audit_rows": 0,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "wrong_ledger_other",
+        "leaf": "regular-0600",
+        "intent_rows": 1,
+        "audit_rows": 0,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "persistent_duplicate",
+        "leaf": "regular-0600",
+        "intent_rows": 1,
+        "audit_rows": 1,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "retention_optout",
+        "leaf": "absent",
+        "intent_rows": 0,
+        "audit_rows": 0
+      },
+      {
+        "case": "reopened_connection_wrong_ack",
+        "leaf": "regular-0600",
+        "intent_rows": 1,
+        "audit_rows": 0,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "swapped_symlink_refused",
+        "leaf": "benign-owned-symlink-not-followed"
+      },
+      {
+        "case": "untouched_synthetic_symlink_target",
+        "leaf": "regular-0600",
+        "intent_rows": 0,
+        "audit_rows": 0,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": false
+      },
+      {
+        "case": "unexpected_schema_refused",
+        "leaf": "regular-0600",
+        "intent_rows": 0,
+        "audit_rows": 0,
+        "metadata_only_shape": true,
+        "fixed_synthetic_text_scan_absent": true,
+        "expected_unknown_schema": true
+      }
+    ]
+  },
+  "reviews": "Independent runtime and QA exact corrected source/unchanged23 lock and cached archive reviews before one actual offline gate. Independent QA actual exact source/log/binary/23 archive+index/1888 vendor file hashes and read-only synthetic DB metadata/FK/quick checks verified after pass. No native actual user consent/registry receipt/app/provider/marker/terminal or supported product durability.",
+  "independent_actual_qa": {
+    "redacted_receipt_sha256": "048d7bc89b3eb7bbf04acfffcaa6849f6e6b6407afa9da482dcc9249cdd7dc29",
+    "verified_vendor_files": 1888,
+    "verified_registry_archive_index_pins": 23,
+    "tests_passed": 14,
+    "regular_metadata_db_files": 14,
+    "symlink_not_followed": 1,
+    "optout_empty": 1,
+    "intent_metadata_rows": 15,
+    "audit_metadata_rows": 8,
+    "no_ids_text_or_database_bytes_retained": true
+  },
+  "owned_fixture_cleanup": {
+    "receipt_sha256": "cc383f3b83182d461f34dfc65825b04972dccf591aad8af2f195d0ccdd01caa0",
+    "removed_owned_dirs": 16,
+    "unlinked_regular_files": 14,
+    "unlinked_symlink_leaf_no_follow": 1,
+    "removed_optout_empty_dir": 1,
+    "remaining_owned_dirs": 0,
+    "raw_db_uploaded": false,
+    "preserved_source_lock_test_log_cache": true
+  }
+}

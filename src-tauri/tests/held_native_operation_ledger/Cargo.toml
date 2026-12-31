@@ -1,0 +1,13 @@
+[package]
+name = "manus-held-native-operation-ledger-qa"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone synthetic QA only; no app/native registration.
+[dev-dependencies]
+rusqlite = { version = "=0.31.0", features = ["bundled"] }
+manus-held-count-parity = { path = "../owned_count_parity" }
+manus-held-slug-parity = { path = "../owned_slug_parity" }
+
+[workspace]
