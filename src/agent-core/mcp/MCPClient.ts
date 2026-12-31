@@ -34,6 +34,14 @@ const consumedManualProposals = new WeakSet<ManualProposal>();
 // A summary may only reference a result actually returned by the existing
 // approved manual call. Do not infer its content from the escaped display.
 const unambiguousJsonResults = new WeakSet<ObjectValue>();
+// A selected normal-agent task requires an authentic, bounded, unambiguous
+// initialize AND tools/list wire envelope. Keep the stricter evidence private:
+// the legacy manual metadata/inspection/call behavior does not change.
+const unambiguousMetadataResults = new WeakSet<ObjectValue>();
+const selectedManifestReceipts = new WeakSet<ManualManifest>();
+export function hasSelectedLocalMcpManifest(manifest:ManualManifest):boolean {
+  return selectedManifestReceipts.has(manifest);
+}
 const textResultReceipts = new WeakMap<MCPManualResult,Readonly<{manifest:ManualManifest;text:string}>>();
 const unsafePlainText=/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}\u2028\u2029\uD800-\uDFFF]/u;
 
@@ -134,7 +142,7 @@ export function localMCPEndpoint(value: string): string {
   catch { throw Error('Only loopback HTTP is supported: use literal 127.0.0.1 or [::1], port 1024–65535, and an explicit clean path such as /mcp.'); }
 }
 
-async function rpcBody(response: Response, id: number, exactManualEndpoint?:string): Promise<ObjectValue> {
+async function rpcBody(response: Response, id: number, exactEndpoint?:string): Promise<ObjectValue> {
   const contentType = response.headers.get('content-type')?.split(';', 1)[0].toLowerCase().trim();
   const streaming = contentType === 'text/event-stream';
   if (contentType !== 'application/json' && !streaming) {
@@ -163,11 +171,23 @@ async function rpcBody(response: Response, id: number, exactManualEndpoint?:stri
     if ('error' in message) throw Error('The MCP server rejected the discovery request.');
     const result = object(message.result);
     if (!result) throw Error('The MCP response did not contain a valid result.');
+    // For a selected-task metadata receipt, accept the matching JSON-RPC
+    // response (including the actual matched SSE event) only if its envelope
+    // and nested keys are unambiguous and came from the exact local endpoint.
+    // Other SSE events are never a contract. A legacy manual discovery may
+    // still show its parsed metadata when this narrower receipt is absent.
+    if((id===1||id===2)&&response.status===200&&!response.redirected&&response.url===exactEndpoint&&
+        Object.keys(message).length===3&&Object.keys(message).every(k=>['jsonrpc','id','result'].includes(k))){
+      try{
+        parseUnambiguousLocalJson(raw,()=>Error('Metadata is not eligible for a selected task.'));
+        unambiguousMetadataResults.add(result);
+      }catch{/* preserve the existing manual behavior */}
+    }
     // Manual display semantics do not change. The new optional summary
     // receipt is granted only for an unambiguous, closed, single JSON-RPC
     // response for the actual call. An SSE or legacy/ambiguous result
     // stays inspectable, but is never eligible for transmission to AI.
-    if(id===3&&!streaming&&response.status===200&&!response.redirected&&response.url===exactManualEndpoint&&
+    if(id===3&&!streaming&&response.status===200&&!response.redirected&&response.url===exactEndpoint&&
         Object.keys(message).length===3&&
         Object.keys(message).every(k=>['jsonrpc','id','result'].includes(k))){
       try{
@@ -222,22 +242,34 @@ export async function discoverLocalMCP(value: string, signal?: AbortSignal, stil
   return result;
 }
 
-/** Called only by the explicit manual Settings approval button. Never register this
- * in the agent or workflow tool registry. Each validated proposal is single-use,
+/** Manual Settings approval path. Each validated proposal is single-use,
  * and execution re-negotiates the exact contract in the actual call session.
  * The authority-owning UI supplies its live selection/owner guard. */
 export async function executeManualMCP(proposal:ManualProposal,signal?:AbortSignal,stillSelected?:()=>boolean):Promise<MCPManualResult> {
+  return executeMcpProposal(proposal,signal,stillSelected,false);
+}
+
+/** Only the explicitly approved selected task uses this stricter transport.
+ * A copied/constructed manifest is not a real discovery receipt. Same
+ * single-use proposal ledger and transport, with no extra network methods. */
+export async function executeSelectedLocalMCP(proposal:ManualProposal,signal:AbortSignal,stillSelected:()=>boolean):Promise<MCPManualResult> {
+  if(!proposal||!hasSelectedLocalMcpManifest(proposal.manifest)||typeof stillSelected!=='function'||!signal)
+    throw Error('Discover an unambiguous local MCP contract before selecting this task.');
+  return executeMcpProposal(proposal,signal,stillSelected,true);
+}
+
+async function executeMcpProposal(proposal:ManualProposal,signal:AbortSignal|undefined,stillSelected:(()=>boolean)|undefined,strictSelected:boolean):Promise<MCPManualResult> {
   if(!proposal || !stillSameManualContract(proposal,proposal.manifest) || consumedManualProposals.has(proposal)) {
     throw Error('This proposal is not current or was already used. Prepare and approve a new preview.');
   }
   consumedManualProposals.add(proposal);
   const endpoint=manualMCPEndpoint(proposal.manifest.endpoint);
-  const result=await exchangeLocalMCP(endpoint,signal,proposal,stillSelected);
+  const result=await exchangeLocalMCP(endpoint,signal,proposal,stillSelected,strictSelected);
   if(!('resultJson' in result))throw Error('The manual tool did not run.');
   return result;
 }
 
-async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:ManualProposal,stillSelected?:()=>boolean):Promise<MCPDiscovery|MCPManualResult> {
+async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:ManualProposal,stillSelected?:()=>boolean,strictSelected=false):Promise<MCPDiscovery|MCPManualResult> {
   const endpoint = proposal ? manualMCPEndpoint(value) : localMCPEndpoint(value);
   const deadline = AbortSignal.timeout(8000);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -302,7 +334,9 @@ async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:Manua
     const initialize = await post('initialize', {id:1, params:{
       protocolVersion:versions[0], capabilities:{}, clientInfo:{name:'Manus discovery', version:'0.1.0'},
     }});
-    const initial = await rpcBody(initialize, 1);
+    const initial = await rpcBody(initialize, 1, endpoint);
+    const strictInit=unambiguousMetadataResults.has(initial);
+    if(strictSelected&&!strictInit)throw Error('The selected MCP initialization contract is ambiguous or unverified. Nothing was called.');
     if (typeof initial.protocolVersion !== 'string' || !versions.includes(initial.protocolVersion)) {
       throw Error('The server negotiated an unsupported MCP version.');
     }
@@ -326,7 +360,9 @@ async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:Manua
       if(proposal)throw Error('The selected MCP tool is no longer advertised. Nothing was called.');
       return {...common, tools:[], hasMoreTools:false, advertisesTools:false};
     }
-    const list = await rpcBody(await post('tools/list', {id:2, params:{}}), 2);
+    const list = await rpcBody(await post('tools/list', {id:2, params:{}}), 2, endpoint);
+    const strictMetadata=strictInit&&unambiguousMetadataResults.has(list);
+    if(strictSelected&&!strictMetadata)throw Error('The selected MCP tools contract is ambiguous or unverified. Nothing was called.');
     if (!Array.isArray(list.tools)) throw Error('The server did not return an MCP tools list.');
     if(proposal) {
       let current:ManualManifest;
@@ -343,8 +379,10 @@ async function exchangeLocalMCP(value:string,signal?:AbortSignal,proposal?:Manua
         throw Error('The server returned invalid MCP tool metadata.');
       }
       let manual:ManualManifest | undefined;
-      try {manual=manualManifest(endpoint,version,info,list,tool.name);}
-      catch { /* unsupported, inspect only */ }
+      try {
+        manual=manualManifest(endpoint,version,info,list,tool.name);
+        if(strictMetadata)selectedManifestReceipts.add(manual);
+      }catch { /* unsupported, inspect only */ }
       return {
         ...(manual ? {manual}:{}),
         name:visibleText(tool.name),

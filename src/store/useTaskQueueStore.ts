@@ -4,6 +4,7 @@ import { attachmentUnavailable, revokeAttachmentFiles } from '../tools/attachmen
 import { composerAttachmentCount } from '../agent-core/composerBrief';
 import { clearFinishedQueueRecords, insertQueuedTask, type ClearFinishedQueueScope } from '../agent-core/queueDispatch';
 import { memoryNoteUnavailable, revokeTaskMemoryNote } from '../tools/memoryNotes';
+import { reviewedHistory,reviewedHistoryUnavailable } from '../agent-core/memory/reviewedHistory';
 import {INTERRUPTED_TASK_ERROR,consumeQueueRetry,matchesQueueRetry,reviewedQueueRetryTasks,type QueueRetryReceipt} from '../agent-core/queueRetryReceipt';
 
 export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
@@ -23,6 +24,7 @@ export interface TaskQueueItem {
   attachmentCount?: number;
   requiresLocalNote?: boolean; // No note ID, title or text is stored in this queue.
   historyIsolated?: true; // Only omit earlier chat for this accepted task and its retries.
+  reviewedHistoryRequired?: true; // Restriction, not a persisted receipt.
   attempts: number;
 }
 
@@ -35,6 +37,7 @@ interface EnqueueTaskInput {
   attachmentCount?: number;
   requiresLocalNote?: boolean;
   historyIsolated?: true;
+  reviewedHistoryRequired?: true;
 }
 
 interface TaskQueueState {
@@ -69,8 +72,10 @@ function attachmentExpired(task: TaskQueueItem): TaskQueueItem {
 function noteExpired(task: TaskQueueItem): TaskQueueItem {
   return {...task,status:'failed',error:memoryNoteUnavailable,updatedAt:Date.now(),completedAt:Date.now()};
 }
+function reviewedExpired(task:TaskQueueItem):TaskQueueItem {return {...task,status:'failed',error:reviewedHistoryUnavailable,updatedAt:Date.now(),completedAt:Date.now()};}
 function resumeOrRetry(tasks:TaskQueueItem[],id:string,updates:Partial<TaskQueueItem>):TaskQueueItem[] {
   const task=tasks.find(item=>item.id===id);
+  if(task&&task.reviewedHistoryRequired!==undefined){reviewedHistory.revokeTask(task.sessionId,id);return tasks.map(row=>row.id===id?reviewedExpired(row):row);}
   // Pausing, cancelling or failing a task releases its File objects. Retrying
   // the original queue payload cannot reauthorize a lost selection.
   if(task?.requiresLocalNote) {
@@ -90,7 +95,7 @@ function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQue
   }
   if (updates.status && updates.status !== 'running') {
     const task = tasks.find(item => item.id === id);
-    if (task) revokeTaskMemoryNote(task.sessionId, id);
+    if(task){revokeTaskMemoryNote(task.sessionId,id);if(task.reviewedHistoryRequired!==undefined)reviewedHistory.revokeTask(task.sessionId,id);}
   }
   return tasks.map((task) =>
     task.id === id
@@ -109,7 +114,7 @@ export const useTaskQueueStore = create<TaskQueueState>()(
       tasks: [],
       runnerEnabled: true,
       enqueueTask: (input) => {
-        if(input.historyIsolated!==undefined&&input.historyIsolated!==true)
+        if((input.historyIsolated!==undefined&&input.historyIsolated!==true)||(input.reviewedHistoryRequired!==undefined&&(input.reviewedHistoryRequired!==true||input.historyIsolated!==true)))
           throw Error('Invalid task history choice. Submit the objective again.');
         const id = input.id || `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const task: TaskQueueItem = {
@@ -121,6 +126,7 @@ export const useTaskQueueStore = create<TaskQueueState>()(
           attachmentCount: input.attachmentCount,
           requiresLocalNote: input.requiresLocalNote === true ? true : undefined,
           ...(input.historyIsolated===true?{historyIsolated:true as const}:{}),
+          ...(input.reviewedHistoryRequired===true?{reviewedHistoryRequired:true as const}:{}),
           status: 'queued',
           createdAt: Date.now(),
           updatedAt: Date.now(),
@@ -222,6 +228,7 @@ export const useTaskQueueStore = create<TaskQueueState>()(
           ...current,
           runnerEnabled: typeof previous?.runnerEnabled === 'boolean' ? previous.runnerEnabled : current.runnerEnabled,
           tasks: tasks.map(task =>
+            ['running','queued','paused'].includes(task.status)&&task.reviewedHistoryRequired!==undefined?reviewedExpired(task):
             ['running','queued','paused'].includes(task.status) && task.requiresLocalNote === true
               ? noteExpired(task)
               : ['running','queued','paused'].includes(task.status) && taskRequiresAttachmentSelection(task)

@@ -10,7 +10,7 @@ Only one selected-manifest read may be outstanding at a time. **Cancel read** di
 
 The inventory stores only the name, semantic version, and single-line description in this app profile. Extra fields are ignored. No source file, path or file handle is retained, and a provider never receives these entries. You may keep up to 50 entries. To replace a saved name/version, remove its metadata first. Removing metadata does not modify the original file. Choose **Refresh saved manifests** to retry reading the saved inventory after a local storage error or stale edit without reopening the app; this does not change any records.
 
-This is not an installer or a trust review. The app does not load plugin code, follow links, grant permissions, add tools to agents, or connect to any marketplace.
+This descriptive inventory is not an installer or a trust review. It does not load plugin code, follow links, grant permissions, or register tools with agents. The separate [temporary and installed local data-only recipes](integrations/selected-tools.md#installed-local-data-only-recipes) can run only their fixed reviewed text operations after fresh per-visit enable and per-run consent; a selected recipe task is not a permanent tool grant. Manus does not load native or JavaScript extensions or connect to a marketplace.
 
 ## Back up and merge metadata
 

@@ -1,5 +1,6 @@
 import React,{useLayoutEffect,useRef,useState} from 'react';
 import { ArrowLeft, ArrowRight, ExternalLink, Globe, ImagePlus, Trash2 } from 'lucide-react';
+import {SelectedDocumentReaderPanel} from './SelectedDocumentReaderPanel';
 import { BrowserHistoryTimeline,type HistoryItem } from './BrowserHistoryTimeline';
 import { MAX_REFERENCE_FILES,MAX_REFERENCE_TOTAL_BYTES,MAX_REFERENCE_TOTAL_PIXELS,REFERENCE_LABEL_LIMIT,prepareLocalReference,referenceError,referenceSourceLabel } from './localReferenceImage';
 import { canonicalManualBrowserAddress,INVALID_MANUAL_ADDRESS,MAX_MANUAL_BROWSER_ADDRESS_BYTES,requestSystemBrowserOpen,systemBrowserAvailable } from '../../lib/manualBrowser';
@@ -165,6 +166,7 @@ export const BrowserPanel:React.FC<{tabCurrent:()=>boolean;retireOcrRef:React.Re
         <p className="text-xs leading-5 text-text-tertiary">
           Live in-app browsing and agent browser control are unavailable. Open addresses manually in the desktop system browser or review screenshots locally. References and address drafts clear when you leave this panel or workspace, or change sessions. A system browser request already issued cannot be recalled.
         </p>
+        <SelectedDocumentReaderPanel key={reviewEpoch} owns={()=>current()&&tabCurrent()}/>
         <div className="space-y-1">
           <label htmlFor="manual-web-address" className="text-xs font-medium text-text-secondary">Web address (system browser)</label>
           <div className="flex items-center gap-1.5">

@@ -299,7 +299,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
 
       <SettingRow
         title="Primary Reasoning Model"
-        description="The main model used by the orchestrator and complex sub-agents for reasoning and code generation."
+        description="The main model preference for tasks and optional sequential text-only draft reviews or utility input suggestions. Reviewers do not run tools or choose their own providers."
         isMatch={matches.has('primary')}
         searchQuery={searchQuery}
       >

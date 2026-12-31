@@ -16,6 +16,16 @@ interface NoteGrant {
   readonly runId?: string;
 }
 const grants = new Map<string, NoteGrant>();
+const grantStageListeners=new Set<(taskId:string)=>void>();
+// Presence/transition only: no selected filename, note ID, contents or
+// capability escapes. A read-only assigned task can retire if a grant
+// is staged for its exact accepted queue ID, including a later revoke.
+export function hasTaskMemoryNoteGrant(taskId:string):boolean{return grants.has(taskId);}
+export function subscribeMemoryNoteGrantStage(listener:(taskId:string)=>void):()=>void{
+  grantStageListeners.add(listener);return ()=>{grantStageListeners.delete(listener);};
+}
+function notifyGrantStage(taskId:string){for(const listener of [...grantStageListeners])try{listener(taskId);}catch{}}
+
 const ambiguousTitle = /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\uD800-\uDFFF]/u;
 
 export function eligibleMemoryNote(note: WorkspaceIndexDocument): boolean {
@@ -65,7 +75,7 @@ export function stageMemoryNote(sessionId: string, taskId: string, note: Workspa
     sessionId, reference: crypto.randomUUID(), note, revision: note.updatedAt, title: note.title, text: note.content,
   }));
   while (grants.size > 100) grants.delete(grants.keys().next().value!);
-  return true;
+  notifyGrantStage(taskId);return true;
 }
 export function taskMemoryNote(sessionId: string, taskId: string) {
   const grant = currentGrant(sessionId, taskId);

@@ -4,6 +4,10 @@
  */
 
 import { ToolRegistry, globalRegistry } from '../tools/registry';
+import {SelectedMcpTool,SelectedPluginTool,selectedPluginName,selectedPluginStopped,selectedPluginDenied,SelectedDocumentTool,selectedDocumentName,selectedDocumentStopped,selectedDocumentDenied,selectedDocumentTransferDenied,selectedMcpUnavailable,selectedMcpStopped,selectedMcpDenied,selectedMcpTransferDenied} from './agentSelectedMcpTool';
+import {requestsSelectedMcp,attachSelectedMcpExecution,selectedMcpContextCurrent,proposeSelectedMcp,formatSelectedMcpResult} from './agentSelectedMcp';
+import {RunAgentPresetTool,workflowPresetUnavailable,workflowPresetStopped} from './agentWorkflowPresetTool';
+import {attachAgentPresetExecution,agentPresetContextCurrent,proposeAgentPreset,formatAgentPresetResult,formatAgentPresetDenial,requestsAgentWorkflowPreset} from './agentWorkflowPreset';
 import { ToolContext, ToolResult } from '../tools/types';
 import { buildSystemPrompt } from './prompts/system';
 import { WorkingMemory } from './memory/working';
@@ -81,6 +85,16 @@ export class Agent {
     task: string, context: Partial<ToolContext> = {}, history: readonly PriorConversationMessage[] = [],
     objective: string = task, utilityInputReview?: Tool,
   ): Promise<string> {
+    if(context.selectedMcpRun||requestsSelectedMcp(objective)){
+      if(!context.selectedMcpRun||context.agentWorkflowRun||context.attachmentTaskId||context.memoryNoteTaskId||utilityInputReview||this._abortCtrl||
+        this.attachmentScopeActive||this.noteScopeActive||this.fileScopeActive)throw Error(selectedMcpUnavailable);
+      return this.runReviewedMcp(context,objective);
+    }
+    if(context.agentWorkflowRun||requestsAgentWorkflowPreset(objective)){
+      if(!context.agentWorkflowRun||context.attachmentTaskId||context.memoryNoteTaskId||utilityInputReview||this._abortCtrl||
+        this.attachmentScopeActive||this.noteScopeActive||this.fileScopeActive)throw Error(workflowPresetUnavailable);
+      return this.runReviewedPreset(context,objective);
+    }
     if (context.attachmentTaskId && context.memoryNoteTaskId) throw Error(conflictingPrivateSelection);
     if (this.attachmentScopeActive || this.noteScopeActive || this.fileScopeActive
       || ((context.attachmentTaskId || context.memoryNoteTaskId) && this._abortCtrl)) {
@@ -106,6 +120,72 @@ export class Agent {
     this.noteScopeActive = !!context.memoryNoteTaskId;
     try { return await this.runInternal(task,context,[],objective); }
     finally { isolated.clear();this.attachmentScopeActive=false;this.noteScopeActive=false;this.fileScopeActive=false;this._abortCtrl=null; }
+  }
+
+  // The sole explicit preset action still uses the normal agent's actual
+  // provider, registry, permission flow and final event; never another tool,
+  // a history example, a model-authored answer or an implicit preset grant.
+  private async runReviewedMcp(context:Partial<ToolContext>,objective:string):Promise<string>{
+    const run=context.selectedMcpRun!,controller=new AbortController();
+    if(!context.signal||!context.sessionId||!context.runId)throw Error(selectedMcpUnavailable);
+    const signal=AbortSignal.any([context.signal,run.signal,controller.signal]);
+    const exact:ToolContext={sessionId:context.sessionId,runId:context.runId,selectedMcpRun:run,signal,
+      workingDirectory:'',onProgress:()=>{}};
+    const activeTool=run.selectedTool===selectedPluginName?SelectedPluginTool:run.selectedTool===selectedDocumentName?SelectedDocumentTool:SelectedMcpTool,doc=activeTool===SelectedDocumentTool,plugin=activeTool===SelectedPluginTool;
+    const current=()=>!signal.aborted&&selectedMcpContextCurrent(run,exact)&&
+      this.registry.getByName(activeTool.name)===activeTool&&this.registry.getAll().includes(activeTool);
+    this._abortCtrl={controller,signal};
+    try{
+      if(!attachSelectedMcpExecution(run,context.signal,signal,objective)||!current())throw Error(selectedMcpUnavailable);
+      this.emit({type:'status_change',status:'thinking'});
+      if(!current())throw Error(selectedMcpUnavailable);
+      const input=await proposeSelectedMcp(this.provider,run,signal);
+      if(!current())throw Error(selectedMcpUnavailable);
+      this.emit({type:'tool_call',toolName:activeTool.name,input:plugin?{selectedPlugin:true}:doc?{selectedDocument:true}:{selectedMcp:true},iteration:0});
+      if(!current())throw Error(selectedMcpUnavailable);
+      const result=await this.registry.execute(activeTool.name,input,exact);
+      if(!current())throw Error(selectedMcpStopped);
+      const observed=result.output,success=result.success,content=formatSelectedMcpResult(result,run);
+      this.emit({type:'tool_result',toolName:activeTool.name,output:plugin?(content?'Approved local recipe completed.':'Selected local recipe did not complete.'):doc?(content?'Approved document interpretation completed.':'Selected document task did not complete.'):content?'Approved selected local MCP interpretation completed.':'Selected local MCP task did not complete.',success:!!content,durationMs:result.duration_ms,iteration:0});
+      if(!current()||observed!==result.output||success!==result.success||content!==formatSelectedMcpResult(result,run))throw Error(selectedMcpStopped);
+      if(!content&&plugin)throw Error(result.error===selectedPluginDenied?selectedPluginDenied:selectedPluginStopped);
+      if(!content&&doc)throw Error([selectedDocumentDenied,selectedDocumentTransferDenied].includes(result.error??'')?result.error:selectedDocumentStopped);
+      if(!content)throw Error([selectedMcpDenied,selectedMcpTransferDenied,
+        'The selected MCP call completed but did not return an eligible plain-text result. No result was sent to the model.',
+        'The selected MCP call completed, but its model transfer preview exceeds the limit. No summary request was sent.'].includes(result.error??'')?result.error:selectedMcpStopped);
+      this.emit({type:'final_answer',content,iteration:0});return content;
+    }finally{if(this._abortCtrl?.controller===controller)this._abortCtrl=null;}
+  }
+
+  private async runReviewedPreset(context:Partial<ToolContext>,objective:string):Promise<string>{
+    const run=context.agentWorkflowRun!,controller=new AbortController();
+    if(!context.signal||!context.sessionId||!context.runId)throw Error(workflowPresetUnavailable);
+    const signal=AbortSignal.any([context.signal,run.signal,controller.signal]);
+    const exact:ToolContext={sessionId:context.sessionId,runId:context.runId,agentWorkflowRun:run,signal,
+      workingDirectory:'',onProgress:msg=>this.emit({type:'status_change',status:'acting',message:msg})};
+    const current=()=>!signal.aborted&&agentPresetContextCurrent(run,exact)&&
+      this.registry.getByName(RunAgentPresetTool.name)===RunAgentPresetTool&&this.registry.getAll().includes(RunAgentPresetTool);
+    this._abortCtrl={controller,signal};
+    try{
+      if(!attachAgentPresetExecution(run,context.signal,signal,objective)||!current())throw Error(workflowPresetUnavailable);
+      this.emit({type:'status_change',status:'thinking'});
+      if(!current())throw Error(workflowPresetUnavailable);
+      const input=await proposeAgentPreset(this.provider,run,signal);
+      if(!current())throw Error(workflowPresetUnavailable);
+      this.emit({type:'tool_call',toolName:RunAgentPresetTool.name,input:{selectedPreset:true},iteration:0});
+      if(!current())throw Error(workflowPresetUnavailable);
+      const started=performance.now();
+      const result=await this.registry.execute(RunAgentPresetTool.name,input,exact);
+      if(!current())throw Error(workflowPresetUnavailable);
+      const elapsed=performance.now()-started;
+      const durationMs=Number.isFinite(elapsed)?Math.max(0,Math.trunc(elapsed)):0;
+      // Unknown/copied values never have any of their fields read here.
+      const content=formatAgentPresetResult(result,run),denial=formatAgentPresetDenial(result,run);
+      this.emit({type:'tool_result',toolName:RunAgentPresetTool.name,output:content?'Approved local preset completed. See the exact conversation result.':'Preset did not complete.',success:!!content,durationMs,iteration:0});
+      if(!current()||content!==formatAgentPresetResult(result,run)||denial!==formatAgentPresetDenial(result,run))throw Error(workflowPresetUnavailable);
+      if(!content)throw Error(denial??workflowPresetStopped);
+      this.emit({type:'final_answer',content,iteration:0});return content;
+    }finally{if(this._abortCtrl?.controller===controller)this._abortCtrl=null;}
   }
 
   private async runInternal(task:string, context:Partial<ToolContext>,
@@ -228,7 +308,7 @@ export class Agent {
     }
 
     const available = this.registry.getAll().filter(tool =>
-      (tool !== ReadAttachmentTool || activeAttachmentFiles(toolContext).length > 0)
+      tool!==RunAgentPresetTool && tool!==SelectedMcpTool && tool!==SelectedDocumentTool && tool!==SelectedPluginTool && (tool !== ReadAttachmentTool || activeAttachmentFiles(toolContext).length > 0)
       && (tool !== ReadMemoryNoteTool || !!activeMemoryNote(toolContext))
       && (tool !== CreateWorkspaceTextTool || (!!toolContext.runId && !!getOutputFolder(this.sessionId)))
       && (!workspaceTools.includes(tool) || !!getWorkspace(this.sessionId))

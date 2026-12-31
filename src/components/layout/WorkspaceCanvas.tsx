@@ -44,6 +44,9 @@ import { getWorkspace, revokeWorkspace, selectWorkspace, subscribeWorkspace } fr
 import { WorkspaceEligibleFiles } from './WorkspaceEligibleFiles';
 import {ComposerModelStatus} from './ComposerModelStatus';
 import {MemoryNoteFinder} from './MemoryNoteFinder';
+import {requestsSelectedMcp,parseSelectedMcp,currentSelectedMcpDraft,stageSelectedMcp,subscribeSelectedMcpDraft,getSelectedMcpDraft,discardSelectedMcpDraft,selectedMcpUnavailable,type SelectedMcpDraft} from '../../agent-core/agentSelectedMcp';
+import {AgentWorkflowPresetTask} from './AgentWorkflowPresetTask';
+import {parseAgentWorkflowRequest,requestsAgentWorkflowPreset,prepareAgentPreset,stageAgentPreset,workflowPresetInvalid,workflowPresetUnavailable,type PreparedAgentPreset} from '../../agent-core/agentWorkflowPreset';
 import {PlainAttachmentInspection} from './PlainAttachmentInspection';
 import { isTauri } from '@tauri-apps/api/core';
 import { chooseOutputFolder, disconnectOutputFolder, getOutputFolder, outputFolderCancelNotice, subscribeOutputFolder } from '../../tools/workspace/output';
@@ -51,9 +54,17 @@ import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, at
 import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
 import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
 import { exactAttachmentDraftRequest, exactAttachmentSelectionProblem } from '../../lib/exactAttachmentDraft';
-import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, uniqueDraftOwner, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
+import { appendDraftText, composerDraftKey, composerDrafts, EMPTY_COMPOSER_DRAFT, uniqueDraftOwner, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
 import { WorkspaceFolderPickerScope, folderPickerOwnerCurrent, sameDisplayedFolderGrant, type FolderPickerLocation } from '../../lib/workspaceFolderPickerScope';
-import { encodeQueuedRun } from '../../agent-core/sessionHistory';
+import { encodeQueuedRun,conversationScope } from '../../agent-core/sessionHistory';
+import { reviewedHistory,reviewedHistoryUnavailable,type ReviewedHistoryView,type ReviewedDraftState } from '../../agent-core/memory/reviewedHistory';
+import { savedReviewedRecipient } from '../../agent-core/memory/reviewedHistorySources';
+import { beginReviewedDraftRestriction,readReviewedDraftRestriction,restrictionCurrent,consumeReviewedDraftRestriction,localReviewedStorage,type ReviewedDraftRestriction } from '../../agent-core/memory/reviewedDraftRestriction';
+import { ReviewedOlderHistoryChooser } from './ReviewedOlderHistoryChooser';
+import { resolveOllamaEndpointChoice,selectedOllamaTag } from '../../providers/localOllama';
+import { selectTeam } from '../../agent-core/reviewTeam';
+import { requestedWorkspaceLiteralCount } from '../../agent-core/workspaceLiteralCount';
+import { subscribeDigestSettings } from '../../agent-core/memory/digestEnrollment';
 import { useAgentStore, adoptOutputSession, outputSessionOwner, uniqueOutputOwnerRecord, type AgentSession } from '../../store/useAgentStore';
 import { useFeatureFlags } from '../../store/useFeatureFlags';
 import {
@@ -84,7 +95,7 @@ import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
 import { transcriptText } from '../../lib/sessionTranscriptExport';
 import { captureCurrentTranscript, copyScopedText, ownsWorkspaceCopy } from '../../lib/scopedTranscriptActions';
 import { composerDirectiveProblem, encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
-import { composerTextOnly } from '../../agent-core/textOnly';
+import { composerTextOnly,decodeTextOnly } from '../../agent-core/textOnly';
 import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
 import { showHtmlVerbatimPlainText } from '../../agent-core/htmlVerbatimReport';
 import { useAgentStream } from '../../hooks/useAgentStream';
@@ -250,6 +261,8 @@ function currentFolderPickerLocation():FolderPickerLocation {
     scope:composerDrafts.isCurrent(scope)&&scope.owner===uniqueDraftOwner(state.currentSessionId,state.sessions)?scope:undefined};
 }
 
+// Fail-closed fallback for an observed intent whose durable marker could not be saved. No source/permission in memory set.
+const pendingReviewedSessions=new Set<string>();
 export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   composerFocus,
   onShowActivity,
@@ -302,6 +315,16 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const [historyIsolationScope,setHistoryIsolationScope]=useState<ComposerDraftScope|null>(null);
   const historyIsolationRef=useRef<ComposerDraftScope|null>(null);
   const historyIsolationButton=useRef<HTMLButtonElement>(null);
+  type ReviewedUi={scope:ComposerDraftScope;view:ReviewedHistoryView;approved:number};
+  const reviewedEpoch=useRef(0),reviewedRead=useRef<()=>ReviewedDraftState|undefined>(()=>undefined),reviewedUiRef=useRef<ReviewedUi|null>(null);
+  const reviewMarker=useRef<ReviewedDraftRestriction|null>(null);
+  const currentOnlyReview=useRef<{scope:ComposerDraftScope;raw:string;pin:ReviewedDraftRestriction}|null>(null);
+  const freshRestriction=()=>currentSessionId?readReviewedDraftRestriction(localReviewedStorage(),currentSessionId):undefined;
+  const hasReviewRestriction=(pin=freshRestriction())=>!!currentSessionId&&(pendingReviewedSessions.has(currentSessionId)||!!pin?.pending);
+  const currentOnlyReviewValid=()=>currentOnlyReview.current?.scope===draftScope&&currentOnlyReview.current.raw===composerDrafts.snapshot(draftScope).text&&historyIsolationRef.current===draftScope;
+
+  const [reviewedUi,setReviewedUi]=useState<ReviewedUi|null>(null),[,refreshReviewed]=useState(0);
+  const retireReviewed=useCallback(()=>{++reviewedEpoch.current;const visible=!!reviewedUiRef.current||!!reviewedHistory.getView();reviewedUiRef.current=null;reviewMarker.current=null;reviewedHistory.retireDraft();if(visible)setReviewedUi(null);},[]);
   const isolateHistory=historyIsolationScope===draftScope;
   const retireHistoryIsolation=useCallback(()=>{
     historyIsolationRef.current=null;
@@ -329,7 +352,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const toggleHistoryIsolation=(event:React.MouseEvent<HTMLButtonElement>)=>{
     if(!event.nativeEvent.isTrusted||document.hidden||!document.hasFocus()||event.currentTarget!==historyIsolationButton.current||
       !(event.target instanceof Node)||!event.currentTarget.contains(event.target)||!historyChoiceCurrent())return;
-    const next=isolateHistory?null:draftScope;
+    const pin=freshRestriction(),pending=hasReviewRestriction(pin);
+    if(pending&&pin){currentOnlyReview.current={scope:draftScope,raw:composerDrafts.snapshot(draftScope).text,pin};retireReviewed();refreshReviewed(n=>n+1);}
+    const next=pending?draftScope:isolateHistory?null:draftScope;
     historyIsolationRef.current=next;
     setHistoryIsolationScope(next);
   };
@@ -770,6 +795,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     ? 'verified-note-lookup' : 'agent'),
                 taskId: event.taskId,
                 conversationScope: event.conversationScope,
+                digestSource: !event.privateNoteTask && !event.privateFileTask && event.conversationScope && event.digestSource === 'ordinary-chat/v1' ? 'ordinary-chat/v1' : undefined,
                 privateNoteTask: event.privateNoteTask,
                 privateFileTask: event.privateFileTask,
                 htmlVerbatimReport: showHtmlVerbatimPlainText('assistant',
@@ -891,12 +917,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
   };
 
-  const runQueuedTask = useCallback((requested: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload' | 'historyIsolated'>) => {
+  const runQueuedTask = useCallback((requested: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload' | 'historyIsolated' | 'reviewedHistoryRequired'>) => {
      if (isRunning || activeTaskId || activeTaskPayloadRef.current || !canStart() || !useAgentRuntimeStore.getState().ready) return;
      const liveQueue = useTaskQueueStore.getState();
      const task = liveQueue.runnerEnabled ? matchingQueuedTask(liveQueue.tasks, requested) : undefined;
      if (!task) return;
-     if(!validQueueHistoryChoice(task.historyIsolated)){
+     if(!validQueueHistoryChoice(task.historyIsolated,task.reviewedHistoryRequired)){
        failTask(task.id,'Invalid task history choice. Submit the objective again.');
        return;
      }
@@ -905,7 +931,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        return;
      }
 
-     void executeTask(encodeQueuedRun(task.id, task.payload,task.historyIsolated), task.sessionId, () => {
+     void executeTask(encodeQueuedRun(task.id, task.payload,task.historyIsolated,task.reviewedHistoryRequired), task.sessionId, () => {
        activeTaskPayloadRef.current = task.payload;
        setCurrentSession(task.sessionId);
        updateSession(task.sessionId, { status: 'running', timestamp: Date.now() });
@@ -961,9 +987,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     });
   }, [eventsBySession, messagesBySession, sessions, summariesBySession, upsertIndexDocument]);
 
-  const handleSend = () => {
+  const selectedMcpDraft=useSyncExternalStore(subscribeSelectedMcpDraft,getSelectedMcpDraft,getSelectedMcpDraft);
+  const presetDraft=useRef<Readonly<{scope:ComposerDraftScope;selection:PreparedAgentPreset;command:string}>|null>(null);
+  useLayoutEffect(()=>{
+    const prior=presetDraft.current;
+    if(prior&&(prior.scope!==draftScope||prior.command!==inputValue))presetDraft.current=null;
+  },[draftScope,inputValue]);
+  const handleSend = (trusted=false) => {
      if(!objective||draftScope.owner!==currentSessionId||!composerDrafts.isCurrent(draftScope)||
         useAgentStore.getState().currentSessionId!==currentSessionId||composerDrafts.snapshot(draftScope).text!==inputValue)return;
+     const restriction=freshRestriction(),pending=hasReviewRestriction(restriction),currentOnly=pending&&currentOnlyReviewValid(),wantsReview=pending&&!currentOnly;
+     const chosen=wantsReview?reviewedUiRef.current:null,consumePin=chosen?reviewMarker.current:currentOnly?currentOnlyReview.current?.pin:undefined;
+     if(wantsReview&&(!trusted||!chosen||chosen.scope!==draftScope||!chosen.approved||!consumePin||!restrictionCurrent(localReviewedStorage(),consumePin)||!reviewedHistory.isReviewCurrent(chosen.view))){retireReviewed();refreshReviewed(n=>n+1);setQueueRefusal({scope:draftScope,message:reviewedHistoryUnavailable});return;}
+     if(currentOnly&&!trusted)return;
      if(composerDirectiveProblem(objective,textOnlyTask))return;
      // The displayed primary may change before a key/click handler runs.
      // Do not enqueue a task that necessarily lacks attachment access.
@@ -984,6 +1020,27 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        setNoteNotice('Select a memory note and enable tools for an exact local lookup.');
        return;
      }
+     let mcpSelection:SelectedMcpDraft|undefined;
+     if(requestsSelectedMcp(objective)){
+       try{
+         if(!trusted||textOnlyTask||noteForRun||attachedFiles.length||useSettingsStore.getState().modelConfig.provider!=='ollama')throw Error(selectedMcpUnavailable);
+         const reference=parseSelectedMcp(objective);
+         mcpSelection=reference?currentSelectedMcpDraft(reference,draftScope):undefined;
+         if(!mcpSelection||mcpSelection.command!==inputValue)throw Error(selectedMcpUnavailable);
+       }catch{setQueueRefusal({scope:draftScope,message:selectedMcpUnavailable});return;}
+     }
+     let presetSelection:PreparedAgentPreset|undefined;
+     if(requestsAgentWorkflowPreset(objective)){
+       try{
+         if(!trusted||textOnlyTask||noteForRun||attachedFiles.length||useSettingsStore.getState().modelConfig.provider!=='ollama')throw Error(workflowPresetInvalid);
+         const request=parseAgentWorkflowRequest(objective);if(!request)throw Error(workflowPresetInvalid);
+         const fresh=prepareAgentPreset(request),prior=presetDraft.current;
+         if(prior&&prior.scope===draftScope&&prior.command===objective){
+           if(fresh.raw!==prior.selection.raw)throw Error(workflowPresetUnavailable);
+           presetSelection=prior.selection;
+         }else presetSelection=fresh;
+       }catch(error){setQueueRefusal({scope:draftScope,message:error instanceof Error?error.message:workflowPresetInvalid});return;}
+     }
      if (noteForRun && (!isCurrentMemoryNote(noteForRun) || modelConfig.provider !== 'ollama')) {
        setNoteNotice(modelConfig.provider !== 'ollama' ? 'Select a local Ollama model or remove the note.' : memoryNoteUnavailable);
        return;
@@ -991,18 +1048,21 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
      const sessionId = currentSessionId || `session_${Date.now()}`;
      const taskPayload = textOnlyTask ?? encodeComposerBrief(buildTaskBrief());
      const attachmentCount = !textOnlyTask && attachedFiles.length ? attachedFiles.length : undefined;
-     const taskTitle = noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
+     const taskTitle = mcpSelection?(mcpSelection.selectedTool==='Plugin.runSelectedRecipe'?'Selected local recipe task':mcpSelection.selectedTool==='Browser.readSelectedDocument'?'Selected document task':'Selected local MCP task'):presetSelection?'Selected text workflow task':noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
      const shouldRunImmediately = runnerReady && streamReady && canStart() && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current
        && !useTaskQueueStore.getState().tasks.some(task => task.status === 'queued');
+     if(chosen&&(!shouldRunImmediately||!reviewedRead.current()?.ready)){retireReviewed();setQueueRefusal({scope:draftScope,message:reviewedHistoryUnavailable});return;}
 
      // Reserve an accepted queue record before session, draft, transcript,
      // voice or selected-file/note effects. A refusal leaves them all intact.
      let taskId: string;
-     if(!historyChoiceCurrent()||composerDrafts.snapshot(draftScope).text!==inputValue||!historyChoiceCurrent()){
+     if((!chosen&&!currentOnly&&hasReviewRestriction())||(chosen&&(!consumePin||!restrictionCurrent(localReviewedStorage(),consumePin)))||
+        !historyChoiceCurrent()||composerDrafts.snapshot(draftScope).text!==inputValue||!historyChoiceCurrent()){
        if(composerDrafts.isCurrent(draftScope))setQueueRefusal({scope:draftScope,message:'Your history choice or draft changed. Review the composer and send again.'});
        return;
      }
-     const historyIsolated=isolateHistory?true as const:undefined;
+     const historyIsolated=isolateHistory||chosen?true as const:undefined;
+     const reviewedHistoryRequired=chosen?true as const:undefined;
      try {
        taskId = enqueueTask({
          sessionId,
@@ -1011,7 +1071,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
          profileId: activeProfile?.id,
          attachmentCount,
          requiresLocalNote: !!noteForRun,
-         historyIsolated,
+         historyIsolated,reviewedHistoryRequired,
        });
      } catch (error) {
        if (!(error instanceof QueueSubmissionRefusal)) throw error;
@@ -1038,6 +1098,15 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        });
      }
 
+     if(mcpSelection&&(!composerDrafts.isCurrent(draftScope)||composerDrafts.snapshot(draftScope).text!==inputValue||
+       !stageSelectedMcp(mcpSelection,sessionId,taskId,currentSessionId))){
+       failTask(taskId,selectedMcpUnavailable);setQueueRefusal({scope:draftScope,message:selectedMcpUnavailable});return;
+     }
+     if(presetSelection&&(!composerDrafts.isCurrent(draftScope)||composerDrafts.snapshot(draftScope).text!==inputValue||
+       !stageAgentPreset(presetSelection,sessionId,taskId,currentSessionId))){
+       failTask(taskId,workflowPresetUnavailable);
+       setQueueRefusal({scope:draftScope,message:workflowPresetUnavailable});return;
+     }
      if (noteForRun && !stageMemoryNote(sessionId, taskId, noteForRun)) {
        failTask(taskId, memoryNoteUnavailable);
        if (shouldRunImmediately) updateSession(sessionId, {status:'failed',timestamp:Date.now()});
@@ -1050,16 +1119,31 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
        setAttachmentDraft(prev=>prev.owner===currentSessionId&&useAgentStore.getState().currentSessionId===currentSessionId?{...prev,notice:attachmentUnavailable}:prev);
        return;
      }
+     const composerRecord={...createTranscriptMessage('user',objective,'composer'),taskId,
+       privateNoteTask:noteForRun?true as const:undefined,privateFileTask:attachmentCount?true as const:undefined};
+     if(chosen){
+       if(!reviewedHistory.stage(chosen.view,{sessionId,taskId,objective,payload:taskPayload,historyIsolated:true,reviewedHistoryRequired:true},composerRecord)){
+         failTask(taskId,reviewedHistoryUnavailable);retireReviewed();setQueueRefusal({scope:draftScope,message:reviewedHistoryUnavailable});return;}
+       // Queue now carries the deny-only marker, but leave the durable draft
+       // restriction until the accepted draft is actually consumed.
+       retireReviewed();refreshReviewed(n=>n+1);
+     }
+     if(presetSelection)presetDraft.current=null;
      const consumedInspectionEpoch=retireAttachmentInspection();
-     addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId,
-       privateNoteTask: noteForRun ? true : undefined, privateFileTask: attachmentCount ? true : undefined });
-     if (!noteForRun && !attachmentCount) rememberObjective(objective);
+     addMessage(sessionId,composerRecord);
+     if (!noteForRun && !attachmentCount&&!presetSelection&&!mcpSelection) rememberObjective(objective);
      // This explicit successful submission consumes only its exact original
      // draft, before selecting the newly created session or starting a task.
      // Keyboard Send need not cause an outside click or session change.
      // Retire its pending dictation only after staging succeeds.
      voiceRef.current?.discard();
      setInputValue('');
+     if(consumePin){
+       const empty=()=>{try{return composerDrafts.isCurrent(draftScope)&&useAgentStore.getState().currentSessionId===sessionId&&
+         composerDrafts.snapshot(draftScope).text===''&&!composerDrafts.snapshot(draftScope).issue&&localReviewedStorage()?.getItem(composerDraftKey(sessionId)!)===null;}catch{return false;}};
+       if(consumeReviewedDraftRestriction(localReviewedStorage(),consumePin,empty))pendingReviewedSessions.delete(sessionId);
+       currentOnlyReview.current=null;refreshReviewed(n=>n+1);
+     }
      if(historyIsolationRef.current===draftScope)retireHistoryIsolation();
      setAttachmentDraft({owner:sessionId,files:[],notice:'',inspectionEpoch:consumedInspectionEpoch});
      clearNoteDraft();
@@ -1073,7 +1157,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
          sessionId,
          title: taskTitle,
          payload: taskPayload,
-         historyIsolated,
+         historyIsolated,reviewedHistoryRequired,
        });
      } else {
        addEvent(sessionId, {
@@ -1155,11 +1239,54 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   };
 
   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
+  const reviewedActive=hasReviewRestriction()&&!currentOnlyReviewValid(),activeReviewedUi=reviewedUi?.scope===draftScope?reviewedUi:undefined;
+  const readReviewedDraft=():ReviewedDraftState|undefined=>{
+    try{const owner=composerDrafts.getScope(),agent=useAgentStore.getState(),settings=useSettingsStore.getState();
+      if(!currentSessionId||owner!==draftScope||!composerDrafts.isCurrent(owner)||agent.view!=='workspace'||uniqueDraftOwner(agent.currentSessionId,agent.sessions)!==currentSessionId||
+        !reviewMarker.current||reviewMarker.current.session!==currentSessionId||!restrictionCurrent(localReviewedStorage(),reviewMarker.current))return;
+      const rawDraft=composerDrafts.snapshot(owner).text;if(rawDraft!==inputValue||!rawDraft.trim()||objective!==rawDraft.trim()||settings.modelConfig.provider!=='ollama')return;
+      const access=resolveOllamaEndpointChoice(settings.providerAccessPoints.ollama,settings.modelConfig.baseUrl),tag=selectedOllamaTag(settings.modelConfig.model),saved=savedReviewedRecipient(localStorage);
+      if(!access.ok||!tag||!saved)return;const scope=conversationScope([{provider:'ollama',model:tag,baseUrl:access.endpoint}]);if(!scope||scope!==saved.scope)return;
+      const text=textOnlyTask?decodeTextOnly(textOnlyTask):undefined,plan=text?selectTeam(text.objective,{composerMode:text.reviewMode}):undefined;
+      const eligible=!!textOnlyTask&&!!text&&!text.reviewMode&&!text.omittedAttachments&&!!plan&&!plan.reviewers.length&&plan.objective===text.objective&&
+        !attachedFiles.length&&!selectedNote&&!noteDraftRef.current&&!noteSelectRef.current?.value&&attachmentInspectionEpoch.current===attachmentDraft.inspectionEpoch&&noteDraftGeneration.current===noteDraftEpoch&&
+        !getSelectedMcpDraft()&&!presetDraft.current&&!requestsSelectedMcp(objective)&&!requestsAgentWorkflowPreset(objective)&&!requestedWorkspaceLiteralCount(objective)&&!requestedLocalNoteDigitsField(objective)&&
+        !requestsSelectedMcp(plan.objective)&&!requestsAgentWorkflowPreset(plan.objective)&&!requestedWorkspaceLiteralCount(plan.objective)&&!requestedLocalNoteDigitsField(plan.objective);
+      const queue=useTaskQueueStore.getState(),rows=useTranscriptStore.getState().messagesBySession[currentSessionId];if(!eligible||!rows)return;
+      const ready=queue.runnerEnabled&&useAgentRuntimeStore.getState().ready&&streamReady&&canStart()&&!isRunning&&!activeTaskId&&!activeTaskPayloadRef.current&&!queue.tasks.some(task=>['queued','running','paused'].includes(task.status));
+      return {sessionId:currentSessionId,owner,epoch:reviewedEpoch.current,rawDraft,objective,payload:textOnlyTask!,recipient:scope,rows,eligible,ready};
+    }catch{return;}
+  };
+  useLayoutEffect(()=>{reviewedRead.current=readReviewedDraft;});
+  useLayoutEffect(()=>{retireReviewed();},[draftScope,inputValue,selectedMode.label,activeProfile?.id,attachmentDraft.inspectionEpoch,noteDraftEpoch,selectedMcpDraft,retireReviewed]);
+  useLayoutEffect(()=>{
+    const offDraft=composerDrafts.subscribe(()=>{const view=reviewedHistory.getView();if(view&&!reviewedHistory.isReviewCurrent(view))retireReviewed();
+      const current=currentOnlyReview.current;if(current&&(!composerDrafts.isCurrent(current.scope)||composerDrafts.snapshot(current.scope).text!==current.raw)){currentOnlyReview.current=null;retireHistoryIsolation();refreshReviewed(n=>n+1);}});
+    const offOwner=useAgentStore.subscribe((next,previous)=>{
+      if(next.sessions!==previous.sessions)for(const sid of pendingReviewedSessions)if(!next.sessions.some(r=>r.id===sid))pendingReviewedSessions.delete(sid);
+      if(next.view!==previous.view||next.currentSessionId!==previous.currentSessionId||uniqueDraftOwner(next.currentSessionId,next.sessions)!==uniqueDraftOwner(previous.currentSessionId,previous.sessions)){currentOnlyReview.current=null;reviewedHistory.revokeAll();retireReviewed();refreshReviewed(n=>n+1);}
+    });
+    const offSettings=useSettingsStore.subscribe((n,p)=>{if(n.modelConfig!==p.modelConfig||n.providerAccessPoints!==p.providerAccessPoints){reviewedHistory.revokeAll();retireReviewed();}});
+    const offDigest=subscribeDigestSettings(()=>{reviewedHistory.revokeAll();retireReviewed();refreshReviewed(n=>n+1);});
+    const offTranscript=useTranscriptStore.subscribe((next,previous)=>{const owner=useAgentStore.getState().currentSessionId;
+      if(owner&&next.messagesBySession[owner]!==previous.messagesBySession[owner]){reviewedHistory.observeTranscript(owner,next.messagesBySession[owner]??[]);if(reviewedUiRef.current&&reviewedHistory.getView()!==reviewedUiRef.current.view)retireReviewed();}});
+    return()=>{offDraft();offOwner();offSettings();offDigest();offTranscript();reviewedHistory.revokeAll();currentOnlyReview.current=null;reviewMarker.current=null;reviewedRead.current=()=>undefined;};
+  },[retireReviewed]);
+  const reviewOwnerCurrent=()=>!!currentSessionId&&composerDrafts.isCurrent(draftScope)&&useAgentStore.getState().currentSessionId===currentSessionId&&uniqueDraftOwner(currentSessionId,useAgentStore.getState().sessions)===draftScope.owner;
+  const reviewAction=(e:React.MouseEvent<HTMLButtonElement>,label:string)=>e.nativeEvent.isTrusted&&!document.hidden&&document.hasFocus()&&e.currentTarget.isConnected&&e.target instanceof Node&&e.currentTarget.contains(e.target)&&e.currentTarget.textContent===label&&reviewOwnerCurrent();
+  const openReviewed=(e:React.MouseEvent<HTMLButtonElement>)=>{if(!reviewAction(e,'Review older turns'))return;pendingReviewedSessions.add(currentSessionId!);currentOnlyReview.current=null;retireHistoryIsolation();retireReviewed();refreshReviewed(n=>n+1);
+    const storage=localReviewedStorage(),pin=beginReviewedDraftRestriction(storage,currentSessionId!,draftScope.generation);
+    if(!storage||!pin){setQueueRefusal({scope:draftScope,message:'Could not safely save the restrictive draft choice. Use only this message or review again.'});return;}
+    reviewMarker.current=pin;
+    const view=reviewedHistory.open({read:()=>reviewedRead.current(),storage});if(!view){retireReviewed();setQueueRefusal({scope:draftScope,message:reviewedHistoryUnavailable});return;}
+    const ui={scope:draftScope,view,approved:0};reviewedUiRef.current=ui;setReviewedUi(ui);setQueueRefusal(undefined);};
+  const declineReviewed=()=>{if(!reviewOwnerCurrent())return;const pin=freshRestriction();if(!pin)return;
+    currentOnlyReview.current={scope:draftScope,raw:composerDrafts.snapshot(draftScope).text,pin};retireReviewed();refreshReviewed(n=>n+1);historyIsolationRef.current=draftScope;setHistoryIsolationScope(draftScope);};
   const directiveProblem = composerDirectiveProblem(objective,textOnlyTask);
   const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask, objective)
     || exactAttachmentSelectionProblem(attachedFiles,objective,!!textOnlyTask);
   const queueProblem = queueHasSubmissionRoom(tasks) ? undefined : queueCapacityMessage;
-  const submissionProblem = directiveProblem || attachmentProblem || queueProblem;
+  const submissionProblem = directiveProblem || attachmentProblem || queueProblem || (reviewedActive&&!activeReviewedUi?.approved?reviewedHistoryUnavailable:undefined);
   const queueNotice = queueProblem || (queueRefusal?.scope === draftScope ? queueRefusal.message : undefined);
   // The helper is an explicit editable draft action, never a file read,
   // task submission, approval, or transfer. Preserve even whitespace drafts.
@@ -1585,7 +1712,15 @@ ${objective}` +
                   ?'border-accent-teal/40 bg-accent-teal/10 text-text-secondary'
                   :'border-border-subtle text-text-tertiary hover:text-text-secondary')+' disabled:opacity-40'}
                 onClick={toggleHistoryIsolation}>Use only this message</button>
-              {isolateHistory&&<p id="composer-history-choice" role="status" className="basis-full text-[10px] text-text-tertiary">
+              <button type="button" className="rounded border border-border-subtle px-1.5 py-0.5 text-[10px] text-text-secondary disabled:opacity-40"
+                disabled={!textOnlyTask||!currentSessionId||modelConfig.provider!=='ollama'||!!attachedFiles.length||!!selectedNote||!!selectedMcpDraft||!runnerReady||!streamReady||!runnerEnabled||!!isRunning||!!activeTaskId||tasks.some(t=>['queued','running','paused'].includes(t.status))}
+                title="Review eligible older excerpts locally for a direct text-only request. No model is contacted until Send." onClick={openReviewed}>Review older turns</button>
+              {reviewedActive&&<div role="status" className="basis-full text-xs text-text-secondary">
+                {activeReviewedUi?.approved?'Only this message + '+activeReviewedUi.approved+' reviewed older turn(s) · text-only':'Review required or expired. Review again, or use only this message.'}</div>}
+              {activeReviewedUi&&!activeReviewedUi.approved&&<ReviewedOlderHistoryChooser view={activeReviewedUi.view} coordinator={reviewedHistory}
+                onConfirmed={(view,count)=>{const live=reviewedUiRef.current;if(!reviewOwnerCurrent()||live?.view!==view||live.scope!==draftScope||reviewedHistory.selectedCount(view)!==count){retireReviewed();return;}
+                  const next={...live,approved:count};reviewedUiRef.current=next;setReviewedUi(next);}} onDeclined={declineReviewed} onExpired={retireReviewed}/>}
+              {isolateHistory&&!reviewedActive&&<p id="composer-history-choice" role="status" className="basis-full text-[10px] text-text-tertiary">
                 Earlier chat will not be sent with this task or its retries. Later ordinary tasks may still use this conversation.
                 Current text, selected inputs and normal tool approvals are unchanged.
               </p>}
@@ -1699,6 +1834,16 @@ ${objective}` +
               </> : <span>Browser workspace is read-only. Open the desktop app to create files.</span>}
               {outputNotice && <span role="status">{outputNotice}</span>}
             </div>
+            {selectedMcpDraft&&selectedMcpDraft.scope===draftScope&&selectedMcpDraft.command===inputValue&&
+              <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
+                <span>{selectedMcpDraft.selectedTool==='Plugin.runSelectedRecipe'?'Selected recipe: ':selectedMcpDraft.selectedTool==='Browser.readSelectedDocument'?'Selected document: ':'Selected local MCP tool: '}{selectedMcpDraft.toolName}. Recipient: {selectedMcpDraft.recipient}. {selectedMcpDraft.selectedTool==='Plugin.runSelectedRecipe'?'Only the opaque reference goes to the model. Send to review the local run; its input and output are not sent to the model.':'Send to review the exact call and later the result transfer separately.'}</span>
+                <button type="button" onClick={event=>{if(event.nativeEvent.isTrusted){discardSelectedMcpDraft(selectedMcpDraft);
+                  if(composerDrafts.isCurrent(draftScope)&&composerDrafts.snapshot(draftScope).text===selectedMcpDraft.command)setInputValue('');}}}
+                  className="rounded border border-border-subtle px-2 py-1">{selectedMcpDraft.selectedTool==='Plugin.runSelectedRecipe'?'Remove selected recipe task':selectedMcpDraft.selectedTool==='Browser.readSelectedDocument'?'Remove selected document task':'Remove selected MCP task'}</button>
+              </div>}
+            <AgentWorkflowPresetTask scope={draftScope} ready={modelConfig.provider==='ollama'&&!inputValue&&!attachedFiles.length&&!selectedNote&&!textOnlyTask}
+              onPrepared={(selection,command)=>{presetDraft.current=Object.freeze({scope:draftScope,selection,command});
+                requestAnimationFrame(()=>focusComposer(draftScope));}}/>
             {(availableNotes.length > 0 || selectedNote) && <div className="flex flex-wrap items-center gap-2 text-xs text-text-tertiary">
               <label className="flex min-w-0 items-center gap-2">Attach a memory note
                 <select key={`${currentSessionId ?? 'draft'}:${notePickerRevision}`} ref={noteSelectRef}
@@ -1817,7 +1962,7 @@ ${objective}` +
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
-                    handleSend();
+                    handleSend(e.nativeEvent.isTrusted);
                   }
                 }}
                 rows={1}
@@ -1840,7 +1985,7 @@ ${objective}` +
                   }}
                 />
                 <button
-                  onClick={handleSend}
+                  onClick={event=>handleSend(event.nativeEvent.isTrusted)}
                   disabled={!objective||!!submissionProblem}
                   title={submissionProblem}
                   aria-label="Send objective"
@@ -1913,7 +2058,7 @@ ${objective}` +
                   Continue Editing
                 </button>
                 <button
-                  onClick={handleSend}
+                  onClick={event=>handleSend(event.nativeEvent.isTrusted)}
                   disabled={!objective||!!submissionProblem}
                   title={submissionProblem}
                   className="flex items-center gap-2 rounded-lg bg-accent-purple px-4 py-2 text-sm font-semibold text-white shadow-lg shadow-accent-purple/20 disabled:cursor-not-allowed disabled:opacity-50"

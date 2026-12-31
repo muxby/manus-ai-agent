@@ -1,0 +1,8 @@
+MANUS DOCUMENT READER
+Local text plugins
+
+Use the Plugin Manager to review a local-text/v1 JSON recipe. A recipe is data, not executable JavaScript. Choose Enable reviewed recipe only after checking the exact operation list. Enabling a recipe grants it no access to files, networks or the conversation.
+
+Try the Count nonempty lines example with three lines and a blank line. Preview the input, then allow one run. Denying a run produces no output. Unload the recipe to retire its permission. Leaving the panel discards the recipe and output.
+
+Related exact text guide: /browser-reader/getting-started.txt

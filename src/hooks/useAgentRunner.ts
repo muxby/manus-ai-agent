@@ -3,9 +3,11 @@ import { listen, agentIPC } from '../lib/tauri';
 import { getApiKey } from '../store/useSettingsStore';
 import { useTaskQueueStore } from '../store/useTaskQueueStore';
 import { useTranscriptStore } from '../store/useTranscriptStore';
-import { collectSessionContext, conversationScope, decodeQueuedRun } from '../agent-core/sessionHistory';
+import { collectSessionContext, conversationScope, decodeQueuedRun, type SessionHistoryContext } from '../agent-core/sessionHistory';
 import { matchingRunningTask } from '../agent-core/queueDispatch';
 import { Agent } from '../agent-core/agent';
+import {parseSelectedMcp,hasStagedSelectedMcp,bindSelectedMcp,selectedMcpCurrent,revokeSelectedMcp,selectedMcpUnavailable,type SelectedMcpRun} from '../agent-core/agentSelectedMcp';
+import {parseAgentWorkflowRequest,hasStagedAgentPreset,bindAgentPreset,agentPresetCurrent,revokeAgentPreset,workflowPresetUnavailable,workflowPresetInvalid,type AgentWorkflowRun} from '../agent-core/agentWorkflowPreset';
 import { ProviderFactory } from '../agent-core/os';
 import { answerTextOnly, decodeTextOnly } from '../agent-core/textOnly';
 import { composerAttachmentCount, planAgentTask } from '../agent-core/composerBrief';
@@ -32,6 +34,8 @@ import { resolveCloudCredentialEndpoint } from '../providers/cloudCredentialEndp
 import { isRuntimeProvider, requireRuntimeProvider } from '../providers/runtimeProviders';
 import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint, resolveOllamaEndpointChoice, selectedOllamaTag } from '../providers/localOllama';
 import { apiFeeBasisForAttempt } from '../lib/recordedUsage';
+import { reviewedHistory,reviewedHistoryUnavailable,type ReviewedHistoryLease,type ReviewedRunState } from '../agent-core/memory/reviewedHistory';
+import { savedReviewedRecipient } from '../agent-core/memory/reviewedHistorySources';
 
 type ProviderId = ModelConfig['provider'];
 
@@ -200,6 +204,10 @@ export function useAgentRunner() {
       };
       let rustAbortUnlisten: (() => void) | undefined;
       let attachmentTaskId: string | undefined;
+      let reviewedTaskId:string|undefined,reviewedLease:ReviewedHistoryLease|undefined,reviewedScope:string|undefined;
+      let reviewedState:((recipient:string|undefined,eligible:boolean)=>ReviewedRunState)|undefined;
+      let presetTaskId:string|undefined,presetRun:AgentWorkflowRun|undefined;
+      let selectedMcpTaskId:string|undefined,selectedMcpRun:SelectedMcpRun|undefined;
 
       try {
         rustAbortUnlisten = await listen('agent:event', (evt) => {
@@ -215,8 +223,9 @@ export function useAgentRunner() {
         // being registered. Recheck the owned bridge scope before any I/O.
         if (!isCurrent() || !await agentIPC.isRunning(runId) || !isCurrent()) return;
         const queued = decodeQueuedRun(payload);
+        if(queued?.reviewedHistoryRequired===true)reviewedTaskId=queued.taskId;
         const queuedIdentity=queued?Object.freeze({id:queued.taskId,sessionId,payload:queued.text,
-          historyIsolated:queued.historyIsolated}):undefined;
+          historyIsolated:queued.historyIsolated,reviewedHistoryRequired:queued.reviewedHistoryRequired}):undefined;
         const queueItem=queuedIdentity?matchingRunningTask(useTaskQueueStore.getState().tasks,queuedIdentity):undefined;
         const attempt=queueItem?.attempts;
         const assertQueuedChoice=()=>{
@@ -237,6 +246,28 @@ export function useAgentRunner() {
         if(!textOnly && !attachmentTaskId && requestsAttachmentRead(plan.objective))throw Error(attachmentUnavailable);
         const primaryConfig = loadModelConfig();
         const noteTaskId = queueItem?.requiresLocalNote === true ? queueItem.id : undefined;
+        const mcpReference=parseSelectedMcp(plan.objective);
+        if(mcpReference){
+          selectedMcpTaskId=queued?.taskId;
+          if(textOnly||attachmentTaskId||noteTaskId||primaryConfig.provider!=='ollama'||!selectedMcpTaskId||
+            !hasStagedSelectedMcp(sessionId,selectedMcpTaskId,mcpReference))throw Error(selectedMcpUnavailable);
+        }
+        const assertMcpSelection=()=>{
+          if(mcpReference&&(selectedMcpRun?!selectedMcpCurrent(selectedMcpRun):!selectedMcpTaskId||!hasStagedSelectedMcp(sessionId,selectedMcpTaskId,mcpReference)))
+            throw Error(selectedMcpUnavailable);
+        };
+        assertMcpSelection();
+        const presetRequest=parseAgentWorkflowRequest(plan.objective);
+        if(presetRequest){
+          presetTaskId=queued?.taskId;
+          if(textOnly||attachmentTaskId||noteTaskId||primaryConfig.provider!=='ollama')throw Error(workflowPresetInvalid);
+          if(!presetTaskId||!hasStagedAgentPreset(sessionId,presetTaskId,presetRequest))throw Error(workflowPresetUnavailable);
+        }
+        const assertPresetSelection=()=>{
+          if(presetRequest&&(presetRun?!agentPresetCurrent(presetRun):!presetTaskId||!hasStagedAgentPreset(sessionId,presetTaskId,presetRequest)))
+            throw Error(workflowPresetUnavailable);
+        };
+        assertPresetSelection();
         const countRequest=requestedWorkspaceLiteralCount(plan.objective);
         // A closed request cannot silently leave the tools-enabled selected
         // workspace route or ask another provider to infer an answer.
@@ -290,19 +321,29 @@ export function useAgentRunner() {
         }
         // Check exact current named tool prior to any model traffic,
         // including the local model availability request.
-        const utilityInputReview=!countRequest&&plan.utilityInputReview&&!textOnly&&!attachmentTaskId&&!noteTaskId&&primaryConfig.provider==='ollama'
+        const utilityInputReview=!mcpReference&&!presetRequest&&!countRequest&&plan.utilityInputReview&&!textOnly&&!attachmentTaskId&&!noteTaskId&&primaryConfig.provider==='ollama'
           ? requireUtilityInputReviewTool(plan.objective,globalRegistry.getAll(),name=>globalRegistry.getByName(name))
           : undefined;
+        if(reviewedTaskId){
+          if(!queued||queued.historyIsolated!==true||queued.reviewedHistoryRequired!==true||!queueItem||attempt!==1||!textOnly||textOnly.reviewMode||textOnly.omittedAttachments||
+            plan.reviewers.length||plan.objective!==textOnly.objective||primaryConfig.provider!=='ollama'||attachmentTaskId||noteTaskId||countRequest||presetRequest||mcpReference||utilityInputReview)
+            throw Error(reviewedHistoryUnavailable);
+          reviewedState=(recipient,eligible)=>{assertQueuedChoice();const rows=useTranscriptStore.getState().messagesBySession[sessionId];
+            const users=rows?.filter(m=>m.taskId===queued.taskId&&m.role==='user'&&m.source==='composer')??[];
+            if(!recipient||!rows||users.length!==1||!isCurrent())throw Error(reviewedHistoryUnavailable);
+            return {sessionId,taskId:queued.taskId,payload:queued.text,objective:users[0].content,historyIsolated:true,reviewedHistoryRequired:true,runId,attempt:attempt!,recipient,rows,eligible};};
+          const prospective=savedReviewedRecipient(localStorage);if(!prospective||!reviewedHistory.preflight(reviewedState(prospective.scope,true)))throw Error(reviewedHistoryUnavailable);
+        }
         let checkedLocal: ModelConfig | undefined;
         if (primaryConfig.provider === 'ollama') {
           const local = await resolveCandidateConfig('ollama', primaryConfig);
           if (!local) throw Error('The Ollama provider is not configured.');
           assertQueuedChoice();
-          assertCountSelection();
+          assertCountSelection();assertPresetSelection();assertMcpSelection();
           const availability = await checkOllamaAvailability(local.baseUrl ?? DEFAULT_OLLAMA_ENDPOINT, local.model, ac.signal);
           if (!isCurrent()) return;
           assertQueuedChoice();
-          assertCountSelection();
+          assertCountSelection();assertPresetSelection();assertMcpSelection();
           if (availability.kind !== 'available') {
             // Do not disclose this task to a remote fallback just because
             // the user-selected local endpoint is unavailable.
@@ -356,11 +397,21 @@ export function useAgentRunner() {
         // Ollama tasks have exactly one checked local candidate, so the
         // attachment recipient is known before the first model request.
         let workspaceDestination: WorkspaceDestination | undefined;
-        if((attachmentTaskId || noteTaskId || countRequest) && checkedLocal){
+        if((attachmentTaskId || noteTaskId || countRequest||presetRequest||mcpReference) && checkedLocal){
           const endpoint=providerAccessPoint(checkedLocal.baseUrl??'','ollama');
           if(endpoint)workspaceDestination={provider:'ollama',model:checkedLocal.model,endpoint};
         }
         if(countRequest&&!workspaceDestination)throw Error(workspaceLiteralCountRecipientRequired);
+        if(mcpReference&&selectedMcpTaskId){
+          assertMcpSelection();if(!queueItem)throw Error(selectedMcpUnavailable);
+          selectedMcpRun=bindSelectedMcp(sessionId,selectedMcpTaskId,runId,mcpReference,ac.signal,()=>isCurrent()?workspaceDestination:undefined,queueItem);
+          if(!selectedMcpRun)throw Error(selectedMcpUnavailable);
+        }
+        if(presetRequest&&presetTaskId){
+          assertPresetSelection();if(!queueItem)throw Error(workflowPresetUnavailable);
+          presetRun=bindAgentPreset(sessionId,presetTaskId,runId,presetRequest,ac.signal,()=>isCurrent()?workspaceDestination:undefined,queueItem);
+          if(!presetRun)throw Error(workflowPresetUnavailable);
+        }
         assertCountSelection();
         const liveAttachmentContext={...fileScope,workspaceDestination:()=>isCurrent()?workspaceDestination:undefined};
         const expectedRecipient=attachmentTaskId ? attachmentRecipient(liveAttachmentContext) : undefined;
@@ -380,13 +431,15 @@ export function useAgentRunner() {
         let runAgent: Agent | undefined;
         const assertPrivateCurrent=()=>{
           assertQueuedChoice();
-          assertCountSelection();
+          assertCountSelection();assertPresetSelection();assertMcpSelection();
           assertAttachmentCurrent();
           runAgent?.assertWorkspaceObservationCurrent();
           if(noteTaskId && (activeMemoryNote(notePublishScope)?.reference!==noteReference
               || memoryNoteRecipient(notePublishScope)!==expectedNoteRecipient))throw Error(memoryNoteUnavailable);
+          if(reviewedLease){if(!reviewedState||!reviewedScope)throw Error(reviewedHistoryUnavailable);reviewedLease.assertCurrent(reviewedState(reviewedScope,true));}
         };
         let usageSequence=0;
+        let verifyDigest:SessionHistoryContext['assertDigestCurrent'];
         const provider = createRunProvider(candidates, ac.signal, async (index) => {
           const { provider, model, baseUrl } = candidateConfigs[index];
           try {
@@ -434,19 +487,35 @@ export function useAgentRunner() {
           // session/run and the already-pinned provider attempt.
           await emitIfCurrent({type:'token_usage',prompt:usage.prompt,completion:usage.completion,
             total:usage.total,usageSource:usage.source,usageAttempt:index+1,usageSequence:++usageSequence},assertPrivateCurrent);
+        },(index,wire)=>{const recipient=conversationScope([candidateConfigs[index]]);
+          if(reviewedTaskId){if(!reviewedLease||!reviewedState)throw Error(reviewedHistoryUnavailable);reviewedLease.authorizeDispatch(reviewedState(recipient,true),wire);}
+          else verifyDigest?.(useTranscriptStore.getState().messagesBySession,recipient);
         });
         assertQueuedChoice();
         const scope = queued ? conversationScope(candidateConfigs) : undefined;
+        // This positive classification belongs to the verified normal composer
+        // route, never a selected capability lane (even when it runs a text-only
+        // model summary). Do not infer durable recall eligibility from old records.
+        const ordinaryLocalChat = !!queued && !!queuedIdentity && !!queueItem && !!scope &&
+          candidateConfigs.length === 1 && candidateConfigs[0] === checkedLocal && checkedLocal?.provider === 'ollama' &&
+          !attachmentTaskId && !noteTaskId && !countRequest && !presetRequest && !mcpReference &&
+          !presetRun && !selectedMcpRun && !plan.reviewers.length && !utilityInputReview;
         // Only this accepted task's inbound automatic history is disabled.
         // Do not even inspect earlier transcript messages for that choice.
         // Its own ordinary final turn may inform later ordinary tasks.
         // The accepted queue badge is the private-note confirmation; do not
         // add a generic status whose message would be redacted by that path.
-        const historyContext = queuedIdentity?.historyIsolated===true
+        let historyContext:SessionHistoryContext;
+        if(reviewedTaskId){
+          if(!ordinaryLocalChat||!textOnly||!scope||!reviewedState)throw Error(reviewedHistoryUnavailable);reviewedScope=scope;
+          reviewedLease=reviewedHistory.bind(reviewedState(scope,true),ac.signal);if(!reviewedLease)throw Error(reviewedHistoryUnavailable);
+          historyContext={messages:[...reviewedLease.messages],notice:'Prepared '+reviewedLease.messages.length/2+' reviewed older turn(s) only; no other earlier chat.'};
+        }else historyContext = queuedIdentity?.historyIsolated===true
           ? {messages:[],notice:noteTaskId?undefined:'Earlier chat was excluded for this task and its retries. Later ordinary tasks may still use eligible conversation history.'}
-          : queued && !attachmentTaskId && !noteTaskId && !countRequest ? collectSessionContext(
-            useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope,
+          : queued && !attachmentTaskId && !noteTaskId && !countRequest && !presetRequest && !mcpReference ? collectSessionContext(
+            useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope, ordinaryLocalChat,
           ) : {messages:[],notice:undefined};
+        verifyDigest=historyContext.assertDigestCurrent;
         const history = historyContext.messages;
         if (historyContext.notice) {
           // App-owned, visible run status only. Do not inject this notice
@@ -454,16 +523,18 @@ export function useAgentRunner() {
           await emitIfCurrent({type:'status_change',status:'thinking',message:historyContext.notice,historyContextNotice:true});
           if (!isCurrent()) return;
         }
-        const finalContext = (usedTools: boolean) => ({
+        const finalContext = (usedTools: boolean, verifiedSpecialAnswer = false) => ({
           taskId: queued?.taskId,
           // Don't replay even the final summary if it can include tool-derived content.
-          conversationScope: usedTools || attachmentTaskId || noteTaskId ? undefined : scope,
+          conversationScope: usedTools || attachmentTaskId || noteTaskId || countRequest || presetRequest || mcpReference ? undefined : scope,
+          digestSource: ordinaryLocalChat && !reviewedTaskId && !usedTools && !fileScopedRun && !verifiedSpecialAnswer ? 'ordinary-chat/v1' as const : undefined,
         });
         if (textOnly) {
           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
           await emitIfCurrent({type:'status_change', status:'thinking', message:'Text only; tools disabled'});
           const draft = await answerTextOnly(textOnly, plan.objective, provider, ac.signal, history);
           const content = await reviewDraft(plan, draft, provider, ac.signal, emitIfCurrent);
+          if(reviewedLease){if(!reviewedState||!reviewedScope)throw Error(reviewedHistoryUnavailable);reviewedLease.assertCurrent(reviewedState(reviewedScope,true));reviewedLease.release();reviewedLease=undefined;}
           await emitIfCurrent({type:'final_answer', content, ...finalContext(false)});
           return;
         }
@@ -486,7 +557,7 @@ export function useAgentRunner() {
           }
           if (event.type === 'final_answer') {
             // A queue item must not finish until all reviews are finished.
-            const final = { ...event, ...finalContext(usedTools) };
+            const final = { ...event, ...finalContext(usedTools, event.answerSource !== undefined || !!event.privateFileTask || !!event.privateNoteTask) };
             if (noteTaskId) heldNoteRecipient = memoryNoteRecipient(notePublishScope);
             heldFinal = final;
           } else if (event.type === 'error') {
@@ -502,7 +573,7 @@ export function useAgentRunner() {
           : plan.primaryTask;
         assertCountSelection();
         await agent.run(primaryTask, {
-          sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,
+          sessionId, runId, signal: ac.signal, attachmentTaskId, memoryNoteTaskId:noteTaskId,agentWorkflowRun:presetRun,selectedMcpRun,
           attachmentDestination: () => isCurrent() ? attachmentDestination : undefined,
           workspaceDestination: () => isCurrent() ? workspaceDestination : undefined,
         }, history, plan.objective, checkedLocal?utilityInputReview:undefined);
@@ -516,13 +587,13 @@ export function useAgentRunner() {
         // The input reviewer occupied the first helper's slot; a panel
         // may still have its second text reviewer, never a third helper.
         const remainingPlan=usedInputReviewer?{...plan,reviewers:plan.reviewers.slice(1)}:plan;
-        if (!remainingPlan.reviewers.length || attachmentTaskId || noteTaskId || final.privateFileTask) {
+        if (!remainingPlan.reviewers.length || attachmentTaskId || noteTaskId || final.privateFileTask||presetRun||selectedMcpRun) {
           // No helper receives private note or file content. Rebind the exact
           // scope and recipient immediately before deferred bridge publication.
           await emitIfCurrent(final, noteTaskId ? () => {
             assertPrivateCurrent();
             if (!heldNoteRecipient || heldNoteRecipient !== expectedNoteRecipient) throw Error(memoryNoteUnavailable);
-          } : attachmentTaskId || final.privateFileTask ? assertPrivateCurrent : undefined);
+          } : attachmentTaskId || final.privateFileTask||presetRun||selectedMcpRun ? assertPrivateCurrent : undefined);
           return;
         }
         // Never send failed/denied tool attempts into another generation
@@ -545,9 +616,12 @@ export function useAgentRunner() {
           timestamp: Date.now(),
         });
       } finally {
+        reviewedLease?.release();if(reviewedTaskId)reviewedHistory.revokeTask(sessionId,reviewedTaskId);
         releaseOwnerStop();
         rustAbortUnlisten?.();
         if(attachmentTaskId)releaseAttachmentRun(sessionId,attachmentTaskId,runId);
+        if(presetTaskId)revokeAgentPreset(presetTaskId);
+        if(selectedMcpTaskId)revokeSelectedMcp(selectedMcpTaskId);
         if (acRef.current === ac) cleanupRun();
       }
     }).then((fn) => {

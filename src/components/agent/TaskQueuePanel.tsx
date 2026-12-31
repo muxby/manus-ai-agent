@@ -122,14 +122,14 @@ const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
                     Attempt {task.attempts} · Updated {new Date(task.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     {task.error && !(task.status==='failed'&&task.error===INTERRUPTED_TASK_ERROR) ? ` · ${task.error}` : ''}
                   </p>
-                  {task.historyIsolated===true&&<p data-task-queue-history-isolated className="mt-1 text-[10px] text-accent-teal">Earlier chat off for this task and its retries</p>}
+                  {task.reviewedHistoryRequired===true?<p className="mt-1 text-[10px] text-accent-teal">Reviewed older turns only · cannot reuse this review on retries</p>:task.historyIsolated===true&&<p data-task-queue-history-isolated className="mt-1 text-[10px] text-accent-teal">Earlier chat off for this task and its retries</p>}
                   {task.status==='failed'&&task.error===INTERRUPTED_TASK_ERROR&&<p className="mt-1 break-words text-[11px] text-text-secondary">
                     Interrupted · not resumed automatically. {INTERRUPTED_TASK_ERROR}
                   </p>}
                 </div>
 
                 <div className="flex items-center gap-1">
-                  <OwnedTaskQueueRetry task={task} tasks={tasks} runnerEnabled={runnerEnabled} scope={currentSessionId}/>
+                  {task.reviewedHistoryRequired===undefined&&<OwnedTaskQueueRetry task={task} tasks={tasks} runnerEnabled={runnerEnabled} scope={currentSessionId}/>}
                   {(task.status === 'queued' || task.status === 'running' || task.status === 'paused') && (
                     <button
                       onClick={() => handleCancel(task)}

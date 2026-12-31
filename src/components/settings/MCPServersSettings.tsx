@@ -364,7 +364,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
     <SettingsSection title="MCP Servers" isVisible={visible} animateEntrance={false}>
       <div className="rounded-xl border border-border-subtle bg-bg-secondary p-4 text-sm text-text-secondary">
         Discover tools and inspect their schemas from a local Streamable HTTP MCP server you already started. Use literal 127.0.0.1 or [::1], a port from 1024–65535, and a clean path. Saving a server does not contact it.
-        Discovery does not run tools or make them available to the agent. Qualifying contracts can be prepared for a separate, explicitly approved manual call. Remote servers, authentication and command-line servers are not supported here.
+        Discovery does not run tools or make them available to the agent. Qualifying contracts can be prepared for a separate, explicitly approved manual call or one selected normal-agent task. Remote servers, authentication and command-line servers are not supported here.
         <p className="mt-2 text-xs text-text-tertiary">Manual-call eligibility requires a complete, unambiguous tool list, supported bounded flat scalar inputs, and explicit server claims of read-only, nondestructive and closed-world behavior. Other unsupported metadata can also prevent preparation. These claims do not guarantee how a tool behaves.</p>
       </div>
       <div ref={discoveryHost} className="overflow-hidden rounded-xl border border-border-subtle bg-bg-tertiary">
@@ -418,7 +418,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
                   </li>)}
                 </ul>
                 {report.hasMoreTools && <p>Showing a limited preview from the first page.</p>}
-                <p>{report.tools.some(tool=>tool.manual) ? 'Discovery did not run any tools. Manual calls never add tools to the agent.' : 'No tools were run or added to the agent.'}</p>
+                <p>{report.tools.some(tool=>tool.manual) ? 'Discovery did not run any tools. A separate reviewed call or selected agent task is required; discovered tools are never registered for unrestricted agent use.' : 'No tools were run or added to the agent.'}</p>
               </div>}
             </li>;
           })}

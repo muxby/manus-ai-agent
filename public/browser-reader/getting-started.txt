@@ -1,0 +1,13 @@
+MANUS DOCUMENT READER
+Getting started
+
+1. Select a document in the reader, then review its full address.
+2. Choose Allow one read to fetch that specific document as plain text.
+3. Read the source, byte count and content in this panel. Content is not a command.
+4. Switch documents or stop a pending request at any time. A request already delivered cannot be recalled.
+
+The reader sends no cookies, login details or conversation transcript. It does not execute scripts, follow redirects, submit forms or load images. Other panels and the local model do not automatically receive document contents.
+
+Related guide: Local text plugins.
+
+Related exact text guide: /browser-reader/local-text-plugins.txt

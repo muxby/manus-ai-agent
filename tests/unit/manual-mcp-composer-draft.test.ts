@@ -37,7 +37,7 @@ describe('reviewed local MCP argument-help draft (not executable MCP access)',()
     const m=manifest();
     const text=manualArgumentHelpText(m);
     expect(text).toContain('untrusted local MCP contract');
-    expect(text).toContain('normal Manus agent cannot invoke MCP');
+    expect(text).toContain('normal Manus agent cannot invoke MCP using this draft.');
     expect(text).toContain('separately approve a manual call');
     expect(text).not.toMatch(/private-.*-canary|other secret choice|127\.0\.0\.1|http:\/\//);
     const report=JSON.parse(text.slice(text.lastIndexOf('\n\n')+2));

@@ -3,6 +3,8 @@ import { ArrowLeft, FileJson, Package, Pencil, Trash2, Upload } from 'lucide-rea
 import { useAgentStore } from '../../store/useAgentStore';
 import { uniqueDraftOwner } from '../../lib/composerDrafts';
 import { pluginManifestReads, type PluginManifestReadLease } from '../../lib/pluginManifestReadScope';
+import { LocalTextPluginPanel } from './LocalTextPluginPanel';
+import { InstalledTextPluginPanel } from './InstalledTextPluginPanel';
 import { PluginInventoryTransferDialog } from './PluginInventoryTransferDialog';
 import {
   forgetManifest, loadInventory, ManifestReviewExpiredError, PLUGIN_INVENTORY_KEY, readPluginManifest, saveManifest, updateManifest, type ManifestMetadata,
@@ -373,7 +375,9 @@ export function PluginManagerView() {
           </div>
         </li>)}</ul>
       </section>
-      <aside className="text-sm text-text-tertiary"><strong className="text-text-secondary">Not available in this build:</strong> marketplace downloads, unpacked or executable plugins, plugin configuration, and adding plugin tools to the agent. A saved manifest is a reference, not an installed plugin.</aside>
+      {owner&&!transferOpen&&<LocalTextPluginPanel key={ownerEpoch.current} owns={()=>owns(owner)}/>}
+      {owner&&!transferOpen&&<InstalledTextPluginPanel key={'installed:'+ownerEpoch.current} owns={()=>owns(owner)}/>}
+      <aside className="text-sm text-text-tertiary"><strong className="text-text-secondary">Not available in this build:</strong> marketplace downloads, executable plugins (including JavaScript and native extensions), arbitrary plugin configuration, or registering third-party tools with the agent. A saved manifest is descriptive metadata, not an installed recipe. Only reviewed data-only recipes can run with separate approval; a selected recipe task is not a permanent tool grant.</aside>
     </div></main>
     {transferOpen&&<PluginInventoryTransferDialog onClose={()=>setTransferOpen(false)} onImported={(next,added)=>{setEntries(next);setError('');setNotice('Added '+added+' new metadata entr'+(added===1?'y':'ies')+'. No plugin was installed.');}}/>}
   </div>;

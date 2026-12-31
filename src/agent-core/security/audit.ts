@@ -1,12 +1,13 @@
 import type { AuditLog } from '../../db/schema';
 import { EventEmitter } from 'eventemitter3';
+import { recordDurableAudit } from '../memory/durableAudit';
 
 export const auditLimit = 1000;
 const eventNames = new Set(['tool_execution_start','tool_execution_end','network:blocked','fs:blocked']);
 const actorNames = new Set(['agent','manual-workflow','user','system']);
 // Unrecognized/plugin-provided names are intentionally not copied into a public report.
 const toolNames = new Set([
-  'Workflow.reviewText','Workflow.splitFirstLine','Workflow.normalizeWhitespace','Workflow.trimNonblankLines','Workflow.deduplicateLines','Workflow.filterLines','Workflow.containsLiteral','Workflow.appendRepeatCopy','Workflow.joinText','Workspace.listFiles','Workspace.readText','Workspace.readLines','Workspace.findLiteralLines','Workspace.createText','Attachments.readText','Memory.readNote',
+  'Workflow.reviewText','Workflow.splitFirstLine','Workflow.normalizeWhitespace','Workflow.trimNonblankLines','Workflow.deduplicateLines','Workflow.filterLines','Workflow.containsLiteral','Workflow.appendRepeatCopy','Workflow.joinText','Workspace.listFiles','Workspace.readText','Workspace.readLines','Workspace.findLiteralLines','Workspace.createText','Attachments.readText','Memory.readNote','Workflow.runTextPreset','MCP.callSelectedLocal','Browser.readSelectedDocument','Plugin.runSelectedRecipe',
   ...['wordCount','slugify','prettyJson','validateJson','base64Encode','base64Decode','textDiff','textTruncate','htmlToText',
     'textHash','jsonSchemaValidate','numberBaseConvert','colorConvert','urlParse','generateRandomInt','generateRandomFloat'].map(s=>'Utility.'+s)
 ]);
@@ -63,6 +64,8 @@ export class AuditService extends EventEmitter {
     const log=Object.freeze({...metadata(entry),id:crypto.randomUUID(),timestamp:Date.now()});
     if(this.logs.length>=auditLimit) this.logs.shift();
     this.logs.push(log);
+    // Optional durable retention must not make a genuine tool result fail.
+    if (this === auditService) { try { recordDurableAudit(log); } catch { /* unavailable storage */ } }
     this.emit('new_log',log);
     return log;
   }

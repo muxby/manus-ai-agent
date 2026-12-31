@@ -11,6 +11,21 @@ export interface AgentNode {
   children: AgentNode[];
 }
 
+// The normal runner emits these exact current-run review IDs from
+// reviewDraft / utilityInputReview. Their calls are text-only and sequential,
+// not independent tool-running workers or separate provider assignments.
+// Keep the observed identity unchanged; unknown event IDs remain their own
+// labels. A future genuinely delegated route needs typed role provenance.
+export function coordinationDisplayLabel(node: Pick<AgentNode,'id'|'name'>): string {
+  if (node.id === 'orchestrator' && node.name === '@orchestrator') return 'Primary';
+  switch (node.name) {
+    case 'reviewer': return 'Text review';
+    case 'alternative': return 'Text alternative';
+    case 'utility-input-reviewer': return 'Input suggestion';
+    default: return node.name;
+  }
+}
+
 function isLiveStatus(status: string): status is LiveStatus {
   return status === 'idle' || status === 'thinking' || status === 'acting' || status === 'waiting';
 }
@@ -19,7 +34,7 @@ function isLiveStatus(status: string): status is LiveStatus {
 // session-scoped stream. It does not start, stop, infer, or persist a run.
 export function coordinationPresentation(events: readonly ScopedAgentEvent[]): AgentNode {
   const root: AgentNode = {
-    id: 'orchestrator', name: '@orchestrator', status: 'idle', task: 'Main Objective', children: [],
+    id: 'orchestrator', name: '@orchestrator', status: 'idle', task: events.length ? 'Main Objective' : 'No run observed', children: [],
   };
   const helpers = new Map<string, AgentNode>();
 

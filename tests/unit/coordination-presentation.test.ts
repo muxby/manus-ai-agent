@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coordinationPresentation } from '../../src/components/AgentCoordination/coordinationPresentation';
+import { coordinationDisplayLabel, coordinationPresentation } from '../../src/components/AgentCoordination/coordinationPresentation';
 import type { AgentEvent } from '../../src/agent-core/types';
 import type { ScopedAgentEvent } from '../../src/agent-core/runScope';
 
@@ -13,6 +13,29 @@ const final = { type: 'final_answer', content: 'Fixture result' } as const;
 const abort = { type: 'error', message: 'Agent was aborted by user.' } as const;
 
 describe('current-run coordination presentation', () => {
+  it('labels the observed primary and existing text-only review roles without changing IDs or inventing workers', () => {
+    const idle = coordinationPresentation([]);
+    expect(idle).toMatchObject({id:'orchestrator',name:'@orchestrator',task:'No run observed',status:'idle',children:[]});
+    expect(coordinationDisplayLabel(idle)).toBe('Primary');
+    const observed = events(thinking,spawn('reviewer'),complete('reviewer'),spawn('alternative'),
+      fail('alternative'),spawn('utility-input-reviewer'),complete('utility-input-reviewer'),
+      spawn('unknown-real-label'),final);
+    const before=JSON.stringify(observed);
+    const run=coordinationPresentation(observed);
+    expect([run,...run.children].map(node=>[
+      node.name,coordinationDisplayLabel(node),node.status,
+    ])).toEqual([
+      ['@orchestrator','Primary','completed'],
+      ['reviewer','Text review','completed'],
+      ['alternative','Text alternative','failed'],
+      ['utility-input-reviewer','Input suggestion','completed'],
+      ['unknown-real-label','unknown-real-label','not completed'],
+    ]);
+    expect(run.children.map(child=>child.id)).toEqual([
+      'helper:fixture-run:1','helper:fixture-run:3','helper:fixture-run:5','helper:fixture-run:7',
+    ]);
+    expect(JSON.stringify(observed)).toBe(before);
+  });
   it('shows idle without events and marks an actual solo final, not a status message', () => {
     expect(coordinationPresentation([])).toMatchObject({ status: 'idle', children: [] });
     expect(coordinationPresentation(events(thinking, {type:'status_change',status:'completed'}))).toMatchObject({ status: 'thinking', children: [] });

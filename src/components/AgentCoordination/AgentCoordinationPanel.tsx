@@ -5,7 +5,7 @@ import React, { useMemo, useEffect, useState, useRef } from 'react';
 import * as d3 from 'd3-hierarchy';
 import { motion, AnimatePresence } from 'motion/react';
 import type { ScopedAgentEvent } from '../../agent-core/runScope';
-import { coordinationPresentation, type AgentNode } from './coordinationPresentation';
+import { coordinationDisplayLabel, coordinationPresentation, type AgentNode } from './coordinationPresentation';
 
 interface AgentCoordinationPanelProps {
   events: ScopedAgentEvent[]; // The current session's observed run.
@@ -46,7 +46,7 @@ function CompactCoordinationRoster({ tree }: {tree: AgentNode}) {
           className="flex min-w-0 flex-col gap-1 rounded-lg border-2 bg-bg-primary p-2 shadow-sm"
           style={{borderColor:color}}>
           <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-            <span data-coordination-label className="min-w-0 text-xs font-semibold text-text-primary [overflow-wrap:anywhere]">{node.name}</span>
+            <span data-coordination-label className="min-w-0 text-xs font-semibold text-text-primary [overflow-wrap:anywhere]">{coordinationDisplayLabel(node)}</span>
             <span data-coordination-status className="flex min-w-0 items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-secondary [overflow-wrap:anywhere]">
               <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full"
                 data-coordination-activity={active ? 'node' : undefined} style={{backgroundColor:color}} />
@@ -132,7 +132,8 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
           <AnimatePresence>
             {layout.descendants().map((node) => {
                // Assign color based on initial letter
-               const initial = node.data.name.replace('@', '').charAt(0).toUpperCase();
+               const label = coordinationDisplayLabel(node.data);
+               const initial = label.replace('@', '').charAt(0).toUpperCase();
                const colors = ['#f87171', '#60a5fa', '#34d399', '#fbbf24', '#a78bfa', '#ec4899'];
                const colorIndex = initial.charCodeAt(0) % colors.length;
                const avatarColor = colors[colorIndex];
@@ -159,7 +160,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({ 
                      />
                      <circle cx={25} cy={25} r={12} fill={avatarColor} />
                      <text x={25} y={29} textAnchor="middle" fontSize={12} fontWeight="bold" fill="white">{initial}</text>
-                     <text x={45} y={29} fontSize={14} fontWeight="bold" fill="currentColor" className="dark:fill-gray-100">{node.data.name}</text>
+                     <text x={45} y={29} fontSize={14} fontWeight="bold" fill="currentColor" className="dark:fill-gray-100" data-coordination-label>{label}</text>
                      <text x={10} y={55} fontSize={11} fill="#6b7280" className="dark:fill-gray-400">
                         {node.data.task ? (node.data.task.length > 25 ? node.data.task.substring(0, 25) + '...' : node.data.task) : 'Waiting'}
                      </text>

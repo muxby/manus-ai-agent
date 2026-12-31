@@ -4,7 +4,7 @@
  */
 
 import { VectorStoreProviderFactory } from './providers/VectorStoreProvider';
-import { configManager } from '../config/ConfigManager';
+import { fitLocalLatentIndex, type LocalLatentIndex } from '../agent-core/memory/localLatentIndex';
 
 export interface MemoryRecord {
   id: string;
@@ -16,36 +16,21 @@ export interface MemoryRecord {
   created_at: number;
 }
 
+/** Stateless corpus encoder. An explicit fit returns a private basis for
+ * exactly that caller; a singleton never retains a previous session's corpus.
+ * This is local LSI, not a downloaded neural model or fixed-size hash vector. */
 export class EmbeddingService {
-  private static instance: EmbeddingService;
-  private extractor: any = null;
-  private isLoaded = false;
-  private dimension: number;
-
-  private constructor() {
-    // Use configurable embedding dimension instead of hardcoded 384
-    this.dimension = configManager.getSection('database').vectorStore.embeddingDimension || 384;
+  static getInstance():EmbeddingService {return new EmbeddingService();}
+  async loadModel(corpus?:readonly string[]):Promise<LocalLatentIndex> {
+    const fitted=corpus && fitLocalLatentIndex(corpus);
+    if(!fitted)throw Error('An explicit bounded nonempty corpus is required for local semantic indexing.');
+    return fitted;
   }
-
-  static getInstance() {
-    if (!this.instance) {
-      this.instance = new EmbeddingService();
-    }
-    return this.instance;
+  async embed(text:string,fitted?:LocalLatentIndex):Promise<Float32Array> {
+    if(!fitted)throw Error('A fitted local corpus is required; no implicit global embedding model exists.');
+    return fitted.embed(text);
   }
-
-  async loadModel() {
-    this.isLoaded = true;
-  }
-
-  async embed(text: string): Promise<Float32Array> {
-    // Return embedding with configurable dimension
-    return new Float32Array(this.dimension);
-  }
-
-  getDimension(): number {
-    return this.dimension;
-  }
+  getDimension(fitted?:LocalLatentIndex):number {return fitted?.dimension ?? 0;}
 }
 
 export class VectorStore {

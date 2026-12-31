@@ -24,7 +24,7 @@ export function retryStatus(value:unknown):value is RetryStatus{
 const INVALID=Symbol('non-data field');
 const fields=[
   'id','sessionId','title','payload','status','createdAt','updatedAt','startedAt',
-  'completedAt','error','profileId','attachmentCount','requiresLocalNote','historyIsolated','attempts',
+  'completedAt','error','profileId','attachmentCount','requiresLocalNote','historyIsolated','reviewedHistoryRequired','attempts',
 ] as const;
 type RetryField=typeof fields[number];
 const names:ReadonlySet<string>=new Set(fields);
@@ -65,7 +65,7 @@ function readOrdinary(record:unknown):Readonly<Record<RetryField,unknown>>|undef
     !optionalNumber(value.startedAt)||!optionalNumber(value.completedAt)||!optionalString(value.error)||
     !optionalString(value.profileId)||value.attachmentCount!==undefined||
     !(value.requiresLocalNote===undefined||value.requiresLocalNote===false)||
-    !(value.historyIsolated===undefined||value.historyIsolated===true)||
+    !(value.historyIsolated===undefined||value.historyIsolated===true)||value.reviewedHistoryRequired!==undefined||
     typeof value.attempts!=='number'||!Number.isSafeInteger(value.attempts)||value.attempts<0)return;
   return Object.freeze(value);
 }

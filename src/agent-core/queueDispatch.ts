@@ -48,10 +48,10 @@ export function insertQueuedTask(tasks: readonly TaskQueueItem[], task: TaskQueu
   return [task, ...kept];
 }
 
-export type QueueTaskIdentity = Pick<TaskQueueItem,'id'|'sessionId'|'payload'|'historyIsolated'>;
+export type QueueTaskIdentity = Pick<TaskQueueItem,'id'|'sessionId'|'payload'|'historyIsolated'|'reviewedHistoryRequired'>;
 
-export function validQueueHistoryChoice(value:unknown):value is true|undefined {
-  return value===true||value===undefined;
+export function validQueueHistoryChoice(value:unknown,reviewed?:unknown):value is true|undefined {
+  return (value===true||value===undefined)&&(reviewed===undefined||(reviewed===true&&value===true));
 }
 export type QueueDispatchState = Readonly<{
   runnerEnabled:boolean; runnerReady:boolean; streamReady:boolean;
@@ -86,7 +86,7 @@ export function matchingQueuedTask(tasks:readonly TaskQueueItem[], requested:Que
 
 function sameQueueIdentity(task:TaskQueueItem,requested:QueueTaskIdentity):boolean {
   return task.id===requested.id&&task.sessionId===requested.sessionId&&task.payload===requested.payload&&
-    task.historyIsolated===requested.historyIsolated;
+    task.historyIsolated===requested.historyIsolated&&task.reviewedHistoryRequired===requested.reviewedHistoryRequired;
 }
 
 /** Match the unique accepted running record, including its inbound-history
@@ -95,5 +95,5 @@ function sameQueueIdentity(task:TaskQueueItem,requested:QueueTaskIdentity):boole
 export function matchingRunningTask(tasks:readonly TaskQueueItem[],requested:QueueTaskIdentity):TaskQueueItem|undefined {
   const matches=tasks.filter(task=>task.id===requested.id);
   const task=matches.length===1?matches[0]:undefined;
-  return task&&task.status==='running'&&validQueueHistoryChoice(task.historyIsolated)&&sameQueueIdentity(task,requested)?task:undefined;
+  return task&&task.status==='running'&&validQueueHistoryChoice(task.historyIsolated,task.reviewedHistoryRequired)&&sameQueueIdentity(task,requested)?task:undefined;
 }
