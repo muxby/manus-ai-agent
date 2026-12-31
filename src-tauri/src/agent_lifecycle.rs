@@ -336,6 +336,22 @@ impl RunGate {
         self.0.take().map(|active| active.scope)
     }
 
+    // Held exact native LOGICAL root removal. The future trusted native
+    // owner must already own the original accepted NativeRootIdentity and
+    // authenticate the real purpose-specific host retirement decision.
+    // Caller serializes this with the original run lock; never reconstitute
+    // the owner from public/session labels or a workspace witness. An old
+    // native root cannot retire a same-label replacement run. Returning
+    // RunScope is only logical lifecycle data, NOT user Stop proof, a
+    // physical/provider terminal, signal, ED4 release or durable marker
+    // clear. The actual broker must retain its original ticket/cohort and
+    // unresolved marker custody independently after this removal. No
+    // production caller or change to the existing label-based finish.
+    pub(crate) fn finish_exact_native_root(&mut self, root: &NativeRootIdentity) -> Option<RunScope> {
+        if !self.native_root_current(root) { return None; }
+        self.0.take().map(|active| active.scope)
+    }
+
     // Called synchronously by the main WebView's native document-start hook,
     // never by a task response or a renderer-supplied identifier. Dropping
     // a root/child identity retires authority, not a possibly active local

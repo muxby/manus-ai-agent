@@ -361,4 +361,131 @@ mod tests {
             assert!(g.claim_native_pair_proposal_attempt(&root, &new_plan, &new_a).is_some());
         }
     }
+
+    #[test]
+    fn exact_native_finish_refuses_duplicate_old_and_foreign_root_with_same_visible_labels() {
+        let mut gate = RunGate::default();
+        let accepted = gate.start("same-root".into(), "same-session".into()).unwrap();
+        let old = accepted.native_root_identity();
+        let duplicate = accepted.native_root_identity();
+        let mut other_gate = RunGate::default();
+        let other = start(&mut other_gate);
+        assert!(other_gate.finish_exact_native_root(&old).is_none());
+        assert!(other_gate.native_root_current(&other));
+        let logical = gate.finish_exact_native_root(&old).unwrap();
+        assert_eq!((logical.id.as_str(), logical.session_id.as_str()), ("same-root", "same-session"));
+        assert!(gate.finish_exact_native_root(&duplicate).is_none());
+        let current = start(&mut gate);
+        // Both visible labels reused. Only exact current native pointer can
+        // remove this root. Returned labels are not a proof of any effect.
+        assert!(gate.finish_exact_native_root(&old).is_none());
+        assert!(gate.finish_exact_native_root(&duplicate).is_none());
+        assert!(gate.finish_exact_native_root(&other).is_none());
+        assert!(gate.native_root_current(&current));
+        assert!(gate.finish_exact_native_root(&current).is_some());
+        assert!(gate.finish_exact_native_root(&current).is_none());
+        assert!(other_gate.native_root_current(&other));
+    }
+
+    #[test]
+    fn exact_native_finish_invalidates_single_child_and_pair_identity_not_physical_custody() {
+        let mut gate = RunGate::default();
+        let single_root = start(&mut gate);
+        let child = gate.claim_native_assigned_child(&single_root, "child:1").unwrap();
+        assert!(gate.native_assigned_child_current(&child, "child:1"));
+        assert!(gate.finish_exact_native_root(&single_root).is_some());
+        assert!(!gate.native_assigned_child_current(&child, "child:1"));
+        let root = start(&mut gate);
+        let plan = gate.claim_native_pair(&root, NativePairKind::CountAndSlug, A, B).unwrap();
+        let (a,b) = (plan.member(NativePairSlot::A), plan.member(NativePairSlot::B));
+        let attempt = gate.claim_native_pair_proposal_attempt(&root, &plan, &a).unwrap();
+        assert!(gate.native_pair_proposal_attempt_bound(&root, &plan, &a, &attempt));
+        assert!(gate.native_pair_proposal_attempt_current(&root, &plan, &a, &attempt));
+        assert!(gate.retire_native_pair_member_association(&root, &plan, &b));
+        assert!(gate.native_pair_member_bound(&root, &plan, &b));
+        assert!(gate.native_pair_proposal_attempt_bound(&root, &plan, &a, &attempt));
+        assert!(!gate.native_pair_proposal_attempt_current(&root, &plan, &a, &attempt));
+        assert!(gate.finish_exact_native_root(&single_root).is_none());
+        assert!(gate.native_root_current(&root));
+        assert!(gate.finish_exact_native_root(&root).is_some());
+        assert!(!gate.native_pair_member_bound(&root, &plan, &a));
+        assert!(!gate.native_pair_member_current(&root, &plan, &b));
+        assert!(!gate.native_pair_proposal_attempt_bound(&root, &plan, &a, &attempt));
+        assert!(!gate.native_pair_proposal_attempt_current(&root, &plan, &a, &attempt));
+        assert!(gate.claim_native_pair_proposal_attempt(&root, &plan, &b).is_none());
+        let replacement = start(&mut gate);
+        assert!(gate.finish_exact_native_root(&root).is_none());
+        assert!(gate.native_root_current(&replacement));
+        // No ED4/provider/marker record exists in the fixture. Losing this
+        // logical association says NOTHING about actual physical custody;
+        // a future real broker retains original tickets independently.
+    }
+
+    #[test]
+    fn actual_mutex_race_duplicate_exact_native_finish_only_first_removes_original() {
+        for _ in 0..32 {
+            let mut gate = RunGate::default();
+            let accepted = gate.start("same-root".into(), "same-session".into()).unwrap();
+            let (a,b) = (accepted.native_root_identity(), accepted.native_root_identity());
+            let gate = Arc::new(Mutex::new(gate));
+            let barrier = Arc::new(Barrier::new(3));
+            let spawn = |root| { let (gate, barrier) = (Arc::clone(&gate), Arc::clone(&barrier));
+                thread::spawn(move || { barrier.wait();
+                    let won = gate.lock().unwrap().finish_exact_native_root(&root).is_some();
+                    (root, won) }) };
+            let a = spawn(a); let b = spawn(b); barrier.wait();
+            let (a, first) = a.join().unwrap(); let (b, second) = b.join().unwrap();
+            assert_ne!(first, second);
+            let mut g = gate.lock().unwrap();
+            assert!(!g.running(None));
+            let replacement = start(&mut g);
+            assert!(g.finish_exact_native_root(&a).is_none());
+            assert!(g.finish_exact_native_root(&b).is_none());
+            assert!(g.native_root_current(&replacement));
+        }
+    }
+
+    #[test]
+    fn actual_mutex_race_exact_finish_and_document_reset_do_not_remove_replacement() {
+        for _ in 0..32 {
+            let mut gate = RunGate::default();
+            let root = start(&mut gate);
+            let gate = Arc::new(Mutex::new(gate));
+            let barrier = Arc::new(Barrier::new(3));
+            let finish = { let (gate, barrier) = (Arc::clone(&gate), Arc::clone(&barrier));
+                thread::spawn(move || { barrier.wait();
+                    let won = gate.lock().unwrap().finish_exact_native_root(&root).is_some();
+                    (root, won) }) };
+            let reset = { let (gate, barrier) = (Arc::clone(&gate), Arc::clone(&barrier));
+                thread::spawn(move || { barrier.wait(); gate.lock().unwrap().reset_for_document_load().is_some() }) };
+            barrier.wait();
+            let (old, exact_won) = finish.join().unwrap();
+            assert_ne!(exact_won, reset.join().unwrap());
+            let mut g = gate.lock().unwrap();
+            let replacement = start(&mut g);
+            assert!(g.finish_exact_native_root(&old).is_none());
+            assert!(g.native_root_current(&replacement));
+        }
+    }
+
+    #[test]
+    fn actual_mutex_race_stale_exact_finish_and_new_same_label_start_never_retires_new() {
+        for _ in 0..32 {
+            let mut gate = RunGate::default();
+            let root = start(&mut gate);
+            assert!(gate.finish_exact_native_root(&root).is_some());
+            let gate = Arc::new(Mutex::new(gate));
+            let barrier = Arc::new(Barrier::new(3));
+            let stale = { let (gate, barrier) = (Arc::clone(&gate), Arc::clone(&barrier));
+                thread::spawn(move || { barrier.wait(); gate.lock().unwrap().finish_exact_native_root(&root).is_some() }) };
+            let restart = { let (gate, barrier) = (Arc::clone(&gate), Arc::clone(&barrier));
+                thread::spawn(move || { barrier.wait(); start(&mut gate.lock().unwrap()) }) };
+            barrier.wait();
+            assert!(!stale.join().unwrap());
+            let replacement = restart.join().unwrap();
+            let g = gate.lock().unwrap();
+            assert!(g.native_root_current(&replacement));
+            assert!(g.running(Some("same-root")));
+        }
+    }
 }

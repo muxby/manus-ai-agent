@@ -133,5 +133,105 @@
   },
   "existing_single_guard_sha256": "e3b616b8551208398581d33dfa88b10188671ef366d7c36318f45aa2fd1153c5",
   "reviews": "Both exact source snapshots independently reviewed by runtime and QA before their single approved offline runs. Actual tests are standalone synthetic data and real native Mutex/identity/origin predicate source, not model/GUI/approval/actual provider.",
-  "host_review_design": "Source-only proposal based on pinned official Tauri 2.12.6 tag 4acdc0a2230ced11567a90962b07eedfa53dc3d2, no app/default/IPC/protected/manifest/provider change."
+  "host_review_design": "Source-only proposal based on pinned official Tauri 2.12.6 tag 4acdc0a2230ced11567a90962b07eedfa53dc3d2, no app/default/IPC/protected/manifest/provider change.",
+  "pointer_exact_finish_run": {
+    "scope": "Actual standalone held source-level synthetic RunGate Arc identity and logical pointer-exact finish only. No native installed origin/consent/physical Stop/provider/terminal/marker/durability/product registration/authority. Legacy finish(id) unchanged. No prior historical run claim changed.",
+    "original_reviewed_source_commit": "6697e8549ffac28c7ff675e3eeff567c7a76a517",
+    "exact_tested_reconstructed_tree": "f20f769acd0cd640bde295bacd8c390d8e4d485e",
+    "actual_reconstructed_base_commit": "e2bd605623cfdad9b448e618ab6764c351e986d7",
+    "actual_reconstructed_base_tree": "3d4b1c8ce0501e7ecf85e74f236ab30ed7320648",
+    "append_publication_base_commit": "7c240b5c78ca658c02aa7d3adfc1690848feb627",
+    "append_publication_base_tree": "c68e72b87af6d552ad5e70db977fdcc04182fdaa",
+    "source_patch_sha256": "8a89b9c9eb8bf2eb17ff2604c569f54ec0ac4b80a34a291702f6f4bc9ba7bd89",
+    "fixture_lock_sha256": "3ca0754a85ea432330d7476032707bf39ed16a581c0872ba619e2deec54db27d",
+    "historical_runs": "Prior 18/18 and 24/24 separate above; exact29 remained unrun through interrupted queue/first restore; one actual gate now passed.",
+    "actual_exit_code": 0,
+    "actual_tests": {
+      "passed": 29,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "doc_tests": 0,
+      "new_exact_finish_cases": 5,
+      "earlier_test_cases_rerun": 24,
+      "compile_seconds": 10.15,
+      "test_seconds": 0.06,
+      "new_actual_mutex_race_types": 3,
+      "rounds_each": 32
+    },
+    "actual_new_test_names": [
+      "tests::actual_mutex_race_duplicate_exact_native_finish_only_first_removes_original",
+      "tests::actual_mutex_race_exact_finish_and_document_reset_do_not_remove_replacement",
+      "tests::actual_mutex_race_stale_exact_finish_and_new_same_label_start_never_retires_new",
+      "tests::exact_native_finish_invalidates_single_child_and_pair_identity_not_physical_custody",
+      "tests::exact_native_finish_refuses_duplicate_old_and_foreign_root_with_same_visible_labels"
+    ],
+    "command": "cargo test --manifest-path src-tauri/tests/held_native_members/Cargo.toml --locked --offline -j1 -- --test-threads=1",
+    "started_utc": "2026-12-31T11:32:58Z",
+    "finished_utc": "2026-12-31T11:33:09Z",
+    "actual_log_sha256": "5df67a59b190bff4dab449e4f8e0f89c620c1cf771d8a37537d78c4048e1c303",
+    "verified_cache_receipt_sha256": "e7ee76513e4f953e32eba0aa48bc5c3ef96bbd89026d03cffcb5997c95361ae8",
+    "exact_vendor_regular_files": 306,
+    "generated_vendor_checksum_files": 5,
+    "fixture_binary_sha256": "c3af934859c5fd73948c52d095107f7d1a67f01522e8a965aee82eea2758be09",
+    "fixture_binary_bytes": 25165544,
+    "actual_receipt_sha256": "1f4b8ab7af7ef51c9113b60b5983e8d8e1de35c1825913a6842a47a75d13a3bf",
+    "rustc": {
+      "version": "1.101.0",
+      "commit": "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25",
+      "host": "x86_64-unknown-linux-gnu",
+      "llvm": "23.1.8"
+    },
+    "cargo": {
+      "version": "1.101.0",
+      "commit": "6b5fa4792519f6f5da5af5cc67d7f00ae8170532"
+    },
+    "prior_official_toolchain_manifest_sha256": "b750ac42a1da37e4f7cb272b27926dccfd7832a5c502ec5706a4bb9c6e1f441f",
+    "official_toolchain_release_date": "2026-12-24",
+    "verified_official_toolchain_archives": [
+      {
+        "component": "rustc",
+        "bytes": 84501412,
+        "sha256": "e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed",
+        "official_url": "https://static.rust-lang.org/dist/2026-12-24/rustc-1.101.0-x86_64-unknown-linux-gnu.tar.xz"
+      },
+      {
+        "component": "cargo",
+        "bytes": 10823024,
+        "sha256": "3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e",
+        "official_url": "https://static.rust-lang.org/dist/2026-12-24/cargo-1.101.0-x86_64-unknown-linux-gnu.tar.xz"
+      },
+      {
+        "component": "rust-std",
+        "bytes": 31844388,
+        "sha256": "6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4",
+        "official_url": "https://static.rust-lang.org/dist/2026-12-24/rust-std-1.101.0-x86_64-unknown-linux-gnu.tar.xz"
+      }
+    ],
+    "verified_original_tested_files": {
+      "src-tauri/src/agent_lifecycle.rs": {
+        "size": 21762,
+        "sha256": "d08b02e1441efe8ba49e284fe39397d6c2804d2d5c9deff4ec70924b14d8d7dc",
+        "git_blob": "c08ba63d51742b377cdb4e13d05166094fdd7857"
+      },
+      "src-tauri/tests/held_native_members/EXACT_NATIVE_ROOT_FINISH_REVIEW.md": {
+        "size": 4091,
+        "sha256": "46a7f167e81f5ed3a7c7d605192050de955ba7f970644f5dabf3364c892057b0",
+        "git_blob": "6f8a722d2fb1c4b8e3abbc346299e966cdbfc2e1"
+      },
+      "src-tauri/tests/held_native_members/README.md": {
+        "size": 13951,
+        "sha256": "f4959d378db782ee81b439b3825cb30cf59a651da149afc9cd2e2d00bb2399a0",
+        "git_blob": "206978dbf7918b284f7f2be3eb88aed0e4191301"
+      },
+      "src-tauri/tests/held_native_members/src/lib.rs": {
+        "size": 28792,
+        "sha256": "fd4081d01c426f19eb1ed6f8920746519bbb27c537ef81f18d1b340d9467c53e",
+        "git_blob": "58f8d96016cb70bfdaa330eea325aa6a35ee42d6"
+      }
+    },
+    "legacy_finish_body_sha256": "4a064425f7b46c291d4d35ea0aadb17e89043c943cc261cf74796045ad431085",
+    "warnings": "2 inherited workspace-witness dead-code warnings, no failed tests",
+    "verification_addendum": "Actual executable source and fixture exact tested bytes, manifest/README/review documentation adds post-test evidence. Independent runtime and QA source review; independent QA actual source/tree, toolchain archive, registry cache and actual count/exit verification. No product registration/physical authority. No raw evidence or binaries published."
+  }
 }
