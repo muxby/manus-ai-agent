@@ -1,0 +1,492 @@
+{
+  "archive_role": "Source-only exact recovery delta, not runnable product integration, not release or merge-ready; no app/native activation.",
+  "source_base_commit_recovered": "bc4204e33623b04683aef108d6f0279615503780",
+  "source_base_tree": "c2002d5fc5381a2c18cc16354a031f782184c35a",
+  "source_target_commit": "46bf07456fae5fa51071bc17922ed982e6921835",
+  "source_target_tree": "f60af146217a85c3cf5b976737f156ad06174a99",
+  "whole_patch_bytes": 362737,
+  "whole_patch_sha256": "918d8c0a03ef592884f529a499e83a8e0237d81d4775a12dffea35d476c2fbf8",
+  "changed_paths": 54,
+  "additions": 19,
+  "modifications": 35,
+  "numstat": {
+    "lines_added": 2257,
+    "lines_deleted": 191
+  },
+  "archive_parent_commit": "a8558294af07821ba2817a96c506c3bc9e7e7d4f",
+  "archive_parent_tree": "62ea6b4580d0c7e7f1f6e6095d28c1faca313978",
+  "parts": [
+    {
+      "file": "46bf-source.patch.part01",
+      "bytes": 89701,
+      "file_diffs": 15,
+      "sha256": "f33ed885d9066db4af04a9134397cad920560e63400f1800da6f0b834e39c607",
+      "git_blob": "9116e727912db8053e1dce64ff359c3542500b48"
+    },
+    {
+      "file": "46bf-source.patch.part02",
+      "bytes": 84628,
+      "file_diffs": 14,
+      "sha256": "8b78e0946d00e31c430e3019326a1182bee5dd570855e3bd20db260219e5a8cf",
+      "git_blob": "9d5ccc5d2e522edacd8751fa9c13e5d310b2d20b"
+    },
+    {
+      "file": "46bf-source.patch.part03",
+      "bytes": 90319,
+      "file_diffs": 14,
+      "sha256": "a05a5ccce295e81bf4de020d26f83e0b123d05e2150b0db346c398a25d0d72cd",
+      "git_blob": "2f06295b3b5e63c4852f9f25efb2ea5b2c5bb575"
+    },
+    {
+      "file": "46bf-source.patch.part04",
+      "bytes": 98089,
+      "file_diffs": 11,
+      "sha256": "14a6a42fb0b50af0332c832d45a08ab04d1db898c33cfe2520b0d234f9c48edc",
+      "git_blob": "edadedb3884d200f2293832390676ec4a66cc36c"
+    }
+  ],
+  "source_paths": [
+    {
+      "path": "GUIDE.md",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "94cc44d2f81a3b0a5a683d00ba22e29f6e050cd7",
+      "new_blob": "77d375eb90ebd0dab3169ea58e6aa001fbb655d1"
+    },
+    {
+      "path": "README.md",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "6d39c45d90c85cf763aa233c2b983323fde76b8c",
+      "new_blob": "2b16dc9e4c97b282d8000ca88a5779792a4850f1"
+    },
+    {
+      "path": "docs/architecture.md",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "44ba00daebec8bfc3caaa3c9e049c5a04e2ff4d4",
+      "new_blob": "7c7097af27f41b903e195a5ee476420989d0277d"
+    },
+    {
+      "path": "docs/integrations/selected-tools.md",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "245a596d0a722388dd1ae2a38b824d5f64912d2c",
+      "new_blob": "ba0b6c8f9450c20cf1f67fa591b8ed092c58faa6"
+    },
+    {
+      "path": "docs/local-mcp.md",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "2b9a978bb122b409ba9d9a4f46b94689a4be0876",
+      "new_blob": "3e855324d208df56635684b70c2251d8b86dc099"
+    },
+    {
+      "path": "docs/local-plugin-inventory.md",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "115437f0a2878d60e38036720f7083bebeb23fb9",
+      "new_blob": "71838c9ecd0a316c4bf1729ec5dd1274768693d2"
+    },
+    {
+      "path": "public/browser-reader/getting-started.txt",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "2f219379e402615aaddefc350a86e77fbd599a09",
+      "new_blob": "5258764155a9ba91a12daf03431cae0c3068180b"
+    },
+    {
+      "path": "public/browser-reader/local-text-plugins.txt",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "35aae31e72ee500c1d87f457c2d18f8e09bf98ed",
+      "new_blob": "3fdc3d33aa35d6029f8bd0acd540cd931e404946"
+    },
+    {
+      "path": "src/agent-core/agentSelectedMcp.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "28ba3fc114f78babcc0c82f08917f746a9dff964",
+      "new_blob": "194329589585ecfe043fd8de9eefc5241e9b8345"
+    },
+    {
+      "path": "src/agent-core/mcp/MCPClient.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "91517242733903a383e169feec22b2cbfc1121a0",
+      "new_blob": "c7dbc26427d859a1bd85358e60e1307b957d3749"
+    },
+    {
+      "path": "src/agent-core/mcp/ManualToolContract.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "7f2155d46956ccecb2c8455686029e444ced771b",
+      "new_blob": "0ebb27db9ef65ff50b95520c1167a4b7bc9475ee"
+    },
+    {
+      "path": "src/agent-core/memory/digestSource.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "a059facce22484b575930a4138a227b12c660432"
+    },
+    {
+      "path": "src/agent-core/memory/digestSuppressions.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "44006b13e77c15468fd6d9cc6332ba93050c133d",
+      "new_blob": "becba9c10ea02a700c7d4c19a00a9cf2ae63f46e"
+    },
+    {
+      "path": "src/agent-core/memory/reviewedDraftRestriction.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "fe85bd376b1a9242ee9ef19cfe0ce89d0d2f0b4e"
+    },
+    {
+      "path": "src/agent-core/memory/reviewedHistory.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "cdea61611fc7ccf7324b174d00225bdcf7444b42"
+    },
+    {
+      "path": "src/agent-core/memory/reviewedHistorySources.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "3ff6cd36ef8cdf2458f60b3b82504ff24a6d23b0"
+    },
+    {
+      "path": "src/agent-core/memory/sessionDigest.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "9c885975a03e011da66f2264776b9e0612ff41d8",
+      "new_blob": "84851d907063738055e84b16bc851f96721e73a6"
+    },
+    {
+      "path": "src/agent-core/os/runProvider.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "5cff6107d5d19650e2c9299bc8c0d70daec740cb",
+      "new_blob": "42a5decc4971e081aa5dfb8c39ba245786e396c4"
+    },
+    {
+      "path": "src/agent-core/plugins/LocalTextPlugin.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "adee32f09bde3af3a37e785ac7094804eb358fdb",
+      "new_blob": "bd1a875140233a8abdb135c95910e51b07838081"
+    },
+    {
+      "path": "src/agent-core/plugins/installedTextRecipes.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "af38a043d7f5f9ed8f166508e3492e9865094e79"
+    },
+    {
+      "path": "src/agent-core/plugins/localTextRecipeDefinition.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "72facfc2e59043a66f9914dac4df38f4cd1818a5"
+    },
+    {
+      "path": "src/agent-core/queueDispatch.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "1b948f33341ab88807d2fda54a40bcf7f614a3f5",
+      "new_blob": "3cefd3df3ba52c2899bb76870e78eebf12d1061d"
+    },
+    {
+      "path": "src/agent-core/queueRetryReceipt.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "25efd26a05c44671ae2384b759bec5a708367141",
+      "new_blob": "32c79db25b129df99ab4344ccd191b5567dfd384"
+    },
+    {
+      "path": "src/agent-core/sessionHistory.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "e4e20eb1eb6af60856221dcd191898fc1d716b5c",
+      "new_blob": "588e7f7e498ec2307d0110f81a1a6f685415a45c"
+    },
+    {
+      "path": "src/components/AgentCoordination/AgentCoordinationPanel.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "c7baa78ecaf0ebe818e6ef967172f1f14046e660",
+      "new_blob": "bfbc1db52e80663ccf209ed1f9f1f9265e8f5b43"
+    },
+    {
+      "path": "src/components/AgentCoordination/coordinationPresentation.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "a51400d7dcf066ce798d4da6afe52545bb4c287f",
+      "new_blob": "b7b6111e40f3674937ba197a1ddae23e5d0a1dd7"
+    },
+    {
+      "path": "src/components/Browser/SelectedDocumentReaderPanel.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "36a573fb4b18f741c75accc96f1cea19703c1d9a",
+      "new_blob": "8640b23173c45d2fbe40b7206e36f06615ce6430"
+    },
+    {
+      "path": "src/components/agent/TaskQueuePanel.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "35a938d728f39bc465e447977fe5b6999e512fba",
+      "new_blob": "f5d4526b300fb79b186abb7ee91153cfaef4b76b"
+    },
+    {
+      "path": "src/components/layout/ReviewedOlderHistoryChooser.tsx",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "7c7d0739e84138c9f080a5c638d050ba4d3cfe3f"
+    },
+    {
+      "path": "src/components/layout/WorkspaceCanvas.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "c3c6a29f6a79eda5fe0aa59f877e6d31d3ae7f6a",
+      "new_blob": "b5ecb2ce47aa01c4a9e0e3bb122574da7ce6a55c"
+    },
+    {
+      "path": "src/components/plugins/InstalledTextPluginPanel.tsx",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "4170b9225a3b879b136f21fc80c33a5dcd0a1f1c"
+    },
+    {
+      "path": "src/components/plugins/LocalTextPluginPanel.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "f47af4832ecfd5cc23fc55fe990ec8a3e5c7607e",
+      "new_blob": "6433a7dded966fff5cda2ec2378933903f0c35b1"
+    },
+    {
+      "path": "src/components/plugins/PluginManagerView.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "c13bc6092089615996e76b0ed222637bc9ce82f3",
+      "new_blob": "fd2b0994b0021bfd7d636b39246e11d14a63e9ba"
+    },
+    {
+      "path": "src/components/settings/AIModelsSettings.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "bd60c8f6e2943ef3ba4adeff86cc723411da6dbd",
+      "new_blob": "aa32defbb1fa9278ad404338c1b64d4b0fe14747"
+    },
+    {
+      "path": "src/components/settings/AgentMcpDraftHandoff.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "4e652dd98dacc31fd8f45d594bef0936a90e1624",
+      "new_blob": "b520ab468eef0198046036f138c7006c140331fc"
+    },
+    {
+      "path": "src/components/settings/MCPServersSettings.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "9ac65d7ad6db13eefe19a7aadc92271f24c10b79",
+      "new_blob": "1ec6448f95fea1c4da6215787fd018de514aa2bf"
+    },
+    {
+      "path": "src/components/settings/ManualMCPCall.tsx",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "02f581de88073403ebb590cfca1231752e8f0578",
+      "new_blob": "13e6c163df4bd33ce755e27950676972e0fa7686"
+    },
+    {
+      "path": "src/hooks/useAgentRunner.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "63f7e7db01c9269cfd7c3ea53b80a7517d493979",
+      "new_blob": "1ad534f42225d556af5d4ba8ee9f68a715ecad4e"
+    },
+    {
+      "path": "src/lib/selectedIntegrationDisclosure.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "42cc955c745c2d93bd3f5ad7079b49482452d342"
+    },
+    {
+      "path": "src/store/useTaskQueueStore.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "f91e5d4e8a05327e3fc536cb7fcb9beb99592fc2",
+      "new_blob": "a714ca60403b3ec7dc96c1bb5695d8cfa5bbad64"
+    },
+    {
+      "path": "src/tools/browser/SelectedDocumentReader.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "ea9ad746eca0c2f3ba8a5c45d11733d7e4d497e5",
+      "new_blob": "cd51277c8623c4404a855d7d36f26f8bfae37fe7"
+    },
+    {
+      "path": "tests/e2e/agent-selected-mcp.spec.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "0f8ddf29f5c886fa925ce9b9853b3096df6b55da",
+      "new_blob": "32515896dbf5be4f7a6babf5673f6b067172a398"
+    },
+    {
+      "path": "tests/e2e/coordination-copy.spec.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "21ff68ea17a4cbfc6d3bc76c2be46ed73109a0a4"
+    },
+    {
+      "path": "tests/e2e/installed-local-text-recipes.spec.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "44c342ba95b3227e23e2322a3b1ac4431a4c5f88"
+    },
+    {
+      "path": "tests/e2e/reviewed-history-recovered.spec.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "a70ff30bd7ff63057f28ec03167270d3c2392407"
+    },
+    {
+      "path": "tests/e2e/selected-document-related-links.spec.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "c75b7276fb40f7990f7ba70982c4f87ab2d74ac7"
+    },
+    {
+      "path": "tests/integrations/installed-recipe-lifecycle.mjs",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "f84bb5849a221d070aa8c1f4b240810d6133438d"
+    },
+    {
+      "path": "tests/integrations/selected-document-related-http.mjs",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "acf6ce2bcf93c71ed65f40fe71ab140015e9fe57"
+    },
+    {
+      "path": "tests/integrations/selected-mcp-strict-metadata-http.mjs",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "ae3b723c49bfbb1a9799008db991c2bb030759f1"
+    },
+    {
+      "path": "tests/unit/coordination-presentation.test.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "dfe11bebe05976861f3c9cbc98b171ae84ac4f0e",
+      "new_blob": "4093b224cd7b6215e0ff471e8ef453dea281fff8"
+    },
+    {
+      "path": "tests/unit/manual-mcp-composer-draft.test.ts",
+      "status": "M",
+      "old_mode": "100644",
+      "new_mode": "100644",
+      "old_blob": "0e946dd5703c56f0626954dd6108e05aed29ebfb",
+      "new_blob": "c3432c65eb1034c356a3036a79699c32c3d08848"
+    },
+    {
+      "path": "tests/unit/reviewed-draft-restriction.test.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "da213e4938ec3f088b4126859d4314d74202ef44"
+    },
+    {
+      "path": "tests/unit/reviewed-history-queue.test.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "8a85fd71f5d09114f0ffd8ebd2c4351354c744ed"
+    },
+    {
+      "path": "tests/unit/reviewed-older-history.test.ts",
+      "status": "A",
+      "old_mode": "000000",
+      "new_mode": "100644",
+      "old_blob": null,
+      "new_blob": "c6629893d9722a368adcc974cb0b94ce986ffb11"
+    }
+  ],
+  "qa_status_at_archive_preparation": {
+    "lint": "passed",
+    "build": "passed",
+    "real_local_qwen_acceptance": "both actual local Qwen scenarios passed",
+    "socket_checks": "41 passed",
+    "feature_browser": "98 passed, 2 guarded live-only skips",
+    "full_extended_units": "2231/2232 NONPASS: unchanged protected voice test case; no weakening, not claimed green",
+    "original_446_browser_gate": "pending at archive preparation; no claim of result"
+  },
+  "limits": "Source recovery only. No raw logs, credentials, model binaries, native diagnostic/actual consent/terminal/durable product authority or CI/main/PR changes. Original 22a archive unchanged."
+}

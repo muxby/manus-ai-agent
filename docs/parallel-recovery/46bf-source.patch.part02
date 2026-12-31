@@ -1,0 +1,954 @@
+diff --git a/src/agent-core/memory/reviewedHistorySources.ts b/src/agent-core/memory/reviewedHistorySources.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ff6cd36ef8cdf2458f60b3b82504ff24a6d23b0
+--- /dev/null
++++ b/src/agent-core/memory/reviewedHistorySources.ts
+@@ -0,0 +1,114 @@
++import type {TranscriptMessage} from '../../store/useTranscriptStore';
++import {id,token,pref,data,keys,PREFIX} from './digestEnrollment';
++import {blockedTurn,readOnlySuppressions} from './digestSuppressions';
++import {digestExcerpt,digestTime,localDigestScope,validDigestSource,type DigestSource} from './digestSource';
++import {localLatentRanks,MAX_LATENT_DOCUMENTS} from './localLatentIndex';
++import {resolveOllamaEndpointChoice,selectedOllamaTag} from '../../providers/localOllama';
++
++export const REVIEW_HISTORY_BYTES=3072;
++export const reviewedHistoryUnavailable='Reviewed older turns are no longer available. Review the current draft again, or send only this message.';
++const MAX_TEXT=256*1024,MAX_SNAPSHOT=1024*1024,MAX_ROWS=200;
++const unsafeText=/[\p{Cc}\p{Cf}\uD800-\uDFFF]/u;
++const encoder=new TextEncoder();
++export type ReviewedSource=Readonly<DigestSource&{fullQuestion:string;fullAnswer:string}>;
++export type ReviewedRoleMessage=Readonly<{role:'user'|'assistant';content:string}>;
++type Row=Readonly<{id:string;taskId?:string;role:TranscriptMessage['role'];source:TranscriptMessage['source'];time:number;private:boolean;special:boolean;scope?:string;marker?:string;record:object}>;
++function own(o:unknown,k:string):unknown{
++  if(!o||typeof o!=='object'||Array.isArray(o))throw Error();
++  const d=Object.getOwnPropertyDescriptor(o,k);if(d&&!Object.hasOwn(d,'value'))throw Error();return d?.value;
++}
++function flag(o:unknown,k:string){const v=own(o,k);if(v!==undefined&&v!==true)throw Error();return v===true;}
++function metadata(o:unknown):Row{
++  if(!o||typeof o!=='object'||Array.isArray(o)||![null,Object.prototype].includes(Object.getPrototypeOf(o)))throw Error();
++  const mid=own(o,'id'),taskId=own(o,'taskId'),role=own(o,'role'),source=own(o,'source'),time=own(o,'timestamp');
++  if(!id(mid)||(taskId!==undefined&&!id(taskId))||!digestTime(time)||!['user','assistant','system'].includes(role as string)||
++    (source!==undefined&&!['composer','agent','diagnostic','verified-note-lookup'].includes(source as string)))throw Error();
++  const note=flag(o,'privateNoteTask'),file=flag(o,'privateFileTask'),html=flag(o,'htmlVerbatimReport'),verbatim=flag(o,'textVerbatimReport');
++  const priv=note||file,special=html||verbatim,scope=priv?undefined:own(o,'conversationScope'),marker=priv?undefined:own(o,'digestSource');
++  if(scope!==undefined&&(typeof scope!=='string'||scope.length>8192)||marker!==undefined&&marker!=='ordinary-chat/v1')throw Error();
++  return {id:mid,taskId:taskId as string|undefined,role:role as Row['role'],source:source as Row['source'],time,private:priv,special,
++    scope:scope as string|undefined,marker:marker as string|undefined,record:o};
++}
++function text(record:object):string{const v=own(record,'content');if(typeof v!=='string'||!v.trim()||v.length>MAX_TEXT)throw Error();return v;}
++function recentBytes(value:string):number{
++  const encoded=encoder.encode(value.slice(0,768));if(value.length<=768&&encoded.length<=768)return encoded.length;
++  const notice=' [earlier message shortened]';let end=Math.min(encoded.length,768-notice.length);while(end>0&&(encoded[end]&0xc0)===0x80)--end;return end+notice.length;
++}
++export type ReviewedSnapshot=Readonly<{pin:string;older:readonly ReviewedSource[]}>;
++/** Same session and exact scope only. Duplicate IDs deny the review. Private
++ * content is never read; old unmarked ordinary-scope text only accounts for
++ * recent history and snapshot changes, not suggested/ranked. */
++export function olderReviewSnapshot(input:readonly TranscriptMessage[],scope:string,now:number):ReviewedSnapshot|undefined{
++  try{
++    if(!localDigestScope(scope)||!digestTime(now)||!Array.isArray(input)||input.length>MAX_ROWS)return;
++    const rows:Row[]=[],seen=new Set<string>(),q=new Map<string,Row>(),a=new Map<string,Row>(),ambiguous=new Set<string>();
++    for(const entry of input){const r=metadata(entry);if(seen.has(r.id))return;seen.add(r.id);rows.push(r);
++      if(!r.taskId)continue;const map=r.role==='user'&&r.source==='composer'?q:r.role==='assistant'&&r.source==='agent'?a:undefined;
++      if(map){if(map.has(r.taskId))ambiguous.add(r.taskId);map.set(r.taskId,r);}}
++    const pairs=new Map<string,{q:Row;a:Row;question:string;answer:string}>();let total=0;
++    for(const [task,user] of q){const answer=a.get(task);if(!answer||ambiguous.has(task)||user.private||answer.private||answer.scope!==scope)continue;
++      const question=text(user.record),reply=text(answer.record);total+=question.length+reply.length;if(total>MAX_SNAPSHOT)return;
++      pairs.set(task,{q:user,a:answer,question,answer:reply});}
++    const recent=new Set<string>();let bytes=0;
++    for(let i=rows.length-1;i>=0&&recent.size<4;i--){const row=rows[i],pair=row.taskId?pairs.get(row.taskId):undefined;if(!pair||pair.q!==row)continue;
++      const n=recentBytes(pair.question)+recentBytes(pair.answer);if(bytes+n>REVIEW_HISTORY_BYTES)break;recent.add(row.taskId!);bytes+=n;}
++    const older:ReviewedSource[]=[];
++    for(let i=rows.length-1;i>=0;i--){const row=rows[i],pair=row.taskId?pairs.get(row.taskId):undefined;
++      if(!pair||pair.q!==row||recent.has(row.taskId!)||row.special||pair.a.special||pair.a.marker!=='ordinary-chat/v1')continue;
++      const source={task:row.taskId!,questionId:row.id,answerId:pair.a.id,asked:row.time,answered:pair.a.time,
++        question:digestExcerpt(pair.question),answer:digestExcerpt(pair.answer),fullQuestion:pair.question,fullAnswer:pair.answer};
++      if(validDigestSource(source,now)&&!unsafeText.test(source.question)&&!unsafeText.test(source.answer))older.push(Object.freeze(source));}
++    return Object.freeze({pin:JSON.stringify([rows.map(r=>[r.id,r.taskId,r.role,r.source,r.time,r.private,r.special,r.scope,r.marker]),
++      [...pairs].map(([task,p])=>[task,p.question,p.answer])]),older:Object.freeze(older)});
++  }catch{return;}
++}
++export const priorRowsAfterSubmit=(rows:readonly TranscriptMessage[])=>rows.length===MAX_ROWS?rows.slice(1):rows;
++export function rankReviewedSources(snapshot:ReviewedSnapshot,query:string,excluded:(r:ReviewedSource)=>boolean):readonly ReviewedSource[]{
++  if(!query.trim()||query.length>MAX_TEXT)return [];
++  const rows:ReviewedSource[]=[],seen=new Set<string>();for(const row of snapshot.older){if(excluded(row))continue;const key=JSON.stringify([row.question,row.answer]);
++    if(seen.has(key))continue;seen.add(key);rows.push(row);if(rows.length===MAX_LATENT_DOCUMENTS)break;}
++  return Object.freeze(localLatentRanks(rows.map(r=>r.question+' '+r.answer),query).slice(0,2).map(r=>rows[r.index]));
++}
++export function reviewedRoleMessages(rows:readonly ReviewedSource[]):readonly ReviewedRoleMessage[]|undefined{
++  if(rows.length<1||rows.length>2||new Set(rows.map(r=>r.task)).size!==rows.length)return;
++  const messages:ReviewedRoleMessage[]=[...rows].sort((a,b)=>a.asked-b.asked||a.answered-b.answered||a.questionId.localeCompare(b.questionId)).flatMap(r=>[
++    Object.freeze({role:'user' as const,content:'[Earlier question, excerpt] '+r.question}),Object.freeze({role:'assistant' as const,content:'[Earlier answer, excerpt] '+r.answer})]);
++  if(messages.reduce((n,m)=>n+encoder.encode(m.content).length,0)>REVIEW_HISTORY_BYTES)return;return Object.freeze(messages);
++}
++export const reviewedPairBytes=(r:Pick<DigestSource,'question'|'answer'>)=>encoder.encode('[Earlier question, excerpt] '+r.question).length+encoder.encode('[Earlier answer, excerpt] '+r.answer).length;
++export type ReviewedExclusions=Readonly<{excluded:(r:ReviewedSource)=>boolean;current:(r?:readonly ReviewedSource[])=>boolean}>;
++export function reviewedExclusions(s:Storage,session:string,now:number):ReviewedExclusions|undefined{
++  try{
++    if(!id(session))return;const enrollment=s.getItem(pref(session)),cache=s.getItem(data(session)),legacy=PREFIX+'suppressed/'+session;
++    if(enrollment===null){const empty=()=>s.getItem(pref(session))===null&&s.getItem(data(session))===null&&s.getItem(legacy)===null&&keys(s,legacy+'/').length===0;
++      if(!empty())return;return Object.freeze({excluded:()=>false,current:()=>{try{return empty();}catch{return false;}}});}
++    if(!token(enrollment))return;
++    if(cache!==null){if(cache.length>32000)return;const d=JSON.parse(cache);
++      if(d?.format!==1||d.enrollment!==enrollment||!token(d.incarnation)||!localDigestScope(d.scope)||!digestTime(d.revision)||d.revision<1||d.revision>=Number.MAX_SAFE_INTEGER||
++        !Array.isArray(d.sources)||d.sources.length>MAX_LATENT_DOCUMENTS||!d.sources.every((r:DigestSource)=>validDigestSource(r,now)))return;}
++    const deny=readOnlySuppressions(s,session,enrollment,now);if(!deny)return;
++    const current=(r:readonly ReviewedSource[]=[])=>{try{return s.getItem(pref(session))===enrollment&&s.getItem(data(session))===cache&&deny.current(r)&&
++      s.getItem(pref(session))===enrollment&&s.getItem(data(session))===cache;}catch{return false;}};
++    return current()?Object.freeze({excluded:(r:ReviewedSource)=>blockedTurn(deny.rows,r),current}):undefined;
++  }catch{return;}
++}
++function parsed(s:Storage,key:string,max:number){const raw=s.getItem(key);if(!raw||raw.length>max)return;const value=own(JSON.parse(raw),'state');return value&&typeof value==='object'&&!Array.isArray(value)?value:undefined;}
++export type ReviewedRecipient=Readonly<{scope:string;model:string;endpoint:string;pin:string}>;
++export function savedReviewedRecipient(s:Storage):ReviewedRecipient|undefined{
++  try{const settings=parsed(s,'ai-agent-settings',1024*1024),config=own(settings,'modelConfig'),provider=own(config,'provider'),modelRaw=own(config,'model'),base=own(config,'baseUrl');
++    if(provider!=='ollama')return;const model=selectedOllamaTag(modelRaw),access=own(settings,'providerAccessPoints'),bound=access===undefined?undefined:own(access,'ollama');
++    const endpoint=resolveOllamaEndpointChoice(bound,base);if(!model||!endpoint.ok)return;const scope=JSON.stringify(['manus-recipient-v2','ollama',model,endpoint.endpoint,'']);
++    return localDigestScope(scope)?Object.freeze({scope,model,endpoint:endpoint.endpoint,pin:JSON.stringify([provider,modelRaw,base??null,bound??null])}):undefined;
++  }catch{return;}
++}
++export function savedReviewedRows(s:Storage,session:string):readonly TranscriptMessage[]|undefined{
++  try{if(!id(session))return;const agent=parsed(s,'manus-agent-store',1024*1024);if(own(agent,'currentSessionId')!==session)return;
++    const sessions=own(agent,'sessions');if(!Array.isArray(sessions)||sessions.length>4096||sessions.filter(r=>own(r,'id')===session).length!==1)return;
++    const state=parsed(s,'manus-transcript-store',6*1024*1024),rows=own(own(state,'messagesBySession'),session);
++    return Array.isArray(rows)&&rows.length<=MAX_ROWS?rows:undefined;
++  }catch{return;}
++}
++export function matchesReviewedComposer(row:TranscriptMessage|undefined,expected:Readonly<{id:string;taskId:string;objective:string;timestamp:number}>){
++  try{const r=metadata(row);return r.id===expected.id&&r.taskId===expected.taskId&&r.role==='user'&&r.source==='composer'&&!r.private&&!r.special&&
++    r.time===expected.timestamp&&r.scope===undefined&&r.marker===undefined&&text(r.record)===expected.objective;}catch{return false;}
++}
+diff --git a/src/agent-core/memory/sessionDigest.ts b/src/agent-core/memory/sessionDigest.ts
+index 9c885975a03e011da66f2264776b9e0612ff41d8..84851d907063738055e84b16bc851f96721e73a6 100644
+--- a/src/agent-core/memory/sessionDigest.ts
++++ b/src/agent-core/memory/sessionDigest.ts
+@@ -1,46 +1,15 @@
+ import type {TranscriptMessage} from '../../store/useTranscriptStore';
+-import { blockedTurn, DIGEST_MAX_AGE, pruneSuppressions, suppressions, suppressTurn } from './digestSuppressions';
++import { blockedTurn, pruneSuppressions, suppressions, suppressTurn } from './digestSuppressions';
+ import { writeWhileEnrolled } from './retainedLocalWrite';
+ import { localLatentRanks, MAX_LATENT_DOCUMENTS } from './localLatentIndex';
+-import { localOllamaEndpoint } from '../../providers/localOllama';
++import { digestTime as time, localDigestScope as localScope, validDigestSource as validSource, digestExcerpt, type DigestSource } from './digestSource';
++export { digestExcerpt, type DigestSource } from './digestSource';
+ 
+ import { PREFIX, id, token, pref, data, notify, keys, storage } from './digestEnrollment';
+ export { digestEnabled, enableSessionDigest, forgetAllSessionDigests, forgetSessionDigest, subscribeDigestSettings } from './digestEnrollment';
+-const DAYS = DIGEST_MAX_AGE;
+ const failedWrites=new Map<string,string>();
+ const MAX_STORED_CHARS = 32000;
+-const time = (s: unknown): s is number => typeof s === 'number' && Number.isSafeInteger(s) && s >= 0;
+-/** Excerpts contain no tool permissions. IDs/epochs are retained locally only;
+- * the recipient receives just role-preserving text, never provenance IDs. */
+-export type DigestSource = {
+-  task:string; questionId:string; answerId:string; asked:number; answered:number;
+-  question:string; answer:string;
+-};
+ type Digest = {format:1; enrollment:string; incarnation:string; scope:string; revision:number; sources:DigestSource[]};
+-function localScope(scope:unknown):scope is string {
+-  if(typeof scope!=='string'||scope.length>8192)return false;
+-  try{
+-    const a=JSON.parse(scope);
+-    return Array.isArray(a)&&a.length===5&&a[0]==='manus-recipient-v2'&&a[1]==='ollama'
+-      &&typeof a[2]==='string'&&a[2].length>0&&a[2].length<=256&&a[2].trim()===a[2]
+-      &&!/[\p{Cc}\p{Cf}\uD800-\uDFFF]/u.test(a[2])&&!/(?::cloud|-cloud)$/i.test(a[2])
+-      &&a[4]===''&&typeof a[3]==='string'&&localOllamaEndpoint(a[3])===a[3]&&JSON.stringify(a)===scope;
+-  }catch{return false;}
+-}
+-export function digestExcerpt(text:string):string {
+-  // Extract the first sentence, or an honest bounded prefix. Never synthesize
+-  // a fact, duplicate a partial surrogate, or elevate a quote to system text.
+-  const normalized=text.slice(0,2048).replace(/\s+/gu,' ').trim();
+-  const sentence=normalized.match(/^.{1,240}?[.!?。！？](?=\s|$)/u)?.[0] ?? normalized;
+-  if(sentence.length<=220)return sentence;
+-  return sentence.slice(0,219).replace(/[\uD800-\uDBFF]$/,'')+'…';
+-}
+-function validSource(row:DigestSource, now:number):boolean {
+-  return !!row && id(row.task) && id(row.questionId) && id(row.answerId) && row.questionId!==row.answerId
+-    && time(row.asked) && time(row.answered) && row.asked<=row.answered && row.answered<=now
+-    && row.asked>now-DAYS && typeof row.question==='string' && !!row.question && row.question.length<=220
+-    && typeof row.answer==='string' && !!row.answer && row.answer.length<=220;
+-}
+ function read(s:Storage, session:string, enrollment:string, now:number):Digest|undefined {
+   const key=data(session),raw=s.getItem(key);
+   if(raw===null)return;
+diff --git a/src/agent-core/os/runProvider.ts b/src/agent-core/os/runProvider.ts
+index 5cff6107d5d19650e2c9299bc8c0d70daec740cb..42a5decc4971e081aa5dfb8c39ba245786e396c4 100644
+--- a/src/agent-core/os/runProvider.ts
++++ b/src/agent-core/os/runProvider.ts
+@@ -17,7 +17,7 @@ export function createRunProvider(
+   onFailure: (index: number) => Promise<void>,
+   assertRequestScope: () => void = () => {},
+   onCompletedUsage?: (usage: ProviderTokenUsage, candidateIndex: number) => void | Promise<void>,
+-  beforeSend?: (candidateIndex: number) => void,
++  beforeSend?: (candidateIndex: number, messages: readonly Message[]) => void,
+ ): ModelProvider {
+   let selected: ModelProvider | undefined;
+   let selectedLabel: string | undefined;
+@@ -31,7 +31,7 @@ export function createRunProvider(
+     assertRequestScope();
+     // A revoked selected history/data scope is terminal, not provider outage.
+     if (dispatchRefusal) throw dispatchRefusal;
+-    try { beforeSend?.(candidateIndex); } catch {
++    try { beforeSend?.(candidateIndex,messages); } catch {
+       dispatchRefusal = new Error('Session recall or request scope changed before model dispatch. Submit the task again.');
+       throw dispatchRefusal;
+     }
+diff --git a/src/agent-core/plugins/LocalTextPlugin.ts b/src/agent-core/plugins/LocalTextPlugin.ts
+index adee32f09bde3af3a37e785ac7094804eb358fdb..bd1a875140233a8abdb135c95910e51b07838081 100644
+--- a/src/agent-core/plugins/LocalTextPlugin.ts
++++ b/src/agent-core/plugins/LocalTextPlugin.ts
+@@ -1,30 +1,8 @@
+-// A data-only plugin format. It dispatches only to these built-in pure text
+-// operations; it never imports code, accesses hosts/files, or registers tools.
+-import {parseUnambiguousLocalJson} from '../../lib/unambiguousLocalJson';
+-
+-const operations=['trim-lines','drop-empty-lines','count-words','count-lines'] as const;
+-type Operation=(typeof operations)[number];
+-export type LocalTextPlugin=Readonly<{name:string;version:string;steps:readonly Operation[]}>;
+-export type LocalTextInvocation=Readonly<{plugin:LocalTextPlugin;input:string}>;
+-const encoder=new TextEncoder();
+-const bad=()=>Error('Use a local-text/v1 recipe with a name, version, and one to four supported steps. No other fields or executable code are allowed.');
++// Volatile data-only recipe authority. The pure language is also used by
++// the separate installed inventory, without expanding its operations.
++import {parseLocalTextRecipe,validateLocalTextInput,applyLocalTextRecipe,type LocalTextPlugin,type LocalTextInvocation} from './localTextRecipeDefinition';
++export {exampleTextPlugin,type LocalTextPlugin,type LocalTextInvocation} from './localTextRecipeDefinition';
+ const stale=()=>Error('This review is no longer current. Review and approve a new request.');
+-const uncertain=/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}\u2028\u2029\uD800-\uDFFF]/u;
+-
+-export const exampleTextPlugin=JSON.stringify({format:'local-text/v1',name:'Count nonempty lines',version:'1.0.0',
+-  steps:['trim-lines','drop-empty-lines','count-lines']},null,2);
+-
+-function parse(raw:string):LocalTextPlugin{
+-  if(typeof raw!=='string'||raw.length>2048||encoder.encode(raw).length>2048)throw bad();
+-  const value=parseUnambiguousLocalJson(raw,bad);
+-  if(!value||typeof value!=='object'||Array.isArray(value))throw bad();
+-  const m=value as Record<string,unknown>;
+-  if(Object.keys(m).sort().join(',')!=='format,name,steps,version'||m.format!=='local-text/v1'||
+-    typeof m.name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9 -]{0,47}$/.test(m.name)||
+-    typeof m.version!=='string'||!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(m.version)||
+-    !Array.isArray(m.steps)||!m.steps.length||m.steps.length>4||!m.steps.every(s=>operations.includes(s)))throw bad();
+-  return Object.freeze({name:m.name,version:m.version,steps:Object.freeze([...m.steps] as Operation[])});
+-}
+ 
+ /** Volatile authority tied to the exact visible UI owner. The object returned
+  * by review, not a name/ID from storage or a model, is required for approval. */
+@@ -39,7 +17,7 @@ export class LocalTextPluginSession{
+   clear(){this.draft=undefined;this.enabled=undefined;this.invocation=undefined;}
+   cancelRun(){this.invocation=undefined;}
+   review(source:string){
+-    this.clear();this.current();const draft=parse(source);this.current();this.draft=draft;return draft;
++    this.clear();this.current();const draft=parseLocalTextRecipe(source);this.current();this.draft=draft;return draft;
+   }
+   enable(draft:LocalTextPlugin){
+     this.current();if(!draft||this.draft!==draft)throw stale();
+@@ -47,8 +25,7 @@ export class LocalTextPluginSession{
+   }
+   prepare(plugin:LocalTextPlugin,input:string):LocalTextInvocation{
+     this.cancelRun();this.current();if(!plugin||this.enabled!==plugin)throw stale();
+-    if(typeof input!=='string'||input.length>4096||encoder.encode(input).length>4096||uncertain.test(input))
+-      throw Error('Enter plain text of at most 4 KiB. Use LF line breaks and no control or direction-changing characters.');
++    validateLocalTextInput(input);
+     this.invocation=Object.freeze({plugin,input});return this.invocation;
+   }
+   transfer(approved:LocalTextInvocation):TransferredPluginInput{
+@@ -60,7 +37,7 @@ export class LocalTextPluginSession{
+     this.current();
+     if(!approved||this.invocation!==approved||approved.plugin!==this.enabled)throw stale();
+     this.invocation=undefined;
+-    const text=applyLocally(approved);
++    const text=applyLocalTextRecipe(approved);
+     this.current();return text;
+   }
+ }
+@@ -69,17 +46,5 @@ export type TransferredPluginInput=Readonly<{plugin:LocalTextPlugin;input:string
+ const staged=new WeakMap<TransferredPluginInput,boolean>();
+ export function isTransferredPluginInput(item:TransferredPluginInput){return staged.has(item);}
+ export function useTransferredPluginInput(item:TransferredPluginInput):string{
+-  if(staged.get(item)!==false)throw stale();staged.set(item,true);return applyLocally(item);
+-}
+-function applyLocally(approved:LocalTextInvocation):string{
+-    let text=approved.input;
+-    for(const step of approved.plugin.steps){
+-      switch(step){
+-        case 'trim-lines': text=text.split('\n').map(line=>line.trim()).join('\n');break;
+-        case 'drop-empty-lines': text=text.split('\n').filter(line=>line.trim().length>0).join('\n');break;
+-        case 'count-lines': text=String(text===''?0:text.split('\n').length);break;
+-        case 'count-words': text=String(text.trim()===''?0:text.trim().split(/\s+/u).length);break;
+-      }
+-    }
+-    return text;
++  if(staged.get(item)!==false)throw stale();staged.set(item,true);return applyLocalTextRecipe(item);
+ }
+diff --git a/src/agent-core/plugins/installedTextRecipes.ts b/src/agent-core/plugins/installedTextRecipes.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..af38a043d7f5f9ed8f166508e3492e9865094e79
+--- /dev/null
++++ b/src/agent-core/plugins/installedTextRecipes.ts
+@@ -0,0 +1,229 @@
++/** Separate, bounded data-only recipe install allowlist. No executable code,
++ * packages, external registries, durable run grants, inputs, or results. */
++import {parseUnambiguousLocalJson} from '../../lib/unambiguousLocalJson';
++import {applyLocalTextRecipe,canonicalLocalTextRecipe,parseLocalTextRecipe,validateLocalTextInput,type LocalTextPlugin,type LocalTextInvocation} from './localTextRecipeDefinition';
++
++export const INSTALLED_RECIPE_KEY='manus.installed-local-text-recipes.v1';
++const LOCK='manus.installed-local-text-recipes.v1.exclusive';
++const MAX_ENTRIES=16,MAX_BYTES=64*1024,MAX_MANIFEST=2048;
++const enc=new TextEncoder(),digestPattern=/^[a-f0-9]{64}$/;
++const stale=()=>Error('This installed recipe review changed or expired. Review the current installation again.');
++const malformed=()=>Error('Installed recipe storage is invalid or unsupported. Existing records were not changed.');
++const unsupported=()=>Error('Installed recipes require secure SHA-256, local storage and exclusive Web Locks. No unlocked fallback is available.');
++const sourceName=(name:string)=>typeof name==='string'&&/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/.test(name)&&name.endsWith('.json')?name:'Local recipe file';
++const validSource=(kind:unknown,label:unknown)=>kind==='paste'?label==='Pasted recipe':kind==='file'&&typeof label==='string'&&(label==='Local recipe file'||sourceName(label)===label);
++const owns=(fn:()=>boolean)=>{try{return fn()===true;}catch{return false;}};
++function needCurrent(fn:()=>boolean,signal?:AbortSignal){if(signal?.aborted||!owns(fn))throw stale();}
++function exactKeys(value:unknown,keys:string):value is Record<string,unknown>{return !!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).sort().join(',')===keys;}
++const versionPattern=/^(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})$/;
++type SourceKind='file'|'paste';
++export type InstallReview=Readonly<{plugin:LocalTextPlugin;manifest:string;fingerprint:string;rawFingerprint:string;sourceKind:SourceKind;sourceLabel:string}>;
++type RecordData=Readonly<{generation:number;disabled:boolean;manifest:string;fingerprint:string;rawFingerprint:string;sourceKind:SourceKind;sourceLabel:string}>;
++export type InstalledRecipe=Readonly<RecordData&{plugin:LocalTextPlugin}>;
++export type EnabledRecipe=Readonly<{record:InstalledRecipe}>;
++export type InstalledInvocation=Readonly<LocalTextInvocation&{installation:InstalledRecipe}>;
++export type TransferredInstalledRecipe=Readonly<LocalTextInvocation&{installation:InstalledRecipe}>;
++export interface InstalledRecipeHost {
++  storage():Pick<Storage,'getItem'|'setItem'>;
++  lock<T>(work:()=>Promise<T>,signal:AbortSignal):Promise<T>;
++  digest(bytes:Uint8Array):Promise<string>;
++  subscribe(callback:(observed:string|null)=>void):()=>void;
++}
++type Snapshot={raw:string|null;revision:number;entries:readonly InstalledRecipe[]};
++function recordData(record:InstalledRecipe|RecordData):RecordData {
++  return {generation:record.generation,disabled:record.disabled,manifest:record.manifest,fingerprint:record.fingerprint,rawFingerprint:record.rawFingerprint,sourceKind:record.sourceKind,sourceLabel:record.sourceLabel};
++}
++const same=(a:InstalledRecipe,b:InstalledRecipe)=>JSON.stringify(recordData(a))===JSON.stringify(recordData(b));
++const identity=(p:LocalTextPlugin)=>p.name.toLowerCase()+'\u0000'+p.version;
++function parseSnapshot(raw:string|null):Snapshot{
++  if(raw===null)return {raw,revision:0,entries:[]};
++  if(raw.length>MAX_BYTES||enc.encode(raw).length>MAX_BYTES)throw malformed();
++  const envelope=parseUnambiguousLocalJson(raw,malformed);
++  if(!exactKeys(envelope,'entries,revision,version')||envelope.version!==1||typeof envelope.revision!=='number'||!Number.isSafeInteger(envelope.revision)||envelope.revision<1||
++    !Array.isArray(envelope.entries)||envelope.entries.length>MAX_ENTRIES)throw malformed();
++  const revision=envelope.revision,seenNames=new Set<string>(),seenDigests=new Set<string>(),seenGenerations=new Set<number>();
++  const entries:InstalledRecipe[]=envelope.entries.map(row=>{
++    if(!exactKeys(row,'disabled,fingerprint,generation,manifest,rawFingerprint,sourceKind,sourceLabel')||typeof row.generation!=='number'||
++      !Number.isSafeInteger(row.generation)||row.generation<1||row.generation>revision||seenGenerations.has(row.generation)||typeof row.disabled!=='boolean'||
++      typeof row.manifest!=='string'||typeof row.fingerprint!=='string'||!digestPattern.test(row.fingerprint)||typeof row.rawFingerprint!=='string'||!digestPattern.test(row.rawFingerprint)||
++      !validSource(row.sourceKind,row.sourceLabel))throw malformed();
++    const plugin=parseLocalTextRecipe(row.manifest);
++    if(!versionPattern.test(plugin.version)||canonicalLocalTextRecipe(plugin)!==row.manifest||seenNames.has(identity(plugin))||seenDigests.has(row.fingerprint))throw malformed();
++    seenNames.add(identity(plugin));seenDigests.add(row.fingerprint);seenGenerations.add(row.generation);
++    return Object.freeze({...recordData(row as RecordData),plugin});
++  });
++  return {raw,revision,entries:Object.freeze(entries)};
++}
++const encodeSnapshot=(revision:number,entries:readonly InstalledRecipe[])=>JSON.stringify({version:1,revision,entries:entries.map(recordData)});
++type EnabledLease={record:InstalledRecipe;owner:()=>boolean;retired:boolean;off:()=>void;active?:InstalledInvocation};
++type InvocationLease={enabled:EnabledRecipe;used:boolean};
++type TransferLease={catalog:InstalledRecipeInventory;record:InstalledRecipe;used:boolean;retired:boolean};
++const transfers=new WeakMap<TransferredInstalledRecipe,TransferLease>();
++
++/** Every durable mutation/read or installed execution is serialized by the
++ * same origin-exclusive Web Lock. A new generation is assigned on every
++ * install/disable/restore. Removal retains the revision (including empty
++ * inventory); stale handles never revive after remove/reinstall. */
++export class InstalledRecipeInventory {
++  private reviews=new WeakMap<InstallReview,{owner:()=>boolean}>();
++  private records=new WeakSet<InstalledRecipe>();
++  private enabled=new WeakMap<EnabledRecipe,EnabledLease>();
++  private invocations=new WeakMap<InstalledInvocation,InvocationLease>();
++  private listeners=new Set<(raw:string|null)=>void>();
++  private offHost?:()=>void;
++  constructor(private readonly host:InstalledRecipeHost){}
++  subscribe(fn:(observed:string|null)=>void){
++    if(!this.offHost)this.offHost=this.host.subscribe(raw=>this.emit(raw));
++    this.listeners.add(fn);
++    return ()=>{this.listeners.delete(fn);if(!this.listeners.size){this.offHost?.();this.offHost=undefined;}};
++  }
++  private emit(raw:string|null){for(const fn of [...this.listeners])try{fn(raw);}catch{/* observers cannot block a committed mutation */}}
++  private raw(){return this.host.storage().getItem(INSTALLED_RECIPE_KEY);}
++  private async sha(bytes:Uint8Array){const value=await this.host.digest(bytes);if(!digestPattern.test(value))throw unsupported();return value;}
++  private async verified(owner:()=>boolean,signal:AbortSignal){
++    needCurrent(owner,signal);const snapshot=parseSnapshot(this.raw());
++    for(const entry of snapshot.entries){if(await this.sha(enc.encode(entry.manifest))!==entry.fingerprint)throw malformed();needCurrent(owner,signal);}
++    if(this.raw()!==snapshot.raw)throw stale();needCurrent(owner,signal);return snapshot;
++  }
++  private lock<T>(owner:()=>boolean,fn:(signal:AbortSignal)=>Promise<T>,signal?:AbortSignal){
++    needCurrent(owner,signal);
++    const deadline=AbortSignal.timeout(8000),combined=signal?AbortSignal.any([deadline,signal]):deadline;
++    return this.host.lock(async()=>{needCurrent(owner,combined);return fn(combined);},combined);
++  }
++  private issue(snapshot:Snapshot){for(const e of snapshot.entries)this.records.add(e);return snapshot.entries;}
++  async list(owner:()=>boolean){return this.lock(owner,async signal=>this.issue(await this.verified(owner,signal)));}
++  /** Bounded exact UTF-8 source bytes are hashed before canonicalization. The
++   * recorded original source digest/label is provenance, NOT a signature. */
++  async review(raw:string|Uint8Array,kind:SourceKind,label:string,owner:()=>boolean):Promise<InstallReview>{
++    needCurrent(owner);
++    if(!['file','paste'].includes(kind)||typeof raw==='string'&&/[\uD800-\uDFFF]/u.test(raw))throw malformed();
++    if(typeof raw!=='string'&&!(raw instanceof Uint8Array))throw malformed();
++    if(raw.length>MAX_MANIFEST)throw Error('Choose a local recipe manifest of at most 2 KiB.');
++    const original=typeof raw==='string'?enc.encode(raw):new Uint8Array(raw);
++    if(!original.length||original.byteLength>MAX_MANIFEST)throw Error('Choose a local recipe manifest of at most 2 KiB.');
++    const plugin=parseLocalTextRecipe(new TextDecoder('utf-8',{fatal:true}).decode(original));
++    if(!versionPattern.test(plugin.version))throw Error('Installed recipe versions must use canonical numeric major.minor.patch.');
++    const manifest=canonicalLocalTextRecipe(plugin),rawFingerprint=await this.sha(original),fingerprint=await this.sha(enc.encode(manifest));
++    needCurrent(owner);
++    const review=Object.freeze({plugin,manifest,fingerprint,rawFingerprint,sourceKind:kind,sourceLabel:kind==='paste'?'Pasted recipe':sourceName(label)});
++    this.reviews.set(review,{owner});return review;
++  }
++  discard(review:InstallReview|undefined){if(review)this.reviews.delete(review);}
++  private persist(snapshot:Snapshot,entries:readonly InstalledRecipe[],owner:()=>boolean,signal:AbortSignal){
++    const revision=snapshot.revision+1;if(!Number.isSafeInteger(revision)||entries.length>MAX_ENTRIES)throw Error('Installed recipe inventory limit reached.');
++    const raw=encodeSnapshot(revision,entries);
++    if(enc.encode(raw).length>MAX_BYTES)throw Error('Installed recipe inventory exceeds 64 KiB.');
++    // Same-origin cooperative writers hold the same exclusive lock. Refuse
++    // an observed out-of-band change instead of silently overwriting it.
++    const storage=this.host.storage();needCurrent(owner,signal);
++    if(storage.getItem(INSTALLED_RECIPE_KEY)!==snapshot.raw)throw stale();needCurrent(owner,signal);
++    storage.setItem(INSTALLED_RECIPE_KEY,raw);
++    if(storage.getItem(INSTALLED_RECIPE_KEY)!==raw){this.emit(storage.getItem(INSTALLED_RECIPE_KEY));throw stale();}
++    this.emit(raw);
++    const next=parseSnapshot(raw);return this.issue(next);
++  }
++  async install(review:InstallReview,owner:()=>boolean){
++    const receipt=this.reviews.get(review);if(!receipt)throw stale();this.reviews.delete(review);
++    const current=()=>owns(owner)&&owns(receipt.owner);
++    return this.lock(current,async signal=>{
++      const snapshot=await this.verified(current,signal);
++      if(snapshot.entries.some(row=>identity(row.plugin)===identity(review.plugin)||row.fingerprint===review.fingerprint))
++        throw Error('This name and version or definition fingerprint is already installed. Remove the reviewed installation first.');
++      if(snapshot.entries.length>=MAX_ENTRIES)throw Error('At most 16 recipes can be installed.');
++      const entry=Object.freeze({...recordData({generation:snapshot.revision+1,disabled:false,manifest:review.manifest,fingerprint:review.fingerprint,rawFingerprint:review.rawFingerprint,sourceKind:review.sourceKind,sourceLabel:review.sourceLabel}),plugin:review.plugin});
++      return this.persist(snapshot,[...snapshot.entries,entry],current,signal);
++    });
++  }
++  /** Exact currently issued record, not a name, hash, or stale copied row. */
++  matches(record:InstalledRecipe,observed?:string|null){
++    try{return this.records.has(record)&&parseSnapshot(observed===undefined?this.raw():observed).entries.some(e=>same(e,record));}catch{return false;}
++  }
++  private requireRecord(snapshot:Snapshot,record:InstalledRecipe){if(!this.records.has(record)||!snapshot.entries.some(row=>same(row,record)))throw stale();}
++  private mutate(record:InstalledRecipe,owner:()=>boolean,mode:'disable'|'restore'|'remove'){
++    return this.lock(owner,async signal=>{
++      const snapshot=await this.verified(owner,signal);this.requireRecord(snapshot,record);
++      if(mode==='disable'&&record.disabled||mode==='restore'&&!record.disabled)throw stale();
++      const entries=snapshot.entries.flatMap(e=>!same(e,record)?[e]:mode==='remove'?[]:[Object.freeze({...e,generation:snapshot.revision+1,disabled:mode==='disable'})]);
++      return this.persist(snapshot,entries,owner,signal);
++    });
++  }
++  disable(record:InstalledRecipe,owner:()=>boolean){return this.mutate(record,owner,'disable');}
++  restore(record:InstalledRecipe,owner:()=>boolean){return this.mutate(record,owner,'restore');}
++  remove(record:InstalledRecipe,owner:()=>boolean){return this.mutate(record,owner,'remove');}
++  /** Per-visit enable is volatile, and distinct from enable-state storage.
++   * No input is available until an explicitly reviewed record is enabled. */
++  async enable(record:InstalledRecipe,visitOwner:()=>boolean,approvedCurrent:()=>boolean=visitOwner){
++    const current=()=>owns(visitOwner)&&owns(approvedCurrent);
++    return this.lock(current,async signal=>{
++      const snapshot=await this.verified(current,signal);this.requireRecord(snapshot,record);if(record.disabled)throw stale();
++      needCurrent(current,signal);if(!this.matches(record))throw stale();
++      const enabled=Object.freeze({record}),lease:EnabledLease={record,owner:visitOwner,retired:false,off:()=>{}};
++      this.enabled.set(enabled,lease);
++      lease.off=this.subscribe(raw=>{if(!this.matches(record,raw)||!this.matches(record)||!owns(visitOwner))this.unload(enabled);});
++      if(!this.enabledCurrent(enabled)){this.unload(enabled);throw stale();}return enabled;
++    });
++  }
++  unload(enabled:EnabledRecipe|undefined){const lease=enabled&&this.enabled.get(enabled);if(lease&&!lease.retired){lease.retired=true;if(lease.active)this.invocations.delete(lease.active);lease.active=undefined;lease.off();}}
++  enabledCurrent(enabled:EnabledRecipe){
++    const lease=this.enabled.get(enabled);if(!lease||lease.retired)return false;
++    if(!owns(lease.owner)||!this.matches(lease.record)){this.unload(enabled);return false;}return true;
++  }
++  prepare(enabled:EnabledRecipe,input:string):InstalledInvocation{
++    if(!this.enabledCurrent(enabled))throw stale();validateLocalTextInput(input);
++    const lease=this.enabled.get(enabled)!;if(lease.active)this.cancel(lease.active);
++    const inv=Object.freeze({plugin:enabled.record.plugin,input,installation:enabled.record});
++    this.invocations.set(inv,{enabled,used:false});lease.active=inv;return inv;
++  }
++  cancel(invocation:InstalledInvocation|undefined){if(invocation){const receipt=this.invocations.get(invocation),lease=receipt&&this.enabled.get(receipt.enabled);if(lease?.active===invocation)lease.active=undefined;this.invocations.delete(invocation);}}
++  private consume(invocation:InstalledInvocation){
++    const receipt=this.invocations.get(invocation);if(!receipt||receipt.used||!this.enabledCurrent(receipt.enabled))throw stale();
++    const lease=this.enabled.get(receipt.enabled)!;if(lease.active!==invocation)throw stale();
++    receipt.used=true;lease.active=undefined;return receipt.enabled;
++  }
++  private execute(record:InstalledRecipe,invocation:LocalTextInvocation,current:()=>boolean,signal?:AbortSignal){
++    return this.lock(current,async bound=>{
++      const snapshot=await this.verified(current,bound);this.requireRecord(snapshot,record);
++      if(record.disabled||invocation.plugin!==record.plugin||!this.matches(record))throw stale();
++      needCurrent(current,bound);validateLocalTextInput(invocation.input);
++      const result=applyLocalTextRecipe(invocation);
++      needCurrent(current,bound);if(!this.matches(record))throw stale();return result;
++    },signal);
++  }
++  run(invocation:InstalledInvocation,signal:AbortSignal,owner:()=>boolean){
++    const enabled=this.consume(invocation);return this.execute(enabled.record,invocation,()=>owns(owner)&&this.enabledCurrent(enabled),signal);
++  }
++  transfer(invocation:InstalledInvocation):TransferredInstalledRecipe{
++    const enabled=this.consume(invocation),record=enabled.record;
++    const item=Object.freeze({plugin:record.plugin,input:invocation.input,installation:record});
++    transfers.set(item,{catalog:this,record,used:false,retired:false});return item;
++  }
++  runTransfer(item:TransferredInstalledRecipe,signal:AbortSignal,current:()=>boolean){
++    const lease=transfers.get(item);if(!lease||lease.catalog!==this||lease.used||!installedTransferCurrent(item))throw stale();
++    lease.used=true;return this.execute(lease.record,item,()=>owns(current)&&installedTransferCurrent(item),signal);
++  }
++}
++export function isInstalledTransfer(item:unknown):item is TransferredInstalledRecipe{return !!item&&typeof item==='object'&&transfers.has(item as TransferredInstalledRecipe);}
++export function installedTransferCurrent(item:TransferredInstalledRecipe){const receipt=transfers.get(item);
++  if(!receipt||receipt.retired)return false;
++  if(!receipt.catalog.matches(receipt.record)){receipt.retired=true;return false;}return true;
++}
++export function watchInstalledTransfer(item:TransferredInstalledRecipe,retire:()=>void){
++  const receipt=transfers.get(item);if(!receipt||!installedTransferCurrent(item)){retire();return ()=>{};}
++  return receipt.catalog.subscribe(raw=>{
++    if(!receipt.catalog.matches(receipt.record,raw)||!installedTransferCurrent(item)){receipt.retired=true;retire();}
++  });
++}
++export function executeInstalledTransfer(item:TransferredInstalledRecipe,signal:AbortSignal,current:()=>boolean){
++  const receipt=transfers.get(item);if(!receipt)throw stale();return receipt.catalog.runTransfer(item,signal,current);
++}
++export function installationDisclosure(record:InstalledRecipe){return Object.freeze({...recordData(record),name:record.plugin.name,version:record.plugin.version,steps:record.plugin.steps,
++  provenance:'Local source label and recorded SHA-256; publisher and source label unverified. Not a signature.'});}
++let browserCatalog:InstalledRecipeInventory|undefined;
++export function installedRecipeInventory(){
++  if(!browserCatalog)browserCatalog=new InstalledRecipeInventory({
++    storage:()=>{if(!globalThis.isSecureContext||!globalThis.localStorage)throw unsupported();return localStorage;},
++    digest:async bytes=>{if(!globalThis.isSecureContext||!globalThis.crypto?.subtle)throw unsupported();return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new Uint8Array(bytes))),b=>b.toString(16).padStart(2,'0')).join('');},
++    lock:async (work,signal)=>{if(!globalThis.isSecureContext||!navigator.locks?.request||!crypto?.subtle)throw unsupported();return navigator.locks.request(LOCK,{mode:'exclusive',signal},async()=>work());},
++    subscribe:fn=>{const changed=(event:StorageEvent)=>{if((event.key===INSTALLED_RECIPE_KEY||event.key===null)&&event.storageArea===localStorage)fn(event.key===null?null:event.newValue);};window.addEventListener('storage',changed);return ()=>window.removeEventListener('storage',changed);},
++  });return browserCatalog;
++}
+diff --git a/src/agent-core/plugins/localTextRecipeDefinition.ts b/src/agent-core/plugins/localTextRecipeDefinition.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..72facfc2e59043a66f9914dac4df38f4cd1818a5
+--- /dev/null
++++ b/src/agent-core/plugins/localTextRecipeDefinition.ts
+@@ -0,0 +1,44 @@
++// A data-only plugin format. It dispatches only to these built-in pure text
++// operations; it never imports code, accesses hosts/files, or registers tools.
++import {parseUnambiguousLocalJson} from '../../lib/unambiguousLocalJson';
++
++const operations=['trim-lines','drop-empty-lines','count-words','count-lines'] as const;
++type Operation=(typeof operations)[number];
++export type LocalTextPlugin=Readonly<{name:string;version:string;steps:readonly Operation[]}>;
++export type LocalTextInvocation=Readonly<{plugin:LocalTextPlugin;input:string}>;
++const encoder=new TextEncoder();
++const bad=()=>Error('Use a local-text/v1 recipe with a name, version, and one to four supported steps. No other fields or executable code are allowed.');
++const uncertain=/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}\u2028\u2029\uD800-\uDFFF]/u;
++
++export const exampleTextPlugin=JSON.stringify({format:'local-text/v1',name:'Count nonempty lines',version:'1.0.0',
++  steps:['trim-lines','drop-empty-lines','count-lines']},null,2);
++
++export function parseLocalTextRecipe(raw:string):LocalTextPlugin{
++  if(typeof raw!=='string'||raw.length>2048||encoder.encode(raw).length>2048)throw bad();
++  const value=parseUnambiguousLocalJson(raw,bad);
++  if(!value||typeof value!=='object'||Array.isArray(value))throw bad();
++  const m=value as Record<string,unknown>;
++  if(Object.keys(m).sort().join(',')!=='format,name,steps,version'||m.format!=='local-text/v1'||
++    typeof m.name!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9 -]{0,47}$/.test(m.name)||
++    typeof m.version!=='string'||!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(m.version)||
++    !Array.isArray(m.steps)||!m.steps.length||m.steps.length>4||!m.steps.every(s=>operations.includes(s)))throw bad();
++  return Object.freeze({name:m.name,version:m.version,steps:Object.freeze([...m.steps] as Operation[])});
++}
++
++export function validateLocalTextInput(input:string){
++  if(typeof input!=='string'||input.length>4096||encoder.encode(input).length>4096||uncertain.test(input))
++    throw Error('Enter plain text of at most 4 KiB. Use LF line breaks and no control or direction-changing characters.');
++}
++export function canonicalLocalTextRecipe(plugin:LocalTextPlugin){return JSON.stringify({format:'local-text/v1',name:plugin.name,version:plugin.version,steps:plugin.steps});}
++export function applyLocalTextRecipe(approved:LocalTextInvocation):string{
++    let text=approved.input;
++    for(const step of approved.plugin.steps){
++      switch(step){
++        case 'trim-lines': text=text.split('\n').map(line=>line.trim()).join('\n');break;
++        case 'drop-empty-lines': text=text.split('\n').filter(line=>line.trim().length>0).join('\n');break;
++        case 'count-lines': text=String(text===''?0:text.split('\n').length);break;
++        case 'count-words': text=String(text.trim()===''?0:text.trim().split(/\s+/u).length);break;
++      }
++    }
++    return text;
++}
+diff --git a/src/agent-core/queueDispatch.ts b/src/agent-core/queueDispatch.ts
+index 1b948f33341ab88807d2fda54a40bcf7f614a3f5..3cefd3df3ba52c2899bb76870e78eebf12d1061d 100644
+--- a/src/agent-core/queueDispatch.ts
++++ b/src/agent-core/queueDispatch.ts
+@@ -48,10 +48,10 @@ export function insertQueuedTask(tasks: readonly TaskQueueItem[], task: TaskQueu
+   return [task, ...kept];
+ }
+ 
+-export type QueueTaskIdentity = Pick<TaskQueueItem,'id'|'sessionId'|'payload'|'historyIsolated'>;
++export type QueueTaskIdentity = Pick<TaskQueueItem,'id'|'sessionId'|'payload'|'historyIsolated'|'reviewedHistoryRequired'>;
+ 
+-export function validQueueHistoryChoice(value:unknown):value is true|undefined {
+-  return value===true||value===undefined;
++export function validQueueHistoryChoice(value:unknown,reviewed?:unknown):value is true|undefined {
++  return (value===true||value===undefined)&&(reviewed===undefined||(reviewed===true&&value===true));
+ }
+ export type QueueDispatchState = Readonly<{
+   runnerEnabled:boolean; runnerReady:boolean; streamReady:boolean;
+@@ -86,7 +86,7 @@ export function matchingQueuedTask(tasks:readonly TaskQueueItem[], requested:Que
+ 
+ function sameQueueIdentity(task:TaskQueueItem,requested:QueueTaskIdentity):boolean {
+   return task.id===requested.id&&task.sessionId===requested.sessionId&&task.payload===requested.payload&&
+-    task.historyIsolated===requested.historyIsolated;
++    task.historyIsolated===requested.historyIsolated&&task.reviewedHistoryRequired===requested.reviewedHistoryRequired;
+ }
+ 
+ /** Match the unique accepted running record, including its inbound-history
+@@ -95,5 +95,5 @@ function sameQueueIdentity(task:TaskQueueItem,requested:QueueTaskIdentity):boole
+ export function matchingRunningTask(tasks:readonly TaskQueueItem[],requested:QueueTaskIdentity):TaskQueueItem|undefined {
+   const matches=tasks.filter(task=>task.id===requested.id);
+   const task=matches.length===1?matches[0]:undefined;
+-  return task&&task.status==='running'&&validQueueHistoryChoice(task.historyIsolated)&&sameQueueIdentity(task,requested)?task:undefined;
++  return task&&task.status==='running'&&validQueueHistoryChoice(task.historyIsolated,task.reviewedHistoryRequired)&&sameQueueIdentity(task,requested)?task:undefined;
+ }
+diff --git a/src/agent-core/queueRetryReceipt.ts b/src/agent-core/queueRetryReceipt.ts
+index 25efd26a05c44671ae2384b759bec5a708367141..32c79db25b129df99ab4344ccd191b5567dfd384 100644
+--- a/src/agent-core/queueRetryReceipt.ts
++++ b/src/agent-core/queueRetryReceipt.ts
+@@ -24,7 +24,7 @@ export function retryStatus(value:unknown):value is RetryStatus{
+ const INVALID=Symbol('non-data field');
+ const fields=[
+   'id','sessionId','title','payload','status','createdAt','updatedAt','startedAt',
+-  'completedAt','error','profileId','attachmentCount','requiresLocalNote','historyIsolated','attempts',
++  'completedAt','error','profileId','attachmentCount','requiresLocalNote','historyIsolated','reviewedHistoryRequired','attempts',
+ ] as const;
+ type RetryField=typeof fields[number];
+ const names:ReadonlySet<string>=new Set(fields);
+@@ -65,7 +65,7 @@ function readOrdinary(record:unknown):Readonly<Record<RetryField,unknown>>|undef
+     !optionalNumber(value.startedAt)||!optionalNumber(value.completedAt)||!optionalString(value.error)||
+     !optionalString(value.profileId)||value.attachmentCount!==undefined||
+     !(value.requiresLocalNote===undefined||value.requiresLocalNote===false)||
+-    !(value.historyIsolated===undefined||value.historyIsolated===true)||
++    !(value.historyIsolated===undefined||value.historyIsolated===true)||value.reviewedHistoryRequired!==undefined||
+     typeof value.attempts!=='number'||!Number.isSafeInteger(value.attempts)||value.attempts<0)return;
+   return Object.freeze(value);
+ }
+diff --git a/src/agent-core/sessionHistory.ts b/src/agent-core/sessionHistory.ts
+index e4e20eb1eb6af60856221dcd191898fc1d716b5c..588e7f7e498ec2307d0110f81a1a6f685415a45c 100644
+--- a/src/agent-core/sessionHistory.ts
++++ b/src/agent-core/sessionHistory.ts
+@@ -19,11 +19,12 @@ interface QueuedRunPayload {
+   taskId: string;
+   text: string;
+   historyIsolated?: true;
++  reviewedHistoryRequired?: true;
+ }
+ 
+-export function encodeQueuedRun(taskId: string, text: string, historyIsolated?: true): string {
+-  if(historyIsolated!==undefined&&historyIsolated!==true)throw Error('Invalid task history choice. Submit the objective again.');
+-  return TASK_PREFIX + JSON.stringify({ taskId, text, ...(historyIsolated===true?{historyIsolated}:{}) } satisfies QueuedRunPayload);
++export function encodeQueuedRun(taskId: string, text: string, historyIsolated?: true, reviewedHistoryRequired?: true): string {
++  if((historyIsolated!==undefined&&historyIsolated!==true)||(reviewedHistoryRequired!==undefined&&(reviewedHistoryRequired!==true||historyIsolated!==true)))throw Error('Invalid task history choice. Submit the objective again.');
++  return TASK_PREFIX + JSON.stringify({ taskId, text, ...(historyIsolated===true?{historyIsolated}:{}),...(reviewedHistoryRequired===true?{reviewedHistoryRequired}:{}) } satisfies QueuedRunPayload);
+ }
+ 
+ export function decodeQueuedRun(value: string): QueuedRunPayload | undefined {
+@@ -33,11 +34,13 @@ export function decodeQueuedRun(value: string): QueuedRunPayload | undefined {
+   if (!data || typeof data !== 'object' || !('taskId' in data)
+     || typeof data.taskId !== 'string' || !data.taskId || data.taskId.length > 128
+     || !('text' in data) || typeof data.text !== 'string' || !data.text.trim()
+-    || ('historyIsolated' in data&&data.historyIsolated!==true)) {
++    || ('historyIsolated' in data&&data.historyIsolated!==true)
++    || ('reviewedHistoryRequired' in data&&(data.reviewedHistoryRequired!==true||!('historyIsolated' in data)||data.historyIsolated!==true))) {
+     throw Error('Invalid queued task. Please submit it again.');
+   }
+   return { taskId: data.taskId, text: data.text,
+-    ...('historyIsolated' in data&&data.historyIsolated===true?{historyIsolated:true as const}:{}) };
++    ...('historyIsolated' in data&&data.historyIsolated===true?{historyIsolated:true as const}:{}),
++    ...('reviewedHistoryRequired' in data&&data.reviewedHistoryRequired===true?{reviewedHistoryRequired:true as const}:{}) };
+ }
+ 
+ // History must not leave the exact configured provider, model and endpoint.
+diff --git a/src/components/AgentCoordination/AgentCoordinationPanel.tsx b/src/components/AgentCoordination/AgentCoordinationPanel.tsx
+index c7baa78ecaf0ebe818e6ef967172f1f14046e660..bfbc1db52e80663ccf209ed1f9f1f9265e8f5b43 100644
+--- a/src/components/AgentCoordination/AgentCoordinationPanel.tsx
++++ b/src/components/AgentCoordination/AgentCoordinationPanel.tsx
+@@ -5,7 +5,7 @@ import React, { useMemo, useEffect, useState, useRef } from 'react';
+ import * as d3 from 'd3-hierarchy';
+ import { motion, AnimatePresence } from 'motion/react';
+ import type { ScopedAgentEvent } from '../../agent-core/runScope';
+-import { coordinationPresentation, type AgentNode } from './coordinationPresentation';
++import { coordinationDisplayLabel, coordinationPresentation, type AgentNode } from './coordinationPresentation';
+ 
+ interface AgentCoordinationPanelProps {
+   events: ScopedAgentEvent[]; // The current session's observed run.
+@@ -46,7 +46,7 @@ function CompactCoordinationRoster({ tree }: {tree: AgentNode}) {
+           className="flex min-w-0 flex-col gap-1 rounded-lg border-2 bg-bg-primary p-2 shadow-sm"
+           style={{borderColor:color}}>
+           <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+-            <span data-coordination-label className="min-w-0 text-xs font-semibold text-text-primary [overflow-wrap:anywhere]">{node.name}</span>
++            <span data-coordination-label className="min-w-0 text-xs font-semibold text-text-primary [overflow-wrap:anywhere]">{coordinationDisplayLabel(node)}</span>
+             <span data-coordination-status className="flex min-w-0 items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-text-secondary [overflow-wrap:anywhere]">
+               <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full"
+                 data-coordination-activity={active ? 'node' : undefined} style={{backgroundColor:color}} />
+@@ -132,7 +132,8 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({
+           <AnimatePresence>
+             {layout.descendants().map((node) => {
+                // Assign color based on initial letter
+-               const initial = node.data.name.replace('@', '').charAt(0).toUpperCase();
++               const label = coordinationDisplayLabel(node.data);
++               const initial = label.replace('@', '').charAt(0).toUpperCase();
+                const colors = ['#f87171', '#60a5fa', '#34d399', '#fbbf24', '#a78bfa', '#ec4899'];
+                const colorIndex = initial.charCodeAt(0) % colors.length;
+                const avatarColor = colors[colorIndex];
+@@ -159,7 +160,7 @@ export const AgentCoordinationPanel: React.FC<AgentCoordinationPanelProps> = ({
+                      />
+                      <circle cx={25} cy={25} r={12} fill={avatarColor} />
+                      <text x={25} y={29} textAnchor="middle" fontSize={12} fontWeight="bold" fill="white">{initial}</text>
+-                     <text x={45} y={29} fontSize={14} fontWeight="bold" fill="currentColor" className="dark:fill-gray-100">{node.data.name}</text>
++                     <text x={45} y={29} fontSize={14} fontWeight="bold" fill="currentColor" className="dark:fill-gray-100" data-coordination-label>{label}</text>
+                      <text x={10} y={55} fontSize={11} fill="#6b7280" className="dark:fill-gray-400">
+                         {node.data.task ? (node.data.task.length > 25 ? node.data.task.substring(0, 25) + '...' : node.data.task) : 'Waiting'}
+                      </text>
+diff --git a/src/components/AgentCoordination/coordinationPresentation.ts b/src/components/AgentCoordination/coordinationPresentation.ts
+index a51400d7dcf066ce798d4da6afe52545bb4c287f..b7b6111e40f3674937ba197a1ddae23e5d0a1dd7 100644
+--- a/src/components/AgentCoordination/coordinationPresentation.ts
++++ b/src/components/AgentCoordination/coordinationPresentation.ts
+@@ -11,6 +11,21 @@ export interface AgentNode {
+   children: AgentNode[];
+ }
+ 
++// The normal runner emits these exact current-run review IDs from
++// reviewDraft / utilityInputReview. Their calls are text-only and sequential,
++// not independent tool-running workers or separate provider assignments.
++// Keep the observed identity unchanged; unknown event IDs remain their own
++// labels. A future genuinely delegated route needs typed role provenance.
++export function coordinationDisplayLabel(node: Pick<AgentNode,'id'|'name'>): string {
++  if (node.id === 'orchestrator' && node.name === '@orchestrator') return 'Primary';
++  switch (node.name) {
++    case 'reviewer': return 'Text review';
++    case 'alternative': return 'Text alternative';
++    case 'utility-input-reviewer': return 'Input suggestion';
++    default: return node.name;
++  }
++}
++
+ function isLiveStatus(status: string): status is LiveStatus {
+   return status === 'idle' || status === 'thinking' || status === 'acting' || status === 'waiting';
+ }
+@@ -19,7 +34,7 @@ function isLiveStatus(status: string): status is LiveStatus {
+ // session-scoped stream. It does not start, stop, infer, or persist a run.
+ export function coordinationPresentation(events: readonly ScopedAgentEvent[]): AgentNode {
+   const root: AgentNode = {
+-    id: 'orchestrator', name: '@orchestrator', status: 'idle', task: 'Main Objective', children: [],
++    id: 'orchestrator', name: '@orchestrator', status: 'idle', task: events.length ? 'Main Objective' : 'No run observed', children: [],
+   };
+   const helpers = new Map<string, AgentNode>();
+ 
+diff --git a/src/components/Browser/SelectedDocumentReaderPanel.tsx b/src/components/Browser/SelectedDocumentReaderPanel.tsx
+index 36a573fb4b18f741c75accc96f1cea19703c1d9a..8640b23173c45d2fbe40b7206e36f06615ce6430 100644
+--- a/src/components/Browser/SelectedDocumentReaderPanel.tsx
++++ b/src/components/Browser/SelectedDocumentReaderPanel.tsx
+@@ -1,17 +1,20 @@
+ import {trustedIntegrationClick} from '../../lib/integrationConfirmation';
++import {exactSelectedDisclosure} from '../../lib/selectedIntegrationDisclosure';
+ import {useEffect,useRef,useState} from 'react';
+ import {handoffSelectedDocument} from '../../agent-core/agentSelectedMcp';
+-import {bundledDocuments,SelectedDocumentReader,type DocumentChoice,type ReadEvidence,type ReadReview} from '../../tools/browser/SelectedDocumentReader';
++import {bundledDocuments,SelectedDocumentReader,type DocumentChoice,type ReadEvidence,type ReadReview,type RelatedDocument} from '../../tools/browser/SelectedDocumentReader';
+ const button='rounded-lg border border-border-subtle px-3 py-1.5 text-xs hover:bg-bg-tertiary disabled:opacity-40';
+ export function SelectedDocumentReaderPanel({owns}:{owns:()=>boolean}){
+   const host=useRef<HTMLElement>(null),allowButton=useRef<HTMLButtonElement>(null),stageButton=useRef<HTMLButtonElement>(null);
+   const latest=useRef(owns);latest.current=owns;
+   const [reader]=useState(()=>new SelectedDocumentReader(()=>window.location.href,()=>!document.hidden&&latest.current()));
+   const [source,setSource]=useState('getting-started'),[number,setNumber]=useState('8259'),[review,setReview]=useState<ReadReview>();
++  const [reviewChoice,setReviewChoice]=useState<DocumentChoice>();
++  const linkButtons=useRef(new Map<RelatedDocument,HTMLButtonElement>());
+   const [evidence,setEvidence]=useState<ReadEvidence>(),[busy,setBusy]=useState(false),[error,setError]=useState('');
+   const version=useRef(0),exactUrl=useRef<HTMLElement>(null),questionEl=useRef<HTMLTextAreaElement>(null);
+   const [question,setQuestion]=useState(''),[notice,setNotice]=useState('');
+-  const reset=()=>{version.current++;reader.cancel();setQuestion('');setNotice('');setReview(undefined);setEvidence(undefined);setError('');setBusy(false);};
++  const reset=()=>{version.current++;reader.cancel();setQuestion('');setNotice('');setReview(undefined);setReviewChoice(undefined);setEvidence(undefined);setError('');setBusy(false);};
+   useEffect(()=>{
+     const hide=()=>{if(document.hidden)reset();};const leave=()=>reset();
+     document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',leave);
+@@ -19,40 +22,54 @@ export function SelectedDocumentReaderPanel({owns}:{owns:()=>boolean}){
+   },[reader]);
+   const choose=()=>{reset();try{
+     const choice:DocumentChoice=source==='rfc'?{kind:'rfc',number}:{kind:'bundled',id:source as keyof typeof bundledDocuments};
+-    setReview(reader.prepare(choice));
++    setReview(reader.prepare(choice));setReviewChoice(choice);
+   }catch(e){setError(e instanceof Error?e.message:'Unsupported document.');}};
++  const chooseRelated=(from:ReadEvidence,link:RelatedDocument)=>{
++    try{
++      const target=reader.prepareRelated(from,link);version.current++;setEvidence(undefined);setQuestion('');setNotice('');setError('');
++      setSource(link.choice.kind==='rfc'?'rfc':link.choice.id);if(link.choice.kind==='rfc')setNumber(link.choice.number);
++      setReviewChoice(link.choice);setReview(target);
++    }catch{reset();setError('This related document review has expired. Read its source again.');}
++  };
+   const stage=()=>{
+-    if(!review||busy||!owns()||document.hidden)return;
+-    const stamp=version.current;
+-    const valid=()=>stamp===version.current&&owns()&&!document.hidden&&exactUrl.current?.textContent===review.url&&questionEl.current?.value===question;
++    if(!review||!reviewChoice||busy||!owns()||document.hidden)return;
++    const stamp=version.current,address=exactUrl.current,root=host.current;
++    const valid=()=>stamp===version.current&&owns()&&!document.hidden&&reader.currentReview(review)&&host.current===root&&exactUrl.current===address&&
++      exactSelectedDisclosure(root,address,review.url)&&exactUrl.current===address&&questionEl.current?.value===question&&stamp===version.current&&owns();
+     if(!valid())return;
+-    const choice:DocumentChoice=source==='rfc'?{kind:'rfc',number}:{kind:'bundled',id:source as keyof typeof bundledDocuments};
+     try{
+-      handoffSelectedDocument(choice,review,question,new AbortController().signal,valid);
++      handoffSelectedDocument(reviewChoice,review,question,new AbortController().signal,valid);
+       reset();setNotice('Document task added to the composer. Send it when ready. No document or model request was made.');
+     }catch{setError('Could not prepare this document task. Check that the composer is empty, the question is plain text of at most 1 KiB and the selected local Ollama model and access point are saved.');}
+   };
+-  const read=async()=>{if(!review||busy)return;const stamp=version.current;setReview(undefined);setBusy(true);
++  const read=async()=>{if(!review||busy)return;const stamp=version.current;setReview(undefined);setReviewChoice(undefined);setBusy(true);
+     try{const actual=await reader.read(review);if(stamp===version.current&&owns()&&!document.hidden)setEvidence(actual);}
+     catch(e){if(stamp===version.current&&owns())setError(e instanceof Error?e.message:'Read failed.');}
+     finally{if(stamp===version.current)setBusy(false);}
+   };
+   return <section ref={host} aria-label="Selected text document reader" className="space-y-2 rounded-lg border border-border-subtle p-3">
+-    <h3 className="text-sm font-semibold">Read a text document</h3><p className="text-xs text-text-secondary">Read one guide or public RFC. Each read needs a fresh approval. A page cannot trigger actions. An agent task also needs separate permission to send a text excerpt to the selected local model.</p>
++    <h3 className="text-sm font-semibold">Read a text document</h3><p className="text-xs text-text-secondary">Read one guide or public RFC. Each read and eligible related document needs a fresh approval. A page cannot trigger actions. An agent task also needs separate permission to send a text excerpt to the selected local model.</p>
+     <label className="block text-xs">Document <select aria-label="Document" className="rounded bg-bg-primary p-1" value={source} onChange={e=>{reset();setSource(e.target.value);}}>
+       {Object.entries(bundledDocuments).map(([id,name])=><option key={id} value={id}>{name}</option>)}<option value="rfc">Public RFC by number</option></select></label>
+     {source==='rfc'&&<label className="block text-xs">RFC number <input className="rounded bg-bg-primary p-1" maxLength={5} value={number} onChange={e=>{reset();setNumber(e.target.value);}}/></label>}
+     <button type="button" className={button} disabled={busy||!!review} onClick={choose}>Review document address</button>
+-    {review&&<div aria-label="Document read permission" className="space-y-2 text-xs"><p>Allow one credential-free GET to exactly:</p><code ref={exactUrl} className="break-all">{review.url}</code>
++    {review&&<div aria-label="Document read permission" className="space-y-2 text-xs"><p>Allow one credential-free GET to exactly:</p><code ref={exactUrl} dir="ltr" className="break-all">{review.url}</code>
+       <p>No cookies, redirects, scripts, linked pages or model transfer. Limit 128 KiB.</p><div className="flex gap-2">
+-      <button type="button" className={button} ref={allowButton} onClick={e=>{if(trustedIntegrationClick(e,allowButton.current,host.current,owns)&&host.current?.contains(exactUrl.current)&&exactUrl.current?.textContent===review.url)void read();}}>Allow one read</button><button type="button" className={button} onClick={reset}>Deny read</button></div>
++      <button type="button" className={button} ref={allowButton} onClick={e=>{const address=exactUrl.current,root=host.current;if(trustedIntegrationClick(e,allowButton.current,root,owns)&&reader.currentReview(review)&&exactSelectedDisclosure(root,address,review.url)&&host.current===root&&exactUrl.current===address&&owns())void read();}}>Allow one read</button><button type="button" className={button} onClick={reset}>Deny read</button></div>
+       <label className="block">Question for the local document model <textarea ref={questionEl} value={question} maxLength={1024}
+         className="block w-full rounded bg-bg-primary p-2" onChange={e=>setQuestion(e.target.value)}/></label>
+       <button type="button" className={button} disabled={!question.trim()} ref={stageButton} onClick={e=>{if(trustedIntegrationClick(e,stageButton.current,host.current,owns))stage();}}>Add selected document task to composer</button>
+       <p>Send the opaque reference from the composer. The read and the exact local model transfer will be reviewed separately.</p></div>}
+     {busy&&<button type="button" className={button} onClick={reset}>Stop document read</button>}
+     {evidence&&<div aria-label="Untrusted document" className="space-y-1 text-xs"><p>Untrusted source text · {evidence.bytes} bytes</p><code className="break-all">{evidence.source}</code>
+-      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-bg-primary p-2">{evidence.text}</pre></div>}
++      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-bg-primary p-2">{evidence.text}</pre>
++      {reader.relatedLinks(evidence).length>0&&<div aria-label="Related text documents" className="space-y-1">
++        <p>Untrusted references to eligible same-origin text documents. Selecting one opens a new address review only.</p>
++        {reader.relatedLinks(evidence).map(link=><button key={link.target.url} type="button" className={button+' block break-all text-left'}
++          ref={control=>{if(control)linkButtons.current.set(link,control);else linkButtons.current.delete(link);}}
++          onClick={event=>{if(trustedIntegrationClick(event,linkButtons.current.get(link)??null,host.current,owns)&&
++            exactSelectedDisclosure(host.current,event.currentTarget,link.target.url)&&linkButtons.current.get(link)===event.currentTarget&&reader.relatedLinks(evidence).includes(link))chooseRelated(evidence,link);}}>{link.target.url}</button>)}
++      </div>}</div>}
+     {notice&&<p role="status" className="text-xs">{notice}</p>}
+     {error&&<p role="alert" className="text-xs">{error}</p>}
+   </section>;
+diff --git a/src/components/agent/TaskQueuePanel.tsx b/src/components/agent/TaskQueuePanel.tsx
+index 35a938d728f39bc465e447977fe5b6999e512fba..f5d4526b300fb79b186abb7ee91153cfaef4b76b 100644
+--- a/src/components/agent/TaskQueuePanel.tsx
++++ b/src/components/agent/TaskQueuePanel.tsx
+@@ -122,14 +122,14 @@ const SessionTaskQueuePanel: React.FC<TaskQueuePanelProps> = ({ currentSessionId
+                     Attempt {task.attempts} · Updated {new Date(task.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                     {task.error && !(task.status==='failed'&&task.error===INTERRUPTED_TASK_ERROR) ? ` · ${task.error}` : ''}
+                   </p>
+-                  {task.historyIsolated===true&&<p data-task-queue-history-isolated className="mt-1 text-[10px] text-accent-teal">Earlier chat off for this task and its retries</p>}
++                  {task.reviewedHistoryRequired===true?<p className="mt-1 text-[10px] text-accent-teal">Reviewed older turns only · cannot reuse this review on retries</p>:task.historyIsolated===true&&<p data-task-queue-history-isolated className="mt-1 text-[10px] text-accent-teal">Earlier chat off for this task and its retries</p>}
+                   {task.status==='failed'&&task.error===INTERRUPTED_TASK_ERROR&&<p className="mt-1 break-words text-[11px] text-text-secondary">
+                     Interrupted · not resumed automatically. {INTERRUPTED_TASK_ERROR}
+                   </p>}
+                 </div>
+ 
+                 <div className="flex items-center gap-1">
+-                  <OwnedTaskQueueRetry task={task} tasks={tasks} runnerEnabled={runnerEnabled} scope={currentSessionId}/>
++                  {task.reviewedHistoryRequired===undefined&&<OwnedTaskQueueRetry task={task} tasks={tasks} runnerEnabled={runnerEnabled} scope={currentSessionId}/>}
+                   {(task.status === 'queued' || task.status === 'running' || task.status === 'paused') && (
+                     <button
+                       onClick={() => handleCancel(task)}
+diff --git a/src/components/layout/ReviewedOlderHistoryChooser.tsx b/src/components/layout/ReviewedOlderHistoryChooser.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..7c7d0739e84138c9f080a5c638d050ba4d3cfe3f
+--- /dev/null
++++ b/src/components/layout/ReviewedOlderHistoryChooser.tsx
+@@ -0,0 +1,99 @@
++import React,{useLayoutEffect,useRef,useState,useSyncExternalStore} from 'react';
++import {type ReviewedHistoryCoordinator,type ReviewedHistoryView} from '../../agent-core/memory/reviewedHistory';
++import {REVIEW_HISTORY_BYTES} from '../../agent-core/memory/reviewedHistorySources';
++interface Props{view:ReviewedHistoryView;coordinator:ReviewedHistoryCoordinator;onConfirmed:(view:ReviewedHistoryView,count:number)=>void;onDeclined:()=>void;onExpired:()=>void;}
++const heading='Review older excerpts',description='Ranked using this conversation on this device. No model is contacted until Send. Related text may not answer your question. Nothing is selected by default.';
++const boundary='Availability is checked again when you send. This local service may forward requests; on-device inference is not verified.';
++const disclosure='Only this message and your selected older excerpts will be sent, text-only. Recent chat and automatic older-turn recall are excluded for this request. Your saved recall settings do not change. A local restriction for this draft remains until its accepted isolated submission; no selection or receipt is saved. This new answer stays in ordinary visible chat and may be part of future recent chat; it does not become an eligible older-digest source.';
++const reason='Completed ordinary chat · this session · same recorded recipient · outside recent history · within 7 days · not suppressed.';
++const footer='Confirm only returns to the composer. Press Send separately. The review expires after two minutes or when your draft, session, recipient, sources or exclusions change.';
++const limit='Both excerpts would exceed the history byte limit. Choose one.',declineLabel='Use only this message',selectionLabel='Exact selected prior messages';
++const modelText=(v:ReviewedHistoryView)=>'Configured recipient: Ollama / '+v.recipient.model;
++const questionText=(r:ReviewedHistoryView['rows'][number])=>'[Earlier question, excerpt] '+r.question;
++const answerText=(r:ReviewedHistoryView['rows'][number])=>'[Earlier answer, excerpt] '+r.answer;
++const selectedText=(m:{role:string;content:string})=>(m.role==='user'?'User: ':'Assistant: ')+m.content;
++const statusText=(n:number,bytes:number)=>n+' of 2 turns selected · '+bytes+' / '+REVIEW_HISTORY_BYTES+' prior-context bytes';
++const foreground=()=>!document.hidden&&document.hasFocus();
++function noGenerated(n:HTMLElement){return ['::before','::after'].every(p=>['none','normal','""',''].includes(getComputedStyle(n,p).content));}
++/** Scroll-reachable real layout rather than requiring every visible review
++ * line in one viewport. No pointer-only action; actual keyboard works. */
++function drawn(dialog:HTMLDialogElement,n:HTMLElement|undefined):n is HTMLElement{
++  try{if(!dialog.open||!dialog.isConnected||!n?.isConnected||!dialog.contains(n)||!noGenerated(n)||!noGenerated(dialog))return false;
++    for(let el:HTMLElement|null=n,inside=true,depth=0;el;el=el.parentElement){if(++depth>128||el.hidden||el.inert||el.getAttribute('aria-hidden')==='true')return false;
++      const css=getComputedStyle(el);if(css.display==='none'||css.visibility!=='visible'||Number(css.opacity)<=.1||css.contentVisibility==='hidden'||(css.clipPath&&css.clipPath!=='none')||(css.clip&&css.clip!=='auto')||(css.maskImage&&css.maskImage!=='none'))return false;
++      if(inside&&((['hidden','clip'].includes(css.overflowX)&&el.scrollWidth>el.clientWidth+2)||(['hidden','clip'].includes(css.overflowY)&&el.scrollHeight>el.clientHeight+2)))return false;
++      if(el===dialog)inside=false;}
++    const root=dialog.getBoundingClientRect(),box=n.getBoundingClientRect(),x=box.left-root.left+dialog.scrollLeft,y=box.top-root.top+dialog.scrollTop;
++    return [root.width,root.height,box.width,box.height,x,y].every(Number.isFinite)&&root.width>0&&root.height>0&&box.width>0&&box.height>0&&x>=-2&&y>=-2&&x+box.width<=dialog.scrollWidth+3&&y+box.height<=dialog.scrollHeight+3;
++  }catch{return false;}
++}
++const nameExact=(n:HTMLElement,label:string|null=null,role:string|null=null)=>n.getAttribute('aria-label')===label&&n.getAttribute('aria-describedby')===null&&n.getAttribute('aria-labelledby')===null&&n.getAttribute('title')===null&&n.getAttribute('role')===role;
++function plain(d:HTMLDialogElement,n:HTMLElement|undefined,tag:string,text:string,role:string|null=null){
++  if(!drawn(d,n)||n.tagName!==tag||!nameExact(n,null,role)||n.textContent!==text||Array.from(n.childNodes).some(x=>x.nodeType!==Node.TEXT_NODE))return false;
++  const css=getComputedStyle(n);return parseFloat(css.fontSize)>=8&&css.color!=='transparent'&&!/^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(css.color);
++}
++function children(parent:HTMLElement|undefined,list:readonly(HTMLElement|undefined)[],allowText=false){return !!parent&&list.every(Boolean)&&parent.children.length===list.length&&list.every((n,i)=>parent.children.item(i)===n)&&
++  (allowText||Array.from(parent.childNodes).every(n=>n.nodeType===Node.ELEMENT_NODE||n.nodeType===Node.COMMENT_NODE||n.nodeType===Node.TEXT_NODE&&!n.textContent?.trim()));}
++function presented(d:HTMLDialogElement,refs:ReadonlyMap<string,HTMLElement>,view:ReviewedHistoryView,indexes:readonly number[],out:readonly {role:string;content:string}[],bytes:number,confirmLabel:string){
++  try{const get=(k:string)=>refs.get(k),text=(k:string,tag:string,t:string,role:string|null=null)=>plain(d,get(k),tag,t,role);
++    const group=(k:string,tag:string,list:readonly(HTMLElement|undefined)[],label:string|null=null,allowText=false)=>{const n=get(k);return drawn(d,n)&&n.tagName===tag&&nameExact(n,label)&&children(n,list,allowText);};
++    if(!d.open||d.getAttribute('aria-label')!==null||d.getAttribute('role')!==null||d.getAttribute('aria-labelledby')!=='review-history-heading'||d.getAttribute('aria-describedby')!=='review-history-description'||
++      document.getElementById('review-history-heading')!==get('heading')||document.getElementById('review-history-description')!==get('description')||!children(d,[get('content')])||
++      !text('heading','H2',heading)||!text('description','P',description)||!group('recipient','DIV',[get('model'),get('endpoint'),get('boundary')])||
++      !text('model','P',modelText(view))||!text('endpoint','P',view.recipient.endpoint)||!text('boundary','P',boundary)||!text('disclosure','P',disclosure)||
++      !view.rows.length||indexes.length<1||indexes.length>2||out.length!==indexes.length*2||!group('cards','OL',view.rows.map((_,i)=>get('card:'+i))))return false;
++    for(let i=0;i<view.rows.length;i++){const row=view.rows[i],k=(p:string)=>'card:'+i+':'+p,checked=indexes.includes(i),over=!checked&&bytes+row.bytes>REVIEW_HISTORY_BYTES;
++      const label=get(k('label')),box=get(k('checkbox')),date=get(k('date')),asked=get(k('asked')),answered=get(k('answered'));
++      const askedText='Asked '+new Date(row.asked).toLocaleString(),answeredText='Answered '+new Date(row.answered).toLocaleString();
++      if(!group('card:'+i,'LI',[label,date,get(k('reason')),get(k('question')),get(k('answer')),...(over?[get(k('limit'))]:[])])||
++        !group(k('label'),'LABEL',[box,get(k('caption'))])||!text(k('caption'),'SPAN','Include older turn '+(i+1))||!drawn(d,box)||!(box instanceof HTMLInputElement)||
++        box.type!=='checkbox'||box.checked!==checked||box.indeterminate||box.disabled!==(!checked&&(indexes.length>=2||over))||!nameExact(box)||box.getAttribute('aria-checked')!==null||box.labels?.length!==1||box.labels?.item(0)!==label||
++        !group(k('date'),'DIV',[asked,answered],null,true)||date?.textContent!==askedText+' · '+answeredText||!text(k('asked'),'TIME',askedText)||asked?.getAttribute('datetime')!==new Date(row.asked).toISOString()||
++        !text(k('answered'),'TIME',answeredText)||answered?.getAttribute('datetime')!==new Date(row.answered).toISOString()||!text(k('reason'),'P',reason)||!text(k('question'),'P',questionText(row))||!text(k('answer'),'P',answerText(row))||(over&&!text(k('limit'),'P',limit)))return false;}
++    const c=get('confirm'),cancel=get('decline');return group('selection','SECTION',[get('selection-heading'),...out.map((_,i)=>get('selected:'+i))],selectionLabel)&&
++      text('selection-heading','P','Selected messages in outgoing order')&&out.every((m,i)=>text('selected:'+i,'P',selectedText(m)))&&text('status','P',statusText(indexes.length,bytes),'status')&&
++      group('actions','DIV',[cancel,c])&&c instanceof HTMLButtonElement&&c.type==='button'&&!c.disabled&&text('confirm','BUTTON',confirmLabel)&&cancel instanceof HTMLButtonElement&&cancel.type==='button'&&!cancel.disabled&&text('decline','BUTTON',declineLabel)&&
++      text('footer','P',footer)&&group('content','DIV',[get('heading'),get('description'),get('recipient'),get('disclosure'),get('cards'),get('selection'),get('status'),get('actions'),get('footer')]);
++  }catch{return false;}
++}
++export function ReviewedOlderHistoryChooser({view,coordinator,onConfirmed,onDeclined,onExpired}:Props){
++  const dialogRef=useRef<HTMLDialogElement>(null),fields=useRef(new Map<string,HTMLElement>());
++  const ref=(k:string)=>(n:HTMLElement|null)=>{if(n)fields.current.set(k,n);else fields.current.delete(k);};
++  const active=useSyncExternalStore(coordinator.subscribe,coordinator.getView,()=>undefined),[choice,setChoice]=useState<{view:ReviewedHistoryView;indexes:number[]}>({view,indexes:[]});
++  const indexes=choice.view===view?choice.indexes:[],bytes=indexes.reduce((n,i)=>n+(view.rows[i]?.bytes??0),0),out=coordinator.selectionPreview(view,indexes);
++  const expiredRef=useRef<ReviewedHistoryView|undefined>(undefined),callbacks=useRef({onConfirmed,onDeclined,onExpired});
++  useLayoutEffect(()=>{callbacks.current={onConfirmed,onDeclined,onExpired};});
++  function expired(){if(expiredRef.current===view)return;expiredRef.current=view;if(coordinator.getView()===view)coordinator.retireDraft();callbacks.current.onExpired();}
++  useLayoutEffect(()=>{const d=dialogRef.current;if(!d||active!==view||!coordinator.isReviewCurrent(view)){expired();return;}
++    const focus=document.activeElement;try{if(!d.open)d.showModal();}catch{expired();return;}const timer=window.setTimeout(expired,Math.max(0,view.expiresAt-Date.now()));
++    return()=>{window.clearTimeout(timer);if(d.open)d.close();if(focus instanceof HTMLElement&&focus.isConnected)focus.focus();};
++  // eslint-disable-next-line react-hooks/exhaustive-deps
++  },[view,coordinator,active]);
++  function action(e:React.SyntheticEvent<HTMLElement>){const d=dialogRef.current,n=e.currentTarget;return e.nativeEvent.isTrusted&&foreground()&&!!d?.open&&n.isConnected&&d.contains(n)&&e.target instanceof Node&&n.contains(e.target)&&coordinator.getView()===view&&coordinator.isReviewCurrent(view);}
++  const confirmLabel='Confirm '+indexes.length+' reviewed older turn'+(indexes.length===1?'':'s');
++  function choose(e:React.ChangeEvent<HTMLInputElement>,i:number){if(!action(e)||fields.current.get('card:'+i+':checkbox')!==e.currentTarget)return;
++    const next=e.currentTarget.checked?[...indexes,i]:indexes.filter(n=>n!==i);if(next.length>2||new Set(next).size!==next.length||(next.length&&!coordinator.selectionPreview(view,next)))return;setChoice({view,indexes:next});}
++  function confirm(e:React.MouseEvent<HTMLButtonElement>){const d=dialogRef.current,exact=()=>!!d&&dialogRef.current===d&&e.currentTarget===fields.current.get('confirm')&&!!out&&presented(d,fields.current,view,indexes,out,bytes,confirmLabel);
++    if(!action(e)||!exact()||!coordinator.confirm(view,indexes)||!exact()){expired();return;}callbacks.current.onConfirmed(view,indexes.length);}
++  function decline(e:React.MouseEvent<HTMLButtonElement>){const d=dialogRef.current,n=e.currentTarget;if(!e.nativeEvent.isTrusted||!foreground()||!d?.open||n!==fields.current.get('decline')||n.type!=='button'||n.disabled||!plain(d,n,'BUTTON',declineLabel)||!(e.target instanceof Node)||!n.contains(e.target))return;
++    expiredRef.current=view;if(coordinator.getView()===view)coordinator.retireDraft();callbacks.current.onDeclined();}
++  if(active!==view)return null;
++  return <dialog ref={dialogRef} aria-labelledby="review-history-heading" aria-describedby="review-history-description" className="fixed m-auto max-h-[85vh] w-[min(42rem,95vw)] overflow-auto rounded-xl border border-border-subtle bg-bg-secondary p-5 text-text-primary shadow-xl backdrop:bg-black/60" onCancel={e=>{e.preventDefault();if(e.nativeEvent.isTrusted&&foreground())expired();}}>
++    <div ref={ref('content')} className="space-y-3">
++      <h2 ref={ref('heading')} id="review-history-heading" className="text-base font-semibold">{heading}</h2>
++      <p ref={ref('description')} id="review-history-description" className="text-sm text-text-secondary">{description}</p>
++      <div ref={ref('recipient')} className="rounded border border-border-subtle p-2 text-xs space-y-1"><p ref={ref('model')} className="font-medium">{modelText(view)}</p><p ref={ref('endpoint')} className="break-all">{view.recipient.endpoint}</p><p ref={ref('boundary')}>{boundary}</p></div>
++      <p ref={ref('disclosure')} className="text-xs text-text-secondary">{disclosure}</p>
++      {!view.rows.length&&<p role="status" className="text-sm">No matching eligible older turns. You can use only this message.</p>}
++      <ol ref={ref('cards')} className="space-y-3">{view.rows.map((r,i)=>{const checked=indexes.includes(i),over=!checked&&bytes+r.bytes>REVIEW_HISTORY_BYTES,k=(p:string)=>'card:'+i+':'+p;return <li key={i} ref={ref('card:'+i)} className="rounded-lg border border-border-subtle p-3 space-y-2">
++        <label ref={ref(k('label'))} className="flex gap-2 items-center text-sm font-medium"><input ref={ref(k('checkbox'))} type="checkbox" checked={checked} disabled={!checked&&(indexes.length>=2||over)} onChange={e=>choose(e,i)}/><span ref={ref(k('caption'))}>{'Include older turn '+(i+1)}</span></label>
++        <div ref={ref(k('date'))} className="text-xs text-text-tertiary"><time ref={ref(k('asked'))} dateTime={new Date(r.asked).toISOString()}>{'Asked '+new Date(r.asked).toLocaleString()}</time>{' · '}<time ref={ref(k('answered'))} dateTime={new Date(r.answered).toISOString()}>{'Answered '+new Date(r.answered).toLocaleString()}</time></div>
++        <p ref={ref(k('reason'))} className="text-xs text-text-secondary">{reason}</p><p ref={ref(k('question'))} className="whitespace-pre-wrap break-words text-sm">{questionText(r)}</p><p ref={ref(k('answer'))} className="whitespace-pre-wrap break-words text-sm">{answerText(r)}</p>{over&&<p ref={ref(k('limit'))} className="text-xs">{limit}</p>}
++      </li>;})}</ol>
++      {out&&<section ref={ref('selection')} aria-label={selectionLabel} className="rounded border border-border-subtle p-2 space-y-1"><p ref={ref('selection-heading')} className="text-xs font-medium">Selected messages in outgoing order</p>{out.map((m,i)=><p ref={ref('selected:'+i)} key={i} className="text-xs whitespace-pre-wrap break-words">{selectedText(m)}</p>)}</section>}
++      <p ref={ref('status')} role="status" className="text-xs text-text-secondary">{statusText(indexes.length,bytes)}</p>
++      <div ref={ref('actions')} className="flex flex-wrap gap-2 justify-end"><button ref={ref('decline')} type="button" className="rounded border border-border-subtle px-3 py-2 text-sm" onClick={decline}>{declineLabel}</button><button ref={ref('confirm')} type="button" className="rounded bg-accent-teal text-black px-3 py-2 text-sm disabled:opacity-40" disabled={!out} onClick={confirm}>{confirmLabel}</button></div>
++      <p ref={ref('footer')} className="text-xs text-text-tertiary">{footer}</p>
++    </div>
++  </dialog>;
++}

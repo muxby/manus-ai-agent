@@ -1,0 +1,1018 @@
+diff --git a/src/components/layout/WorkspaceCanvas.tsx b/src/components/layout/WorkspaceCanvas.tsx
+index c3c6a29f6a79eda5fe0aa59f877e6d31d3ae7f6a..b5ecb2ce47aa01c4a9e0e3bb122574da7ce6a55c 100644
+--- a/src/components/layout/WorkspaceCanvas.tsx
++++ b/src/components/layout/WorkspaceCanvas.tsx
+@@ -54,9 +54,17 @@ import { ATTACHMENT_EXTENSIONS, attachmentFiles, attachmentSubmissionProblem, at
+ import { ATTACHMENT_COMPOSER_NOTICE, LOOPBACK_READ_DISCLOSURE } from '../../tools/loopbackReadDisclosure';
+ import { acceptsAttachmentPickerResult, attachmentPickerKey } from '../../lib/attachmentPickerScope';
+ import { exactAttachmentDraftRequest, exactAttachmentSelectionProblem } from '../../lib/exactAttachmentDraft';
+-import { appendDraftText, composerDrafts, EMPTY_COMPOSER_DRAFT, uniqueDraftOwner, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
++import { appendDraftText, composerDraftKey, composerDrafts, EMPTY_COMPOSER_DRAFT, uniqueDraftOwner, type ComposerDraftScope, type ComposerFocusRequest } from '../../lib/composerDrafts';
+ import { WorkspaceFolderPickerScope, folderPickerOwnerCurrent, sameDisplayedFolderGrant, type FolderPickerLocation } from '../../lib/workspaceFolderPickerScope';
+-import { encodeQueuedRun } from '../../agent-core/sessionHistory';
++import { encodeQueuedRun,conversationScope } from '../../agent-core/sessionHistory';
++import { reviewedHistory,reviewedHistoryUnavailable,type ReviewedHistoryView,type ReviewedDraftState } from '../../agent-core/memory/reviewedHistory';
++import { savedReviewedRecipient } from '../../agent-core/memory/reviewedHistorySources';
++import { beginReviewedDraftRestriction,readReviewedDraftRestriction,restrictionCurrent,consumeReviewedDraftRestriction,localReviewedStorage,type ReviewedDraftRestriction } from '../../agent-core/memory/reviewedDraftRestriction';
++import { ReviewedOlderHistoryChooser } from './ReviewedOlderHistoryChooser';
++import { resolveOllamaEndpointChoice,selectedOllamaTag } from '../../providers/localOllama';
++import { selectTeam } from '../../agent-core/reviewTeam';
++import { requestedWorkspaceLiteralCount } from '../../agent-core/workspaceLiteralCount';
++import { subscribeDigestSettings } from '../../agent-core/memory/digestEnrollment';
+ import { useAgentStore, adoptOutputSession, outputSessionOwner, uniqueOutputOwnerRecord, type AgentSession } from '../../store/useAgentStore';
+ import { useFeatureFlags } from '../../store/useFeatureFlags';
+ import {
+@@ -87,7 +95,7 @@ import { AgentOperationsPanel } from '../agent/AgentOperationsPanel';
+ import { transcriptText } from '../../lib/sessionTranscriptExport';
+ import { captureCurrentTranscript, copyScopedText, ownsWorkspaceCopy } from '../../lib/scopedTranscriptActions';
+ import { composerDirectiveProblem, encodeComposerBrief, renderComposerBrief, type ComposerBrief } from '../../agent-core/composerBrief';
+-import { composerTextOnly } from '../../agent-core/textOnly';
++import { composerTextOnly,decodeTextOnly } from '../../agent-core/textOnly';
+ import { hasVerifiedLocalNoteLookupSource, requestedLocalNoteDigitsField } from '../../agent-core/noteDigitsReport';
+ import { showHtmlVerbatimPlainText } from '../../agent-core/htmlVerbatimReport';
+ import { useAgentStream } from '../../hooks/useAgentStream';
+@@ -253,6 +261,8 @@ function currentFolderPickerLocation():FolderPickerLocation {
+     scope:composerDrafts.isCurrent(scope)&&scope.owner===uniqueDraftOwner(state.currentSessionId,state.sessions)?scope:undefined};
+ }
+ 
++// Fail-closed fallback for an observed intent whose durable marker could not be saved. No source/permission in memory set.
++const pendingReviewedSessions=new Set<string>();
+ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+   composerFocus,
+   onShowActivity,
+@@ -305,6 +315,16 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+   const [historyIsolationScope,setHistoryIsolationScope]=useState<ComposerDraftScope|null>(null);
+   const historyIsolationRef=useRef<ComposerDraftScope|null>(null);
+   const historyIsolationButton=useRef<HTMLButtonElement>(null);
++  type ReviewedUi={scope:ComposerDraftScope;view:ReviewedHistoryView;approved:number};
++  const reviewedEpoch=useRef(0),reviewedRead=useRef<()=>ReviewedDraftState|undefined>(()=>undefined),reviewedUiRef=useRef<ReviewedUi|null>(null);
++  const reviewMarker=useRef<ReviewedDraftRestriction|null>(null);
++  const currentOnlyReview=useRef<{scope:ComposerDraftScope;raw:string;pin:ReviewedDraftRestriction}|null>(null);
++  const freshRestriction=()=>currentSessionId?readReviewedDraftRestriction(localReviewedStorage(),currentSessionId):undefined;
++  const hasReviewRestriction=(pin=freshRestriction())=>!!currentSessionId&&(pendingReviewedSessions.has(currentSessionId)||!!pin?.pending);
++  const currentOnlyReviewValid=()=>currentOnlyReview.current?.scope===draftScope&&currentOnlyReview.current.raw===composerDrafts.snapshot(draftScope).text&&historyIsolationRef.current===draftScope;
++
++  const [reviewedUi,setReviewedUi]=useState<ReviewedUi|null>(null),[,refreshReviewed]=useState(0);
++  const retireReviewed=useCallback(()=>{++reviewedEpoch.current;const visible=!!reviewedUiRef.current||!!reviewedHistory.getView();reviewedUiRef.current=null;reviewMarker.current=null;reviewedHistory.retireDraft();if(visible)setReviewedUi(null);},[]);
+   const isolateHistory=historyIsolationScope===draftScope;
+   const retireHistoryIsolation=useCallback(()=>{
+     historyIsolationRef.current=null;
+@@ -332,7 +352,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+   const toggleHistoryIsolation=(event:React.MouseEvent<HTMLButtonElement>)=>{
+     if(!event.nativeEvent.isTrusted||document.hidden||!document.hasFocus()||event.currentTarget!==historyIsolationButton.current||
+       !(event.target instanceof Node)||!event.currentTarget.contains(event.target)||!historyChoiceCurrent())return;
+-    const next=isolateHistory?null:draftScope;
++    const pin=freshRestriction(),pending=hasReviewRestriction(pin);
++    if(pending&&pin){currentOnlyReview.current={scope:draftScope,raw:composerDrafts.snapshot(draftScope).text,pin};retireReviewed();refreshReviewed(n=>n+1);}
++    const next=pending?draftScope:isolateHistory?null:draftScope;
+     historyIsolationRef.current=next;
+     setHistoryIsolationScope(next);
+   };
+@@ -895,12 +917,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+     e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
+   };
+ 
+-  const runQueuedTask = useCallback((requested: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload' | 'historyIsolated'>) => {
++  const runQueuedTask = useCallback((requested: Pick<TaskQueueItem, 'id' | 'sessionId' | 'title' | 'payload' | 'historyIsolated' | 'reviewedHistoryRequired'>) => {
+      if (isRunning || activeTaskId || activeTaskPayloadRef.current || !canStart() || !useAgentRuntimeStore.getState().ready) return;
+      const liveQueue = useTaskQueueStore.getState();
+      const task = liveQueue.runnerEnabled ? matchingQueuedTask(liveQueue.tasks, requested) : undefined;
+      if (!task) return;
+-     if(!validQueueHistoryChoice(task.historyIsolated)){
++     if(!validQueueHistoryChoice(task.historyIsolated,task.reviewedHistoryRequired)){
+        failTask(task.id,'Invalid task history choice. Submit the objective again.');
+        return;
+      }
+@@ -909,7 +931,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+        return;
+      }
+ 
+-     void executeTask(encodeQueuedRun(task.id, task.payload,task.historyIsolated), task.sessionId, () => {
++     void executeTask(encodeQueuedRun(task.id, task.payload,task.historyIsolated,task.reviewedHistoryRequired), task.sessionId, () => {
+        activeTaskPayloadRef.current = task.payload;
+        setCurrentSession(task.sessionId);
+        updateSession(task.sessionId, { status: 'running', timestamp: Date.now() });
+@@ -974,6 +996,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+   const handleSend = (trusted=false) => {
+      if(!objective||draftScope.owner!==currentSessionId||!composerDrafts.isCurrent(draftScope)||
+         useAgentStore.getState().currentSessionId!==currentSessionId||composerDrafts.snapshot(draftScope).text!==inputValue)return;
++     const restriction=freshRestriction(),pending=hasReviewRestriction(restriction),currentOnly=pending&&currentOnlyReviewValid(),wantsReview=pending&&!currentOnly;
++     const chosen=wantsReview?reviewedUiRef.current:null,consumePin=chosen?reviewMarker.current:currentOnly?currentOnlyReview.current?.pin:undefined;
++     if(wantsReview&&(!trusted||!chosen||chosen.scope!==draftScope||!chosen.approved||!consumePin||!restrictionCurrent(localReviewedStorage(),consumePin)||!reviewedHistory.isReviewCurrent(chosen.view))){retireReviewed();refreshReviewed(n=>n+1);setQueueRefusal({scope:draftScope,message:reviewedHistoryUnavailable});return;}
++     if(currentOnly&&!trusted)return;
+      if(composerDirectiveProblem(objective,textOnlyTask))return;
+      // The displayed primary may change before a key/click handler runs.
+      // Do not enqueue a task that necessarily lacks attachment access.
+@@ -1025,15 +1051,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+      const taskTitle = mcpSelection?(mcpSelection.selectedTool==='Plugin.runSelectedRecipe'?'Selected local recipe task':mcpSelection.selectedTool==='Browser.readSelectedDocument'?'Selected document task':'Selected local MCP task'):presetSelection?'Selected text workflow task':noteForRun ? 'Selected memory note task' : attachmentCount ? 'Selected file task' : createSessionTitle(objective);
+      const shouldRunImmediately = runnerReady && streamReady && canStart() && runnerEnabled && !isRunning && !activeTaskId && !activeTaskPayloadRef.current
+        && !useTaskQueueStore.getState().tasks.some(task => task.status === 'queued');
++     if(chosen&&(!shouldRunImmediately||!reviewedRead.current()?.ready)){retireReviewed();setQueueRefusal({scope:draftScope,message:reviewedHistoryUnavailable});return;}
+ 
+      // Reserve an accepted queue record before session, draft, transcript,
+      // voice or selected-file/note effects. A refusal leaves them all intact.
+      let taskId: string;
+-     if(!historyChoiceCurrent()||composerDrafts.snapshot(draftScope).text!==inputValue||!historyChoiceCurrent()){
++     if((!chosen&&!currentOnly&&hasReviewRestriction())||(chosen&&(!consumePin||!restrictionCurrent(localReviewedStorage(),consumePin)))||
++        !historyChoiceCurrent()||composerDrafts.snapshot(draftScope).text!==inputValue||!historyChoiceCurrent()){
+        if(composerDrafts.isCurrent(draftScope))setQueueRefusal({scope:draftScope,message:'Your history choice or draft changed. Review the composer and send again.'});
+        return;
+      }
+-     const historyIsolated=isolateHistory?true as const:undefined;
++     const historyIsolated=isolateHistory||chosen?true as const:undefined;
++     const reviewedHistoryRequired=chosen?true as const:undefined;
+      try {
+        taskId = enqueueTask({
+          sessionId,
+@@ -1042,7 +1071,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+          profileId: activeProfile?.id,
+          attachmentCount,
+          requiresLocalNote: !!noteForRun,
+-         historyIsolated,
++         historyIsolated,reviewedHistoryRequired,
+        });
+      } catch (error) {
+        if (!(error instanceof QueueSubmissionRefusal)) throw error;
+@@ -1090,10 +1119,18 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+        setAttachmentDraft(prev=>prev.owner===currentSessionId&&useAgentStore.getState().currentSessionId===currentSessionId?{...prev,notice:attachmentUnavailable}:prev);
+        return;
+      }
++     const composerRecord={...createTranscriptMessage('user',objective,'composer'),taskId,
++       privateNoteTask:noteForRun?true as const:undefined,privateFileTask:attachmentCount?true as const:undefined};
++     if(chosen){
++       if(!reviewedHistory.stage(chosen.view,{sessionId,taskId,objective,payload:taskPayload,historyIsolated:true,reviewedHistoryRequired:true},composerRecord)){
++         failTask(taskId,reviewedHistoryUnavailable);retireReviewed();setQueueRefusal({scope:draftScope,message:reviewedHistoryUnavailable});return;}
++       // Queue now carries the deny-only marker, but leave the durable draft
++       // restriction until the accepted draft is actually consumed.
++       retireReviewed();refreshReviewed(n=>n+1);
++     }
+      if(presetSelection)presetDraft.current=null;
+      const consumedInspectionEpoch=retireAttachmentInspection();
+-     addMessage(sessionId, { ...createTranscriptMessage('user', objective, 'composer'), taskId,
+-       privateNoteTask: noteForRun ? true : undefined, privateFileTask: attachmentCount ? true : undefined });
++     addMessage(sessionId,composerRecord);
+      if (!noteForRun && !attachmentCount&&!presetSelection&&!mcpSelection) rememberObjective(objective);
+      // This explicit successful submission consumes only its exact original
+      // draft, before selecting the newly created session or starting a task.
+@@ -1101,6 +1138,12 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+      // Retire its pending dictation only after staging succeeds.
+      voiceRef.current?.discard();
+      setInputValue('');
++     if(consumePin){
++       const empty=()=>{try{return composerDrafts.isCurrent(draftScope)&&useAgentStore.getState().currentSessionId===sessionId&&
++         composerDrafts.snapshot(draftScope).text===''&&!composerDrafts.snapshot(draftScope).issue&&localReviewedStorage()?.getItem(composerDraftKey(sessionId)!)===null;}catch{return false;}};
++       if(consumeReviewedDraftRestriction(localReviewedStorage(),consumePin,empty))pendingReviewedSessions.delete(sessionId);
++       currentOnlyReview.current=null;refreshReviewed(n=>n+1);
++     }
+      if(historyIsolationRef.current===draftScope)retireHistoryIsolation();
+      setAttachmentDraft({owner:sessionId,files:[],notice:'',inspectionEpoch:consumedInspectionEpoch});
+      clearNoteDraft();
+@@ -1114,7 +1157,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+          sessionId,
+          title: taskTitle,
+          payload: taskPayload,
+-         historyIsolated,
++         historyIsolated,reviewedHistoryRequired,
+        });
+      } else {
+        addEvent(sessionId, {
+@@ -1196,11 +1239,54 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
+   };
+ 
+   const textOnlyTask = composerTextOnly(objective, selectedMode.label, attachedFiles.length > 0 || !!selectedNote);
++  const reviewedActive=hasReviewRestriction()&&!currentOnlyReviewValid(),activeReviewedUi=reviewedUi?.scope===draftScope?reviewedUi:undefined;
++  const readReviewedDraft=():ReviewedDraftState|undefined=>{
++    try{const owner=composerDrafts.getScope(),agent=useAgentStore.getState(),settings=useSettingsStore.getState();
++      if(!currentSessionId||owner!==draftScope||!composerDrafts.isCurrent(owner)||agent.view!=='workspace'||uniqueDraftOwner(agent.currentSessionId,agent.sessions)!==currentSessionId||
++        !reviewMarker.current||reviewMarker.current.session!==currentSessionId||!restrictionCurrent(localReviewedStorage(),reviewMarker.current))return;
++      const rawDraft=composerDrafts.snapshot(owner).text;if(rawDraft!==inputValue||!rawDraft.trim()||objective!==rawDraft.trim()||settings.modelConfig.provider!=='ollama')return;
++      const access=resolveOllamaEndpointChoice(settings.providerAccessPoints.ollama,settings.modelConfig.baseUrl),tag=selectedOllamaTag(settings.modelConfig.model),saved=savedReviewedRecipient(localStorage);
++      if(!access.ok||!tag||!saved)return;const scope=conversationScope([{provider:'ollama',model:tag,baseUrl:access.endpoint}]);if(!scope||scope!==saved.scope)return;
++      const text=textOnlyTask?decodeTextOnly(textOnlyTask):undefined,plan=text?selectTeam(text.objective,{composerMode:text.reviewMode}):undefined;
++      const eligible=!!textOnlyTask&&!!text&&!text.reviewMode&&!text.omittedAttachments&&!!plan&&!plan.reviewers.length&&plan.objective===text.objective&&
++        !attachedFiles.length&&!selectedNote&&!noteDraftRef.current&&!noteSelectRef.current?.value&&attachmentInspectionEpoch.current===attachmentDraft.inspectionEpoch&&noteDraftGeneration.current===noteDraftEpoch&&
++        !getSelectedMcpDraft()&&!presetDraft.current&&!requestsSelectedMcp(objective)&&!requestsAgentWorkflowPreset(objective)&&!requestedWorkspaceLiteralCount(objective)&&!requestedLocalNoteDigitsField(objective)&&
++        !requestsSelectedMcp(plan.objective)&&!requestsAgentWorkflowPreset(plan.objective)&&!requestedWorkspaceLiteralCount(plan.objective)&&!requestedLocalNoteDigitsField(plan.objective);
++      const queue=useTaskQueueStore.getState(),rows=useTranscriptStore.getState().messagesBySession[currentSessionId];if(!eligible||!rows)return;
++      const ready=queue.runnerEnabled&&useAgentRuntimeStore.getState().ready&&streamReady&&canStart()&&!isRunning&&!activeTaskId&&!activeTaskPayloadRef.current&&!queue.tasks.some(task=>['queued','running','paused'].includes(task.status));
++      return {sessionId:currentSessionId,owner,epoch:reviewedEpoch.current,rawDraft,objective,payload:textOnlyTask!,recipient:scope,rows,eligible,ready};
++    }catch{return;}
++  };
++  useLayoutEffect(()=>{reviewedRead.current=readReviewedDraft;});
++  useLayoutEffect(()=>{retireReviewed();},[draftScope,inputValue,selectedMode.label,activeProfile?.id,attachmentDraft.inspectionEpoch,noteDraftEpoch,selectedMcpDraft,retireReviewed]);
++  useLayoutEffect(()=>{
++    const offDraft=composerDrafts.subscribe(()=>{const view=reviewedHistory.getView();if(view&&!reviewedHistory.isReviewCurrent(view))retireReviewed();
++      const current=currentOnlyReview.current;if(current&&(!composerDrafts.isCurrent(current.scope)||composerDrafts.snapshot(current.scope).text!==current.raw)){currentOnlyReview.current=null;retireHistoryIsolation();refreshReviewed(n=>n+1);}});
++    const offOwner=useAgentStore.subscribe((next,previous)=>{
++      if(next.sessions!==previous.sessions)for(const sid of pendingReviewedSessions)if(!next.sessions.some(r=>r.id===sid))pendingReviewedSessions.delete(sid);
++      if(next.view!==previous.view||next.currentSessionId!==previous.currentSessionId||uniqueDraftOwner(next.currentSessionId,next.sessions)!==uniqueDraftOwner(previous.currentSessionId,previous.sessions)){currentOnlyReview.current=null;reviewedHistory.revokeAll();retireReviewed();refreshReviewed(n=>n+1);}
++    });
++    const offSettings=useSettingsStore.subscribe((n,p)=>{if(n.modelConfig!==p.modelConfig||n.providerAccessPoints!==p.providerAccessPoints){reviewedHistory.revokeAll();retireReviewed();}});
++    const offDigest=subscribeDigestSettings(()=>{reviewedHistory.revokeAll();retireReviewed();refreshReviewed(n=>n+1);});
++    const offTranscript=useTranscriptStore.subscribe((next,previous)=>{const owner=useAgentStore.getState().currentSessionId;
++      if(owner&&next.messagesBySession[owner]!==previous.messagesBySession[owner]){reviewedHistory.observeTranscript(owner,next.messagesBySession[owner]??[]);if(reviewedUiRef.current&&reviewedHistory.getView()!==reviewedUiRef.current.view)retireReviewed();}});
++    return()=>{offDraft();offOwner();offSettings();offDigest();offTranscript();reviewedHistory.revokeAll();currentOnlyReview.current=null;reviewMarker.current=null;reviewedRead.current=()=>undefined;};
++  },[retireReviewed]);
++  const reviewOwnerCurrent=()=>!!currentSessionId&&composerDrafts.isCurrent(draftScope)&&useAgentStore.getState().currentSessionId===currentSessionId&&uniqueDraftOwner(currentSessionId,useAgentStore.getState().sessions)===draftScope.owner;
++  const reviewAction=(e:React.MouseEvent<HTMLButtonElement>,label:string)=>e.nativeEvent.isTrusted&&!document.hidden&&document.hasFocus()&&e.currentTarget.isConnected&&e.target instanceof Node&&e.currentTarget.contains(e.target)&&e.currentTarget.textContent===label&&reviewOwnerCurrent();
++  const openReviewed=(e:React.MouseEvent<HTMLButtonElement>)=>{if(!reviewAction(e,'Review older turns'))return;pendingReviewedSessions.add(currentSessionId!);currentOnlyReview.current=null;retireHistoryIsolation();retireReviewed();refreshReviewed(n=>n+1);
++    const storage=localReviewedStorage(),pin=beginReviewedDraftRestriction(storage,currentSessionId!,draftScope.generation);
++    if(!storage||!pin){setQueueRefusal({scope:draftScope,message:'Could not safely save the restrictive draft choice. Use only this message or review again.'});return;}
++    reviewMarker.current=pin;
++    const view=reviewedHistory.open({read:()=>reviewedRead.current(),storage});if(!view){retireReviewed();setQueueRefusal({scope:draftScope,message:reviewedHistoryUnavailable});return;}
++    const ui={scope:draftScope,view,approved:0};reviewedUiRef.current=ui;setReviewedUi(ui);setQueueRefusal(undefined);};
++  const declineReviewed=()=>{if(!reviewOwnerCurrent())return;const pin=freshRestriction();if(!pin)return;
++    currentOnlyReview.current={scope:draftScope,raw:composerDrafts.snapshot(draftScope).text,pin};retireReviewed();refreshReviewed(n=>n+1);historyIsolationRef.current=draftScope;setHistoryIsolationScope(draftScope);};
+   const directiveProblem = composerDirectiveProblem(objective,textOnlyTask);
+   const attachmentProblem = attachmentSubmissionProblem(modelConfig.provider, attachedFiles.length, !!textOnlyTask, objective)
+     || exactAttachmentSelectionProblem(attachedFiles,objective,!!textOnlyTask);
+   const queueProblem = queueHasSubmissionRoom(tasks) ? undefined : queueCapacityMessage;
+-  const submissionProblem = directiveProblem || attachmentProblem || queueProblem;
++  const submissionProblem = directiveProblem || attachmentProblem || queueProblem || (reviewedActive&&!activeReviewedUi?.approved?reviewedHistoryUnavailable:undefined);
+   const queueNotice = queueProblem || (queueRefusal?.scope === draftScope ? queueRefusal.message : undefined);
+   // The helper is an explicit editable draft action, never a file read,
+   // task submission, approval, or transfer. Preserve even whitespace drafts.
+@@ -1626,7 +1712,15 @@ ${objective}` +
+                   ?'border-accent-teal/40 bg-accent-teal/10 text-text-secondary'
+                   :'border-border-subtle text-text-tertiary hover:text-text-secondary')+' disabled:opacity-40'}
+                 onClick={toggleHistoryIsolation}>Use only this message</button>
+-              {isolateHistory&&<p id="composer-history-choice" role="status" className="basis-full text-[10px] text-text-tertiary">
++              <button type="button" className="rounded border border-border-subtle px-1.5 py-0.5 text-[10px] text-text-secondary disabled:opacity-40"
++                disabled={!textOnlyTask||!currentSessionId||modelConfig.provider!=='ollama'||!!attachedFiles.length||!!selectedNote||!!selectedMcpDraft||!runnerReady||!streamReady||!runnerEnabled||!!isRunning||!!activeTaskId||tasks.some(t=>['queued','running','paused'].includes(t.status))}
++                title="Review eligible older excerpts locally for a direct text-only request. No model is contacted until Send." onClick={openReviewed}>Review older turns</button>
++              {reviewedActive&&<div role="status" className="basis-full text-xs text-text-secondary">
++                {activeReviewedUi?.approved?'Only this message + '+activeReviewedUi.approved+' reviewed older turn(s) · text-only':'Review required or expired. Review again, or use only this message.'}</div>}
++              {activeReviewedUi&&!activeReviewedUi.approved&&<ReviewedOlderHistoryChooser view={activeReviewedUi.view} coordinator={reviewedHistory}
++                onConfirmed={(view,count)=>{const live=reviewedUiRef.current;if(!reviewOwnerCurrent()||live?.view!==view||live.scope!==draftScope||reviewedHistory.selectedCount(view)!==count){retireReviewed();return;}
++                  const next={...live,approved:count};reviewedUiRef.current=next;setReviewedUi(next);}} onDeclined={declineReviewed} onExpired={retireReviewed}/>}
++              {isolateHistory&&!reviewedActive&&<p id="composer-history-choice" role="status" className="basis-full text-[10px] text-text-tertiary">
+                 Earlier chat will not be sent with this task or its retries. Later ordinary tasks may still use this conversation.
+                 Current text, selected inputs and normal tool approvals are unchanged.
+               </p>}
+diff --git a/src/components/plugins/InstalledTextPluginPanel.tsx b/src/components/plugins/InstalledTextPluginPanel.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..4170b9225a3b879b136f21fc80c33a5dcd0a1f1c
+--- /dev/null
++++ b/src/components/plugins/InstalledTextPluginPanel.tsx
+@@ -0,0 +1,146 @@
++import {useEffect,useRef,useState,type MouseEvent} from 'react';
++import {handoffSelectedPlugin} from '../../agent-core/agentSelectedMcp';
++import {installedRecipeInventory,installationDisclosure,type InstallReview,type InstalledRecipe,type EnabledRecipe,type InstalledInvocation} from '../../agent-core/plugins/installedTextRecipes';
++import {trustedIntegrationClick} from '../../lib/integrationConfirmation';
++import {exactSelectedDisclosure} from '../../lib/selectedIntegrationDisclosure';
++const button='rounded-lg border border-border-subtle px-3 py-2 text-sm hover:bg-bg-tertiary disabled:opacity-40';
++const inputClass='mt-1 w-full rounded-lg border border-border-subtle bg-bg-primary p-2 font-mono text-xs';
++const asText=(value:unknown)=>JSON.stringify(value,null,2);
++const installText=(review:InstallReview)=>asText({manifest:review.manifest,name:review.plugin.name,version:review.plugin.version,steps:review.plugin.steps,
++  fingerprint:review.fingerprint,rawFingerprint:review.rawFingerprint,sourceKind:review.sourceKind,sourceLabel:review.sourceLabel,
++  provenance:'Local SHA-256 digests; publisher and source label unverified. Not a signature.'});
++const installedText=(record:InstalledRecipe)=>asText(installationDisclosure(record));
++const invocationText=(inv:InstalledInvocation)=>asText({installation:installationDisclosure(inv.installation),input:inv.input});
++export function InstalledTextPluginPanel({owns}:{owns:()=>boolean}){
++  const [catalog]=useState(installedRecipeInventory),host=useRef<HTMLElement>(null),latest=useRef(owns);latest.current=owns;
++  const mounted=useRef(true),version=useRef(0),loadVersion=useRef(0),busyRef=useRef(false),pendingPicker=useRef<number|undefined>(undefined);
++  const visit=()=>mounted.current&&!document.hidden&&latest.current();
++  const [entries,setEntries]=useState<readonly InstalledRecipe[]>([]),[error,setError]=useState(''),[busy,setBusy]=useState(false);
++  const [source,setSource]=useState(''),sourceEl=useRef<HTMLTextAreaElement>(null),fileEl=useRef<HTMLInputElement>(null);
++  const [review,setReview]=useState<InstallReview>(),reviewRef=useRef<InstallReview|undefined>(undefined),reviewEl=useRef<HTMLPreElement>(null);
++  const [enableReview,setEnableReview]=useState<InstalledRecipe>(),enableReviewRef=useRef<InstalledRecipe|undefined>(undefined),enableReviewEl=useRef<HTMLPreElement>(null);
++  const [enabled,setEnabled]=useState<EnabledRecipe>(),enabledRef=useRef<EnabledRecipe|undefined>(undefined);
++  const [input,setInput]=useState(''),inputEl=useRef<HTMLTextAreaElement>(null),[result,setResult]=useState<string|null>(null);
++  const [invocation,setInvocation]=useState<InstalledInvocation>(),invocationRef=useRef<InstalledInvocation|undefined>(undefined),invocationEl=useRef<HTMLPreElement>(null),runController=useRef<AbortController|undefined>(undefined);
++  const controls=useRef(new Map<string,HTMLButtonElement>()),rows=useRef(new Map<InstalledRecipe,HTMLPreElement>());
++  const keep=(key:string)=>(node:HTMLButtonElement|null)=>{if(node)controls.current.set(key,node);else controls.current.delete(key);};
++  const trusted=(event:MouseEvent<HTMLButtonElement>,key:string)=>trustedIntegrationClick(event,controls.current.get(key)??null,host.current,visit);
++  const exact=(element:HTMLElement|null,text:string,root:HTMLElement|null=host.current)=>host.current===root&&exactSelectedDisclosure(root,element,text);
++  const clearInvocation=()=>{runController.current?.abort();runController.current=undefined;catalog.cancel(invocationRef.current);invocationRef.current=undefined;setInvocation(undefined);setResult(null);};
++  const unload=()=>{clearInvocation();catalog.unload(enabledRef.current);enabledRef.current=undefined;setEnabled(undefined);setInput('');};
++  const discardInstall=()=>{version.current++;pendingPicker.current=undefined;catalog.discard(reviewRef.current);reviewRef.current=undefined;setReview(undefined);if(fileEl.current)fileEl.current.value='';};
++  const discardEnable=()=>{enableReviewRef.current=undefined;setEnableReview(undefined);};
++  const showError=(e:unknown)=>{if(visit())setError(e instanceof Error?e.message:'Installed recipe operation refused.');};
++  const refresh=async()=>{const stamp=++loadVersion.current;try{const next=await catalog.list(visit);if(visit()&&stamp===loadVersion.current)setEntries(next);}catch(e){if(visit()&&stamp===loadVersion.current){setEntries([]);showError(e);}}};
++  const applyEntries=(next:readonly InstalledRecipe[])=>{if(visit()){loadVersion.current++;setEntries(next);}};
++  const work=async(fn:()=>Promise<void>)=>{
++    if(!visit()||busyRef.current)return;busyRef.current=true;setBusy(true);setError('');
++    try{await fn();}catch(e){showError(e);}finally{busyRef.current=false;if(mounted.current)setBusy(false);}
++  };
++  useEffect(()=>{
++    mounted.current=true;void refresh();
++    const off=catalog.subscribe(raw=>{
++      if(!mounted.current)return;
++      const active=enabledRef.current,reviewed=enableReviewRef.current;
++      if(active&&(!catalog.matches(active.record,raw)||!catalog.enabledCurrent(active)))unload();
++      if(reviewed&&(!catalog.matches(reviewed,raw)||!catalog.matches(reviewed)))discardEnable();
++      if(visit())void refresh();
++    });
++    const retire=()=>{discardInstall();discardEnable();unload();loadVersion.current++;};
++    const hide=()=>{if(document.hidden)retire();else if(visit())void refresh();};
++    document.addEventListener('visibilitychange',hide);window.addEventListener('pagehide',retire);
++    return ()=>{mounted.current=false;version.current++;loadVersion.current++;pendingPicker.current=undefined;catalog.discard(reviewRef.current);
++      runController.current?.abort();catalog.cancel(invocationRef.current);catalog.unload(enabledRef.current);off();document.removeEventListener('visibilitychange',hide);window.removeEventListener('pagehide',retire);};
++  },[catalog]);
++  const reviewSource=async(raw:string|Uint8Array,kind:'paste'|'file',label:string,stamp:number)=>{
++    const live=()=>visit()&&stamp===version.current&&(kind==='file'||sourceEl.current?.value===raw);
++    const next=await catalog.review(raw,kind,label,live);if(!live()){catalog.discard(next);return;}reviewRef.current=next;setReview(next);
++  };
++  const rowCurrent=(record:InstalledRecipe,node=rows.current.get(record)??null,root=host.current)=>visit()&&rows.current.get(record)===node&&catalog.matches(record)&&exact(node,installedText(record),root)&&rows.current.get(record)===node&&visit();
++  const mutate=(event:MouseEvent<HTMLButtonElement>,record:InstalledRecipe,action:'disable'|'restore'|'remove')=>{
++    const key=action+':'+record.generation,node=rows.current.get(record)??null,root=host.current;
++    const live=()=>rowCurrent(record,node,root);if(!trusted(event,key)||!live())return;
++    void work(async()=>{const next=await catalog[action](record,live);applyEntries(next);});
++  };
++  const runLive=(inv:InstalledInvocation,node=invocationEl.current,root=host.current)=>visit()&&invocationRef.current===inv&&!!enabledRef.current&&catalog.enabledCurrent(enabledRef.current)&&
++    inputEl.current?.value===inv.input&&invocationEl.current===node&&exact(node,invocationText(inv),root)&&invocationEl.current===node&&invocationRef.current===inv&&visit();
++  return <section ref={host} aria-label="Installed local text recipes" className="space-y-3 rounded-xl border border-border-subtle bg-bg-secondary p-5">
++    <h2 className="text-xl font-bold">Installed local text recipes</h2>
++    <p className="text-sm text-text-secondary">Install only local data-only recipes, not programs. Review their exact operations and SHA-256 fingerprints. Local source labels and publishers are unverified; a fingerprint is not a signature. At most 16 recipes, 2 KiB each.</p>
++    <p className="text-xs text-text-tertiary">Stored definitions start inactive on every visit. Enable a reviewed installation, then approve each exact input. The allowlist stores no inputs, outputs or grants. Direct output is volatile. An explicitly sent selected-agent task may display its approved output in the existing session transcript; it does not send that input or output to a model or make it eligible for durable ordinary-chat recall.</p>
++    <label className="block text-sm">Install recipe JSON<textarea ref={sourceEl} className={inputClass} rows={4} maxLength={2048} value={source}
++      onChange={event=>{discardInstall();setSource(event.target.value);setError('');}}/></label>
++    <div className="flex flex-wrap gap-2">
++      <button type="button" ref={keep('paste')} className={button} disabled={busy||!source} onClick={event=>{
++        if(!trusted(event,'paste')||sourceEl.current?.value!==source)return;discardInstall();const stamp=version.current;void work(()=>reviewSource(source,'paste','Pasted recipe',stamp));
++      }}>Review pasted installation</button>
++      <button type="button" ref={keep('file')} className={button} disabled={busy} onClick={event=>{
++        if(!trusted(event,'file')||!fileEl.current)return;discardInstall();pendingPicker.current=version.current;fileEl.current.click();
++      }}>Choose local recipe file</button>
++      <input type="file" className="hidden" ref={fileEl} accept=".json,application/json" aria-label="Local recipe file" onChange={event=>{
++        const stamp=pendingPicker.current,control=event.currentTarget;pendingPicker.current=undefined;
++        if(!event.nativeEvent.isTrusted||control!==fileEl.current||stamp===undefined||stamp!==version.current||!visit())return;
++        const files=control.files,count=files?.length,file=files?.item(0);control.value='';
++        if(count!==1||!file||file.webkitRelativePath||file.size>2048||!file.size){setError('Choose one local JSON recipe of at most 2 KiB.');return;}
++        void work(async()=>{const bytes=new Uint8Array(await file.arrayBuffer());if(visit()&&stamp===version.current)await reviewSource(bytes,'file',file.name,stamp);});
++      }}/>
++    </div>
++    {review&&<div className="space-y-2 rounded-lg border border-border-subtle p-3" aria-label="Exact installation review">
++      <pre ref={reviewEl} dir="ltr" tabIndex={0} className="max-h-56 overflow-auto break-all whitespace-break-spaces text-xs">{installText(review)}</pre>
++      <button type="button" ref={keep('install')} className={button} disabled={busy} onClick={event=>{
++        const node=reviewEl.current,root=host.current;
++        const live=()=>visit()&&reviewRef.current===review&&reviewEl.current===node&&exact(node,installText(review),root)&&reviewEl.current===node&&reviewRef.current===review&&visit();
++        if(!trusted(event,'install')||!live())return;void work(async()=>{try{applyEntries(await catalog.install(review,live));}finally{if(mounted.current&&reviewRef.current===review)discardInstall();}});
++      }}>Install this reviewed recipe</button> <button type="button" className={button} onClick={discardInstall}>Discard installation review</button>
++    </div>}
++    <button type="button" className={button} disabled={busy} onClick={()=>{setError('');void refresh();}}>Refresh installed recipes</button>
++    {!entries.length&&<p className="text-xs text-text-tertiary">No installed recipes in the current verified inventory.</p>}
++    {entries.map(record=><div key={record.generation} aria-label={'Installed recipe '+record.plugin.name+' '+record.plugin.version} className="space-y-2 rounded-lg border border-border-subtle p-3">
++      <p className="font-semibold">{record.plugin.name} · {record.plugin.version} · {record.disabled?'disabled':'installed, inactive until reviewed enable'}</p>
++      <pre dir="ltr" tabIndex={0} ref={node=>{if(node)rows.current.set(record,node);else rows.current.delete(record);}} className="max-h-48 overflow-auto break-all whitespace-break-spaces text-xs">{installedText(record)}</pre>
++      <div className="flex flex-wrap gap-2">
++        {!record.disabled&&<button type="button" className={button} ref={keep('review:'+record.generation)} disabled={busy} onClick={event=>{
++          if(!trusted(event,'review:'+record.generation)||!rowCurrent(record))return;unload();enableReviewRef.current=record;setEnableReview(record);
++        }}>Review installed recipe</button>}
++        {!record.disabled?<button type="button" className={button} ref={keep('disable:'+record.generation)} disabled={busy} onClick={event=>mutate(event,record,'disable')}>Disable and revoke</button>:
++          <button type="button" className={button} ref={keep('restore:'+record.generation)} disabled={busy} onClick={event=>mutate(event,record,'restore')}>Restore installation (inactive)</button>}
++        <button type="button" className={button} ref={keep('remove:'+record.generation)} disabled={busy} onClick={event=>mutate(event,record,'remove')}>Remove installation</button>
++      </div>
++    </div>)}
++    {enableReview&&<div aria-label="Exact enable review" className="space-y-2 border border-border-subtle rounded-lg p-3">
++      <p>Enable only this exact installation for the current visit, without approving any run.</p>
++      <pre ref={enableReviewEl} dir="ltr" tabIndex={0} className="max-h-56 overflow-auto whitespace-break-spaces break-all text-xs">{installedText(enableReview)}</pre>
++      <button type="button" ref={keep('enable')} disabled={busy} className={button} onClick={event=>{
++        const node=enableReviewEl.current,root=host.current;
++        const live=()=>visit()&&enableReviewRef.current===enableReview&&catalog.matches(enableReview)&&enableReviewEl.current===node&&exact(node,installedText(enableReview),root)&&enableReviewEl.current===node&&enableReviewRef.current===enableReview&&visit();
++        if(!trusted(event,'enable')||!live())return;void work(async()=>{const active=await catalog.enable(enableReview,visit,live);if(!live()){catalog.unload(active);return;}unload();enabledRef.current=active;setEnabled(active);discardEnable();});
++      }}>Enable reviewed installation for this visit</button> <button type="button" className={button} onClick={discardEnable}>Discard enable review</button>
++    </div>}
++    {enabled&&<div className="space-y-2">
++      <p className="text-sm">Enabled for this visit: {enabled.record.plugin.name} · {enabled.record.plugin.version}. No run permission yet.</p>
++      <button type="button" className={button} onClick={unload}>Unload installed recipe</button>
++      <label className="block text-sm">Text for installed recipe<textarea ref={inputEl} className={inputClass} rows={3} maxLength={4096} disabled={busy} value={input}
++        onChange={event=>{clearInvocation();setInput(event.target.value);setError('');}}/></label>
++      <button type="button" className={button} ref={keep('preview')} disabled={busy||!!invocation} onClick={event=>{
++        if(!trusted(event,'preview')||enabledRef.current!==enabled||inputEl.current?.value!==input)return;
++        try{clearInvocation();const inv=catalog.prepare(enabled,input);invocationRef.current=inv;setInvocation(inv);}catch(e){showError(e);}
++      }}>Preview installed recipe run</button>
++    </div>}
++    {invocation&&<div aria-label="Exact installed recipe run review" className="space-y-2 border border-border-subtle rounded-lg p-3">
++      <p>Run these specific data-only operations once on the exact text?</p>
++      <pre ref={invocationEl} dir="ltr" tabIndex={0} className="max-h-56 overflow-auto whitespace-break-spaces break-all text-xs">{invocationText(invocation)}</pre>
++      <button type="button" ref={keep('run')} disabled={busy} className={button} onClick={event=>{
++        const node=invocationEl.current,root=host.current,live=()=>runLive(invocation,node,root);if(!trusted(event,'run')||!live())return;
++        const controller=new AbortController();runController.current=controller;
++        void work(async()=>{try{const answer=await catalog.run(invocation,controller.signal,live);if(live()&&!controller.signal.aborted){invocationRef.current=undefined;setInvocation(undefined);setResult(answer);}}finally{if(runController.current===controller){runController.current=undefined;if(invocationRef.current===invocation)clearInvocation();}}});
++      }}>Approve and run installed recipe once</button> <button type="button" className={button} onClick={clearInvocation}>Deny installed recipe run</button>
++      <p className="text-xs">Or stage the exact recipe in a selected agent task. It will require another fresh one-use approval; the model only receives an opaque reference.</p>
++      <button type="button" ref={keep('stage')} disabled={busy} className={button} onClick={event=>{
++        const node=invocationEl.current,root=host.current,live=()=>runLive(invocation,node,root);if(!trusted(event,'stage')||!live())return;
++        try{const transferred=catalog.transfer(invocation);handoffSelectedPlugin(transferred,new AbortController().signal,live);}catch(e){showError(e);}finally{if(mounted.current)clearInvocation();}
++      }}>Add installed recipe task to composer</button>
++    </div>}
++    {result!==null&&<div aria-label="Installed recipe output"><strong>Actual local output</strong><pre className="whitespace-pre-wrap break-words">{result}</pre></div>}
++    {error&&<p role="alert" className="text-sm text-red-400">{error}</p>}
++  </section>;
++}
+diff --git a/src/components/plugins/LocalTextPluginPanel.tsx b/src/components/plugins/LocalTextPluginPanel.tsx
+index f47af4832ecfd5cc23fc55fe990ec8a3e5c7607e..6433a7dded966fff5cda2ec2378933903f0c35b1 100644
+--- a/src/components/plugins/LocalTextPluginPanel.tsx
++++ b/src/components/plugins/LocalTextPluginPanel.tsx
+@@ -28,7 +28,7 @@ export function LocalTextPluginPanel({owns}:{owns:()=>boolean}){
+     {(draft||enabled)&&<div className="space-y-2 rounded-lg border border-border-subtle p-3" aria-label="Recipe review">
+       <p ref={nameEl} className="font-semibold">{(draft??enabled)!.name} · {(draft??enabled)!.version}</p>
+       <p ref={stepsEl} className="font-mono text-xs">Steps: {(draft??enabled)!.steps.join(' → ')}</p>
+-      <p className="text-xs">Access: one manually supplied text input. Results stay in this panel.</p>
++      <p className="text-xs">Access: one manually supplied text input. Direct-run results stay in this panel; a separately sent selected task uses its session transcript.</p>
+       <div className="flex gap-2">{draft&&<button type="button" className={button} ref={enableButton} onClick={e=>guarded(()=>{if(!trustedIntegrationClick(e,enableButton.current,host.current,owns)||!exact(draft)||sourceEl.current?.value!==source)return;session.enable(draft);setEnabled(draft);setDraft(undefined);})}>Enable reviewed recipe</button>}
+       <button type="button" className={button} onClick={reset}>{enabled?'Unload recipe':'Discard recipe review'}</button></div>
+     </div>}
+@@ -39,7 +39,7 @@ export function LocalTextPluginPanel({owns}:{owns:()=>boolean}){
+       <p>Run <strong>{invocation.plugin.name}</strong> once on exactly this text?</p><pre ref={preview} className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(invocation.input)}</pre>
+       <div className="flex gap-2"><button type="button" className={button} ref={runButton} onClick={e=>guarded(()=>{if(!trustedIntegrationClick(e,runButton.current,host.current,owns)||!exact(invocation.plugin)||!host.current?.contains(preview.current)||preview.current?.textContent!==JSON.stringify(invocation.input)||inputEl.current?.value!==invocation.input)return;const value=session.run(invocation);setInvocation(undefined);setResult(value);})}>Approve and run once</button>
+       <button type="button" className={button} onClick={()=>{session.cancelRun();setInvocation(undefined);}}>Deny run</button></div>
+-      <p className="text-xs">Or stage an agent task. It will request one fresh approval and display the actual recipe output. Neither input nor output is sent to a model.</p>
++      <p className="text-xs">Or stage an agent task. It will request one fresh approval and display the actual recipe output. Neither input nor output is sent to a model. The approved selected-task output may appear in the existing session transcript.</p>
+       <button type="button" ref={agentButton} className={button} onClick={e=>guarded(()=>{
+         const live=()=>owns()&&exact(invocation.plugin)&&!!host.current?.contains(preview.current)&&preview.current?.textContent===JSON.stringify(invocation.input)&&inputEl.current?.value===invocation.input;
+         if(!trustedIntegrationClick(e,agentButton.current,host.current,owns)||!live())return;
+diff --git a/src/components/plugins/PluginManagerView.tsx b/src/components/plugins/PluginManagerView.tsx
+index c13bc6092089615996e76b0ed222637bc9ce82f3..fd2b0994b0021bfd7d636b39246e11d14a63e9ba 100644
+--- a/src/components/plugins/PluginManagerView.tsx
++++ b/src/components/plugins/PluginManagerView.tsx
+@@ -4,6 +4,7 @@ import { useAgentStore } from '../../store/useAgentStore';
+ import { uniqueDraftOwner } from '../../lib/composerDrafts';
+ import { pluginManifestReads, type PluginManifestReadLease } from '../../lib/pluginManifestReadScope';
+ import { LocalTextPluginPanel } from './LocalTextPluginPanel';
++import { InstalledTextPluginPanel } from './InstalledTextPluginPanel';
+ import { PluginInventoryTransferDialog } from './PluginInventoryTransferDialog';
+ import {
+   forgetManifest, loadInventory, ManifestReviewExpiredError, PLUGIN_INVENTORY_KEY, readPluginManifest, saveManifest, updateManifest, type ManifestMetadata,
+@@ -375,7 +376,8 @@ export function PluginManagerView() {
+         </li>)}</ul>
+       </section>
+       {owner&&!transferOpen&&<LocalTextPluginPanel key={ownerEpoch.current} owns={()=>owns(owner)}/>}
+-      <aside className="text-sm text-text-tertiary"><strong className="text-text-secondary">Not available in this build:</strong> marketplace downloads, unpacked or executable plugins, plugin configuration, and adding plugin tools to the agent. A saved manifest is a reference, not an installed plugin.</aside>
++      {owner&&!transferOpen&&<InstalledTextPluginPanel key={'installed:'+ownerEpoch.current} owns={()=>owns(owner)}/>}
++      <aside className="text-sm text-text-tertiary"><strong className="text-text-secondary">Not available in this build:</strong> marketplace downloads, executable plugins (including JavaScript and native extensions), arbitrary plugin configuration, or registering third-party tools with the agent. A saved manifest is descriptive metadata, not an installed recipe. Only reviewed data-only recipes can run with separate approval; a selected recipe task is not a permanent tool grant.</aside>
+     </div></main>
+     {transferOpen&&<PluginInventoryTransferDialog onClose={()=>setTransferOpen(false)} onImported={(next,added)=>{setEntries(next);setError('');setNotice('Added '+added+' new metadata entr'+(added===1?'y':'ies')+'. No plugin was installed.');}}/>}
+   </div>;
+diff --git a/src/components/settings/AIModelsSettings.tsx b/src/components/settings/AIModelsSettings.tsx
+index bd60c8f6e2943ef3ba4adeff86cc723411da6dbd..aa32defbb1fa9278ad404338c1b64d4b0fe14747 100644
+--- a/src/components/settings/AIModelsSettings.tsx
++++ b/src/components/settings/AIModelsSettings.tsx
+@@ -299,7 +299,7 @@ export const AIModelsSettings: React.FC<{ searchQuery: string; onManageEndpoints
+ 
+       <SettingRow
+         title="Primary Reasoning Model"
+-        description="The main model used by the orchestrator and complex sub-agents for reasoning and code generation."
++        description="The main model preference for tasks and optional sequential text-only draft reviews or utility input suggestions. Reviewers do not run tools or choose their own providers."
+         isMatch={matches.has('primary')}
+         searchQuery={searchQuery}
+       >
+diff --git a/src/components/settings/AgentMcpDraftHandoff.tsx b/src/components/settings/AgentMcpDraftHandoff.tsx
+index 4e652dd98dacc31fd8f45d594bef0936a90e1624..b520ab468eef0198046036f138c7006c140331fc 100644
+--- a/src/components/settings/AgentMcpDraftHandoff.tsx
++++ b/src/components/settings/AgentMcpDraftHandoff.tsx
+@@ -1,6 +1,7 @@
+ import {useLayoutEffect,useRef,useState,type MouseEvent} from 'react';
+ import {handoffSelectedMcp,selectedMcpPrimary,selectedMcpQuestion,selectedMcpUnavailable} from '../../agent-core/agentSelectedMcp';
+ import type {ManualProposal} from '../../agent-core/mcp/ManualToolContract';
++import {hasSelectedLocalMcpManifest} from '../../agent-core/mcp/MCPClient';
+ export function AgentMcpDraftHandoff({proposal,signal,current}:{proposal:ManualProposal;signal:AbortSignal;current:()=>boolean}){
+   const [question,setQuestion]=useState(''),[notice,setNotice]=useState(''),[opened,setOpened]=useState(false);
+   const input=useRef<HTMLTextAreaElement>(null),group=useRef<HTMLDivElement>(null);
+@@ -18,6 +19,7 @@ export function AgentMcpDraftHandoff({proposal,signal,current}:{proposal:ManualP
+         host.isConnected&&host.contains(button)&&host.contains(field)&&current());
+     }catch(error){setNotice(error instanceof Error?error.message:selectedMcpUnavailable);}
+   };
++  if(!hasSelectedLocalMcpManifest(proposal.manifest))return <p className="mt-2 text-text-tertiary">Selected agent tasks need unambiguous discovery responses from the exact local MCP endpoint. This report is available for legacy manual review only. Test and discover again before selecting a task.</p>;
+   return <div ref={group} className="mt-2 space-y-2 rounded border border-border-subtle p-2">
+     {!opened?<button type="button" className="rounded border border-border-subtle px-2 py-1" onClick={event=>{if(event.nativeEvent.isTrusted&&current())setOpened(true);}}>Prepare selected MCP agent task</button>:
+       <>
+diff --git a/src/components/settings/MCPServersSettings.tsx b/src/components/settings/MCPServersSettings.tsx
+index 9ac65d7ad6db13eefe19a7aadc92271f24c10b79..1ec6448f95fea1c4da6215787fd018de514aa2bf 100644
+--- a/src/components/settings/MCPServersSettings.tsx
++++ b/src/components/settings/MCPServersSettings.tsx
+@@ -418,7 +418,7 @@ export const MCPServersSettings: React.FC<{ searchQuery: string; onComposerDraft
+                   </li>)}
+                 </ul>
+                 {report.hasMoreTools && <p>Showing a limited preview from the first page.</p>}
+-                <p>{report.tools.some(tool=>tool.manual) ? 'Discovery did not run any tools. Manual calls never add tools to the agent.' : 'No tools were run or added to the agent.'}</p>
++                <p>{report.tools.some(tool=>tool.manual) ? 'Discovery did not run any tools. A separate reviewed call or selected agent task is required; discovered tools are never registered for unrestricted agent use.' : 'No tools were run or added to the agent.'}</p>
+               </div>}
+             </li>;
+           })}
+diff --git a/src/components/settings/ManualMCPCall.tsx b/src/components/settings/ManualMCPCall.tsx
+index 02f581de88073403ebb590cfca1231752e8f0578..13e6c163df4bd33ce755e27950676972e0fa7686 100644
+--- a/src/components/settings/ManualMCPCall.tsx
++++ b/src/components/settings/ManualMCPCall.tsx
+@@ -243,7 +243,7 @@ export function ManualMCPCall({manifest,selectionSignal,selectionCurrent,onClose
+     </li>)}</ul>
+     <div className="space-y-2 rounded-md border border-border-subtle bg-bg-primary p-3">
+       <p className="font-semibold text-text-primary">Argument help in the normal composer</p>
+-      <p>The normal agent cannot invoke MCP. Review a structural summary from this reported contract and add it only as a local composer draft. No argument, result, endpoint, server description or enum value is included. If you later submit the draft, the chosen model receives its text; actual MCP validation and execution stay here in Settings.</p>
++      <p>This argument-help draft cannot authorize an MCP call. Review a structural summary from this reported contract and add it only as a local composer draft. No argument, result, endpoint, server description or enum value is included. If you later submit the draft, the chosen model receives its text; manual call validation and approval stay here in Settings. A separate selected agent task starts from an exact validated call below.</p>
+       <button type="button" className={action} disabled={!canPrepareHelp} onClick={prepareHelp}>Prepare argument-help draft</button>
+       {!canPrepareHelp&&<p>{!onComposerDraft?'Complete setup before using composer help.':
+         !composerDrafts.isCurrent(scope)?'Select a live composer session first.':
+diff --git a/src/hooks/useAgentRunner.ts b/src/hooks/useAgentRunner.ts
+index 63f7e7db01c9269cfd7c3ea53b80a7517d493979..1ad534f42225d556af5d4ba8ee9f68a715ecad4e 100644
+--- a/src/hooks/useAgentRunner.ts
++++ b/src/hooks/useAgentRunner.ts
+@@ -34,6 +34,8 @@ import { resolveCloudCredentialEndpoint } from '../providers/cloudCredentialEndp
+ import { isRuntimeProvider, requireRuntimeProvider } from '../providers/runtimeProviders';
+ import { checkOllamaAvailability, DEFAULT_OLLAMA_ENDPOINT, providerAccessPoint, resolveOllamaEndpointChoice, selectedOllamaTag } from '../providers/localOllama';
+ import { apiFeeBasisForAttempt } from '../lib/recordedUsage';
++import { reviewedHistory,reviewedHistoryUnavailable,type ReviewedHistoryLease,type ReviewedRunState } from '../agent-core/memory/reviewedHistory';
++import { savedReviewedRecipient } from '../agent-core/memory/reviewedHistorySources';
+ 
+ type ProviderId = ModelConfig['provider'];
+ 
+@@ -202,6 +204,8 @@ export function useAgentRunner() {
+       };
+       let rustAbortUnlisten: (() => void) | undefined;
+       let attachmentTaskId: string | undefined;
++      let reviewedTaskId:string|undefined,reviewedLease:ReviewedHistoryLease|undefined,reviewedScope:string|undefined;
++      let reviewedState:((recipient:string|undefined,eligible:boolean)=>ReviewedRunState)|undefined;
+       let presetTaskId:string|undefined,presetRun:AgentWorkflowRun|undefined;
+       let selectedMcpTaskId:string|undefined,selectedMcpRun:SelectedMcpRun|undefined;
+ 
+@@ -219,8 +223,9 @@ export function useAgentRunner() {
+         // being registered. Recheck the owned bridge scope before any I/O.
+         if (!isCurrent() || !await agentIPC.isRunning(runId) || !isCurrent()) return;
+         const queued = decodeQueuedRun(payload);
++        if(queued?.reviewedHistoryRequired===true)reviewedTaskId=queued.taskId;
+         const queuedIdentity=queued?Object.freeze({id:queued.taskId,sessionId,payload:queued.text,
+-          historyIsolated:queued.historyIsolated}):undefined;
++          historyIsolated:queued.historyIsolated,reviewedHistoryRequired:queued.reviewedHistoryRequired}):undefined;
+         const queueItem=queuedIdentity?matchingRunningTask(useTaskQueueStore.getState().tasks,queuedIdentity):undefined;
+         const attempt=queueItem?.attempts;
+         const assertQueuedChoice=()=>{
+@@ -319,6 +324,16 @@ export function useAgentRunner() {
+         const utilityInputReview=!mcpReference&&!presetRequest&&!countRequest&&plan.utilityInputReview&&!textOnly&&!attachmentTaskId&&!noteTaskId&&primaryConfig.provider==='ollama'
+           ? requireUtilityInputReviewTool(plan.objective,globalRegistry.getAll(),name=>globalRegistry.getByName(name))
+           : undefined;
++        if(reviewedTaskId){
++          if(!queued||queued.historyIsolated!==true||queued.reviewedHistoryRequired!==true||!queueItem||attempt!==1||!textOnly||textOnly.reviewMode||textOnly.omittedAttachments||
++            plan.reviewers.length||plan.objective!==textOnly.objective||primaryConfig.provider!=='ollama'||attachmentTaskId||noteTaskId||countRequest||presetRequest||mcpReference||utilityInputReview)
++            throw Error(reviewedHistoryUnavailable);
++          reviewedState=(recipient,eligible)=>{assertQueuedChoice();const rows=useTranscriptStore.getState().messagesBySession[sessionId];
++            const users=rows?.filter(m=>m.taskId===queued.taskId&&m.role==='user'&&m.source==='composer')??[];
++            if(!recipient||!rows||users.length!==1||!isCurrent())throw Error(reviewedHistoryUnavailable);
++            return {sessionId,taskId:queued.taskId,payload:queued.text,objective:users[0].content,historyIsolated:true,reviewedHistoryRequired:true,runId,attempt:attempt!,recipient,rows,eligible};};
++          const prospective=savedReviewedRecipient(localStorage);if(!prospective||!reviewedHistory.preflight(reviewedState(prospective.scope,true)))throw Error(reviewedHistoryUnavailable);
++        }
+         let checkedLocal: ModelConfig | undefined;
+         if (primaryConfig.provider === 'ollama') {
+           const local = await resolveCandidateConfig('ollama', primaryConfig);
+@@ -421,6 +436,7 @@ export function useAgentRunner() {
+           runAgent?.assertWorkspaceObservationCurrent();
+           if(noteTaskId && (activeMemoryNote(notePublishScope)?.reference!==noteReference
+               || memoryNoteRecipient(notePublishScope)!==expectedNoteRecipient))throw Error(memoryNoteUnavailable);
++          if(reviewedLease){if(!reviewedState||!reviewedScope)throw Error(reviewedHistoryUnavailable);reviewedLease.assertCurrent(reviewedState(reviewedScope,true));}
+         };
+         let usageSequence=0;
+         let verifyDigest:SessionHistoryContext['assertDigestCurrent'];
+@@ -471,7 +487,10 @@ export function useAgentRunner() {
+           // session/run and the already-pinned provider attempt.
+           await emitIfCurrent({type:'token_usage',prompt:usage.prompt,completion:usage.completion,
+             total:usage.total,usageSource:usage.source,usageAttempt:index+1,usageSequence:++usageSequence},assertPrivateCurrent);
+-        }, index => verifyDigest?.(useTranscriptStore.getState().messagesBySession, conversationScope([candidateConfigs[index]])));
++        },(index,wire)=>{const recipient=conversationScope([candidateConfigs[index]]);
++          if(reviewedTaskId){if(!reviewedLease||!reviewedState)throw Error(reviewedHistoryUnavailable);reviewedLease.authorizeDispatch(reviewedState(recipient,true),wire);}
++          else verifyDigest?.(useTranscriptStore.getState().messagesBySession,recipient);
++        });
+         assertQueuedChoice();
+         const scope = queued ? conversationScope(candidateConfigs) : undefined;
+         // This positive classification belongs to the verified normal composer
+@@ -486,7 +505,12 @@ export function useAgentRunner() {
+         // Its own ordinary final turn may inform later ordinary tasks.
+         // The accepted queue badge is the private-note confirmation; do not
+         // add a generic status whose message would be redacted by that path.
+-        const historyContext:SessionHistoryContext = queuedIdentity?.historyIsolated===true
++        let historyContext:SessionHistoryContext;
++        if(reviewedTaskId){
++          if(!ordinaryLocalChat||!textOnly||!scope||!reviewedState)throw Error(reviewedHistoryUnavailable);reviewedScope=scope;
++          reviewedLease=reviewedHistory.bind(reviewedState(scope,true),ac.signal);if(!reviewedLease)throw Error(reviewedHistoryUnavailable);
++          historyContext={messages:[...reviewedLease.messages],notice:'Prepared '+reviewedLease.messages.length/2+' reviewed older turn(s) only; no other earlier chat.'};
++        }else historyContext = queuedIdentity?.historyIsolated===true
+           ? {messages:[],notice:noteTaskId?undefined:'Earlier chat was excluded for this task and its retries. Later ordinary tasks may still use eligible conversation history.'}
+           : queued && !attachmentTaskId && !noteTaskId && !countRequest && !presetRequest && !mcpReference ? collectSessionContext(
+             useTranscriptStore.getState().messagesBySession, sessionId, queued.taskId, scope, ordinaryLocalChat,
+@@ -503,13 +527,14 @@ export function useAgentRunner() {
+           taskId: queued?.taskId,
+           // Don't replay even the final summary if it can include tool-derived content.
+           conversationScope: usedTools || attachmentTaskId || noteTaskId || countRequest || presetRequest || mcpReference ? undefined : scope,
+-          digestSource: ordinaryLocalChat && !usedTools && !fileScopedRun && !verifiedSpecialAnswer ? 'ordinary-chat/v1' as const : undefined,
++          digestSource: ordinaryLocalChat && !reviewedTaskId && !usedTools && !fileScopedRun && !verifiedSpecialAnswer ? 'ordinary-chat/v1' as const : undefined,
+         });
+         if (textOnly) {
+           // No Agent, ToolRegistry, workspace context, or tool IPC is reached.
+           await emitIfCurrent({type:'status_change', status:'thinking', message:'Text only; tools disabled'});
+           const draft = await answerTextOnly(textOnly, plan.objective, provider, ac.signal, history);
+           const content = await reviewDraft(plan, draft, provider, ac.signal, emitIfCurrent);
++          if(reviewedLease){if(!reviewedState||!reviewedScope)throw Error(reviewedHistoryUnavailable);reviewedLease.assertCurrent(reviewedState(reviewedScope,true));reviewedLease.release();reviewedLease=undefined;}
+           await emitIfCurrent({type:'final_answer', content, ...finalContext(false)});
+           return;
+         }
+@@ -591,6 +616,7 @@ export function useAgentRunner() {
+           timestamp: Date.now(),
+         });
+       } finally {
++        reviewedLease?.release();if(reviewedTaskId)reviewedHistory.revokeTask(sessionId,reviewedTaskId);
+         releaseOwnerStop();
+         rustAbortUnlisten?.();
+         if(attachmentTaskId)releaseAttachmentRun(sessionId,attachmentTaskId,runId);
+diff --git a/src/lib/selectedIntegrationDisclosure.ts b/src/lib/selectedIntegrationDisclosure.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..42cc955c745c2d93bd3f5ad7079b49482452d342
+--- /dev/null
++++ b/src/lib/selectedIntegrationDisclosure.ts
+@@ -0,0 +1,107 @@
++/** Narrow painted/reachable literal review guard for the selected text reader
++ * and installed recipe cards. Not a global approval policy or an OS/pixel
++ * attestation. Scrollable text need not all fit in the current viewport. */
++type Axis={origin:number;size:number;offset:number;extent:number;clip:boolean;scroll:boolean};
++type Axes={x:Axis;y:Axis};
++const finite=(...n:number[])=>n.every(Number.isFinite);
++const none=(v:string)=>!v||v==='none';
++const userScroll=(v:string)=>/^(auto|scroll|overlay)$/.test(v);
++const clipped=(v:string)=>v!=='visible';
++const epsilon=1;
++// An exact text fragment must fit into a user's reachable scroll range. An
++// overflow-hidden/clip container is not treated as user-scrollable, even if
++// arbitrary JavaScript could change its scroll position.
++function reachable(start:number,size:number,axis:Axis):number|undefined{
++  if(!axis.clip)return start;
++  if(size>axis.size+epsilon||axis.size<=0)return;
++  if(!axis.scroll)return start>=axis.origin-epsilon&&start+size<=axis.origin+axis.size+epsilon?start:undefined;
++  const content=start-axis.origin+axis.offset,max=Math.max(0,axis.extent-axis.size);
++  if(content< -epsilon||content+size>axis.extent+epsilon||axis.offset< -epsilon||axis.offset>max+epsilon)return;
++  const lo=Math.max(0,content+size-axis.size),hi=Math.min(max,content);
++  if(lo>hi+epsilon)return;
++  const target=Math.min(hi,Math.max(lo,axis.offset));
++  return axis.origin+content-target;
++}
++const emptyGenerated=(value:string)=>!value||value==='none'||value==='normal'||value==='""'||value==="''";
++function transparent(value:string){
++  const alpha=value.match(/(?:rgba\([^)]*,|\/)\s*([\d.]+)%?\s*\)$/i);
++  return value==='transparent'||!!alpha&&Number(alpha[1])<=0;
++}
++function drawn(node:HTMLElement,actualText:boolean):boolean{
++  const style=getComputedStyle(node);
++  if(node.hidden||node.inert||node.hasAttribute('inert')||node.getAttribute('aria-hidden')?.trim().toLowerCase()==='true'||
++    style.display==='none'||style.visibility!=='visible'||Number(style.opacity)!==1||style.pointerEvents==='none'||
++    [style.filter,style.clipPath,style.getPropertyValue('mask-image'),style.getPropertyValue('-webkit-mask-image'),style.getPropertyValue('mask-border-source')].some(v=>!none(v))||
++    style.clip&&style.clip!=='auto'||style.getPropertyValue('content-visibility')==='hidden'||
++    /(?:^|\s)(?:paint|strict|content)(?:\s|$)/.test(style.contain))return false;
++  const scale=style.getPropertyValue('scale').trim(),rotate=style.getPropertyValue('rotate').trim(),zoom=style.getPropertyValue('zoom').trim();
++  if(scale&&scale!=='none'&&!/^1(?: 1(?: 1)?)?$/.test(scale)||rotate&&rotate!=='none'&&rotate!=='0deg'||
++    zoom&&zoom!=='normal'&&zoom!=='1'||!none(style.perspective)||!none(style.getPropertyValue('offset-path')))return false;
++  if(style.transform!=='none'){
++    if(typeof DOMMatrixReadOnly!=='function')return false;const m=new DOMMatrixReadOnly(style.transform);
++    if(!m.is2D||m.a!==1||m.b!==0||m.c!==0||m.d!==1)return false;
++  }
++  // Existing workspace ancestors can have empty decorative pseudos. Neither
++  // the actual disclosure nor its ancestors may append generated text.
++  for(const pseudo of ['::before','::after']){
++    const generated=getComputedStyle(node,pseudo).content;
++    if(actualText){if(generated&&generated!=='none'&&generated!=='normal')return false;}
++    else if(!emptyGenerated(generated))return false;
++  }
++  if(actualText){
++    const font=Number.parseFloat(style.fontSize),clamp=style.getPropertyValue('-webkit-line-clamp');
++    if(!Number.isFinite(font)||font<8||transparent(style.color)||transparent(style.getPropertyValue('-webkit-text-fill-color'))||
++      !emptyGenerated(style.content)||style.textOverflow==='ellipsis'||clamp&&clamp!=='none'&&clamp!=='0'||
++      style.position==='fixed'||style.position==='sticky')return false;
++  }
++  return true;
++}
++export function exactSelectedDisclosure(host:HTMLElement|null,node:HTMLElement|null,text:string):boolean{
++  try{
++    const current=()=>!!host?.isConnected&&!!node?.isConnected&&host.contains(node)&&node.ownerDocument===document&&
++      !document.hidden&&document.visibilityState==='visible'&&node.textContent===text&&
++      Array.from(node.childNodes).every(child=>child.nodeType===Node.TEXT_NODE);
++    if(!text||text.length>16384||!current()||!host||!node)return false;
++    const viewport=window.visualViewport;
++    if(viewport&&(viewport.scale!==1||viewport.offsetTop!==0||viewport.offsetLeft!==0))return false;
++    const w=Math.min(innerWidth,viewport?.width??innerWidth),h=Math.min(innerHeight,viewport?.height??innerHeight);
++    if(!finite(w,h)||w<=0||h<=0)return false;
++    const axes:Axes[]=[];let depth=0,within=false;
++    for(let el:HTMLElement|null=node;el;el=el.parentElement){
++      if(++depth>128||!drawn(el,el===node))return false;if(el===host)within=true;
++      const css=getComputedStyle(el),box=el.getBoundingClientRect();
++      if(!finite(box.left,box.top,box.width,box.height,el.clientLeft,el.clientTop,el.clientWidth,el.clientHeight,el.scrollLeft,el.scrollTop,el.scrollWidth,el.scrollHeight))return false;
++      // The body/root may have document scroll even with visible overflow;
++      // all ordinary nested ancestors use their computed user-scrollability.
++      const root=el===document.scrollingElement;
++      const axis=(horizontal:boolean):Axis=>{
++        const overflow=horizontal?css.overflowX:css.overflowY,size=horizontal?el!.clientWidth:el!.clientHeight,
++          extent=horizontal?el!.scrollWidth:el!.scrollHeight,position=horizontal?el!.scrollLeft:el!.scrollTop;
++        const scroll=(userScroll(overflow)||root&&overflow==='visible')&&extent>size;
++        return {origin:root?0:horizontal?box.left+el!.clientLeft:box.top+el!.clientTop,size,extent,offset:position,clip:clipped(overflow)||root,scroll};
++      };
++      // Inline text (such as the reviewed URL code) has no client size, but
++      // visible overflow means it introduces no clipping axis.
++      axes.push({x:axis(true),y:axis(false)});
++    }
++    if(!within)return false;
++    const range=document.createRange();range.selectNodeContents(node);
++    const fragments=Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0);
++    if(!fragments.length||fragments.length>4096)return false;
++    for(const fragment of fragments){
++      let left=fragment.left,top=fragment.top,l=Math.max(0,fragment.left),r=Math.min(w,fragment.right),t=Math.max(0,fragment.top),b=Math.min(h,fragment.bottom);
++      if(!finite(left,top,fragment.width,fragment.height))return false;
++      for(const {x,y} of axes){
++        const nextX=reachable(left,fragment.width,x),nextY=reachable(top,fragment.height,y);
++        if(nextX===undefined||nextY===undefined)return false;left=nextX;top=nextY;
++        if(x.clip){l=Math.max(l,x.origin);r=Math.min(r,x.origin+x.size);}
++        if(y.clip){t=Math.max(t,y.origin);b=Math.min(b,y.origin+y.size);}
++      }
++      if(left< -epsilon||top< -epsilon||left+fragment.width>w+epsilon||top+fragment.height>h+epsilon)return false;
++      // Check current exposed portions without requiring off-screen content
++      // to be in view already. A normal scrollable preview remains usable.
++      if(r-l>2&&b-t>2){const hit=document.elementFromPoint((l+r)/2,(t+b)/2);if(!hit||!node.contains(hit))return false;}
++    }
++    return current()&&window.visualViewport===viewport&&innerWidth>=w&&innerHeight>=h&&drawn(node,true);
++  }catch{return false;}
++}
+diff --git a/src/store/useTaskQueueStore.ts b/src/store/useTaskQueueStore.ts
+index f91e5d4e8a05327e3fc536cb7fcb9beb99592fc2..a714ca60403b3ec7dc96c1bb5695d8cfa5bbad64 100644
+--- a/src/store/useTaskQueueStore.ts
++++ b/src/store/useTaskQueueStore.ts
+@@ -4,6 +4,7 @@ import { attachmentUnavailable, revokeAttachmentFiles } from '../tools/attachmen
+ import { composerAttachmentCount } from '../agent-core/composerBrief';
+ import { clearFinishedQueueRecords, insertQueuedTask, type ClearFinishedQueueScope } from '../agent-core/queueDispatch';
+ import { memoryNoteUnavailable, revokeTaskMemoryNote } from '../tools/memoryNotes';
++import { reviewedHistory,reviewedHistoryUnavailable } from '../agent-core/memory/reviewedHistory';
+ import {INTERRUPTED_TASK_ERROR,consumeQueueRetry,matchesQueueRetry,reviewedQueueRetryTasks,type QueueRetryReceipt} from '../agent-core/queueRetryReceipt';
+ 
+ export type TaskQueueStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
+@@ -23,6 +24,7 @@ export interface TaskQueueItem {
+   attachmentCount?: number;
+   requiresLocalNote?: boolean; // No note ID, title or text is stored in this queue.
+   historyIsolated?: true; // Only omit earlier chat for this accepted task and its retries.
++  reviewedHistoryRequired?: true; // Restriction, not a persisted receipt.
+   attempts: number;
+ }
+ 
+@@ -35,6 +37,7 @@ interface EnqueueTaskInput {
+   attachmentCount?: number;
+   requiresLocalNote?: boolean;
+   historyIsolated?: true;
++  reviewedHistoryRequired?: true;
+ }
+ 
+ interface TaskQueueState {
+@@ -69,8 +72,10 @@ function attachmentExpired(task: TaskQueueItem): TaskQueueItem {
+ function noteExpired(task: TaskQueueItem): TaskQueueItem {
+   return {...task,status:'failed',error:memoryNoteUnavailable,updatedAt:Date.now(),completedAt:Date.now()};
+ }
++function reviewedExpired(task:TaskQueueItem):TaskQueueItem {return {...task,status:'failed',error:reviewedHistoryUnavailable,updatedAt:Date.now(),completedAt:Date.now()};}
+ function resumeOrRetry(tasks:TaskQueueItem[],id:string,updates:Partial<TaskQueueItem>):TaskQueueItem[] {
+   const task=tasks.find(item=>item.id===id);
++  if(task&&task.reviewedHistoryRequired!==undefined){reviewedHistory.revokeTask(task.sessionId,id);return tasks.map(row=>row.id===id?reviewedExpired(row):row);}
+   // Pausing, cancelling or failing a task releases its File objects. Retrying
+   // the original queue payload cannot reauthorize a lost selection.
+   if(task?.requiresLocalNote) {
+@@ -90,7 +95,7 @@ function updateTask(tasks: TaskQueueItem[], id: string, updates: Partial<TaskQue
+   }
+   if (updates.status && updates.status !== 'running') {
+     const task = tasks.find(item => item.id === id);
+-    if (task) revokeTaskMemoryNote(task.sessionId, id);
++    if(task){revokeTaskMemoryNote(task.sessionId,id);if(task.reviewedHistoryRequired!==undefined)reviewedHistory.revokeTask(task.sessionId,id);}
+   }
+   return tasks.map((task) =>
+     task.id === id
+@@ -109,7 +114,7 @@ export const useTaskQueueStore = create<TaskQueueState>()(
+       tasks: [],
+       runnerEnabled: true,
+       enqueueTask: (input) => {
+-        if(input.historyIsolated!==undefined&&input.historyIsolated!==true)
++        if((input.historyIsolated!==undefined&&input.historyIsolated!==true)||(input.reviewedHistoryRequired!==undefined&&(input.reviewedHistoryRequired!==true||input.historyIsolated!==true)))
+           throw Error('Invalid task history choice. Submit the objective again.');
+         const id = input.id || `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+         const task: TaskQueueItem = {
+@@ -121,6 +126,7 @@ export const useTaskQueueStore = create<TaskQueueState>()(
+           attachmentCount: input.attachmentCount,
+           requiresLocalNote: input.requiresLocalNote === true ? true : undefined,
+           ...(input.historyIsolated===true?{historyIsolated:true as const}:{}),
++          ...(input.reviewedHistoryRequired===true?{reviewedHistoryRequired:true as const}:{}),
+           status: 'queued',
+           createdAt: Date.now(),
+           updatedAt: Date.now(),
+@@ -222,6 +228,7 @@ export const useTaskQueueStore = create<TaskQueueState>()(
+           ...current,
+           runnerEnabled: typeof previous?.runnerEnabled === 'boolean' ? previous.runnerEnabled : current.runnerEnabled,
+           tasks: tasks.map(task =>
++            ['running','queued','paused'].includes(task.status)&&task.reviewedHistoryRequired!==undefined?reviewedExpired(task):
+             ['running','queued','paused'].includes(task.status) && task.requiresLocalNote === true
+               ? noteExpired(task)
+               : ['running','queued','paused'].includes(task.status) && taskRequiresAttachmentSelection(task)
+diff --git a/src/tools/browser/SelectedDocumentReader.ts b/src/tools/browser/SelectedDocumentReader.ts
+index ea9ad746eca0c2f3ba8a5c45d11733d7e4d497e5..cd51277c8623c4404a855d7d36f26f8bfae37fe7 100644
+--- a/src/tools/browser/SelectedDocumentReader.ts
++++ b/src/tools/browser/SelectedDocumentReader.ts
+@@ -24,11 +24,60 @@ export function selectedDocument(choice:DocumentChoice,applicationHref:string):R
+   throw unsupported();
+ }
+ 
++/** Links are suggestions from untrusted actual text, never general navigation.
++ * Only these canonical fixed choices, on the reviewed source's same origin,
++ * can become a new explicit review. The helper itself grants no authority. */
++export type RelatedDocument=Readonly<{choice:DocumentChoice;target:ReadReview}>;
++export function relatedDocumentChoices(source:string,text:string,applicationHref:string):readonly RelatedDocument[]{
++  const found:RelatedDocument[]=[],seen=new Set<string>();
++  if(typeof text!=='string'||text.length>maxDocumentBytes||new TextEncoder().encode(text).length>maxDocumentBytes)return Object.freeze(found);
++  let src:URL;
++  try{src=new URL(source);}catch{return Object.freeze(found);}
++  const matchRfc=(path:string)=>/^\/rfc\/rfc([1-9]\d{0,4})\.txt$/.exec(path);
++  const matchLocal=(path:string)=>/^\/browser-reader\/(getting-started|local-text-plugins)\.txt$/.exec(path);
++  const valid=(path:string):DocumentChoice|undefined=>{
++    if(src.origin==='https://www.rfc-editor.org'){
++      const match=matchRfc(path);return match?Object.freeze({kind:'rfc',number:match[1]}):undefined;
++    }
++    const match=matchLocal(path);return match?Object.freeze({kind:'bundled',id:match[1] as keyof typeof bundledDocuments}):undefined;
++  };
++  try{
++    const original=valid(src.pathname);
++    if(!original||selectedDocument(original,applicationHref).url!==source)return Object.freeze(found);
++    for(const token of text.split(/\s+/u)){
++      // Match the entire literal token, not a substring of a URL, encoded,
++      // credentialed, cross-origin, or normalized alternate URL.
++      const path=token.startsWith(src.origin+'/')?token.slice(src.origin.length):token;
++      const choice=valid(path);if(!choice)continue;
++      const target=selectedDocument(choice,applicationHref);
++      if(new URL(target.url).origin!==src.origin||target.url===source||seen.has(target.url)||
++          (token!==target.url&&token!==new URL(target.url).pathname))continue;
++      seen.add(target.url);found.push(Object.freeze({choice,target}));if(found.length===16)break;
++    }
++  }catch{return Object.freeze([]);}
++  return Object.freeze(found);
++}
++
+ export class SelectedDocumentReader{
+   private review?:ReadReview;
+   private pending?:AbortController;
++  private latestEvidence?:ReadEvidence;
++  private related:readonly RelatedDocument[]=Object.freeze([]);
+   constructor(private readonly applicationHref:()=>string,private readonly owns:()=>boolean){}
+-  cancel(){this.review=undefined;const old=this.pending;this.pending=undefined;old?.abort();}
++  cancel(){this.review=undefined;this.latestEvidence=undefined;this.related=Object.freeze([]);const old=this.pending;this.pending=undefined;old?.abort();}
++  currentReview(exact:ReadReview){return this.review===exact&&!this.pending&&this.owns();}
++  relatedLinks(evidence:ReadEvidence){
++    return this.owns()&&evidence===this.latestEvidence&&issuedEvidence.has(evidence)&&!this.pending?this.related:Object.freeze([]);
++  }
++  prepareRelated(evidence:ReadEvidence,related:RelatedDocument){
++    if(!this.relatedLinks(evidence).includes(related))throw expired();
++    const exact=selectedDocument(related.choice,this.applicationHref());
++    if(exact.url!==related.target.url||exact.label!==related.target.label||new URL(exact.url).origin!==new URL(evidence.source).origin||
++      !this.relatedLinks(evidence).includes(related))throw expired();
++    // Consumes the reviewed source and every old link; a new GET still
++    // needs the separate precise permission for this newly reviewed address.
++    return this.prepare(related.choice);
++  }
+   prepare(choice:DocumentChoice){
+     this.cancel();if(!this.owns())throw expired();
+     const exact=selectedDocument(choice,this.applicationHref());this.review=exact;return exact;
+@@ -59,7 +108,9 @@ export class SelectedDocumentReader{
+       try{text+=decode.decode();}catch{throw invalidText();}
+       text=text.replace(/\r\n/g,'\n').replace(/\f/g,'\n\n');
+       if(!text.trim()||/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}\u2028\u2029]/u.test(text))throw invalidText();
+-      current();const receipt=Object.freeze({source:exact.url,bytes:size,text});issuedEvidence.add(receipt);return receipt;
++      current();const receipt=Object.freeze({source:exact.url,bytes:size,text});
++      const related=relatedDocumentChoices(receipt.source,receipt.text,this.applicationHref());
++      current();issuedEvidence.add(receipt);this.latestEvidence=receipt;this.related=related;return receipt;
+     }catch(e){
+       if(ctrl.signal.aborted||!this.owns())throw expired();
+       if(e instanceof TypeError)throw Error('The document could not be read. Check the source and its cross-origin policy. No fallback or retry was attempted.');
+diff --git a/tests/e2e/agent-selected-mcp.spec.ts b/tests/e2e/agent-selected-mcp.spec.ts
+index 0f8ddf29f5c886fa925ce9b9853b3096df6b55da..32515896dbf5be4f7a6babf5673f6b067172a398 100644
+--- a/tests/e2e/agent-selected-mcp.spec.ts
++++ b/tests/e2e/agent-selected-mcp.spec.ts
+@@ -5,9 +5,9 @@ const endpoint='http://127.0.0.1:11984/mcp',ollama='http://127.0.0.1:11985',mode
+ const label='SELECTED_SERVER_LABEL',tool='selected_fixture',server='SELECTED_SERVER_NAME';
+ const arg='PRIVATE_SELECTED_ARGS alpha beta',question='PRIVATE_SELECTED_QUESTION count?',text='PRIVATE_SELECTED_RESULT 3';
+ const methods=['initialize','notifications/initialized','tools/list'];
+-async function setup(page:Page){
++async function setup(page:Page,initialAmbiguity=false){
+   const requests:{method:string;params?:unknown}[]=[],posts:any[]=[],blocked:string[]=[];
+-  let session=0,changed=false,id='',wrong=false,refusal=false,unsupported=false;
++  let session=0,changed=false,id='',wrong=false,refusal=false,unsupported=false,ambiguous=initialAmbiguity;
+   const cors={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET, POST, OPTIONS',
+     'Access-Control-Allow-Headers':'Content-Type, Accept, MCP-Session-Id, MCP-Protocol-Version','Access-Control-Expose-Headers':'MCP-Session-Id'};
+   await page.route('**/*',async route=>{
+@@ -21,9 +21,13 @@ async function setup(page:Page){
+         const reply=(result:unknown,extra={})=>route.fulfill({status:200,headers:{...cors,...extra},json:{jsonrpc:'2.0',id:rpc.id,result}});
+         if(rpc.method==='initialize')return reply({protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:server,version:'1'}},{'MCP-Session-Id':'selected-'+(++session)});
+         if(rpc.method==='notifications/initialized')return route.fulfill({status:202,headers:cors});
+-        if(rpc.method==='tools/list')return reply({tools:[{name:tool,description:changed?'Changed contract':'Original exact fixture',
+-          annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
+-          inputSchema:{type:'object',properties:{text:{type:'string',maxLength:100}},required:['text'],additionalProperties:false}}]});
++        if(rpc.method==='tools/list'){
++          const result={tools:[{name:tool,description:changed?'Changed contract':'Original exact fixture',
++            annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
++            inputSchema:{type:'object',properties:{text:{type:'string',maxLength:100}},required:['text'],additionalProperties:false}}]};
++          if(ambiguous)return route.fulfill({status:200,headers:{...cors,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:rpc.id,result}).replace('"readOnlyHint":true','"readOnlyHint":false,"readOnlyHint":true')});
++          return reply(result);
++        }
+         if(rpc.method==='tools/call')return reply({content:unsupported?[{type:'text',text},{type:'text',text:'Second block'}]:[{type:'text',text}],isError:false});
+       }
+     }
+@@ -49,7 +53,7 @@ async function setup(page:Page){
+   const prompt=page.getByRole('dialog',{name:'Permission Required',exact:true}),review=prompt.getByLabel('Exact selected MCP review');
+   const allow=()=>prompt.getByRole('button',{name:/^Allow once/}).click(),deny=()=>prompt.getByRole('button',{name:/^Deny/}).click();
+   const final=page.getByText(/Local model interpretation of the approved MCP result/).first();
+-  async function handoff(){
++  async function prepare(){
+     await page.getByRole('button',{name:'Application settings'}).click();
+     await page.getByRole('button',{name:'MCP Servers',exact:true}).click();
+     await clickExposedMcpAction(page,page.getByRole('button',{name:'Test and discover '+label,exact:true}));
+@@ -57,6 +61,10 @@ async function setup(page:Page){
+     const panel=page.getByRole('group',{name:'Manual local MCP tool'});
+     await panel.getByLabel('Tool arguments (JSON)').fill(JSON.stringify({text:arg}));
+     await panel.getByRole('button',{name:'Validate and preview call'}).click();
++    return panel;
++  }
++  async function handoff(){
++    const panel=await prepare();
+     await panel.getByRole('button',{name:'Prepare selected MCP agent task'}).click();
+     await panel.getByLabel('Question for the approved result').fill(question);
+     await panel.getByRole('button',{name:'Add selected MCP task to composer'}).click();
+@@ -67,7 +75,7 @@ async function setup(page:Page){
+     expect(posts).toEqual([]);
+   }
+   async function begin(){await handoff();await composer.press('Enter');await expect(review).toBeVisible();}
+-  return {requests,posts,blocked,composer,prompt,review,allow,deny,final,handoff,begin,change:()=>{changed=true;},wrong:()=>{wrong=true;},refuse:()=>{refusal=true;},unsupported:()=>{unsupported=true;}};
++  return {requests,posts,blocked,composer,prompt,review,allow,deny,final,prepare,handoff,begin,change:()=>{changed=true;},wrong:()=>{wrong=true;},refuse:()=>{refusal=true;},unsupported:()=>{unsupported=true;},ambiguity:()=>{ambiguous=true;}};
+ }
+ test('normal selected MCP task makes one genuine transport call and separately reviewed result transfer, with opaque first model request',async({page})=>{
+   const t=await setup(page);await t.begin();
+@@ -113,6 +121,19 @@ test('fresh contract replacement after exact consent stops before tools/call',as
+   expect(t.requests.map(x=>x.method)).toEqual([...methods,...methods]);expect(t.posts).toHaveLength(1);
+   await expect(t.final).toHaveCount(0);expect(t.blocked).toEqual([]);
+ });
++test('ambiguous discovery retains the exact manual preview, but cannot stage a selected agent task',async({page})=>{
++  const t=await setup(page,true),panel=await t.prepare();
++  await expect(panel.getByLabel('Exact MCP call parameters')).toBeVisible();
++  await expect(panel.getByText(/Selected agent tasks need unambiguous discovery responses/)).toBeVisible();
++  await expect(panel.getByRole('button',{name:'Prepare selected MCP agent task'})).toHaveCount(0);
++  expect(t.requests.map(x=>x.method)).toEqual(methods);expect(t.posts).toEqual([]);expect(t.blocked).toEqual([]);
++});
++test('fresh ambiguous wire metadata after exact selected consent stops before tools/call or result review',async({page})=>{
++  const t=await setup(page);await t.begin();t.ambiguity();await t.allow();
++  await expect(page.getByText(/The selected MCP task stopped/).first()).toBeVisible();
++  await expect(t.prompt).toBeHidden();await expect(t.final).toHaveCount(0);
++  expect(t.requests.map(x=>x.method)).toEqual([...methods,...methods]);expect(t.posts).toHaveLength(1);expect(t.blocked).toEqual([]);
++});
+ test('unsupported result never starts a result-transfer review or sends another model request',async({page})=>{
+   const t=await setup(page);await t.begin();t.unsupported();await t.allow();
+   await expect(page.getByText(/did not return an eligible plain-text result/).first()).toBeVisible();
+diff --git a/tests/e2e/coordination-copy.spec.ts b/tests/e2e/coordination-copy.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..21ff68ea17a4cbfc6d3bc76c2be46ed73109a0a4
+--- /dev/null
++++ b/tests/e2e/coordination-copy.spec.ts
+@@ -0,0 +1,53 @@
++import { expect, test } from '@playwright/test';
++
++test('idle coordination and model settings describe the primary and text-only review scope without running workers', async ({page}) => {
++  const app = process.env.MANUS_TEST_BASE_URL || 'http://localhost:3000';
++  const origin = new URL(app).origin;
++  const unexpected: string[] = [];
++  await page.addInitScript(() => {
++    localStorage.setItem('ai-agent-settings', JSON.stringify({version:0,state:{
++      onboarding_complete:true,shownTips:['tip1','tip2','tip3'],fallbackProviderIds:[],
++      modelConfig:{provider:'anthropic',model:'claude-3-5-sonnet-20241022',baseUrl:'https://idle-fixture.invalid',maxTokens:256,temperature:0},
++      providerAccessPoints:{anthropic:'https://idle-fixture.invalid'},
++    }}));
++    localStorage.setItem('manus-agent-store',JSON.stringify({version:0,state:{
++      sessions:[{id:'coordination-copy-fixture',title:'Idle coordination copy fixture',status:'idle',timestamp:Date.now()}],
++      currentSessionId:'coordination-copy-fixture',
++    }}));
++  });
++  // The unsubmitted idle graph and viewing model preferences are local-only.
++  // Refuse any model/network call rather than script or synthesize a response.
++  await page.route('**/*',route=>{
++    const req=route.request(),url=new URL(req.url());
++    if (url.origin===origin&&['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(url.pathname)) return route.continue();
++    unexpected.push(req.method()+' '+url.origin+url.pathname);
++    return route.abort();
++  });
++  await page.setViewportSize({width:1720,height:980});
++  await page.goto(app);
++  const graph=page.getByRole('region',{name:'Agent coordination'});
++  const root=graph.locator('[data-coordination-agent="@orchestrator"]');
++  const checkIdle=async()=>{
++    await expect(graph.locator('[data-coordination-agent]')).toHaveCount(1);
++    await expect(root.locator('[data-coordination-label]')).toHaveText('Primary');
++    await expect(root.locator('[data-coordination-label]')).toBeVisible();
++    await expect(root.getByText('No run observed',{exact:true})).toBeVisible();
++    await expect(root.getByText('idle',{exact:true})).toBeVisible();
++    await expect(graph.locator('[data-coordination-activity]')).toHaveCount(0);
++  };
++  await expect(graph.locator('svg[data-coordination-layout="graph"]')).toHaveCount(1);
++  await checkIdle();
++  await page.setViewportSize({width:1280,height:520});
++  await expect(graph.getByRole('group',{name:'Compact coordination roster'})).toBeVisible();
++  await checkIdle();
++  await page.setViewportSize({width:1720,height:980});
++  const composer=page.getByPlaceholder('Describe your next objective...');
++  await expect(composer).toBeEditable();
++  await page.getByRole('group',{name:'Composer model preference'}).getByRole('button',{name:'Configure AI models',exact:true}).click();
++  await expect(page.getByText('The main model preference for tasks and optional sequential text-only draft reviews or utility input suggestions. Reviewers do not run tools or choose their own providers.',{exact:true})).toBeVisible();
++  await expect(page.getByRole('combobox',{name:'Primary reasoning model'})).toHaveValue('claude-3-5-sonnet-20241022');
++  await page.getByRole('button',{name:'Back to workspace',exact:true}).click();
++  await checkIdle();
++  await expect(page.getByRole('dialog',{name:'Permission Required'})).toHaveCount(0);
++  expect(unexpected).toEqual([]);
++});

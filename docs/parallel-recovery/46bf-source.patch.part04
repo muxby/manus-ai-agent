@@ -1,0 +1,894 @@
+diff --git a/tests/e2e/installed-local-text-recipes.spec.ts b/tests/e2e/installed-local-text-recipes.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..44c342ba95b3227e23e2322a3b1ac4431a4c5f88
+--- /dev/null
++++ b/tests/e2e/installed-local-text-recipes.spec.ts
+@@ -0,0 +1,176 @@
++// Browser uses actual Web Locks, SHA-256, storage and recipe execution. The
++// selected model proposal is a bounded deterministic protocol fixture.
++import {expect,test,type Page} from '@playwright/test';
++import {createHash} from 'node:crypto';
++import {mkdir,writeFile,readFile} from 'node:fs/promises';
++import {dirname,isAbsolute} from 'node:path';
++const base=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(base).origin;
++const ollama='http://127.0.0.1:11985',model='qwen2.5:1.5b';
++const recipe={format:'local-text/v1',name:'Reviewed counter',version:'1.0.0',steps:['count-words']},canonical=JSON.stringify(recipe),raw=JSON.stringify(recipe,null,2);
++const fingerprint=createHash('sha256').update(canonical).digest('hex'),rawFingerprint=createHash('sha256').update(raw).digest('hex');
++const key='manus.installed-local-text-recipes.v1';
++async function plugins(page:Page){await page.goto(base);await page.getByRole('button',{name:'Plugins',exact:true}).click();return page.getByRole('region',{name:'Installed local text recipes'});}
++async function install(page:Page){
++  const panel=await plugins(page);
++  await expect(page.getByText('Not available in this build:',{exact:true})).toBeVisible();
++  await expect(page.getByText(/A saved manifest is descriptive metadata, not an installed recipe\./)).toContainText('a selected recipe task is not a permanent tool grant.');
++  await panel.getByLabel('Install recipe JSON').fill(raw);await panel.getByRole('button',{name:'Review pasted installation'}).click();
++  const review=panel.getByLabel('Exact installation review');await expect(review).toContainText(fingerprint);await expect(review).toContainText(rawFingerprint);
++  await expect(review).toContainText('Pasted recipe');await expect(review).toContainText('publisher and source label unverified');
++  const button=panel.getByRole('button',{name:'Install this reviewed recipe'});
++  await button.evaluate(b=>(b as HTMLButtonElement).click());expect(await page.evaluate(k=>localStorage.getItem(k),key)).toBeNull();
++  await button.click();await expect(panel.getByLabel('Installed recipe Reviewed counter 1.0.0')).toBeVisible();return panel;
++}
++async function activate(panel:ReturnType<Page['getByRole']>){
++  await panel.getByRole('button',{name:'Review installed recipe'}).click();
++  const review=panel.getByLabel('Exact enable review');await expect(review).toContainText(fingerprint);
++  const enable=panel.getByRole('button',{name:'Enable reviewed installation for this visit'});
++  await enable.evaluate(b=>(b as HTMLButtonElement).click());await expect(panel.getByLabel('Text for installed recipe')).toHaveCount(0);
++  await enable.click();await expect(panel.getByLabel('Text for installed recipe')).toBeVisible();
++}
++async function setup(page:Page,agent=false){
++  let reference='';const posts:unknown[]=[],outside:string[]=[];
++  const cors={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'Content-Type'};
++  await page.route('**/*',r=>{
++    const req=r.request(),url=new URL(req.url());if(url.origin===origin&&['GET','HEAD'].includes(req.method()))return r.continue();
++    if(agent&&url.origin===ollama){
++      if(req.method()==='OPTIONS')return r.fulfill({status:204,headers:cors});
++      if(url.pathname==='/api/tags'&&req.method()==='GET')return r.fulfill({headers:cors,json:{models:[{model,name:model}]}});
++      if(url.pathname==='/api/chat'&&req.method()==='POST'){
++        posts.push(req.postDataJSON());if(posts.length>1){outside.push('unexpected follow-up');return r.abort();}
++        const content=JSON.stringify({kind:'invoke',action:'Plugin.runSelectedRecipe',reference});
++        return r.fulfill({headers:{...cors,'content-type':'application/x-ndjson'},body:JSON.stringify({done:false,message:{content}})+'\n'+JSON.stringify({done:true})+'\n'});
++      }
++    }
++    outside.push(req.url());return r.abort();
++  });
++  await page.addInitScript(({ollama,model,agent})=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[],...(agent?{modelConfig:{provider:'ollama',model,baseUrl:ollama,maxTokens:128,temperature:0},providerAccessPoints:{ollama}}:{})}})),{ollama,model,agent});
++  const begin=async(panel:ReturnType<Page['getByRole']>)=>{
++    await panel.getByLabel('Text for installed recipe').fill('PRIVATE alpha beta gamma');
++    await panel.getByRole('button',{name:'Preview installed recipe run'}).click();
++    await panel.getByRole('button',{name:'Add installed recipe task to composer'}).click();
++    const composer=page.getByPlaceholder('Describe your next objective...');await expect(composer).toHaveValue(/^Use Plugin\.runSelectedRecipe with reference: [a-f0-9-]{36}$/);
++    reference=(await composer.inputValue()).slice(-36);expect(posts).toEqual([]);await composer.press('Enter');
++    const dialog=page.getByRole('dialog',{name:'Permission Required',exact:true}),preview=dialog.getByLabel('Exact selected recipe review');
++    await expect(preview).toBeVisible();const exact=JSON.parse(await preview.inputValue());
++    expect(exact.installation.fingerprint).toBe(fingerprint);expect(exact.installation.sourceKind).toBe('paste');expect(exact.input).toBe('PRIVATE alpha beta gamma');
++    expect(posts).toHaveLength(1);expect(JSON.stringify(posts)).not.toMatch(/PRIVATE|Reviewed counter|count-words/);return {dialog,preview};
++  };
++  return {posts,outside,begin};
++}
++test('install exact data-only manifest, explicit visit enable and input permission; reload inactive, disable and remove',async({page})=>{
++  const t=await setup(page);let panel=await install(page);
++  const saved=JSON.parse(await page.evaluate(k=>localStorage.getItem(k),key)??'null');expect(saved.entries).toHaveLength(1);
++  expect(saved.entries[0]).toMatchObject({manifest:canonical,fingerprint,rawFingerprint,sourceKind:'paste',disabled:false});
++  await expect(panel.getByLabel('Text for installed recipe')).toHaveCount(0);await activate(panel);
++  await panel.getByLabel('Text for installed recipe').fill('PRIVATE alpha beta gamma');
++  await panel.getByRole('button',{name:'Preview installed recipe run'}).click();await panel.getByRole('button',{name:'Deny installed recipe run'}).click();
++  await expect(panel.getByLabel('Installed recipe output')).toHaveCount(0);
++  await panel.getByRole('button',{name:'Preview installed recipe run'}).click();const run=panel.getByRole('button',{name:'Approve and run installed recipe once'});
++  await run.evaluate(b=>(b as HTMLButtonElement).click());await expect(panel.getByLabel('Installed recipe output')).toHaveCount(0);
++  await run.click();await expect(panel.getByLabel('Installed recipe output').locator('pre')).toHaveText('4');
++  expect(await page.evaluate(k=>localStorage.getItem(k),key)).not.toContain('PRIVATE');
++  panel=await plugins(page);await expect(panel.getByLabel('Text for installed recipe')).toHaveCount(0);
++  await panel.getByRole('button',{name:'Disable and revoke'}).click();await expect(panel.getByLabel('Installed recipe Reviewed counter 1.0.0')).toContainText('disabled');
++  const next=JSON.parse(await page.evaluate(k=>localStorage.getItem(k),key)??'null').entries[0];expect(next.generation).toBeGreaterThan(saved.entries[0].generation);
++  await panel.getByRole('button',{name:'Remove installation'}).click();await expect(panel.getByLabel('Installed recipe Reviewed counter 1.0.0')).toHaveCount(0);
++  expect(t.outside).toEqual([]);
++});
++test('a real background-tab Web Lock revocation retires pending selected recipe consent while first tab stays visible',async({page})=>{
++  const t=await setup(page,true),panel=await install(page),second=await page.context().newPage();
++  try{
++    await second.route('**/*',r=>new URL(r.request().url()).origin===origin&&['GET','HEAD'].includes(r.request().method())?r.continue():r.abort());
++    const secondPanel=await plugins(second);await expect(secondPanel.getByLabel('Installed recipe Reviewed counter 1.0.0')).toBeVisible();
++    await page.bringToFront();await activate(panel);const {dialog}=await t.begin(panel);
++    // Background app tab calls the actual catalog Web Locks writer in an
++    // ingestion fixture. Trusted disable itself is exercised in the first case.
++    expect(await page.evaluate(()=>document.visibilityState)).toBe('visible');
++    await second.evaluate(async()=>{const path='/src/agent-core/plugins/installedTextRecipes.ts';const {installedRecipeInventory}=await import(path);const catalog=installedRecipeInventory(),record=(await catalog.list(()=>true))[0];await catalog.disable(record,()=>true);});
++    expect(await page.evaluate(()=>document.visibilityState)).toBe('visible');await expect(dialog).toHaveCount(0);
++    await expect(page.getByText(/Output of the approved local recipe/)).toHaveCount(0);expect(t.posts).toHaveLength(1);expect(t.outside).toEqual([]);
++  }finally{await second.close();}
++});
++test('the normal selected installed recipe displays actual local output after exact one-use consent and no model transfer',async({page})=>{
++  const t=await setup(page,true),panel=await install(page);await activate(panel);const {dialog}=await t.begin(panel);
++  await dialog.getByRole('button',{name:/^Allow once/}).click();
++  // Exact final is separately shown in the Run timeline and the actual
++  // conversation. Require the real conversation paragraph, not either copy.
++  const exact=/^Output of the approved local recipe \(not a model response\): "4"$/;
++  const answer=page.locator('p:not([aria-label="Run timeline"] p)').filter({hasText:exact});
++  await expect(answer).toHaveCount(1);await expect(answer).toBeVisible();
++  await expect(page.getByRole('region',{name:'Run timeline',exact:true}).locator('p').filter({hasText:exact})).toBeVisible();
++  expect(t.posts).toHaveLength(1);expect(t.outside).toEqual([]);
++  expect(await page.evaluate(k=>localStorage.getItem(k),key)).not.toContain('PRIVATE');
++});
++test('explicit file picker reviews actual file bytes and digest but not a source path or executable code',async({page})=>{
++  const t=await setup(page),panel=await plugins(page);
++  // Real synthetic runner file path: buffer-form FileChooser.setFiles
++  // produces untrusted input/change events in Playwright, which the app
++  // correctly refuses. Preserve the actual browser trusted-event policy.
++  const bytes=Buffer.from(raw),path=test.info().outputPath('recipe-input','Text recipe.json');
++  expect(bytes.byteLength).toBeGreaterThan(0);expect(bytes.byteLength).toBeLessThanOrEqual(2048);expect(isAbsolute(path)).toBe(true);
++  await mkdir(dirname(path),{recursive:true});await writeFile(path,bytes);expect(await readFile(path)).toEqual(bytes);
++  const open=page.waitForEvent('filechooser');await panel.getByRole('button',{name:'Choose local recipe file'}).click();
++  const chooser=await open,input=chooser.element();
++  type RecipeFixtureEvent={type:string;trusted:boolean;target:boolean;currentTarget:boolean;connected:boolean};
++  const pane=await panel.elementHandle();if(!pane)throw Error('Missing installed recipe panel');
++  await input.evaluate((element,pane)=>{
++    if(!(element instanceof HTMLInputElement)||element.type!=='file'||element.multiple||!element.isConnected||element.getAttribute('aria-label')!=='Local recipe file'||!pane.contains(element))throw Error('Expected current installed recipe chooser input');
++    const events:RecipeFixtureEvent[]=[];Object.defineProperty(element,'__recipeFixtureEvents',{value:events});
++    // Passive event observation only; never edit FileList or dispatch change.
++    for(const type of ['input','change'])element.addEventListener(type,e=>events.push({type:e.type,trusted:e.isTrusted,target:e.target===element,currentTarget:e.currentTarget===element,connected:element.isConnected}),{capture:true,once:true});
++  },pane);
++  await chooser.setFiles(path);
++  expect(await input.evaluate(element=>(element as HTMLInputElement&{__recipeFixtureEvents:RecipeFixtureEvent[]}).__recipeFixtureEvents)).toEqual([
++    {type:'input',trusted:true,target:true,currentTarget:true,connected:true},
++    {type:'change',trusted:true,target:true,currentTarget:true,connected:true},
++  ]);
++  const review=panel.getByLabel('Exact installation review');await expect(review).toContainText(rawFingerprint);await expect(review).toContainText(fingerprint);await expect(review).toContainText('Text recipe.json');
++  expect(await page.evaluate(k=>localStorage.getItem(k),key)).toBeNull();await panel.getByRole('button',{name:'Install this reviewed recipe'}).click();
++  await expect(panel.getByLabel('Installed recipe Reviewed counter 1.0.0')).toBeVisible();
++  const saved=JSON.parse(await page.evaluate(k=>localStorage.getItem(k),key)??'null');expect(saved.entries[0]).toMatchObject({sourceKind:'file',sourceLabel:'Text recipe.json',rawFingerprint,fingerprint});
++  expect(t.outside).toEqual([]);
++});
++test('trusted install, enable, run and revoke clicks require the exact reachable visible disclosure',async({page})=>{
++  const t=await setup(page),panel=await plugins(page);
++  await panel.getByLabel('Install recipe JSON').fill(raw);await panel.getByRole('button',{name:'Review pasted installation'}).click();
++  const preview=panel.getByLabel('Exact installation review').locator('pre'),approve=panel.getByRole('button',{name:'Install this reviewed recipe'});
++  await expect(preview).toContainText(fingerprint);const noInstall=async()=>{await expect(approve).toBeVisible();await approve.click();expect(await page.evaluate(k=>localStorage.getItem(k),key)).toBeNull();};
++  await preview.evaluate(el=>el.style.visibility='hidden');await noInstall();await preview.evaluate(el=>el.style.removeProperty('visibility'));
++  const css=await page.addStyleTag({content:'[aria-label="Exact installation review"] pre::before{content:"unreviewed generated disclosure"}'});await noInstall();await css.evaluate(el=>{el.parentNode?.removeChild(el);});
++  await preview.evaluate(el=>{el.style.height='1px';el.style.overflow='hidden';});await noInstall();await preview.evaluate(el=>{el.style.removeProperty('height');el.style.removeProperty('overflow');});
++  const original=await preview.elementHandle();if(!original)throw Error('Missing exact preview');
++  try{await original.evaluate(el=>el.replaceWith(el.cloneNode(true)));await noInstall();await preview.evaluate((clone,old)=>clone.replaceWith(old),original);}finally{await original.dispose();}
++  // Scrollable text is allowed, including real keyboard scrolling, even
++  // though its full content does not fit at once.
++  await preview.evaluate(el=>{el.style.maxHeight='72px';el.style.overflow='auto';});await preview.focus();await preview.press('PageDown');
++  await expect.poll(()=>preview.evaluate(el=>el.scrollTop)).toBeGreaterThan(0);await approve.click();
++  await expect(panel.getByLabel('Installed recipe Reviewed counter 1.0.0')).toBeVisible();
++  await panel.getByRole('button',{name:'Review installed recipe'}).click();const enableText=panel.getByLabel('Exact enable review').locator('pre'),enable=panel.getByRole('button',{name:'Enable reviewed installation for this visit'});
++  await enableText.evaluate(el=>el.style.opacity='0');await enable.click();await expect(panel.getByLabel('Text for installed recipe')).toHaveCount(0);
++  await enableText.evaluate(el=>el.style.removeProperty('opacity'));await enable.click();await expect(panel.getByLabel('Text for installed recipe')).toBeVisible();
++  await panel.getByLabel('Text for installed recipe').fill('PRIVATE alpha beta gamma');await panel.getByRole('button',{name:'Preview installed recipe run'}).click();
++  const runText=panel.getByLabel('Exact installed recipe run review').locator('pre'),run=panel.getByRole('button',{name:'Approve and run installed recipe once'});
++  await runText.evaluate(el=>{el.style.height='1px';el.style.overflow='clip';});await run.click();await expect(panel.getByLabel('Installed recipe output')).toHaveCount(0);
++  await runText.evaluate(el=>{el.style.removeProperty('height');el.style.removeProperty('overflow');});await run.click();await expect(panel.getByLabel('Installed recipe output').locator('pre')).toHaveText('4');
++  const row=panel.getByLabel('Installed recipe Reviewed counter 1.0.0'),stored=await page.evaluate(k=>localStorage.getItem(k),key);
++  await row.locator('pre').evaluate(el=>el.style.color='transparent');await row.getByRole('button',{name:'Disable and revoke'}).click();expect(await page.evaluate(k=>localStorage.getItem(k),key)).toBe(stored);
++  await row.locator('pre').evaluate(el=>el.style.removeProperty('color'));await row.getByRole('button',{name:'Disable and revoke'}).click();
++  await expect(row).toContainText('disabled');expect(t.outside).toEqual([]);
++});
++test('an asynchronous lock wait cannot commit after the approved exact install disclosure is hidden',async({page})=>{
++  const t=await setup(page),panel=await plugins(page);await panel.getByLabel('Install recipe JSON').fill(raw);await panel.getByRole('button',{name:'Review pasted installation'}).click();
++  const original=await panel.getByLabel('Exact installation review').locator('pre').elementHandle();if(!original)throw Error('Missing exact preview');
++  // Hold the actual same-origin lock via a disposable QA fixture, then
++  // hide the disclosure during the genuine approved queued write.
++  await page.evaluate(async()=>{const fixture=window as typeof window&{releaseInstalledFixture?:()=>void};await new Promise<void>(acquired=>{
++    void navigator.locks.request('manus.installed-local-text-recipes.v1.exclusive',async()=>{await new Promise<void>(release=>{fixture.releaseInstalledFixture=release;acquired();});});
++  });});
++  try{
++    const approve=panel.getByRole('button',{name:'Install this reviewed recipe'});await approve.click();await expect(approve).toBeDisabled();
++    await original.evaluate(el=>el.style.visibility='hidden');
++    await page.evaluate(()=>{(window as typeof window&{releaseInstalledFixture?:()=>void}).releaseInstalledFixture?.();});
++    await expect(panel.getByRole('alert')).toContainText(/changed or expired/);expect(await page.evaluate(k=>localStorage.getItem(k),key)).toBeNull();
++  }finally{await page.evaluate(()=>{(window as typeof window&{releaseInstalledFixture?:()=>void}).releaseInstalledFixture?.();});await original.dispose();}
++  expect(t.outside).toEqual([]);
++});
+diff --git a/tests/e2e/reviewed-history-recovered.spec.ts b/tests/e2e/reviewed-history-recovered.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a70ff30bd7ff63057f28ec03167270d3c2392407
+--- /dev/null
++++ b/tests/e2e/reviewed-history-recovered.spec.ts
+@@ -0,0 +1,91 @@
++import {expect,test,type Page} from '@playwright/test';
++// Reconstructed candidate acceptance, synthetic only; not the previous lost run.
++const enabled=process.env.MANUS_REVIEWED_HISTORY_TEST==='1';
++const app=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(app).origin,endpoint='http://127.0.0.1:11998',model='reviewed-recovered-fixture',session='session_review',other='session_other';
++const query='/text Where are the northern telescope and southern telescope stored?',objective=query.slice(6);
++const nq='Where is the northern telescope stored?',na='The northern telescope code is SYNTH-NORTH.',sq='Where is the southern telescope stored?',sa='The southern telescope code is SYNTH-SOUTH.';
++const reply='Synthetic recovered history answer.',pending='Review required or expired. Review again, or use only this message.';
++const prefix='manus-session-digest/';test.use({serviceWorkers:'block',viewport:{width:900,height:600}});test.skip(!enabled,'Explicit held reviewed-history proof required.');
++type Wire={role:string;content:string}[];
++async function setup(page:Page){
++  const wire:Wire[]=[],catalog:string[]=[],unexpected:string[]=[];
++  await page.context().route('**/*',async route=>{const req=route.request(),url=new URL(req.url());if(url.origin===origin&&['GET','HEAD'].includes(req.method())&&!/^\/api(?:\/|$)/.test(url.pathname))return route.continue();
++    if(url.origin===endpoint&&['/api/chat','/api/tags'].includes(url.pathname)){const headers={'access-control-allow-origin':origin,'access-control-allow-methods':'GET,POST,OPTIONS','access-control-allow-headers':'content-type'};
++      if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});if(req.method()==='GET'&&url.pathname==='/api/tags'){catalog.push(url.pathname);return route.fulfill({headers,json:{models:[{name:model}]}});}
++      if(req.method()==='POST'&&url.pathname==='/api/chat'){const body=req.postDataJSON();expect(body.model).toBe(model);wire.push(body.messages);return route.fulfill({headers:{...headers,'content-type':'application/x-ndjson'},body:JSON.stringify({done:false,message:{role:'assistant',content:reply}})+'\n'+JSON.stringify({done:true})+'\n'});}}
++    unexpected.push(url.origin+url.pathname);return route.abort();});
++  await page.addInitScript(({endpoint,model,session,other,nq,na,sq,sa})=>{if(localStorage.getItem('reviewed-recovered-seed'))return;const now=Date.now()-60_000,r=JSON.stringify(['manus-recipient-v2','ollama',model,endpoint,'']);
++    function pair(task:string,q:string,a:string,i:number,marked=true,extra:object={},recipient=r){return [{id:'q_'+task,taskId:task,role:'user',source:'composer',content:q,timestamp:now+i*3,...extra},
++      {id:'a_'+task,taskId:task,role:'assistant',source:'agent',content:a,timestamp:now+i*3+1,conversationScope:recipient,...(marked?{digestSource:'ordinary-chat/v1'}:{}),...extra}];}
++    const seed=(key:string,state:unknown)=>localStorage.setItem(key,JSON.stringify({state,version:0}));seed('ai-agent-settings',{onboarding_complete:true,shownTips:[],fallbackProviderIds:[],modelConfig:{provider:'ollama',model,baseUrl:endpoint,maxTokens:256,temperature:0},providerAccessPoints:{ollama:endpoint}});
++    seed('manus-agent-store',{sessions:[{id:session,title:'Reviewed journal',status:'completed',timestamp:now},{id:other,title:'Other journal',status:'completed',timestamp:now+1}],currentSessionId:session});
++    const rows=[...pair('north',nq,na,0),...pair('south',sq,sa,1),...pair('private','Telescope private note','EXCLUDED-PRIVATE',2,true,{privateNoteTask:true}),
++      ...pair('unmarked','Telescope old workflow','EXCLUDED-UNMARKED',3,false),...pair('different','Telescope wrong recipient','EXCLUDED-RECIPIENT',4,true,{},JSON.stringify(['manus-recipient-v2','ollama','other',endpoint,''])),
++      ...['Flowers','Cakes','Shoes','Postcards'].flatMap((x,i)=>pair('recent_'+i,'Routine '+x,'RECENT-'+x,i+5))];
++    if(rows.length!==18||rows.some(r=>Array.isArray(r)||typeof r.id!=='string'))throw Error('Malformed synthetic fixture shape');
++    seed('manus-transcript-store',{messagesBySession:{[session]:rows,[other]:pair('north','Other telescope','EXCLUDED-OTHER',0)},eventsBySession:{},summariesBySession:{}});localStorage.setItem('reviewed-recovered-seed','1');
++  },{endpoint,model,session,other,nq,na,sq,sa});
++  await page.goto(app);const compose=page.getByPlaceholder('Describe your next objective...');await expect(compose).toBeVisible();
++  const snapshots=()=>page.evaluate(prefix=>Object.keys(localStorage).filter(k=>k.startsWith(prefix)).sort().map(k=>[k,localStorage.getItem(k)]),prefix);
++  const exactStatus=async(value:string)=>{const status=page.getByRole('status').filter({hasText:value});await expect(status).toHaveCount(1);await expect(status).toHaveText(value);await expect(page.getByRole('button',{name:'Use default history',exact:true})).toHaveCount(0);};
++  const markers=()=>page.evaluate(session=>Object.keys(localStorage).filter(k=>k.startsWith('manus-reviewed-draft-deny/v1/'+session+'/')).sort().map(k=>[k,localStorage.getItem(k)]),session);
++  const noSend=async()=>{expect(wire).toHaveLength(0);expect(catalog).toHaveLength(0);expect(unexpected).toEqual([]);expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')||'{"state":{"tasks":[]}}').state.tasks.length)).toBe(0);};
++  const open=async()=>{await compose.fill(query);await page.getByRole('button',{name:'Review older turns',exact:true}).click();const d=page.getByRole('dialog',{name:'Review older excerpts'});await expect(d).toBeVisible();await expect(d).toContainText('Configured recipient: Ollama / '+model);await expect(d).toContainText(endpoint);await expect(d).not.toContainText(/EXCLUDED-|RECENT-/);
++    await expect(d.getByRole('checkbox')).toHaveCount(2);for(const b of await d.getByRole('checkbox').all())await expect(b).not.toBeChecked();await noSend();return d;};
++  const choose=async(d:ReturnType<Page['getByRole']>,answer:string,keyboard=false)=>{const box=d.getByRole('listitem').filter({hasText:answer}).getByRole('checkbox');if(keyboard){await box.focus();await box.press('Space');}else await box.check();await expect(box).toBeChecked();};
++  const confirm=async(d:ReturnType<Page['getByRole']>,n:number,keyboard=false)=>{const button=d.getByRole('button',{name:'Confirm '+n+' reviewed older turn'+(n===1?'':'s'),exact:true});if(keyboard){await button.focus();await button.press('Enter');}else await button.click();await expect(d).toHaveCount(0);await exactStatus('Only this message + '+n+' reviewed older turn(s) · text-only');await noSend();};
++  const finish=async()=>{await expect.poll(()=>wire.length,{timeout:20_000}).toBe(1);await expect.poll(()=>page.evaluate(session=>JSON.parse(localStorage.getItem('manus-transcript-store')!).state.messagesBySession[session].filter((m:{role:string;id:string})=>m.role==='assistant'&&m.id.startsWith('msg_')).at(-1)?.content,session),{timeout:20_000}).toBe(reply);
++    await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('manus-task-queue-store')!).state.tasks[0]?.status),{timeout:20_000}).toBe('completed');
++    expect(catalog).toEqual(['/api/tags']);expect(wire).toHaveLength(1);expect(unexpected).toEqual([]);expect(JSON.stringify(wire)).not.toMatch(/EXCLUDED-|RECENT-|q_north|a_north|q_south|a_south/);
++    const record=await page.evaluate(session=>{const answer=JSON.parse(localStorage.getItem('manus-transcript-store')!).state.messagesBySession[session].filter((m:{role:string;id:string})=>m.role==='assistant'&&m.id.startsWith('msg_')).at(-1);return {answer:{digestSource:answer.digestSource,conversationScope:answer.conversationScope},queue:JSON.parse(localStorage.getItem('manus-task-queue-store')!).state.tasks[0]};},session);
++    expect(record.queue.historyIsolated).toBe(true);expect(JSON.stringify(record.queue)).not.toMatch(/SYNTH-|EXCLUDED-|RECENT-|q_north|a_north|q_south|a_south/);return record;};
++  return {compose,wire,catalog,unexpected,snapshots,markers,noSend,open,choose,confirm,exactStatus,finish};
++}
++function expectedPair(q:string,a:string){return [{role:'user',content:'[Earlier question, excerpt] '+q},{role:'assistant',content:'[Earlier answer, excerpt] '+a}];}
++test('keyboard+scroll exact two-pair consent, separate Send, no persisted grant/provenance',async({page},info)=>{test.setTimeout(65_000);const h=await setup(page),before=await h.snapshots();expect(before).toEqual([]);
++  const d=await h.open();expect(await d.evaluate(e=>e.scrollHeight>e.clientHeight)).toBe(true);await h.choose(d,sa,true);await h.choose(d,na,true);
++  await expect(d.getByRole('region',{name:'Exact selected prior messages'}).locator('p')).toHaveText(['Selected messages in outgoing order','User: [Earlier question, excerpt] '+nq,'Assistant: [Earlier answer, excerpt] '+na,'User: [Earlier question, excerpt] '+sq,'Assistant: [Earlier answer, excerpt] '+sa]);
++  await h.confirm(d,2,true);expect(await h.snapshots()).toEqual(before);await h.compose.press('Enter');const record=await h.finish();expect(record.queue.reviewedHistoryRequired).toBe(true);
++  expect(record.answer.digestSource).toBeUndefined();expect(record.answer.conversationScope).toBe(JSON.stringify(['manus-recipient-v2','ollama',model,endpoint,'']));
++  expect(h.wire[0].map(m=>m.role)).toEqual(['system','user','assistant','user','assistant','user']);expect(h.wire[0].slice(1)).toEqual([...expectedPair(nq,na),...expectedPair(sq,sa),{role:'user',content:objective}]);expect(await h.snapshots()).toEqual(before);expect(await h.markers()).toEqual([]);
++  await info.attach('reconstructed-reviewed-wire.json',{body:JSON.stringify({synthetic:true,keyboard:true,scroll:true,exactTwoPairs:true,separateSend:true,noPositiveDurableProvenance:true}),contentType:'application/json'});});
++test('explicit decline keeps enrollment, current-only ordinary provenance',async({page})=>{test.setTimeout(65_000);const h=await setup(page);
++  await page.getByRole('button',{name:'Application settings',exact:true}).click();await page.getByRole('button',{name:'Memory & Storage',exact:true}).click();const panel=page.getByRole('group',{name:'Session recall'});
++  await panel.getByRole('button',{name:'Enable this session’s local digest'}).click();await expect(panel.getByRole('status')).toContainText('on');await page.getByRole('button',{name:'Back to workspace'}).click();const before=await h.snapshots();expect(before.length).toBeGreaterThan(0);
++  const d=await h.open();await d.getByRole('button',{name:'Use only this message',exact:true}).click();await expect(d).toHaveCount(0);await expect(page.getByRole('button',{name:'Use only this message',exact:true})).toHaveAttribute('aria-pressed','true');
++  await h.noSend();await h.compose.press('Enter');const r=await h.finish();expect(r.queue.reviewedHistoryRequired).toBeUndefined();expect(r.answer.digestSource).toBe('ordinary-chat/v1');expect(h.wire[0].map(m=>m.role)).toEqual(['system','user']);expect(h.wire[0][1]).toEqual({role:'user',content:objective});expect(await h.snapshots()).toEqual(before);});
++test('confirmed draft observed ABA refuses Send until explicit current-only choice',async({page})=>{test.setTimeout(65_000);const h=await setup(page),d=await h.open();await h.choose(d,na);await h.confirm(d,1);
++  await h.compose.fill('/text Different synthetic task.');await h.compose.fill(query);await h.exactStatus(pending);await h.compose.press('Enter');await h.noSend();await page.getByRole('button',{name:'Use only this message',exact:true}).click();
++  await h.compose.fill('/text Second different synthetic draft.');await h.compose.fill(query);await h.exactStatus(pending);await h.compose.press('Enter');await h.noSend();
++  await page.getByRole('button',{name:'Use only this message',exact:true}).click();await h.compose.press('Enter');await h.finish();expect(h.wire[0].map(m=>m.role)).toEqual(['system','user']);expect(await h.markers()).toEqual([]);});
++const tamper=['recipient','endpoint','selected text','checked','order','hidden','replacement','generated'] as const;
++for(const kind of tamper)test('trusted confirmation rejects actual changed disclosure: '+kind,async({page})=>{test.setTimeout(65_000);const h=await setup(page),d=await h.open();await h.choose(d,na);const selected=d.getByRole('region',{name:'Exact selected prior messages'});
++  await expect(selected.locator('p')).toHaveText(['Selected messages in outgoing order','User: [Earlier question, excerpt] '+nq,'Assistant: [Earlier answer, excerpt] '+na]);
++  const changed=await d.evaluate((el,{kind,model,endpoint,na})=>{const exact=(v:string)=>Array.from(el.querySelectorAll('p')).find(n=>n.textContent===v),m=exact('Configured recipient: Ollama / '+model),a=exact(endpoint),card=exact('[Earlier answer, excerpt] '+na),section=el.querySelector('section[aria-label="Exact selected prior messages"]'),p=section?.querySelectorAll('p');if(!m||!a||!card||!section||p?.length!==3)return false;
++    if(kind==='recipient'){m.textContent='Configured recipient: Ollama / misleading';return m.textContent.endsWith('misleading');}if(kind==='endpoint'){a.textContent='http://127.0.0.1:9999';return a.textContent.endsWith(':9999');}
++    if(kind==='selected text'){p[2].textContent='Assistant: SYNTHETIC SUBSTITUTION';return p[2].textContent.includes('SUBSTITUTION');}if(kind==='checked'){const b=card.closest('li')?.querySelector('input');if(!b?.checked)return false;b.checked=false;return !b.checked;}
++    if(kind==='order'){section.appendChild(p[1]);return section.lastElementChild===p[1];}if(kind==='hidden'){card.style.opacity='0';return getComputedStyle(card).opacity==='0';}if(kind==='replacement'){const clone=p[2].cloneNode(true);p[2].replaceWith(clone);return !p[2].isConnected&&clone.isConnected&&clone.textContent===p[2].textContent;}
++    if(kind==='generated'){m.classList.add('synthetic-misleading');const style=document.createElement('style');style.textContent='.synthetic-misleading::after{content:" SYNTHETIC OTHER";}';document.head.append(style);return getComputedStyle(m,'::after').content.includes('SYNTHETIC OTHER');}return false;},{kind,model,endpoint,na});
++  expect(changed).toBe(true);await h.noSend();await d.getByRole('button',{name:'Confirm 1 reviewed older turn',exact:true}).click();await expect(d).toHaveCount(0);await h.exactStatus(pending);await h.compose.press('Enter');await h.noSend();await expect(h.compose).toHaveValue(query);});
++
++// Reload while preview is open, and after a current-only decision made but
++// not yet consumed, must never downgrade to default history.
++test('reload before confirming and after unconsumed current-only keeps restrictive draft',async({page})=>{test.setTimeout(65_000);const h=await setup(page);await h.open();const first=await h.markers();expect(first).toHaveLength(1);expect(Object.keys(JSON.parse(first[0][1]!)).sort()).toEqual(['draftGeneration','format','marker','owner']);
++  await page.reload();await expect(h.compose).toHaveValue(query);await h.exactStatus(pending);await h.compose.press('Enter');await h.noSend();
++  await page.getByRole('button',{name:'Use only this message',exact:true}).click();expect(await h.markers()).toEqual(first);await page.reload();await expect(h.compose).toHaveValue(query);await h.exactStatus(pending);await h.compose.press('Enter');await h.noSend();
++  await page.getByRole('button',{name:'Use only this message',exact:true}).click();await h.compose.press('Enter');await h.finish();expect(h.wire[0].map(m=>m.role)).toEqual(['system','user']);expect(await h.markers()).toEqual([]);});
++test('reload after exact Confirm loses receipt but not restriction; fresh review required',async({page})=>{test.setTimeout(65_000);const h=await setup(page),d=await h.open();await h.choose(d,na);await h.confirm(d,1);expect(await h.markers()).toHaveLength(1);await page.reload();await expect(h.compose).toHaveValue(query);await h.exactStatus(pending);await h.compose.press('Enter');await h.noSend();
++  const fresh=await h.open();expect(await h.markers()).toHaveLength(2);await h.choose(fresh,sa);await h.confirm(fresh,1);await h.compose.press('Enter');await h.finish();expect(h.wire[0].slice(1)).toEqual([...expectedPair(sq,sa),{role:'user',content:objective}]);expect(await h.markers()).toEqual([]);});
++test('two actual tabs add independent restrictive leaves; accepted current-only erases observed leaves only',async({page})=>{test.setTimeout(65_000);const h=await setup(page);const first=await h.open(),a=await h.markers();expect(a).toHaveLength(1);
++  const second=await page.context().newPage();await second.goto(app);await second.bringToFront();const compose2=second.getByPlaceholder('Describe your next objective...');await expect(compose2).toHaveValue(query);await second.getByRole('button',{name:'Review older turns',exact:true}).click();const d2=second.getByRole('dialog',{name:'Review older excerpts'});await expect(d2).toBeVisible();await expect(first).toHaveCount(0);expect(await h.markers()).toHaveLength(2);
++  await page.bringToFront();await h.exactStatus(pending);await page.getByRole('button',{name:'Use only this message',exact:true}).click();const observed=await h.markers();expect(observed).toHaveLength(2);await h.noSend();
++  await second.bringToFront();await second.keyboard.press('Escape');await expect(d2).toHaveCount(0);await second.getByRole('button',{name:'Review older turns',exact:true}).click();await expect(d2).toBeVisible();const newer=await h.markers();expect(newer).toHaveLength(3);const added=newer.filter(x=>!observed.some(y=>x[0]===y[0]));expect(added).toHaveLength(1);
++  await page.bringToFront();await h.compose.press('Enter');await h.finish();expect(h.wire[0].map(m=>m.role)).toEqual(['system','user']);expect(await h.markers()).toEqual(added);await expect(d2).toHaveCount(0);await h.exactStatus(pending);await second.close();});
++test('malformed persisted restriction restores fail-closed; explicit current-only is safe without erasure claim',async({page})=>{test.setTimeout(65_000);const h=await setup(page);await h.open();const [leaf]=await h.markers();await page.evaluate(key=>localStorage.setItem(key,'malformed synthetic marker'),leaf[0]!);await page.reload();await expect(h.compose).toHaveValue(query);await h.exactStatus(pending);await h.compose.press('Enter');await h.noSend();
++  await page.getByRole('button',{name:'Review older turns',exact:true}).click();await expect(page.getByRole('dialog',{name:'Review older excerpts'})).toHaveCount(0);await h.noSend();
++  await page.getByRole('button',{name:'Use only this message',exact:true}).click();await h.compose.press('Enter');await h.finish();expect(h.wire[0].map(m=>m.role)).toEqual(['system','user']);expect(await h.markers()).toEqual([[leaf[0],'malformed synthetic marker']]);});
++test('actually denied marker read at trusted Send retires exact review; explicit current-only does not erase unreadable leaf',async({page})=>{test.setTimeout(65_000);const h=await setup(page),d=await h.open();await h.choose(d,na);await h.confirm(d,1);const first=await h.markers();expect(first).toHaveLength(1);
++  const key=first[0][0]!;await page.evaluate(key=>{const original=Storage.prototype.getItem;Object.defineProperty(Storage.prototype,'getItem',{configurable:true,writable:true,value:function(k:string){if(k===key)throw Error('synthetic marker read denial');return original.call(this,k);}});},key);
++  await h.compose.press('Enter');await h.exactStatus(pending);await h.noSend();await page.getByRole('button',{name:'Use only this message',exact:true}).click();await h.compose.press('Enter');await h.finish();expect(h.wire[0].map(m=>m.role)).toEqual(['system','user']);
++  // Reload restores the platform method but not the failed-to-erase marker.
++  await page.reload();await h.exactStatus(pending);expect(await h.markers()).toEqual(first);});
+diff --git a/tests/e2e/selected-document-related-links.spec.ts b/tests/e2e/selected-document-related-links.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c75b7276fb40f7990f7ba70982c4f87ab2d74ac7
+--- /dev/null
++++ b/tests/e2e/selected-document-related-links.spec.ts
+@@ -0,0 +1,87 @@
++import {expect,test,type Page} from '@playwright/test';
++const base=process.env.MANUS_TEST_BASE_URL||'http://localhost:3000',origin=new URL(base).origin;
++const first='/browser-reader/getting-started.txt',second='/browser-reader/local-text-plugins.txt';
++const model='qwen2.5:1.5b',ollama='http://127.0.0.1:11985';
++async function open(page:Page,agent=false){
++  let reference='';const reads:string[]=[],outside:string[]=[],posts:unknown[]=[];
++  const cors={'access-control-allow-origin':origin,'access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'Content-Type'};
++  await page.route('**/*',r=>{
++    const req=r.request(),u=new URL(req.url());
++    if(u.origin===origin&&['GET','HEAD'].includes(req.method())){if(u.pathname.startsWith('/browser-reader/'))reads.push(u.pathname);return r.continue();}
++    if(agent&&u.origin===ollama){
++      if(req.method()==='OPTIONS')return r.fulfill({status:204,headers:cors});
++      if(req.method()==='GET'&&u.pathname==='/api/tags')return r.fulfill({headers:cors,json:{models:[{name:model,model}]}});
++      if(req.method()==='POST'&&u.pathname==='/api/chat'){
++        posts.push(req.postDataJSON());if(posts.length!==1)return r.abort();
++        const content=JSON.stringify({kind:'invoke',action:'Browser.readSelectedDocument',reference});
++        return r.fulfill({headers:{...cors,'content-type':'application/x-ndjson'},body:JSON.stringify({done:false,message:{content}})+'\n'+JSON.stringify({done:true})+'\n'});
++      }
++    }
++    outside.push(req.url());return r.abort();
++  });
++  await page.addInitScript(({ollama,model,agent})=>localStorage.setItem('ai-agent-settings',JSON.stringify({version:0,state:{onboarding_complete:true,shownTips:[],...(agent?{modelConfig:{provider:'ollama',model,baseUrl:ollama,maxTokens:128,temperature:0},providerAccessPoints:{ollama}}:{})}})),{ollama,model,agent});
++  await page.goto(base);await page.getByRole('button',{name:'Browser',exact:true}).click();
++  const panel=page.getByRole('region',{name:'Selected text document reader'});
++  const readInitial=async()=>{
++    await panel.getByLabel('Document',{exact:true}).selectOption('getting-started');
++    await panel.getByRole('button',{name:'Review document address'}).click();
++    await panel.getByRole('button',{name:'Allow one read'}).click();
++    await expect(panel.getByLabel('Untrusted document').locator('pre')).toContainText('Content is not a command.');
++  };
++  const link=panel.getByLabel('Related text documents').getByRole('button',{name:origin+second,exact:true});
++  return {panel,readInitial,link,reads,outside,posts,setReference(id:string){reference=id;}};
++}
++test('actual bundled related text selection never fetches without a fresh trusted read review',async({page})=>{
++  const t=await open(page);await t.readInitial();expect(t.reads).toEqual([first]);
++  await expect(t.link).toBeVisible();await t.link.evaluate(b=>(b as HTMLButtonElement).click());
++  await expect(t.panel.getByLabel('Document read permission')).toHaveCount(0);expect(t.reads).toEqual([first]);
++  await t.link.click();await expect(t.panel.getByLabel('Document read permission').getByText(origin+second,{exact:true})).toBeVisible();
++  expect(t.reads).toEqual([first]);await t.panel.getByRole('button',{name:'Deny read'}).click();expect(t.reads).toEqual([first]);
++  await t.readInitial();await t.link.click();
++  const allow=t.panel.getByRole('button',{name:'Allow one read'});await allow.evaluate(b=>(b as HTMLButtonElement).click());
++  expect(t.reads).toEqual([first,first]);await allow.focus();await allow.press('Enter');
++  await expect(t.panel.getByLabel('Untrusted document').locator('pre')).toContainText('A recipe is data, not executable JavaScript.');
++  expect(t.reads).toEqual([first,first,second]);expect(t.outside).toEqual([]);expect(t.posts).toEqual([]);
++});
++test('one reviewed related address can be staged for the normal agent without transferring private source text',async({page})=>{
++  const t=await open(page,true);await t.readInitial();await t.link.click();
++  await t.panel.getByLabel('Question for the local document model').fill('Summarize the recipe limits.');
++  await t.panel.getByRole('button',{name:'Add selected document task to composer'}).click();
++  const composer=page.getByPlaceholder('Describe your next objective...');
++  await expect(composer).toHaveValue(/^Use Browser\.readSelectedDocument with reference: [a-f0-9-]{36}$/);
++  t.setReference((await composer.inputValue()).slice(-36));expect(t.reads).toEqual([first]);expect(t.posts).toEqual([]);
++  await composer.press('Enter');const dialog=page.getByRole('dialog',{name:'Permission Required',exact:true}),review=dialog.getByLabel('Exact selected document review');
++  await expect(review).toBeVisible();expect(JSON.parse(await review.inputValue())).toMatchObject({method:'GET',source:origin+second,credentials:'omit',redirect:'error'});
++  expect(t.posts).toHaveLength(1);expect(JSON.stringify(t.posts)).not.toMatch(/Summarize the recipe|browser-reader|Content is not a command/);
++  expect(t.reads).toEqual([first]);await dialog.getByRole('button',{name:/^Allow once/}).click();
++  await expect(dialog.getByText('Exact document excerpt transfer')).toBeVisible();
++  expect(JSON.parse(await review.inputValue()).untrustedExcerpt).toContain('A recipe is data, not executable JavaScript.');
++  expect(t.reads).toEqual([first,second]);await dialog.getByRole('button',{name:/^Deny/}).click();
++  await expect(page.getByText(/No interpretation request was sent/).first()).toBeVisible();expect(t.posts).toHaveLength(1);expect(t.outside).toEqual([]);
++});
++test('related link and exact next address disclosure cannot be obscured or replaced to authorize a GET or staged task',async({page})=>{
++  const t=await open(page,true);await t.readInitial();
++  // Generated text changes the accessible name. Capture the actual original
++  // control before adding it, then issue a genuine click on that same button.
++  const originalLink=await t.link.elementHandle();if(!originalLink)throw Error('Missing exact related link');
++  type ClickEvidence={trusted:boolean;target:boolean;connected:boolean};
++  await originalLink.evaluate(button=>{
++    const seen:ClickEvidence[]=[];Object.defineProperty(button,'__relatedFixtureClicks',{value:seen});
++    button.addEventListener('click',e=>seen.push({trusted:e.isTrusted,target:e.target===button,connected:button.isConnected}),{capture:true,once:true});
++  });
++  const decoy=await page.addStyleTag({content:'[aria-label="Related text documents"] button::before{content:"different destination"}'});
++  try{
++    await originalLink.click();expect(await originalLink.evaluate(button=>(button as HTMLButtonElement&{__relatedFixtureClicks:ClickEvidence[]}).__relatedFixtureClicks)).toEqual([{trusted:true,target:true,connected:true}]);
++    await expect(t.panel.getByLabel('Document read permission')).toHaveCount(0);expect(t.reads).toEqual([first]);
++  }finally{await decoy.evaluate(el=>{el.parentNode?.removeChild(el);});await originalLink.dispose();}
++  await t.link.click();const review=t.panel.getByLabel('Document read permission'),address=review.locator('code'),allow=review.getByRole('button',{name:'Allow one read'});
++  await expect(address).toHaveText(origin+second);await address.evaluate(el=>el.style.visibility='hidden');await allow.click();expect(t.reads).toEqual([first]);
++  await review.getByLabel('Question for the local document model').fill('Do not transfer an obscured address.');await review.getByRole('button',{name:'Add selected document task to composer'}).click();
++  expect(t.posts).toEqual([]);await expect(review).toBeVisible();await address.evaluate(el=>el.style.removeProperty('visibility'));
++  await address.evaluate(el=>{el.style.display='block';el.style.height='1px';el.style.overflow='hidden';});await allow.click();expect(t.reads).toEqual([first]);
++  await address.evaluate(el=>{el.style.removeProperty('display');el.style.removeProperty('height');el.style.removeProperty('overflow');});
++  const exact=await address.elementHandle();if(!exact)throw Error('Missing address');
++  try{await exact.evaluate(el=>el.replaceWith(el.cloneNode(true)));await allow.click();expect(t.reads).toEqual([first]);await address.evaluate((clone,old)=>clone.replaceWith(old),exact);}finally{await exact.dispose();}
++  await allow.focus();await allow.press('Enter');await expect(t.panel.getByLabel('Untrusted document').locator('pre')).toContainText('A recipe is data, not executable JavaScript.');
++  expect(t.reads).toEqual([first,second]);expect(t.posts).toEqual([]);expect(t.outside).toEqual([]);
++});
+diff --git a/tests/integrations/installed-recipe-lifecycle.mjs b/tests/integrations/installed-recipe-lifecycle.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f84bb5849a221d070aa8c1f4b240810d6133438d
+--- /dev/null
++++ b/tests/integrations/installed-recipe-lifecycle.mjs
+@@ -0,0 +1,95 @@
++// Deterministic shared-storage/exclusive-lock race fixture with real SHA-256.
++// Not a browser Web Locks/native proof. Node 24+: --experimental-transform-types.
++import {registerHooks} from 'node:module';
++import {createHash} from 'node:crypto';
++import assert from 'node:assert/strict';
++import test from 'node:test';
++registerHooks({resolve(spec,ctx,next){
++ if(ctx.parentURL?.includes('/src/agent-core/plugins/')&&['./localTextRecipeDefinition','../../lib/unambiguousLocalJson'].includes(spec))return next(spec+'.ts',ctx);
++ return next(spec,ctx);
++}});
++const {InstalledRecipeInventory,INSTALLED_RECIPE_KEY,isInstalledTransfer,installedTransferCurrent,watchInstalledTransfer,executeInstalledTransfer}=await import('../../src/agent-core/plugins/installedTextRecipes.ts');
++const recipe=(name='Reviewed counter',version='1.0.0')=>({format:'local-text/v1',name,version,steps:['count-words']});
++const raw=(name,version)=>JSON.stringify(recipe(name,version),null,2);
++const sha=(bytes)=>createHash('sha256').update(bytes).digest('hex');
++const live=()=>true,signal=()=>new AbortController().signal;
++class Hub{
++ value=null;tail=Promise.resolve();listeners=new Map();writes=0;lockCalls=0;
++ lock(work,signal){this.lockCalls++;const p=this.tail.then(()=>{signal.throwIfAborted();return work();});this.tail=p.catch(()=>{});return p;}
++ host(name,{lock=true,hash=true}={}){
++   const listeners=new Set();this.listeners.set(name,listeners);
++   return {storage:()=>({getItem:key=>{assert.equal(key,INSTALLED_RECIPE_KEY);return this.value;},setItem:(key,value)=>{
++     assert.equal(key,INSTALLED_RECIPE_KEY);this.value=value;this.writes++;
++     for(const [other,sinks] of this.listeners)if(other!==name)for(const fn of [...sinks])fn(value);
++   }}),lock:(fn,signal)=>lock?this.lock(fn,signal):Promise.reject(Error('Web Locks unavailable')),
++   digest:async bytes=>{if(!hash)throw Error('SHA-256 unavailable');return sha(bytes);},subscribe:fn=>{listeners.add(fn);return ()=>listeners.delete(fn);}};
++ }
++ catalog(name,opts){return new InstalledRecipeInventory(this.host(name,opts));}
++ hold(){let release;const wait=new Promise(r=>{release=r});this.lock(()=>wait,signal());return release;}
++ observe(name,value){for(const fn of [...this.listeners.get(name)])fn(value);}
++ data(){return JSON.parse(this.value);}
++}
++async function add(c,name='Reviewed counter',version='1.0.0'){const review=await c.review(raw(name,version),'paste','ignored',live);return (await c.install(review,live)).find(x=>x.plugin.name===name);}
++test('exact raw and canonical SHA-256/provenance, install is explicit and new visit must enable before exact local run',async()=>{
++ const h=new Hub(),a=h.catalog('a'),bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from(raw())]);
++ const review=await a.review(bytes,'file','../private/path.json',live);assert.equal(review.rawFingerprint,sha(bytes));assert.equal(review.fingerprint,sha(JSON.stringify(recipe())));
++ assert.equal(review.sourceLabel,'Local recipe file');assert.equal(h.value,null);await assert.rejects(a.install({...review},live));
++ const [record]=await a.install(review,live);assert.equal(h.data().entries[0].manifest,JSON.stringify(recipe()));assert.equal(h.data().entries[0].rawFingerprint,sha(bytes));
++ await assert.rejects(a.install(review,live));await assert.rejects(a.enable({...record},live));
++ const enabled=await a.enable(record,live),one=a.prepare(enabled,'PRIVATE alpha beta gamma');
++ assert.throws(()=>a.run({...one},signal(),live));assert.equal(await a.run(one,signal(),live),'4');assert.throws(()=>a.run(one,signal(),live));
++ assert.ok(!h.value.includes('PRIVATE')&&!h.value.includes('path.json'));const b=h.catalog('reload');
++ assert.equal(b.enabledCurrent(enabled),false);const fresh=(await b.list(live))[0];const newEnable=await b.enable(fresh,live);assert.equal(await b.run(b.prepare(newEnable,'a b'),signal(),live),'2');
++});
++test('malformed, duplicate or extra metadata and noncanonical versions are refused before storage; collision no replace',async()=>{
++ const h=new Hub(),a=h.catalog('a'),before=h.value;
++ for(const content of [raw().replace('"name":','"name":"other","name":'),JSON.stringify({...recipe(),entry:'exec.js'}),JSON.stringify({...recipe(),permissions:['network']}),JSON.stringify({...recipe(),steps:['download']}),raw('Reviewed counter','01.0.0'),'x'.repeat(2049)])await assert.rejects(a.review(content,'paste','',live));
++ assert.equal(h.value,before);await add(a);const saved=h.value;
++ for(const name of ['Reviewed counter','reviewed counter']){const r=await a.review(raw(name),'paste','',live);await assert.rejects(a.install(r,live),/already installed/);assert.equal(h.value,saved);}
++});
++test('concurrent two-tab distinct installs serialize without loss; immutable disable/restore/remove generations reject stale record',async()=>{
++ const h=new Hub(),a=h.catalog('a'),b=h.catalog('b');const aa=await a.review(raw('Alpha'),'paste','',live),bb=await b.review(raw('Beta'),'paste','',live);
++ await Promise.all([a.install(aa,live),b.install(bb,live)]);assert.equal(h.data().entries.length,2);assert.equal(h.data().revision,2);
++ const ar=(await a.list(live)).find(x=>x.plugin.name==='Alpha'),br=(await b.list(live)).find(x=>x.plugin.name==='Alpha');
++ const disabled=(await a.disable(ar,live)).find(x=>x.plugin.name==='Alpha');assert.equal(disabled.disabled,true);assert.ok(disabled.generation>ar.generation);
++ await assert.rejects(b.enable(br,live));await assert.rejects(b.remove(br,live));
++ const restored=(await a.restore(disabled,live)).find(x=>x.plugin.name==='Alpha');assert.equal(restored.disabled,false);assert.ok(restored.generation>disabled.generation);
++ await a.remove(restored,live);const reinstalled=await add(b,'Alpha');assert.ok(reinstalled.generation>restored.generation);await assert.rejects(a.enable(restored,live));
++});
++test('installed transfer is identity-bound, independent from unloaded visit, reviewed once and never persists input/output',async()=>{
++ const h=new Hub(),a=h.catalog('a'),record=await add(a),enabled=await a.enable(record,live);
++ const replaced=a.prepare(enabled,'old');const inv=a.prepare(enabled,'PRIVATE one two three');assert.throws(()=>a.transfer(replaced));
++ const transfer=a.transfer(inv);assert.equal(isInstalledTransfer(transfer),true);assert.equal(isInstalledTransfer({...transfer}),false);assert.throws(()=>executeInstalledTransfer({...transfer},signal(),live));
++ a.unload(enabled);assert.equal(installedTransferCurrent(transfer),true);assert.equal(await executeInstalledTransfer(transfer,signal(),live),'4');
++ assert.throws(()=>executeInstalledTransfer(transfer,signal(),live));assert.ok(!h.value.includes('PRIVATE'));
++ await a.disable(record,live);assert.equal(installedTransferCurrent(transfer),false);
++});
++test('real generation revocation observed across host subscribers retires pending transfer before any output',async()=>{
++ const h=new Hub(),a=h.catalog('a'),b=h.catalog('b'),rec=await add(a),enabled=await a.enable(rec,live),transfer=a.transfer(a.prepare(enabled,'private input'));
++ let retired=0;const off=watchInstalledTransfer(transfer,()=>{retired++;});
++ await b.disable((await b.list(live))[0],live);assert.equal(retired,1);assert.equal(a.enabledCurrent(enabled),false);assert.equal(installedTransferCurrent(transfer),false);
++ assert.throws(()=>executeInstalledTransfer(transfer,signal(),live));off();
++});
++test('queued disable takes exclusive lock before installed execution; canceled owner cannot commit a review',async()=>{
++ const h=new Hub(),a=h.catalog('a'),b=h.catalog('b'),rec=await add(a),recordB=(await b.list(live))[0],enabled=await a.enable(rec,live),transfer=a.transfer(a.prepare(enabled,'private input'));
++ const release=h.hold(),disable=b.disable(recordB,live),run=assert.rejects(executeInstalledTransfer(transfer,signal(),live));release();await disable;await run;
++ let owner=true;const rev=await a.review(raw('Next'),'paste','',()=>owner),release2=h.hold(),install=assert.rejects(a.install(rev,()=>owner));owner=false;release2();await install;
++ assert.equal(h.data().entries.length,1);assert.equal(h.data().entries[0].disabled,true);
++});
++test('observed ABA even when actual bytes were restored irreversibly retires enabled and transferred handles',async()=>{
++ const h=new Hub(),a=h.catalog('a'),rec=await add(a),en=await a.enable(rec,live),item=a.transfer(a.prepare(en,'private')),saved=h.value;
++ let retired=0;const off=watchInstalledTransfer(item,()=>{retired++;});h.observe('a',null);assert.equal(h.value,saved);assert.equal(retired,1);
++ assert.equal(installedTransferCurrent(item),false);assert.equal(a.enabledCurrent(en),false);off();
++});
++test('absent locks/digests or tampered stored digest fail closed without altering storage',async()=>{
++ const h=new Hub(),a=h.catalog('a'),rec=await add(a),noLock=h.catalog('noLock',{lock:false}),noHash=h.catalog('noHash',{hash:false});
++ await assert.rejects(noLock.list(live));await assert.rejects(noHash.list(live));await assert.rejects(noHash.review(raw('Next'),'paste','',live));
++ const bad=h.data();bad.entries[0].fingerprint='a'.repeat(64);h.value=JSON.stringify(bad);const saved=h.value,writes=h.writes;
++ await assert.rejects(a.list(live));await assert.rejects(a.enable(rec,live));assert.equal(h.value,saved);assert.equal(h.writes,writes);
++});
++test('16-entry capacity, revision survives empty inventory, no stale generation resurrects',async()=>{
++ const h=new Hub(),a=h.catalog('a');for(let i=0;i<16;i++)await add(a,'Recipe '+i);
++ const r=await a.review(raw('Overflow'),'paste','',live),saved=h.value;await assert.rejects(a.install(r,live),/16 recipes/);assert.equal(h.value,saved);
++ let rows=await a.list(live),old=rows[0];while(rows.length)rows=await a.remove(rows[0],live);
++ assert.equal(h.data().entries.length,0);assert.equal(h.data().revision,32);const newer=await add(a,old.plugin.name);assert.equal(newer.generation,33);await assert.rejects(a.enable(old,live));
++});
+diff --git a/tests/integrations/selected-document-related-http.mjs b/tests/integrations/selected-document-related-http.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..acf6ce2bcf93c71ed65f40fe71ab140015e9fe57
+--- /dev/null
++++ b/tests/integrations/selected-document-related-http.mjs
+@@ -0,0 +1,65 @@
++// Actual credentialless loopback HTTP and local RFC grammar only; never fetch
++// an external RFC. Node 24+: node --experimental-transform-types --test ...
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {createServer} from 'node:http';
++import {SelectedDocumentReader,relatedDocumentChoices} from '../../src/tools/browser/SelectedDocumentReader.ts';
++const start=Object.freeze({kind:'bundled',id:'getting-started'});
++const second='/browser-reader/local-text-plugins.txt',first='/browser-reader/getting-started.txt';
++async function fixture(t,mode='text'){
++  const seen=[];let open=true,arrive,close;
++  const arrival=new Promise(r=>{arrive=r}),closed=new Promise(r=>{close=r});
++  const peer=createServer((req,res)=>{
++    seen.push({path:req.url,method:req.method,cookie:req.headers.cookie??null,auth:req.headers.authorization??null,referer:req.headers.referer??null});
++    if(req.url===first){res.writeHead(200,{'Content-Type':'text/plain'}).end('Untrusted: '+second+' https://evil.invalid/x '+second+' /browser-reader/../elsewhere.txt');return;}
++    if(req.url!==second){res.writeHead(404).end();return;}
++    arrive();if(mode==='hold'){res.once('close',close);return;}
++    if(mode==='redirect'){res.writeHead(302,{Location:'/must-not-reach'}).end();return;}
++    res.writeHead(200,{'Content-Type':mode==='html'?'text/html':'text/plain;charset=utf-8'}).end('Exact second text. '+first);
++  });
++  await new Promise((r,j)=>{peer.once('error',j);peer.listen(0,'127.0.0.1',r);});
++  t.after(()=>new Promise(r=>{peer.close(r);peer.closeAllConnections();}));
++  const base='http://127.0.0.1:'+peer.address().port;
++  return{base,seen,arrival,closed,reader:new SelectedDocumentReader(()=>base,()=>open),retire(){open=false;}};
++}
++test('actual same-origin guide link is inert until fresh exact one-use address approval',async t=>{
++  const f=await fixture(t),r=f.reader,q=r.prepare(start);assert.deepEqual(f.seen,[]);
++  const e=await r.read(q),links=r.relatedLinks(e);assert.equal(links.length,1);assert.equal(links[0].target.url,f.base+second);
++  assert.deepEqual(f.seen.map(x=>x.path),[first]);
++  assert.throws(()=>r.prepareRelated({...e},links[0]));assert.throws(()=>r.prepareRelated(e,{...links[0]}));
++  const other=new SelectedDocumentReader(()=>f.base,()=>true);assert.throws(()=>other.prepareRelated(e,links[0]));
++  const q2=r.prepareRelated(e,links[0]);assert.equal(q2.url,f.base+second);assert.deepEqual(f.seen.map(x=>x.path),[first]);
++  assert.equal(r.relatedLinks(e).length,0);assert.throws(()=>r.prepareRelated(e,links[0]));await assert.rejects(r.read({...q2}));
++  const e2=await r.read(q2);assert.equal(e2.text,'Exact second text. '+first);
++  assert.deepEqual(f.seen,[first,second].map(path=>({path,method:'GET',cookie:null,auth:null,referer:null})));
++  await assert.rejects(r.read(q2));assert.equal(r.relatedLinks(e2).length,1);assert.equal(r.relatedLinks(e2)[0].target.url,f.base+first);
++});
++test('reset/owner retirement clears stale link capability before any second request',async t=>{
++  const f=await fixture(t),r=f.reader,e=await r.read(r.prepare(start)),link=r.relatedLinks(e)[0];
++  r.prepare(start);assert.throws(()=>r.prepareRelated(e,link));r.cancel();assert.equal(r.relatedLinks(e).length,0);
++  const fresh=await r.read(r.prepare(start)),link2=r.relatedLinks(fresh)[0];f.retire();assert.throws(()=>r.prepareRelated(fresh,link2));
++  assert.deepEqual(f.seen.map(x=>x.path),[first,first]);
++});
++for(const mode of ['redirect','html'])test(`second separately reviewed ${mode} is refused with no automatic followup`,async t=>{
++  const f=await fixture(t,mode),r=f.reader,e=await r.read(r.prepare(start)),link=r.relatedLinks(e)[0];
++  await assert.rejects(r.read(r.prepareRelated(e,link)));assert.deepEqual(f.seen.map(x=>x.path),[first,second]);
++});
++test('Stop closes actual second socket and prevents late receipt or third read',async t=>{
++  const f=await fixture(t,'hold'),r=f.reader,e=await r.read(r.prepare(start));
++  const p=r.read(r.prepareRelated(e,r.relatedLinks(e)[0]));await f.arrival;r.cancel();await assert.rejects(p);await f.closed;
++  assert.equal(r.relatedLinks(e).length,0);assert.deepEqual(f.seen.map(x=>x.path),[first,second]);
++});
++test('canonical RFC grammar, max16 unique; only literal same-origin numeric .txt addresses, no actual external request',()=>{
++  const src='https://www.rfc-editor.org/rfc/rfc8259.txt';
++  const adversarial=['https://evil.invalid/rfc/rfc37.txt','https://www.rfc-editor.org.evil.invalid/rfc/rfc38.txt','http://www.rfc-editor.org/rfc/rfc39.txt','https://user@www.rfc-editor.org/rfc/rfc40.txt','/rfc/rfc041.txt','/rfc/rfc42.txt?q=1','/rfc/rfc43.txt#x','/rfc/a/../rfc44.txt','/rfc/rfc%34%35.txt','https://www.rfc-editor.org:443/rfc/rfc46.txt','https://evil.invalid/?go=/rfc/rfc47.txt','//www.rfc-editor.org/rfc/rfc48.txt','<a href="/rfc/rfc49.txt">','/rfc/rfc50.html',src];
++  assert.deepEqual(relatedDocumentChoices(src,adversarial.join(' '),'http://127.0.0.1:7890'),[]);
++  const links=relatedDocumentChoices(src,[...adversarial,'/rfc/rfc101.txt','https://www.rfc-editor.org/rfc/rfc101.txt',...Array.from({length:30},(_,i)=>`/rfc/rfc${102+i}.txt`)].join('\n'),'http://127.0.0.1:7890');
++  assert.equal(links.length,16);assert.deepEqual(links.map(l=>l.target.url),Array.from({length:16},(_,i)=>`https://www.rfc-editor.org/rfc/rfc${101+i}.txt`));
++  assert.deepEqual(relatedDocumentChoices('https://evil.invalid/rfc/rfc8259.txt','/rfc/rfc101.txt','http://127.0.0.1:7890'),[]);
++});
++test('bundled links cannot escape app origin or fixed two guide paths',()=>{
++  const app='https://app.invalid',src=app+first;
++  const text=[second,app+second,'/browser-reader/private.txt','/browser-reader/../local-text-plugins.txt','https://evil.invalid'+second,'https://app.invalid.evil.invalid'+second,second+'?x',second+'#y'].join(' ');
++  const choice=relatedDocumentChoices(src,text,app+'/workspace');assert.equal(choice.length,1);assert.equal(choice[0].target.url,app+second);
++  assert.deepEqual(relatedDocumentChoices(src,text,'https://another.invalid'),[]);
++});
+diff --git a/tests/integrations/selected-mcp-strict-metadata-http.mjs b/tests/integrations/selected-mcp-strict-metadata-http.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae3b723c49bfbb1a9799008db991c2bb030759f1
+--- /dev/null
++++ b/tests/integrations/selected-mcp-strict-metadata-http.mjs
+@@ -0,0 +1,120 @@
++// Real disposable loopback transport checks, no browser/model or fetch stubs.
++// Run with Node 24+: node --test tests/integrations/selected-mcp-strict-metadata-http.mjs
++import {createServer} from 'node:http';
++import {registerHooks} from 'node:module';
++import assert from 'node:assert/strict';
++import test from 'node:test';
++registerHooks({resolve(spec,ctx,next){
++  if(ctx.parentURL?.endsWith('/src/agent-core/mcp/MCPClient.ts')&&
++    ['./ManualToolContract','../../lib/unambiguousLocalJson'].includes(spec))return next(spec+'.ts',ctx);
++  return next(spec,ctx);
++}});
++const {discoverLocalMCP,executeManualMCP,executeSelectedLocalMCP,hasSelectedLocalMcpManifest,readEligibleManualMcpText}=await import('../../src/agent-core/mcp/MCPClient.ts');
++const {manualManifest,prepareManualProposal}=await import('../../src/agent-core/mcp/ManualToolContract.ts');
++const methods=['initialize','notifications/initialized','tools/list'];
++const args={text:'one two three four'};
++const info={name:'Disposable strict metadata fixture',version:'1'};
++const tool={name:'count_words',description:'Count words from the provided text.',
++  annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false},
++  inputSchema:{type:'object',additionalProperties:false,required:['text'],properties:{text:{type:'string',maxLength:40}}}};
++const raw=(id,result)=>JSON.stringify({jsonrpc:'2.0',id,result});
++async function fixture(t,initialMode='json'){
++  let mode=initialMode,generation=0;
++  const seen=[],calls=[],requests=[];
++  const server=createServer(async(req,res)=>{
++    if(req.method!=='POST'||req.url!=='/mcp'||req.headers.authorization||req.headers.cookie||req.headers.referer){res.writeHead(403).end();return;}
++    const parts=[];for await(const p of req)parts.push(p);
++    const rpc=JSON.parse(Buffer.concat(parts).toString());seen.push(rpc.method);
++    requests.push({method:rpc.method,session:req.headers['mcp-session-id'],version:req.headers['mcp-protocol-version']});
++    const reply=(result,phase,headers={})=>{
++      let payload=raw(rpc.id,result);
++      if(mode==='duplicate-init'&&phase==='init')payload=payload.replace('"name":"'+info.name+'"','"name":"Earlier name","name":"'+info.name+'"');
++      if((mode==='duplicate-list'||mode==='sse-duplicate-list')&&phase==='list')payload=payload.replace('"readOnlyHint":true','"readOnlyHint":false,"readOnlyHint":true');
++      if(mode==='duplicate-decoded-list'&&phase==='list')payload=payload.replace('"readOnlyHint":true','"readOnlyHint":false,"readOnlyH\\u0069nt":true');
++      if(mode==='extended-list'&&phase==='list')payload=payload.replace('"jsonrpc":"2.0"','"jsonrpc":"2.0","ignoredExtra":true');
++      if(mode==='non200-list'&&phase==='list'){res.writeHead(201,{'Content-Type':'application/json',...headers}).end(payload);return;}
++      if((mode==='sse'||mode==='sse-duplicate-list'||mode==='sse-wrong-id')&&phase!=='call'){
++        res.writeHead(200,{'Content-Type':'text/event-stream',...headers});
++        // A legitimate empty prime and a nonmatching result are not a receipt.
++        res.write('id: prime\r\ndata:\r\n\r\n');
++        res.write('data: '+raw(99,{irrelevant:true})+'\n\n');
++        res.write('data: '+JSON.stringify({jsonrpc:'2.0',method:'notifications/message',params:{level:'info',data:'untrusted fixture notification'}})+'\n\n');
++        if(mode==='sse-wrong-id'&&phase==='list')res.end();
++        else res.end('data: '+payload+'\r\n\r\n');
++      }else res.writeHead(200,{'Content-Type':'application/json',...headers}).end(payload);
++    };
++    if(rpc.method==='initialize'){
++      if(req.headers['mcp-session-id']||req.headers['mcp-protocol-version']){res.writeHead(400).end();return;}
++      generation++;
++      if(mode==='refuse-init'){res.writeHead(403).end();return;}
++      reply({protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:mode==='changed-identity'?{...info,version:'2'}:info},'init',{'MCP-Session-Id':'fixture-'+generation});
++    }else if(req.headers['mcp-session-id']!=='fixture-'+generation||req.headers['mcp-protocol-version']!=='2025-11-25')res.writeHead(400).end();
++    else if(rpc.method==='notifications/initialized')res.writeHead(202).end();
++    else if(rpc.method==='tools/list'){
++      if(mode==='refuse-list'){res.writeHead(404).end();return;}
++      const selected=mode==='changed-schema'?{...tool,inputSchema:{...tool.inputSchema,properties:{text:{type:'string',maxLength:20}}}}:tool;
++      reply({tools:[selected]},'list');
++    }else if(rpc.method==='tools/call'){
++      calls.push(rpc.params);reply({content:[{type:'text',text:String(rpc.params.arguments.text.trim().split(/\s+/).length)}],isError:false},'call');
++    }else res.writeHead(400).end();
++  });
++  await new Promise((r,j)=>{server.once('error',j);server.listen(0,'127.0.0.1',r);});
++  t.after(()=>new Promise(r=>{server.close(r);server.closeAllConnections();}));
++  return {url:'http://127.0.0.1:'+server.address().port+'/mcp',seen,calls,requests,setMode(next){mode=next;}};
++}
++const run=(proposal,live=()=>true)=>executeSelectedLocalMCP(proposal,new AbortController().signal,live);
++async function prepare(f){
++  const report=await discoverLocalMCP(f.url),manifest=report.tools[0].manual;
++  assert.ok(manifest);assert.equal(manifest.toolName,tool.name);
++  return prepareManualProposal(manifest,args);
++}
++for(const transport of ['json','sse'])test(`exact ${transport} discovery and recheck permit only one actual selected call; result receipt is exact`,async t=>{
++  const f=await fixture(t,transport),p=await prepare(f);
++  assert.deepEqual(f.seen,methods);assert.equal(hasSelectedLocalMcpManifest(p.manifest),true);
++  assert.equal(hasSelectedLocalMcpManifest({...p.manifest}),false);
++  const result=await run(p);assert.equal(readEligibleManualMcpText(p.manifest,result),'4');
++  assert.deepEqual(f.seen,[...methods,...methods,'tools/call']);
++  assert.deepEqual(f.calls,[{name:tool.name,arguments:args}]);
++  assert.deepEqual(f.requests.filter(x=>x.method==='tools/call'),[{method:'tools/call',session:'fixture-2',version:'2025-11-25'}]);
++  await assert.rejects(run(p),/already used/);await assert.rejects(executeManualMCP(p),/already used/);
++  assert.equal(f.calls.length,1);
++});
++for(const mode of ['duplicate-init','duplicate-list','duplicate-decoded-list','sse-duplicate-list','extended-list','non200-list'])test(`${mode} discovery remains a legacy manual preview but cannot stage a selected call`,async t=>{
++  const f=await fixture(t,mode),p=await prepare(f);
++  assert.equal(hasSelectedLocalMcpManifest(p.manifest),false);
++  await assert.rejects(run(p),/unambiguous/);
++  assert.deepEqual(f.seen,methods);assert.deepEqual(f.calls,[]);
++});
++test('a constructed matching manifest has no authentic discovery receipt and no selected exchange',async t=>{
++  const f=await fixture(t),m=manualManifest(f.url,'2025-11-25',info,{tools:[tool]},tool.name),p=prepareManualProposal(m,args);
++  assert.equal(hasSelectedLocalMcpManifest(m),false);await assert.rejects(run(p),/unambiguous/);
++  assert.deepEqual(f.seen,[]);assert.deepEqual(f.calls,[]);
++});
++for(const [mode,expected,pattern] of [
++  ['duplicate-init',['initialize'],/initialization contract is ambiguous/],
++  ['duplicate-list',methods,/tools contract is ambiguous/],
++  ['duplicate-decoded-list',methods,/tools contract is ambiguous/],
++  ['sse-duplicate-list',methods,/tools contract is ambiguous/],
++  ['extended-list',methods,/tools contract is ambiguous/],
++  ['non200-list',methods,/tools contract is ambiguous/],
++  ['sse-wrong-id',methods,/event stream ended/],
++  ['refuse-init',['initialize'],/denied discovery/],
++  ['refuse-list',methods,/HTTP 404/],
++  ['changed-identity',methods,/contract changed/],
++  ['changed-schema',methods,/contract changed/],
++])test(`fresh selected ${mode} refuses before tool dispatch and never retries`,async t=>{
++  const f=await fixture(t),p=await prepare(f);assert.equal(hasSelectedLocalMcpManifest(p.manifest),true);
++  f.setMode(mode);await assert.rejects(run(p),pattern);
++  assert.deepEqual(f.seen,[...methods,...expected]);assert.deepEqual(f.calls,[]);
++  await assert.rejects(run(p),/already used/);await assert.rejects(executeManualMCP(p),/already used/);
++  assert.deepEqual(f.seen,[...methods,...expected]);assert.deepEqual(f.calls,[]);
++});
++test('legacy manual behavior remains unchanged for the inherited ambiguous effective schema',async t=>{
++  const f=await fixture(t),p=await prepare(f);f.setMode('duplicate-list');
++  assert.equal(readEligibleManualMcpText(p.manifest,await executeManualMCP(p,undefined,()=>true)),'4');
++  assert.deepEqual(f.seen,[...methods,...methods,'tools/call']);assert.equal(f.calls.length,1);
++});
++test('a retired selected source does not open a fresh session',async t=>{
++  const f=await fixture(t),p=await prepare(f);await assert.rejects(run(p,()=>false),/owner changed/);
++  assert.deepEqual(f.seen,methods);assert.deepEqual(f.calls,[]);
++});
+diff --git a/tests/unit/coordination-presentation.test.ts b/tests/unit/coordination-presentation.test.ts
+index dfe11bebe05976861f3c9cbc98b171ae84ac4f0e..4093b224cd7b6215e0ff471e8ef453dea281fff8 100644
+--- a/tests/unit/coordination-presentation.test.ts
++++ b/tests/unit/coordination-presentation.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, it } from 'vitest';
+-import { coordinationPresentation } from '../../src/components/AgentCoordination/coordinationPresentation';
++import { coordinationDisplayLabel, coordinationPresentation } from '../../src/components/AgentCoordination/coordinationPresentation';
+ import type { AgentEvent } from '../../src/agent-core/types';
+ import type { ScopedAgentEvent } from '../../src/agent-core/runScope';
+ 
+@@ -13,6 +13,29 @@ const final = { type: 'final_answer', content: 'Fixture result' } as const;
+ const abort = { type: 'error', message: 'Agent was aborted by user.' } as const;
+ 
+ describe('current-run coordination presentation', () => {
++  it('labels the observed primary and existing text-only review roles without changing IDs or inventing workers', () => {
++    const idle = coordinationPresentation([]);
++    expect(idle).toMatchObject({id:'orchestrator',name:'@orchestrator',task:'No run observed',status:'idle',children:[]});
++    expect(coordinationDisplayLabel(idle)).toBe('Primary');
++    const observed = events(thinking,spawn('reviewer'),complete('reviewer'),spawn('alternative'),
++      fail('alternative'),spawn('utility-input-reviewer'),complete('utility-input-reviewer'),
++      spawn('unknown-real-label'),final);
++    const before=JSON.stringify(observed);
++    const run=coordinationPresentation(observed);
++    expect([run,...run.children].map(node=>[
++      node.name,coordinationDisplayLabel(node),node.status,
++    ])).toEqual([
++      ['@orchestrator','Primary','completed'],
++      ['reviewer','Text review','completed'],
++      ['alternative','Text alternative','failed'],
++      ['utility-input-reviewer','Input suggestion','completed'],
++      ['unknown-real-label','unknown-real-label','not completed'],
++    ]);
++    expect(run.children.map(child=>child.id)).toEqual([
++      'helper:fixture-run:1','helper:fixture-run:3','helper:fixture-run:5','helper:fixture-run:7',
++    ]);
++    expect(JSON.stringify(observed)).toBe(before);
++  });
+   it('shows idle without events and marks an actual solo final, not a status message', () => {
+     expect(coordinationPresentation([])).toMatchObject({ status: 'idle', children: [] });
+     expect(coordinationPresentation(events(thinking, {type:'status_change',status:'completed'}))).toMatchObject({ status: 'thinking', children: [] });
+diff --git a/tests/unit/manual-mcp-composer-draft.test.ts b/tests/unit/manual-mcp-composer-draft.test.ts
+index 0e946dd5703c56f0626954dd6108e05aed29ebfb..c3432c65eb1034c356a3036a79699c32c3d08848 100644
+--- a/tests/unit/manual-mcp-composer-draft.test.ts
++++ b/tests/unit/manual-mcp-composer-draft.test.ts
+@@ -37,7 +37,7 @@ describe('reviewed local MCP argument-help draft (not executable MCP access)',()
+     const m=manifest();
+     const text=manualArgumentHelpText(m);
+     expect(text).toContain('untrusted local MCP contract');
+-    expect(text).toContain('normal Manus agent cannot invoke MCP');
++    expect(text).toContain('normal Manus agent cannot invoke MCP using this draft.');
+     expect(text).toContain('separately approve a manual call');
+     expect(text).not.toMatch(/private-.*-canary|other secret choice|127\.0\.0\.1|http:\/\//);
+     const report=JSON.parse(text.slice(text.lastIndexOf('\n\n')+2));
+diff --git a/tests/unit/reviewed-draft-restriction.test.ts b/tests/unit/reviewed-draft-restriction.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..da213e4938ec3f088b4126859d4314d74202ef44
+--- /dev/null
++++ b/tests/unit/reviewed-draft-restriction.test.ts
+@@ -0,0 +1,38 @@
++import {beforeEach,describe,expect,it,vi} from 'vitest';
++import {beginReviewedDraftRestriction,readReviewedDraftRestriction,restrictionCurrent,consumeReviewedDraftRestriction,REVIEW_DRAFT_DENY_PREFIX} from '../../src/agent-core/memory/reviewedDraftRestriction';
++let disk:Map<string,string>,storage:Storage;
++beforeEach(()=>{disk=new Map();storage={get length(){return disk.size},key:i=>[...disk.keys()][i]??null,getItem:k=>disk.get(k)??null,setItem:(k,v)=>{disk.set(k,v)},removeItem:k=>{disk.delete(k)},clear:()=>disk.clear()};});
++describe('durable restrictive-only reviewed draft markers',()=>{
++  it('survives reload as deny-only session/owner generation metadata, no source or grant',()=>{const pin=beginReviewedDraftRestriction(storage,'session_a',3)!;expect(pin.pending).toBe(true);expect(pin.available).toBe(true);expect(disk.size).toBe(1);
++    const saved=[...disk.values()][0];expect(Object.keys(JSON.parse(saved)).sort()).toEqual(['draftGeneration','format','marker','owner']);expect(saved).not.toMatch(/excerpt|source|permission|receipt|question|answer|payload/);
++    const restored=readReviewedDraftRestriction(storage,'session_a');expect(restored).toMatchObject({pending:true,available:true,session:'session_a'});expect(restrictionCurrent(storage,pin)).toBe(true);
++    expect(readReviewedDraftRestriction(storage,'session_b').pending).toBe(false);
++  });
++  it('immutable independent leaves cannot lose newer marker on accepted old draft consumption',()=>{const first=beginReviewedDraftRestriction(storage,'session_a',1)!,second=beginReviewedDraftRestriction(storage,'session_a',2)!;
++    expect(second.leaves).toHaveLength(2);expect(restrictionCurrent(storage,first)).toBe(false);expect(consumeReviewedDraftRestriction(storage,first,()=>true)).toBe(false);
++    const left=readReviewedDraftRestriction(storage,'session_a');expect(left.leaves).toHaveLength(1);expect(left.pending).toBe(true);
++    expect(consumeReviewedDraftRestriction(storage,left,()=>true)).toBe(true);expect(readReviewedDraftRestriction(storage,'session_a').pending).toBe(false);
++  });
++  it('not durably empty, observed new leaf during erase, and other sessions remain restricted',()=>{const one=beginReviewedDraftRestriction(storage,'session_a',1)!,other=beginReviewedDraftRestriction(storage,'session_b',1)!;
++    expect(consumeReviewedDraftRestriction(storage,one,()=>false)).toBe(false);expect(restrictionCurrent(storage,one)).toBe(true);
++    let checks=0;expect(consumeReviewedDraftRestriction(storage,one,()=>{if(++checks===2)expect(beginReviewedDraftRestriction(storage,'session_a',2)).toBeTruthy();return true;})).toBe(false);
++    expect(readReviewedDraftRestriction(storage,'session_a').leaves).toHaveLength(1);expect(restrictionCurrent(storage,other)).toBe(true);
++  });
++  it('malformed/unreadable/forged metadata cannot unlock or mint an approval',()=>{const pin=beginReviewedDraftRestriction(storage,'session_a',1)!;
++    expect(consumeReviewedDraftRestriction(storage,{...pin},()=>true)).toBe(false);const key=pin.leaves[0].key;disk.set(key,'malformed');expect(readReviewedDraftRestriction(storage,'session_a')).toMatchObject({pending:true,available:false});
++    expect(beginReviewedDraftRestriction(storage,'session_a',2)).toBeUndefined();expect(consumeReviewedDraftRestriction(storage,pin,()=>true)).toBe(false);expect(disk.get(key)).toBe('malformed');
++    expect(readReviewedDraftRestriction(undefined,'session_a')).toMatchObject({pending:true,available:false});expect(beginReviewedDraftRestriction(undefined,'session_a',2)).toBeUndefined();
++  });
++  it('actual thrown getItem, key enumeration and length getter restore fail-closed without erasing exact marker',()=>{
++    const pin=beginReviewedDraftRestriction(storage,'session_a',7)!;const before=[...disk];
++    const exceptions=[()=>vi.spyOn(storage,'getItem').mockImplementation(()=>{throw Error('synthetic read denial');}),
++      ()=>vi.spyOn(storage,'key').mockImplementation(()=>{throw Error('synthetic key denial');}),
++      ()=>vi.spyOn(storage,'length','get').mockImplementation(()=>{throw Error('synthetic length denial');})];
++    for(const fail of exceptions){const spy=fail();expect(readReviewedDraftRestriction(storage,'session_a')).toMatchObject({available:false,pending:true});
++      expect(restrictionCurrent(storage,pin)).toBe(false);expect(beginReviewedDraftRestriction(storage,'session_a',8)).toBeUndefined();
++      expect(consumeReviewedDraftRestriction(storage,pin,()=>true)).toBe(false);expect([...disk]).toEqual(before);spy.mockRestore();expect(restrictionCurrent(storage,pin)).toBe(true);}
++  });
++  it('failed write never produces usable review marker, capacity refuses without evicting',()=>{const fail=vi.spyOn(storage,'setItem').mockImplementation(()=>{throw Error('synthetic denial');});expect(beginReviewedDraftRestriction(storage,'session_a',1)).toBeUndefined();fail.mockRestore();
++    for(let i=0;i<16;i++)expect(beginReviewedDraftRestriction(storage,'session_a',i)).toBeTruthy();expect(beginReviewedDraftRestriction(storage,'session_a',17)).toBeUndefined();expect([...disk.keys()].filter(k=>k.startsWith(REVIEW_DRAFT_DENY_PREFIX)).length).toBe(16);
++  });
++});
+diff --git a/tests/unit/reviewed-history-queue.test.ts b/tests/unit/reviewed-history-queue.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8a85fd71f5d09114f0ffd8ebd2c4351354c744ed
+--- /dev/null
++++ b/tests/unit/reviewed-history-queue.test.ts
+@@ -0,0 +1,30 @@
++import {afterEach,beforeEach,describe,it,expect,vi} from 'vitest';
++const disk=vi.hoisted(()=>{const map=new Map<string,string>();vi.stubGlobal('localStorage',{getItem:(k:string)=>map.get(k)??null,setItem:(k:string,v:string)=>map.set(k,v),removeItem:(k:string)=>map.delete(k)});return map;});
++import {encodeQueuedRun,decodeQueuedRun} from '../../src/agent-core/sessionHistory';
++import {matchingQueuedTask,matchingRunningTask,validQueueHistoryChoice} from '../../src/agent-core/queueDispatch';
++import {captureQueueRetry} from '../../src/agent-core/queueRetryReceipt';
++import {useTaskQueueStore as store} from '../../src/store/useTaskQueueStore';
++const key='manus-task-queue-store',input={sessionId:'fixture',title:'Current',payload:'synthetic current',historyIsolated:true as const,reviewedHistoryRequired:true as const};
++beforeEach(()=>store.setState({tasks:[],runnerEnabled:true}));afterEach(()=>{store.setState({tasks:[],runnerEnabled:true});disk.clear();});
++describe('restrictive reviewed queue marker',()=>{
++  it('ordinary encoding unchanged, literal marker requires isolation, exact identity cannot remove flag',()=>{
++    expect(decodeQueuedRun(encodeQueuedRun('x','objective'))).toEqual({taskId:'x',text:'objective'});
++    expect(decodeQueuedRun(encodeQueuedRun('x','objective',true))).toEqual({taskId:'x',text:'objective',historyIsolated:true});
++    expect(decodeQueuedRun(encodeQueuedRun('x','objective',true,true))).toEqual({taskId:'x',text:'objective',historyIsolated:true,reviewedHistoryRequired:true});
++    expect(()=>encodeQueuedRun('x','objective',undefined,true)).toThrow();expect(validQueueHistoryChoice(undefined,true)).toBe(false);
++    for(const fields of [{reviewedHistoryRequired:true},{reviewedHistoryRequired:false,historyIsolated:true},{reviewedHistoryRequired:null,historyIsolated:true}])expect(()=>decodeQueuedRun('Manus composer payload: queued/v1\n'+JSON.stringify({taskId:'x',text:'objective',...fields}))).toThrow();
++    expect(()=>store.getState().enqueueTask({...input,historyIsolated:undefined})).toThrow();const id=store.getState().enqueueTask(input),row=store.getState().tasks[0];
++    expect(matchingQueuedTask([row],{...row,reviewedHistoryRequired:undefined})).toBeUndefined();store.getState().startTask(id);const running=store.getState().tasks[0];
++    expect(matchingRunningTask([running],running)).toBe(running);expect(matchingRunningTask([running],{...running,reviewedHistoryRequired:undefined})).toBeUndefined();
++  });
++  it('real persisted pending reviewed tasks expire on hydration; no source/grant stored; ordinary pending unchanged',async()=>{
++    const state=store.getState();for(const id of ['running','queued','paused'])state.enqueueTask({...input,id});state.startTask('running');state.pauseTask('paused');state.enqueueTask({id:'ordinary',sessionId:'fixture',title:'ordinary',payload:'ordinary objective'});
++    const raw=disk.get(key)!;const saved=JSON.parse(raw).state.tasks;expect(saved.find((r:{id:string})=>r.id==='queued')).toMatchObject({historyIsolated:true,reviewedHistoryRequired:true,payload:input.payload});
++    expect(raw).not.toMatch(/questionId|answerId|selection|grant|receipt/);store.setState({tasks:[]});disk.set(key,raw);await store.persist.rehydrate();
++    expect(store.getState().tasks.filter(t=>t.reviewedHistoryRequired).map(t=>t.status)).toEqual(['failed','failed','failed']);expect(store.getState().tasks.find(t=>t.id==='ordinary')?.status).toBe('queued');
++  });
++  it('legacy resume/retry and visible retry refuse reviewed receipt; ordinary retry retained',()=>{
++    const s=store.getState(),id=s.enqueueTask(input);s.startTask(id);s.pauseTask(id);s.resumeTask(id);expect(store.getState().tasks[0].status).toBe('failed');s.requeueTask(id);expect(store.getState().tasks[0].status).toBe('failed');expect(captureQueueRetry(store.getState(),store.getState().tasks[0])).toBeUndefined();
++    const normal=s.enqueueTask({sessionId:'fixture',title:'ordinary',payload:'ordinary'});s.failTask(normal,'synthetic');expect(captureQueueRetry(store.getState(),store.getState().tasks.find(t=>t.id===normal)!)).toBeTruthy();s.requeueTask(normal);expect(store.getState().tasks.find(t=>t.id===normal)?.status).toBe('queued');
++  });
++});
+diff --git a/tests/unit/reviewed-older-history.test.ts b/tests/unit/reviewed-older-history.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6629893d9722a368adcc974cb0b94ce986ffb11
+--- /dev/null
++++ b/tests/unit/reviewed-older-history.test.ts
+@@ -0,0 +1,84 @@
++import {beforeEach,afterEach,describe,it,expect,vi} from 'vitest';
++import {ReviewedHistoryCoordinator,REVIEW_TTL_MS,type ReviewedDraftState,type ReviewedTaskIdentity,type ReviewedRunState} from '../../src/agent-core/memory/reviewedHistory';
++import {olderReviewSnapshot,savedReviewedRecipient,reviewedExclusions} from '../../src/agent-core/memory/reviewedHistorySources';
++import {conversationScope} from '../../src/agent-core/sessionHistory';
++import {composerTextOnly,decodeTextOnly,answerTextOnly} from '../../src/agent-core/textOnly';
++import {createRunProvider} from '../../src/agent-core/os/runProvider';
++import {suppressTurn} from '../../src/agent-core/memory/digestSuppressions';
++import {pref,data} from '../../src/agent-core/memory/digestEnrollment';
++import type {TranscriptMessage} from '../../src/store/useTranscriptStore';
++import type {Message} from '../../src/agent-core/types';
++const now=1700000000000,session='session_review',model='synthetic:1b',endpoint='http://127.0.0.1:11434',scope=conversationScope([{provider:'ollama',model,baseUrl:endpoint}])!;
++const raw='/text Where are the northern telescope and southern telescope stored?',objective=raw.slice(6),payload=composerTextOnly(raw,'Auto Pilot',false)!;
++const generation='a1111111-1111-4111-8111-111111111111';
++function pair(task:string,q:string,a:string,i:number,mark=true,recipient=scope,extra:Partial<TranscriptMessage>={}):TranscriptMessage[]{return [
++  {id:'q_'+task,taskId:task,role:'user',source:'composer',content:q,timestamp:now-1000+i*3,...extra},
++  {id:'a_'+task,taskId:task,role:'assistant',source:'agent',content:a,timestamp:now-999+i*3,conversationScope:recipient,...(mark?{digestSource:'ordinary-chat/v1' as const}:{}),...extra}];}
++const north=()=>pair('north','Where is the northern telescope stored?','The northern telescope code is SYNTH-NORTH. Exact original suffix.',0);
++const south=()=>pair('south','Where is the southern telescope stored?','The southern telescope code is SYNTH-SOUTH.',1);
++const recents=()=>Array.from({length:4},(_,i)=>pair('recent_'+i,'Routine question '+i,'RECENT-'+i,i+5)).flat();
++let disk:Map<string,string>,storage:Storage,draft:ReviewedDraftState,coordinator:ReviewedHistoryCoordinator,writes:number;
++const seed=(key:string,value:unknown)=>disk.set(key,JSON.stringify({state:value,version:0}));
++function config(tag=model,base=endpoint){seed('ai-agent-settings',{modelConfig:{provider:'ollama',model:tag,baseUrl:base},providerAccessPoints:{ollama:base}});}
++function rows(value:TranscriptMessage[],persist=true){draft={...draft,rows:value};if(persist)seed('manus-transcript-store',{messagesBySession:{[session]:value,other:pair('other','Northern telescope other session','EXCLUDED-OTHER',0)}});}
++function open(){const view=coordinator.open({read:()=>draft,storage});expect(view).toBeTruthy();return view!;}
++function select(view:ReturnType<typeof open>){const n=view.rows.findIndex(r=>r.answer.includes('SYNTH-NORTH'));expect(n).toBeGreaterThanOrEqual(0);expect(coordinator.confirm(view,[n])).toBe(true);return n;}
++function task():ReviewedTaskIdentity{return {sessionId:session,taskId:'review_task',objective:raw,payload,historyIsolated:true,reviewedHistoryRequired:true};}
++function composer(t=task()):TranscriptMessage{return {id:'reviewed_record',taskId:t.taskId,role:'user',source:'composer',content:t.objective,timestamp:now};}
++function run(t=task()):ReviewedRunState{return {...t,runId:'review_run',attempt:1,recipient:scope,rows:draft.rows,eligible:true};}
++function stage(){const v=open();select(v);const t=task(),m=composer(t);draft={...draft,ready:false};expect(coordinator.stage(v,t,m)).toBe(true);
++  rows([...draft.rows,m],false);coordinator.observeTranscript(session,draft.rows);rows([...draft.rows]);expect(coordinator.preflight(run(t))).toBe(true);return t;}
++function provider(){const wires:Message[][]=[];const chat=vi.fn(async function*(m:Message[]){wires.push(m);yield {type:'text' as const,text:'Synthetic answer.'};});return{chat,wires};}
++beforeEach(()=>{vi.spyOn(Date,'now').mockReturnValue(now);disk=new Map();writes=0;storage={get length(){return disk.size;},key:i=>[...disk.keys()][i]??null,getItem:k=>disk.get(k)??null,
++  setItem:(k,v)=>{writes++;disk.set(k,v);},removeItem:k=>{writes++;disk.delete(k);},clear:()=>{writes++;disk.clear();}};config();seed('manus-agent-store',{sessions:[{id:session},{id:'other'}],currentSessionId:session});
++  draft={sessionId:session,owner:{},epoch:1,rawDraft:raw,objective:raw,payload,recipient:scope,eligible:true,ready:true,rows:[]};rows([...north(),...south(),...recents()]);coordinator=new ReviewedHistoryCoordinator();});
++afterEach(()=>{coordinator.revokeAll();vi.restoreAllMocks();});
++describe('scoped one-use reviewed local older history',()=>{
++  it('previews exact positive older pairs only, no recent/private/unmarked/other scope, no writes',()=>{
++    rows([...north(),...south(),...pair('private','Telescope private note','EXCLUDED-PRIVATE',2,true,scope,{privateNoteTask:true}),
++      ...pair('unmarked','Telescope old workflow','EXCLUDED-UNMARKED',3,false),...pair('other-model','Telescope other model','EXCLUDED-RECIPIENT',4,true,conversationScope([{provider:'ollama',model:'other',baseUrl:endpoint}])!),...recents()]);
++    const v=open();expect(v.rows).toHaveLength(2);expect(v.recipient).toEqual({model,endpoint});expect(JSON.stringify(v)).not.toMatch(/EXCLUDED|RECENT|q_north|Exact original suffix/);expect(coordinator.selectedCount(v)).toBe(0);
++    select(v);expect(writes).toBe(0);expect(coordinator.selectedCount(v)).toBe(1);
++  });
++  it('duplicate hidden row ID refuses entire review, persisted snapshot mismatch and invalid array fail closed',()=>{
++    rows([...draft.rows,{...draft.rows[0],privateNoteTask:true}]);expect(coordinator.open({read:()=>draft,storage})).toBeUndefined();
++    rows([...north(),...south(),...recents()]);rows([...draft.rows.slice(0,-1)],false);expect(coordinator.open({read:()=>draft,storage})).toBeUndefined();
++    expect(olderReviewSnapshot([north()] as unknown as TranscriptMessage[],scope,now)).toBeUndefined();expect(writes).toBe(0);
++  });
++  it('pins full source bytes outside the visible excerpt, exact recipient, lifecycle and expiration',()=>{
++    let v=open();select(v);const changed=draft.rows.map(r=>r.id==='a_north'?{...r,content:r.content+' changed beyond excerpt'}:r);rows(changed);
++    expect(coordinator.isReviewCurrent(v)).toBe(false);rows([...north(),...south(),...recents()]);v=open();select(v);config('other');expect(coordinator.isReviewCurrent(v)).toBe(false);
++    config();v=open();vi.mocked(Date.now).mockReturnValue(now+REVIEW_TTL_MS);expect(coordinator.isReviewCurrent(v)).toBe(false);
++  });
++  it('does not mutate enrollment or expired suppression leaves on preview, respects live suppressions',()=>{
++    disk.set(pref(session),generation);const marker='manus-session-digest/v1/suppressed/'+session+'/'+generation+'/expired/qx/ax/'+(now-1);disk.set(marker,'1');
++    const source=olderReviewSnapshot(draft.rows,scope,now)!.older.find(r=>r.task==='north')!;expect(suppressTurn(storage,session,generation,source,now)).toBe(true);
++    disk.set(marker,'1');writes=0;const v=open();expect(v.rows.map(r=>r.answer)).toEqual(['The southern telescope code is SYNTH-SOUTH.']);expect(writes).toBe(0);expect(disk.get(marker)).toBe('1');
++    expect(reviewedExclusions(storage,session,now)).toBeTruthy();expect(data(session)).toContain('cache/');
++  });
++  it('observed transcript ABA retires confirmed receipt including stage and never restores it',()=>{
++    const v=open();select(v);coordinator.observeTranscript(session,[...draft.rows,{...draft.rows[0],id:'changed'}]);coordinator.observeTranscript(session,draft.rows);
++    expect(coordinator.getView()).toBeUndefined();expect(coordinator.stage(v,task(),composer())).toBe(false);
++    const t=stage(),before=draft.rows;rows([...before,{...before[0],id:'changed'}],false);coordinator.observeTranscript(session,draft.rows);rows([...before]);coordinator.observeTranscript(session,draft.rows);expect(coordinator.preflight(run(t))).toBe(false);
++  });
++  it('requires one exact accepted composer record, no reload/retry or mismatched task',()=>{
++    const t=stage();expect(new ReviewedHistoryCoordinator().preflight(run(t))).toBe(false);expect(coordinator.preflight({...run(t),attempt:2})).toBe(false);
++    expect(coordinator.preflight(run(t))).toBe(false);
++  });
++  it('sends exact chosen pair through actual direct text-only wrapper and refuses a second call',async()=>{
++    const t=stage(),ac=new AbortController(),lease=coordinator.bind(run(t),ac.signal)!;expect(lease).toBeTruthy();const p=provider(),fallback=provider(),failure=vi.fn(async()=>{});
++    const wrapped=createRunProvider([{label:'local',create:()=>p},{label:'unused',create:()=>fallback}],ac.signal,async()=>{},failure,()=>lease.assertCurrent(run(t)),undefined,(_i,wire)=>lease.authorizeDispatch(run(t),wire));
++    await expect(answerTextOnly(decodeTextOnly(payload)!,objective,wrapped,ac.signal,lease.messages)).resolves.toBe('Synthetic answer.');
++    expect(p.wires[0].slice(1)).toEqual([{role:'user',content:'[Earlier question, excerpt] Where is the northern telescope stored?'},{role:'assistant',content:'[Earlier answer, excerpt] The northern telescope code is SYNTH-NORTH.'},{role:'user',content:objective}]);
++    await expect(answerTextOnly(decodeTextOnly(payload)!,objective,wrapped,ac.signal,lease.messages)).rejects.toThrow();expect(p.chat).toHaveBeenCalledTimes(1);expect(fallback.chat).not.toHaveBeenCalled();expect(failure).not.toHaveBeenCalled();
++  });
++  it('pre-send durable revocation and exact wire mismatch cannot communicate or fallback',async()=>{
++    const t=stage(),ac=new AbortController(),lease=coordinator.bind(run(t),ac.signal)!,p=provider(),fallback=provider(),failure=vi.fn(async()=>{});
++    const wrapped=createRunProvider([{label:'local',create:()=>p,prepare:async()=>{config('changed');}},{label:'unused',create:()=>fallback}],ac.signal,async()=>{},failure,()=>{},undefined,(_i,m)=>lease.authorizeDispatch(run(t),m));
++    await expect(answerTextOnly(decodeTextOnly(payload)!,objective,wrapped,ac.signal,lease.messages)).rejects.toThrow();expect(p.chat).not.toHaveBeenCalled();expect(fallback.chat).not.toHaveBeenCalled();expect(failure).not.toHaveBeenCalled();
++  });
++  it('wire guard rejects extra or changed content, exact recipient and cancellation',()=>{
++    const t=stage(),ac=new AbortController(),lease=coordinator.bind(run(t),ac.signal)!;expect(()=>lease.authorizeDispatch(run(t),[{role:'system',content:'extra'}])).toThrow();expect(coordinator.bind(run(t),ac.signal)).toBeUndefined();
++    expect(savedReviewedRecipient(storage)?.scope).toBe(scope);
++  });
++});
