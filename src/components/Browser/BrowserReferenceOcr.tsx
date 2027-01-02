@@ -1,3 +1,4 @@
+import { encodeReferencePng } from './encodeReferencePng';
 // Read only pixels of the already selected, verified, local browser reference.
 // The resulting OCR excerpt goes through the existing reviewed composer CAS.
 import {useLayoutEffect,useRef,useState,useCallback,type MouseEvent,type SyntheticEvent,type RefObject} from 'react';
@@ -104,7 +105,7 @@ export function BrowserReferenceOcr({item,imageRef,retireRef,ownsSource}:Props){
       ctx.fillStyle='#fff';ctx.fillRect(0,0,size.width,size.height);
       ctx.drawImage(image,0,0,size.width,size.height);
       if(!ownsRead(attempt)||canvas.width!==size.width||canvas.height!==size.height)throw Error('Reference not current');
-      const result=await recognizeWindowText(canvas,attempt.controller.signal);
+      const result=await recognizeWindowText(canvas,attempt.controller.signal,encodeReferencePng);
       if(!ownsRead(attempt)||canvas.width!==size.width||canvas.height!==size.height)return;
       const exactResult:WindowOcrText=Object.freeze({text:result.text,truncated:result.truncated});
       const displayed=Object.freeze({read:attempt,owner,result:exactResult});

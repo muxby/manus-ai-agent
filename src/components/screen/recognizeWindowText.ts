@@ -26,8 +26,9 @@ const OCR_ASSETS: readonly LocalOcrAsset[] = [
 
 // Reads only the current, user-captured local canvas. Own the worker and all
 // object URLs, so closing the dialog stops loading and the entire OCR job.
-export async function recognizeWindowText(canvas: HTMLCanvasElement, signal: AbortSignal): Promise<WindowOcrText> {
-  return recognizeWindowReview(canvas, signal, undefined);
+type SnapshotEncoder = (canvas: HTMLCanvasElement, signal: AbortSignal) => Promise<Blob | null>;
+export async function recognizeWindowText(canvas: HTMLCanvasElement, signal: AbortSignal, encode?: SnapshotEncoder): Promise<WindowOcrText> {
+  return recognizeWindowReview(canvas, signal, undefined, encode);
 }
 
 export async function recognizeWindowTextWithRegions(
@@ -39,10 +40,10 @@ export async function recognizeWindowTextWithRegions(
   return recognizeWindowReview(canvas, signal, dimensions);
 }
 
-function recognizeWindowReview(canvas: HTMLCanvasElement, signal: AbortSignal, dimensions: undefined): Promise<WindowOcrText>;
+function recognizeWindowReview(canvas: HTMLCanvasElement, signal: AbortSignal, dimensions: undefined, encode?: SnapshotEncoder): Promise<WindowOcrText>;
 function recognizeWindowReview(canvas: HTMLCanvasElement, signal: AbortSignal, dimensions: WindowOcrDimensions): Promise<WindowOcrRegionRead>;
 async function recognizeWindowReview(
-  canvas: HTMLCanvasElement, signal: AbortSignal, dimensions: WindowOcrDimensions | undefined,
+  canvas: HTMLCanvasElement, signal: AbortSignal, dimensions: WindowOcrDimensions | undefined, encode?: SnapshotEncoder,
 ): Promise<WindowOcrText | WindowOcrRegionRead> {
   signal.throwIfAborted();
   const controller = new AbortController();
@@ -64,7 +65,7 @@ async function recognizeWindowReview(
   const sameDimensions = () => !dimensions || (canvas.width === dimensions.width && canvas.height === dimensions.height);
   const work = async () => {
     localSignal.throwIfAborted();
-    const image = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+    const image = await (encode ? encode(canvas, localSignal) : new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png')));
     localSignal.throwIfAborted();
     if (!image || !image.size || image.size > 3_000_000 || !sameDimensions()) {
       throw new WindowOcrError('No snapshot is available to read.');

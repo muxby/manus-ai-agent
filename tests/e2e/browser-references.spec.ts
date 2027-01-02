@@ -380,3 +380,48 @@ test('reference OCR cancellation and selected-item ABA retire worker and stale r
   expect(await readDrafts(page)).toEqual(['newer saved draft','other']);
   expect(await recordedStores(page)).toEqual(before);expect(outside).toEqual([]);expect(network.bad).toEqual([]);
 });
+
+test('reference PNG encoding remains pixel-exact, responsive and cancellable without a main-thread idle callback', async ({page}) => {
+  await page.setViewportSize({width:1600,height:1000});
+  await page.addInitScript(() => {
+    const stats={sent:0,retired:0,ocr:0,idle:0,pixel:[] as number[]};
+    Object.defineProperty(window,'referenceEncodeCheck',{value:stats});
+    HTMLCanvasElement.prototype.toBlob=function(){stats.idle++;}; // simulate a document with no idle encoding time
+    const Native=window.Worker;
+    window.Worker=class extends Native {
+      private kind:string;
+      constructor(url:string|URL,opts?:WorkerOptions){super(url,opts);this.kind=String(url);}
+      override postMessage(data:any,transfer?:any){
+        if(this.kind.includes('referencePngEncoder')){
+          stats.sent++;
+          if(stats.sent===1)return; // leave the first PNG encode outstanding for Cancel
+        }
+        if(!this.kind.includes('windowOcrWorker')){super.postMessage(data,transfer);return;}
+        stats.ocr++;
+        void createImageBitmap(data.image).then(bitmap=>{
+          const c=document.createElement('canvas');c.width=bitmap.width;c.height=bitmap.height;
+          const ctx=c.getContext('2d')!;ctx.drawImage(bitmap,0,0);
+          stats.pixel=[bitmap.width,bitmap.height,...ctx.getImageData(1,1,1,1).data];bitmap.close();
+          this.dispatchEvent(new MessageEvent('message',{data:{text:'CHECKED',truncated:false}}));
+        });
+      }
+      override terminate(){if(this.kind.includes('referencePngEncoder'))stats.retired++;super.terminate();}
+    };
+  });
+  const {panel,outside}=await setup(page);
+  const progress=()=>page.evaluate(()=>(window as any).referenceEncodeCheck);
+  await panel.getByLabel('Select browser reference image').setInputFiles({
+    name:'encode.png',mimeType:'image/png',buffer:png(4,2,[9,83,192])
+  });
+  const img=panel.getByRole('img',{name:'Selected local browser reference',exact:true});
+  await expect.poll(()=>img.evaluate((el:HTMLImageElement)=>el.complete&&el.naturalWidth===4)).toBe(true);
+  const section=panel.getByRole('region',{name:'Selected browser reference text'});
+  const read=section.getByRole('button',{name:'Read reference text locally'});
+  await read.click();await expect.poll(progress).toMatchObject({sent:1,ocr:0});
+  await section.getByRole('button',{name:'Cancel reference reading'}).click();
+  await expect.poll(progress).toMatchObject({sent:1,retired:1,ocr:0,idle:0});
+  await read.click();
+  await expect(section.getByLabel('Recognized browser reference text')).toHaveValue('CHECKED');
+  expect(await progress()).toEqual({sent:2,retired:2,ocr:1,idle:0,pixel:[4,2,9,83,192,255]});
+  expect(outside).toEqual([]);
+});
