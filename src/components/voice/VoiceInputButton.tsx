@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref, type MouseEvent } from 'react';
 import { Mic, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
+import {loadTiny, recognizeTiny, type TinyLanguage} from '../../agent-core/voice/tinyAsr';
 import { voicePanelPlacement, type VoicePanelPlacement } from './voicePanelPlacement';
 import { MAX_SECONDS, VOICE_ORIGIN, VoiceRecorder, checkSpeechService, transcribeLocally, voiceCaptureAvailability, SpeechServiceError, voiceRecordingProblem } from '../../agent-core/voice/stt';
 
@@ -13,7 +14,7 @@ import { VoicePlayback, type VoicePlaybackStatus } from '../../agent-core/voice/
 import { isVoiceDictationShortcut, VOICE_DICTATION_SHORTCUT_LABEL } from '../../lib/appShortcuts';
 
 type State = 'setup' | 'checking' | 'ready' | 'starting' | 'recording' | 'review' | 'transcribing' |
-  'choosing-wav' | 'reading-wav' | 'wav-checking' | 'freeapi-consent' | 'freeapi-transcribing';
+  'tiny-loading' | 'tiny-working' | 'choosing-wav' | 'reading-wav' | 'wav-checking' | 'freeapi-consent' | 'freeapi-transcribing';
 type RequestKind = 'check' | 'wav-check' | 'transcribe' | 'freeapi';
 type VoiceOwner=Readonly<{sessionId:string|null;view:string;scope:ComposerDraftScope}>;
 type WavPicker=Readonly<{owner:VoiceOwner;generation:number;input:HTMLInputElement;dispose:()=>void}>;
@@ -39,6 +40,9 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
   const requests = useRef(new VoiceRequestOwner());
   const freeApiConsent = useRef(new FreeApiReviewConsent());
   const localReady = useRef(false);
+  const tinyWorker=useRef<Worker|null>(null);
+  const [tinyLang,setTinyLang]=useState<TinyLanguage>('en'), [tinyReady,setTinyReady]=useState(false);
+  const retireTiny=useCallback(()=>{tinyWorker.current?.terminate();tinyWorker.current=null;},[]);
   const recorder = useRef<VoiceRecorder | null>(null), audio = useRef<Blob | null>(null);
   const trigger = useRef<HTMLButtonElement>(null), group = useRef<HTMLDivElement>(null);
   const panel=useRef<HTMLElement>(null), instructionBody=useRef<HTMLDivElement>(null), panelId=useId(), freeApiConsentId=useId();
@@ -53,7 +57,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
     finally{try{pending?.dispose();}finally{if(consuming!==pending)consuming?.dispose();}}
   },[]);
   const discard = useCallback(() => {
-    owner.current=null;
+    owner.current=null;retireTiny();
     freeApiConsent.current.clear(); localReady.current=false;
     requests.current.invalidate();
     try{retireWav();}
@@ -61,7 +65,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
       playback.current.stop();
       recorder.current?.cancel(); recorder.current=null;audio.current=null;
     }
-  }, [retireWav]);
+  }, [retireTiny,retireWav]);
   const stopPlayback=useCallback(()=>{
     playback.current.stop();
     setPlaybackStatus('idle');setPlaybackIssue('');
@@ -88,7 +92,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
       if(document.hidden||uniqueDraftOwner(current.currentSessionId,current.sessions)!==current.currentSessionId||
         scope.owner!==current.currentSessionId||!composerDrafts.isCurrent(scope)||useAgentStore.getState()!==current)return;
       owner.current=Object.freeze({sessionId:current.currentSessionId,view:current.view,scope});
-      setAvailability(voiceCaptureAvailability());
+      setTinyReady(false);setAvailability(voiceCaptureAvailability());
       set('setup');setError('');setPlaybackStatus('idle');setPlaybackIssue('');
     }
     setOpen(true);
@@ -227,6 +231,40 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
         set(kind === 'check' ? 'setup' : 'review');
       }
     } finally { window.clearTimeout(timeout); requests.current.finish(ticket); }
+  }
+
+  async function tinyAction(action:'load'|'recognize') {
+    const clip=audio.current;
+    if(!stillCurrent()||requests.current.pending||recorder.current||wavPicker.current||wavRead.current||
+       (state!=='setup'&&state!=='ready'&&state!=='review')||
+       (action==='recognize'&&(!clip||state!=='review'||!tinyWorker.current)))return;
+    const ticket=requests.current.begin();if(!ticket)return;
+    const {controller,generation}=ticket;
+    const valid=()=>requests.current.owns(ticket)&&stillCurrent(generation)&&audio.current===clip;
+    const restore=()=>set(clip?'review':localReady.current?'ready':'setup');
+    stopPlayback();setError('');set(action==='load'?'tiny-loading':'tiny-working');
+    const timeout=window.setTimeout(()=>controller.abort(),120000);
+    try{
+      if(action==='load'){
+        retireTiny();setTinyReady(false);
+        const worker=await loadTiny(tinyLang,controller.signal);
+        if(!valid()||controller.signal.aborted){worker.terminate();return;}
+        tinyWorker.current=worker;setTinyReady(true);restore();
+      }else{
+        const result=await recognizeTiny(tinyWorker.current!,clip!,controller.signal);
+        if(valid()&&!controller.signal.aborted){onTranscription(result);close();trigger.current?.focus();}
+      }
+    }catch{
+      if(valid()){
+        retireTiny();setTinyReady(false);restore();
+        setError(action==='load'?'TinyASR could not load the verified language pack or WebAssembly engine. Check your connection for the first download. No audio was sent.':
+          'TinyASR did not return usable speech. Your draft is unchanged; reload the model to retry.');
+      }
+    }finally{window.clearTimeout(timeout);requests.current.finish(ticket);}
+  }
+  function cancelTiny(){
+    requests.current.invalidate();retireTiny();setTinyReady(false);
+    set(audio.current?'review':localReady.current?'ready':'setup');setError('TinyASR cancelled. Your draft is unchanged.');
   }
 
   function offerFreeApiConsent() {
@@ -401,9 +439,11 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
             scrolls the expanded manual help. Other (including reviewed
             recording and cloud-consent) states keep their usual scroll. */}
         <div role="status" className={state==='checking'?'sticky top-0 z-10 bg-bg-secondary':undefined}>
-          {state === 'setup' && <>Voice dictation uses a separate speech service, not your Ollama/Qwen chat model. No API key is needed. Manus does not install or download it. {error?'No current ready result; check again after resolving the issue.':<>The service at <code>{VOICE_ORIGIN}</code> has not been checked.</>} Local Whisper is the default. You may also record up to {MAX_SECONDS} seconds privately for an optional FreeAPI cloud transcription, with a separate confirmation after recording.</>}
+          {state === 'setup' && <>TinyASR recognizes speech on this device, not your Ollama/Qwen chat model. No API key is needed. Local Whisper is optional; Manus does not install or download it. {error?'No current ready result; check again after resolving the issue.':<>The service at <code>{VOICE_ORIGIN}</code> has not been checked.</>} TinyASR needs no speech server. You may also record up to {MAX_SECONDS} seconds privately for an optional FreeAPI cloud transcription, with a separate confirmation after recording.</>}
           {state === 'checking' && <>Checking the fixed local speech service at <code>{VOICE_ORIGIN}</code>. This does not open your microphone, download a model, or run transcription.</>}
           {state === 'ready' && <>Last local speech service check reported the model ready. No transcription has been tested. This check does not verify your microphone or the service's model identity. Record up to {MAX_SECONDS} seconds using the default microphone. You choose whether to transcribe.</>}
+          {state==='tiny-loading'&&'Preparing the verified TinyASR model. The first load downloads weights, never your recording.'}
+          {state==='tiny-working'&&'Transcribing on this device with TinyASR…'}
           {state === 'starting' && 'Waiting for microphone access…'}
           {state === 'recording' && 'Recording. Stop when you finish, or close to discard.'}
           {state === 'choosing-wav' && 'Choose a single local canonical WAV. No microphone or service is being accessed.'}
@@ -411,7 +451,7 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
           {state === 'wav-checking' && <>Checking the fixed local speech service at <code>{VOICE_ORIGIN}</code> for this selected clip. No audio or microphone is accessed by this check.</>}
           {state === 'review' && <>{imported&&<span className="block font-semibold">Selected local WAV · exact PCM, no filename or audio sent by selection.</span>}{localReady.current
             ? <>Mic off. Transcribe sends this recording only to {VOICE_ORIGIN} and adds the result to your draft. It will not send a task. Manus cannot verify how the separate service handles the recording.</>
-            : <>Mic off. Your clip remains in Manus memory. Local Whisper has not reported ready. {imported?'Check the local speech model for this WAV, or separately review the optional FreeAPI transfer.':'You can choose to review the optional FreeAPI transfer or discard the clip and check local Whisper.'}</>} You can play it locally first without sending audio. {playbackStatus==='starting'?'Starting local playback…':playbackStatus==='playing'?'Playing local recording…':''}</>}
+            : <>Mic off. Your clip remains in Manus memory. Load TinyASR or choose its on-device transcription. Local Whisper has not reported ready. {imported?'Check the local speech model for this WAV, or separately review the optional FreeAPI transfer.':'You can choose to review the optional FreeAPI transfer or discard the clip and check local Whisper.'}</>} You can play it locally first without sending audio. {playbackStatus==='starting'?'Starting local playback…':playbackStatus==='playing'?'Playing local recording…':''}</>}
           {state === 'transcribing' && 'Mic off. Waiting for the local speech service…'}
           {state === 'freeapi-consent' && <p id={freeApiConsentId} ref={consentMessage} tabIndex={-1} className="space-y-1 text-text-primary">
             <strong className="block text-amber-400">External cloud transcription: your recording will leave this device.</strong>
@@ -423,6 +463,16 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
         {error && <p role="alert" className="mb-2 text-xs text-amber-400">{error}</p>}
         {state==='review'&&playbackIssue&&<p role="alert" className="mb-2 text-xs text-amber-400">{playbackIssue}</p>}
         {wavReadBusy&&(state==='setup'||state==='ready')&&<p className="mb-2 text-xs text-text-tertiary">A cancelled file read is still settling; wait before choosing another WAV.</p>}
+        {(state==='setup'||state==='ready'||state==='review')&&<fieldset className="my-2 rounded-lg border border-border-subtle p-2">
+          <legend className="px-1 font-semibold text-text-primary">Telegram TinyASR · on device</legend>
+          <label>Speech language <select value={tinyLang} className="bg-bg-secondary text-text-primary" aria-label="TinyASR speech language" onChange={event=>{
+            retireTiny();setTinyReady(false);setError('');setTinyLang(event.target.value==='ur'?'ur':'en');
+          }}><option value="en">English</option><option value="ur">Urdu</option></select></label>
+          <p className="my-1">{tinyReady?'Model ready. No audio leaves Manus.':'First load downloads only language weights from GitHub. Later loads use the verified browser cache when available.'}</p>
+          {!tinyReady&&<button type="button" className={button} onClick={e=>{if(e.nativeEvent.isTrusted)void tinyAction('load');}}>Load TinyASR · {tinyLang==='en'?'31.9':'30.4'} MiB</button>}
+          {tinyReady&&(state==='setup'||state==='ready')&&<button type="button" className={button} disabled={!availability.available} onClick={e=>{if(e.nativeEvent.isTrusted)void record(state==='setup');}}>Record with TinyASR</button>}
+          {tinyReady&&state==='review'&&<button type="button" className={button} onClick={e=>{if(e.nativeEvent.isTrusted&&(!importedClip.current||importedGesture(e)))void tinyAction('recognize');}}>Transcribe on device to draft</button>}
+        </fieldset>}
         {(state === 'setup' || state === 'checking'||imported&&(!localReady.current||state==='wav-checking')) && <details className="my-2 space-y-2">
           <summary className="cursor-pointer font-semibold text-accent-purple">How to start Local Whisper</summary>
           <ol className="list-decimal space-y-2 pl-4">
@@ -440,7 +490,8 @@ export function VoiceInputButton({ onTranscription, ref }: { onTranscription: (t
         </details>}
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
-        {(state === 'setup' || state === 'checking') && <button type="button" className={button} disabled={state === 'checking' || !availability.available} onClick={() => run('check')}>Check local model</button>}
+        {(state==='tiny-loading'||state==='tiny-working')&&<button type="button" className={secondary} onClick={cancelTiny}>Cancel TinyASR</button>}
+        {(state === 'setup' || state === 'checking') && <button title="Check optional Whisper server" type="button" className={button} disabled={state === 'checking' || !availability.available} onClick={() => run('check')}>Check local model</button>}
         {state === 'setup' && <button type="button" className={secondary} disabled={!availability.available} onClick={()=>record(true)}>Record for FreeAPI review</button>}
         {state === 'checking' && <button type="button" className={secondary} onClick={() => cancelRequest('check')}>Cancel model check</button>}
         {state === 'ready' && <>
